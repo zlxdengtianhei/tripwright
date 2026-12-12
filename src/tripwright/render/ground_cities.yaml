@@ -1,0 +1,179 @@
+# City names and IDs for the bus, train and hostel search links (render/links.py: omio_trip, flixbus_trip,
+# hostelworld_stays; query(kind="links") with legs[].by = "ground", or a stay's place). A city that is not here is
+# refused for ground legs and gets no Hostelworld link: the service makes up no ID.
+# names: how a host may write the city (any of them or the key; case, accents, spaces and hyphens do not matter).
+# omio: the city name Omio's documented link searches by (departurePosTerm); read from Omio's own place lookup.
+# flixbus: the city ID (UUID) its search page takes; read from FlixBus's city lookup, city level, country checked.
+# hostelworld: the city ID its search page needs; read from the search link on that city's own page.
+# Read 2026-12-12. Each `source` is the address the entry was read from.
+cities:
+  amsterdam:
+    names: ["Amsterdam", "阿姆斯特丹"]
+    omio: {name: "Amsterdam", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Amsterdam&limit=20"}
+    flixbus: {id: "40dde3b8-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Amsterdam&lang=en"}
+    hostelworld: {id: 15, source: "https://www.hostelworld.com/hostels/europe/netherlands/amsterdam/"}
+  barcelona:
+    names: ["Barcelona", "巴塞罗那"]
+    omio: {name: "Barcelona", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Barcelona&limit=20"}
+    flixbus: {id: "40e086ed-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Barcelona&lang=en"}
+    hostelworld: {id: 83, source: "https://www.hostelworld.com/hostels/europe/spain/barcelona/"}
+  basel:
+    names: ["Basel", "Bâle", "巴塞尔"]
+    omio: {name: "Basel", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Basel&limit=20"}
+    flixbus: {id: "40de3026-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Basel&lang=en"}
+    hostelworld: {id: 3514, source: "https://www.hostelworld.com/hostels/europe/switzerland/basel/"}
+  bergamo:
+    names: ["Bergamo", "贝加莫"]
+    omio: {name: "Bergamo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bergamo&limit=20"}
+    flixbus: {id: "40e098df-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bergamo&lang=en"}
+    hostelworld: {id: 3374, source: "https://www.hostelworld.com/hostels/europe/italy/bergamo"}
+  berlin:
+    names: ["Berlin", "柏林"]
+    omio: {name: "Berlin", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Berlin&limit=20"}
+    flixbus: {id: "40d8f682-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Berlin&lang=en"}
+    hostelworld: {id: 26, source: "https://www.hostelworld.com/hostels/europe/germany/berlin"}
+  brussels:
+    names: ["Brussels", "Bruxelles", "Brussel", "布鲁塞尔"]
+    omio: {name: "Brussels", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brussels&limit=20"}
+    flixbus: {id: "40de6287-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Brussels&lang=en"}
+    hostelworld: {id: 35, source: "https://www.hostelworld.com/hostels/europe/belgium/brussels/"}
+  budapest:
+    names: ["Budapest", "布达佩斯"]
+    omio: {name: "Budapest", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Budapest&limit=20"}
+    flixbus: {id: "40de6527-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Budapest&lang=en"}
+    hostelworld: {id: 50, source: "https://www.hostelworld.com/hostels/europe/hungary/budapest/"}
+  chambery:
+    names: ["Chambéry", "尚贝里"]
+    omio: {name: "Chambéry", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chambery&limit=20"}
+    flixbus: {id: "40df5fc1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Chambery&lang=en"}
+    hostelworld: {id: 14373, source: "https://www.hostelworld.com/hostels/europe/france/chambery"}
+  cologne:
+    names: ["Cologne", "Köln", "科隆"]
+    omio: {name: "Cologne", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Cologne&limit=20"}
+    flixbus: {id: "40d91025-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Cologne&lang=en"}
+    hostelworld: {id: 24, source: "https://www.hostelworld.com/hostels/europe/germany/cologne/"}
+  copenhagen:
+    names: ["Copenhagen", "København", "哥本哈根"]
+    omio: {name: "Copenhagen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Copenhagen&limit=20"}
+    flixbus: {id: "40de7db1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Copenhagen&lang=en"}
+    hostelworld: {id: 48, source: "https://www.hostelworld.com/hostels/europe/denmark/copenhagen/"}
+  florence:
+    names: ["Florence", "Firenze", "Florenz", "佛罗伦萨"]
+    omio: {name: "Florence", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Florence&limit=20"}
+    flixbus: {id: "40de71c6-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Florence&lang=en"}
+    hostelworld: {id: 32, source: "https://www.hostelworld.com/hostels/europe/italy/florence/"}
+  frankfurt:
+    names: ["Frankfurt am Main", "Frankfurt", "法兰克福"]
+    omio: {name: "Frankfurt am Main", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Frankfurt&limit=20"}
+    flixbus: {id: "40d90407-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Frankfurt&lang=en"}
+    hostelworld: {id: 746, source: "https://www.hostelworld.com/hostels/europe/germany/frankfurt/"}
+  geneva:
+    names: ["Geneva", "Genève", "Genf", "Ginevra", "日内瓦"]
+    omio: {name: "Geneva", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Geneva&limit=20"}
+    flixbus: {id: "40df585b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Geneva&lang=en"}
+    hostelworld: {id: 82, source: "https://www.hostelworld.com/hostels/europe/switzerland/geneva"}
+  grenoble:
+    names: ["Grenoble", "格勒诺布尔"]
+    omio: {name: "Grenoble", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Grenoble&limit=20"}
+    flixbus: {id: "40dfef30-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Grenoble&lang=en"}
+    hostelworld: {id: 1542, source: "https://www.hostelworld.com/hostels/europe/france/grenoble"}
+  hamburg:
+    names: ["Hamburg", "汉堡"]
+    omio: {name: "Hamburg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Hamburg&limit=20"}
+    flixbus: {id: "40d91e53-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Hamburg&lang=en"}
+    hostelworld: {id: 1168, source: "https://www.hostelworld.com/hostels/europe/germany/hamburg/"}
+  innsbruck:
+    names: ["Innsbruck", "因斯布鲁克"]
+    omio: {name: "Innsbruck", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Innsbruck&limit=20"}
+    flixbus: {id: "40dd9a2a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Innsbruck&lang=en"}
+    hostelworld: {id: 807, source: "https://www.hostelworld.com/hostels/europe/austria/innsbruck/"}
+  ljubljana:
+    names: ["Ljubljana", "卢布尔雅那"]
+    omio: {name: "Ljubljana", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ljubljana&limit=20"}
+    flixbus: {id: "40de8044-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ljubljana&lang=en"}
+    hostelworld: {id: 306, source: "https://www.hostelworld.com/hostels/europe/slovenia/ljubljana/"}
+  london:
+    names: ["London", "伦敦"]
+    omio: {name: "London", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=London&limit=20"}
+    flixbus: {id: "40dfdfd8-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=London&lang=en"}
+    hostelworld: {id: 3, source: "https://www.hostelworld.com/hostels/europe/england/london"}
+  lyon:
+    names: ["Lyon", "里昂"]
+    omio: {name: "Lyon", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lyon&limit=20"}
+    flixbus: {id: "40df89c1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lyon&lang=en"}
+    hostelworld: {id: 1180, source: "https://www.hostelworld.com/hostels/europe/france/lyon"}
+  madrid:
+    names: ["Madrid", "马德里"]
+    omio: {name: "Madrid", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Madrid&limit=20"}
+    flixbus: {id: "9a07bb38-3596-48eb-a857-18fd01199c62", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Madrid&lang=en"}
+    hostelworld: {id: 117, source: "https://www.hostelworld.com/hostels/europe/spain/madrid/"}
+  marseille:
+    names: ["Marseille", "马赛"]
+    omio: {name: "Marseille", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Marseille&limit=20"}
+    flixbus: {id: "40df8e99-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Marseille&lang=en"}
+    hostelworld: {id: 428, source: "https://www.hostelworld.com/hostels/europe/france/marseille/"}
+  milan:
+    names: ["Milan", "Milano", "Mailand", "米兰"]
+    omio: {name: "Milan", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Milan&limit=20"}
+    flixbus: {id: "40ddcc6e-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Milan&lang=en"}
+    hostelworld: {id: 649, source: "https://www.hostelworld.com/hostels/europe/italy/milan"}
+  munich:
+    names: ["Munich", "München", "Monaco di Baviera", "慕尼黑"]
+    omio: {name: "Munich", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Munich&limit=20"}
+    flixbus: {id: "40d901a5-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Munich&lang=en"}
+    hostelworld: {id: 20, source: "https://www.hostelworld.com/hostels/europe/germany/munich"}
+  nice:
+    names: ["Nice", "尼斯"]
+    omio: {name: "Nice", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Nice&limit=20"}
+    flixbus: {id: "40e13a46-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Nice&lang=en"}
+    hostelworld: {id: 560, source: "https://www.hostelworld.com/hostels/europe/france/nice/"}
+  paris:
+    names: ["Paris", "巴黎"]
+    omio: {name: "Paris", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Paris&limit=20"}
+    flixbus: {id: "40de8964-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Paris&lang=en"}
+    hostelworld: {id: 14, source: "https://www.hostelworld.com/hostels/europe/france/paris"}
+  prague:
+    names: ["Prague", "Praha", "Prag", "布拉格"]
+    omio: {name: "Prague", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Prague&limit=20"}
+    flixbus: {id: "40de1ad1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Prague&lang=en"}
+    hostelworld: {id: 19, source: "https://www.hostelworld.com/hostels/europe/czech-republic/prague/"}
+  rome:
+    names: ["Rome", "Roma", "罗马"]
+    omio: {name: "Rome", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rome&limit=20"}
+    flixbus: {id: "40de90ff-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Rome&lang=en"}
+    hostelworld: {id: 36, source: "https://www.hostelworld.com/hostels/europe/italy/rome/"}
+  salzburg:
+    names: ["Salzburg", "萨尔茨堡"]
+    omio: {name: "Salzburg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Salzburg&limit=20"}
+    flixbus: {id: "40de3471-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Salzburg&lang=en"}
+    hostelworld: {id: 39, source: "https://www.hostelworld.com/hostels/europe/austria/salzburg/"}
+  stockholm:
+    names: ["Stockholm", "斯德哥尔摩"]
+    omio: {name: "Stockholm", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stockholm&limit=20"}
+    flixbus: {id: "40dfdbe7-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Stockholm&lang=en"}
+    hostelworld: {id: 143, source: "https://www.hostelworld.com/hostels/europe/sweden/stockholm"}
+  turin:
+    names: ["Turin", "Torino", "都灵"]
+    omio: {name: "Turin", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Turin&limit=20"}
+    flixbus: {id: "40deee02-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Turin&lang=en"}
+    hostelworld: {id: 1037, source: "https://www.hostelworld.com/hostels/europe/italy/turin"}
+  venice:
+    names: ["Venice", "Venezia", "Venedig", "威尼斯"]
+    omio: {name: "Venice", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Venice&limit=20"}
+    flixbus: {id: "40dea03b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Venice&lang=en"}
+    hostelworld: {id: 68, source: "https://www.hostelworld.com/hostels/europe/italy/venice/"}
+  vienna:
+    names: ["Vienna", "Wien", "维也纳"]
+    omio: {name: "Vienna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Vienna&limit=20"}
+    flixbus: {id: "40de1f31-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Vienna&lang=en"}
+    hostelworld: {id: 38, source: "https://www.hostelworld.com/hostels/europe/austria/vienna/"}
+  zagreb:
+    names: ["Zagreb", "萨格勒布"]
+    omio: {name: "Zagreb", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Zagreb&limit=20"}
+    flixbus: {id: "40dea87d-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Zagreb&lang=en"}
+    hostelworld: {id: 1023, source: "https://www.hostelworld.com/hostels/europe/croatia/zagreb/"}
+  zurich:
+    names: ["Zurich", "Zürich", "苏黎世"]
+    omio: {name: "Zurich", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Zurich&limit=20"}
+    flixbus: {id: "40d8fa3c-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Zurich&lang=en"}
+    hostelworld: {id: 340, source: "https://www.hostelworld.com/hostels/europe/switzerland/zurich"}

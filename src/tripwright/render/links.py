@@ -10,8 +10,13 @@ them without any network call, and the prices stay on the vendor's page.
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date
+from functools import cache
+from importlib.resources import files
 from urllib.parse import quote, quote_plus, urlencode
+
+import yaml
 
 MAX_LENGTH = 2048  # Google's documented URL limit; the shortest of the three formats.
 PUBLIC = {"transit", "bus", "train", "tram", "metro", "subway", "ferry", "boat", "coach"}
@@ -106,7 +111,8 @@ def code(value: str) -> str:
     if len(written) == 1:
         return written[0]
     why = ("it holds more than one code; pass one code per leg" if written else
-           "the service maps no place name to a code; pass the airport's code (LHR) or the city's (LON)")
+           "the service maps no place name to a code; pass the airport's code (LHR) or the city's (LON), or for a bus or "
+           "train search give the leg by=\"ground\"")
     raise ValueError(f"A flight link needs an IATA airport or city code (e.g. LHR), got {value!r}: {why}")
 
 
@@ -179,32 +185,116 @@ def booking_stays(place: str, checkin: str, checkout: str, *, adults: int = 1, r
     contracted partners). Not opened on a phone."""
     if not place.strip():
         raise ValueError("A stay link needs a non-empty place")
+    first, last = stay_dates(checkin, checkout)
+    pairs = [("ss", place.strip()), ("checkin", first), ("checkout", last), ("group_adults", adults),
+             ("no_rooms", rooms), ("group_children", 0), ("selected_currency", currency)]
+    return checked(f"https://www.booking.com/searchresults.html?{query_string(pairs)}")
+
+
+# --- bus, train and hostel search links (2026-12-12) ---------------------------------------------------------------------
+# Each format was opened once with an invented search on 2026-12-12 and its page showed the route (or place) and the
+# date filled in; see each builder. City IDs come from ground_cities.yaml, which says where each was read.
+
+OMIO = "https://www.omio.com/links/626fa8a9-f982-43d0-ace9-9a13f6b14612"
+OMIO_DOCS = "https://www.omio.com/affiliate/search-widget"
+FLIXBUS = "https://shop.global.flixbus.com/search"  # the international shop, prices in euros; shop.flixbus.com is the US one
+
+
+def folded(text: str) -> str:
+    """A name compared without case, accents, spaces, hyphens or dots: "Zürich", "zurich" and "ZURICH" are one."""
+    plain = "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
+    return re.sub(r"[\s\-.'’]", "", plain.casefold())
+
+
+@cache
+def ground_cities() -> dict[str, dict]:
+    return yaml.safe_load((files(__package__) / "ground_cities.yaml").read_text(encoding="utf-8"))["cities"]
+
+
+@cache
+def ground_names() -> dict[str, str]:
+    return {folded(name): key for key, city in ground_cities().items() for name in (key, *city["names"])}
+
+
+def ground_city(value: str) -> dict:
+    """The city a ground leg names, from ground_cities.yaml; any other place is refused, with the cities it knows."""
+    key = ground_names().get(folded(value or ""))
+    if key is None:
+        raise ValueError(f"No bus and train search city for {value!r}: the service has IDs only for "
+                         f"{', '.join(sorted(ground_cities()))}; for another place search the operator's site directly")
+    return dict(ground_cities()[key], key=key)
+
+
+def omio_trip(origin: str, destination: str, day: str, *, currency: str | None = None) -> str:
+    """Omio search results for one day, trains, buses and flights together (documented: OMIO_DOCS, read 2026-12-12, the
+    link inside its tracked-link template, which opens without a partner ID). Cities by Omio's own names. Opened on
+    2026-12-12 with an invented London → Paris search: "London > Paris | Omio", "Mon, Mar 15". Not opened on a phone."""
+    pairs = [("departurePosTerm", ground_city(origin)["omio"]["name"]), ("arrivalPosTerm", ground_city(destination)["omio"]["name"]),
+             ("departureDate", date.fromisoformat(day).isoformat()), ("currency", currency)]
+    return checked(f"{OMIO}?{query_string(pairs)}")
+
+
+def flixbus_trip(origin: str, destination: str, day: str, *, adults: int = 1) -> str:
+    """FlixBus search results for one day (common format, not documented by FlixBus). Opened on 2026-12-12 with invented
+    searches: "Travel by bus from Zurich to Milan on Mon, 15 Mar", "2 Adults". Not opened on a phone."""
+    pairs = [("departureCity", ground_city(origin)["flixbus"]["id"]), ("arrivalCity", ground_city(destination)["flixbus"]["id"]),
+             ("rideDate", date.fromisoformat(day).strftime("%d.%m.%Y")), ("adult", adults)]
+    return checked(f"{FLIXBUS}?{query_string(pairs)}")
+
+
+def stay_dates(checkin: str, checkout: str) -> tuple[str, str]:
     first, last = date.fromisoformat(checkin), date.fromisoformat(checkout)
     if last <= first:
         raise ValueError(f"checkout {checkout} must be after checkin {checkin}")
-    pairs = [("ss", place.strip()), ("checkin", first.isoformat()), ("checkout", last.isoformat()), ("group_adults", adults),
-             ("no_rooms", rooms), ("group_children", 0), ("selected_currency", currency)]
-    return checked(f"https://www.booking.com/searchresults.html?{query_string(pairs)}")
+    return first.isoformat(), last.isoformat()
+
+
+def airbnb_stays(place: str, checkin: str, checkout: str, *, adults: int = 1) -> str:
+    """Airbnb search results (common format, not documented by Airbnb). Opened on 2026-12-12 with invented stays: the
+    listings were priced "for 2 nights" and "for 3 nights" as asked. Not opened on a phone."""
+    if not place.strip():
+        raise ValueError("A stay link needs a non-empty place")
+    first, last = stay_dates(checkin, checkout)
+    return checked(f"https://www.airbnb.com/s/{encoded(place)}/homes?{query_string([('checkin', first), ('checkout', last), ('adults', adults)])}")
+
+
+def hostelworld_stays(place: str, checkin: str, checkout: str, *, adults: int = 1) -> str | None:
+    """Hostelworld search results (common format, not documented by Hostelworld); it needs the city's ID (without it the
+    page is a 404), so a place without one in ground_cities.yaml gets no link (None). Opened on 2026-12-12 with an
+    invented stay: "15 Mar - 18 Mar • 2 Guests", "3 nights selected". Not opened on a phone."""
+    city = ground_names().get(folded(place))
+    if city is None or "hostelworld" not in ground_cities()[city]:
+        return None
+    first, last = stay_dates(checkin, checkout)
+    pairs = [("type", "city"), ("id", ground_cities()[city]["hostelworld"]["id"]), ("from", first), ("to", last), ("guests", adults)]
+    return checked(f"https://www.hostelworld.com/pwa/s?{query_string(pairs)}")
 
 
 DOCUMENTED = "documented"  # the vendor publishes this link format
 OBSERVED = "observed"  # a format in common use that the vendor does not document; it may stop working without notice
 
 
-def search_links(*, legs: list[tuple[str, str, str]] | None = None, place: str | None = None, checkin: str | None = None,
-                 checkout: str | None = None, adults: int = 1, rooms: int = 1, currency: str | None = None,
-                 partner: str | None = None) -> list[dict]:
-    """The fare search links for flights (`legs`, each (from, to, date)) and a stay (`place`, `checkin`, `checkout`):
-    one row per link with its site, what it fills in and whether its format is documented. No network call."""
+OPENED = {"omio", "flixbus", "airbnb", "hostelworld"}  # opened with an invented search on 2026-12-12 (see each builder)
+SOURCES = {"skyscanner": SKYSCANNER_DOCS, "omio": OMIO_DOCS}
+KINDS = {"booking": "stay", "airbnb": "stay", "hostelworld": "stay", "omio": "ground", "flixbus": "ground"}
+
+
+def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list[tuple[str, str, str]] | None = None,
+                 place: str | None = None, checkin: str | None = None, checkout: str | None = None, adults: int = 1,
+                 rooms: int = 1, currency: str | None = None, partner: str | None = None) -> list[dict]:
+    """The fare search links for flights (`legs`, each (from, to, date)), buses and trains (`ground`, each (from, to,
+    date), one search per leg) and a stay (`place`, `checkin`, `checkout`): one row per link with its site, what it
+    fills in and whether its format is documented. No network call."""
     if currency is not None and not CURRENCY.fullmatch(currency):
         raise ValueError(f"currency is a three-letter ISO code such as SEK or EUR, got {currency!r}")
     rows = []
 
     def row(site, view, url, prefilled, form):
-        source = SKYSCANNER_DOCS if form == DOCUMENTED else None
+        source = SOURCES.get(site) if form == DOCUMENTED else None
         note = (f"Documented format ({source}, read 2026-12-12)" if source else "Common format, not documented by the site") + \
+               ("; opened once with an invented search on 2026-12-12 and the page had it filled in" if site in OPENED else "") + \
                "; not opened on a phone; the price is on the page."
-        rows.append({"site": site, "for": "stay" if site == "booking" else "flight", "view": view, "url": url,
+        rows.append({"site": site, "for": KINDS.get(site, "flight"), "view": view, "url": url,
                      "prefilled": prefilled, "format": form, "format_source": source, "note": note})
 
     if legs:
@@ -225,11 +315,21 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, place: str |
             for origin, destination, outbound, back in pieces:
                 row("google-flights", "day", google_flights(origin, destination, outbound, back=back, currency=currency),
                     ["route", "dates"] + (["currency"] if currency else []), OBSERVED)
+    for origin, destination, day in ground or []:
+        if MONTH.fullmatch(day):
+            raise ValueError(f"A bus or train leg needs a full date (YYYY-MM-DD), got {day!r}")
+        row("omio", "day", omio_trip(origin, destination, day, currency=currency), ["route", "date"] + (["currency"] if currency else []),
+            DOCUMENTED)
+        row("flixbus", "day", flixbus_trip(origin, destination, day, adults=adults), ["route", "date", "adults"], OBSERVED)
     if place is not None or checkin is not None or checkout is not None:
         if not (place and checkin and checkout):
             raise ValueError("A stay link needs place, checkin and checkout")
         row("booking", "search", booking_stays(place, checkin, checkout, adults=adults, rooms=rooms, currency=currency),
             ["place", "dates", "adults", "rooms"] + (["currency"] if currency else []), OBSERVED)
+        row("airbnb", "search", airbnb_stays(place, checkin, checkout, adults=adults), ["place", "dates", "adults"], OBSERVED)
+        hostel = hostelworld_stays(place, checkin, checkout, adults=adults)
+        if hostel:
+            row("hostelworld", "search", hostel, ["place", "dates", "adults"], OBSERVED)
     if not rows:
-        raise ValueError("Give legs (flights) or place, checkin and checkout (a stay)")
+        raise ValueError("Give legs (flights or, with by=\"ground\", buses and trains) or place, checkin and checkout (a stay)")
     return rows
