@@ -19,7 +19,7 @@ def test_home_page_has_title_intro_route_and_a_row_per_day(tmp_path):
     extras = dict(intro="一趟虚构的两天行程。", route=[
         dict(name="维也纳", note="7 月 14—15 日 · 住 1 晚", leg="火车，约 1 小时", lat=48.2, lon=16.37, day="2030-07-14"),
         dict(name="奥斯陆", note="7 月 15 日", day="2030-07-15", lat=59.9, lon=10.75)])
-    result = share_site(sample_plan(), tmp_path / "site", people=PEOPLE, now=NOW, extras=extras,
+    result = share_site(sample_plan(), tmp_path / "site", people=PEOPLE, now=NOW, extras=extras, redact=True,
                         english={"一趟虚构的两天行程。": "A made-up two-day trip.", "维也纳": "Vienna", "火车，约 1 小时": "train, about 1 h",
                                  "奥斯陆": "Oslo", "7 月 14—15 日 · 住 1 晚": "14–15 Jul · 1 night", "7 月 15 日": "15 Jul"})
     home = (result["out"] / "index.html").read_text()

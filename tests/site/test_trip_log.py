@@ -119,18 +119,18 @@ def test_names_in_then_and_replay_text_are_rewritten_to_traveler_codes(tmp_path)
     log["pieces"][0]["then"] = dict(zh="Fiona Example 让我们去问工作人员。", en="Fiona Example told us to ask the staff.")
     log["pieces"][0]["replay"]["parts"][0]["text"] = dict(zh="Fiona Example 可以先问下一班。",
                                                                en="Fiona Example can ask about the next sailing first.")
-    result = share_site(sample_plan(), tmp_path / "site", extras={"log": log}, now=NOW)
+    result = share_site(sample_plan(), tmp_path / "site", extras={"log": log}, now=NOW, redact=True)
     html = (result["out"] / "log.html").read_text(encoding="utf-8")
     assert "Fiona" not in html and "旅伴 A" in html and "Traveler A" in html
 
 
 def test_a_phone_in_a_log_blocks_the_build_and_preserves_the_previous_output(tmp_path):
-    result = share_site(sample_plan(), tmp_path / "site", extras={"log": log_data()}, now=NOW)
+    result = share_site(sample_plan(), tmp_path / "site", extras={"log": log_data()}, now=NOW, redact=True)
     before = {path.name: path.read_bytes() for path in result["out"].iterdir()}
     log = log_data()
     log["pieces"][0]["then"] = dict(zh="打 +43 660 1234567 联系", en="Call +43 660 1234567")
     with pytest.raises(ShareBlocked) as caught:
-        share_site(sample_plan(), tmp_path / "site", extras={"log": log}, now=NOW)
+        share_site(sample_plan(), tmp_path / "site", extras={"log": log}, now=NOW, redact=True)
     assert caught.value.findings["phone number"] == ["log.html"]
     assert "1234567" not in str(caught.value)
     assert {path.name: path.read_bytes() for path in result["out"].iterdir()} == before

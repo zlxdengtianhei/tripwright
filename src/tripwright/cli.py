@@ -265,18 +265,27 @@ def run_share(arguments) -> int:
                 elif item["status"] == "off":
                     print(f"{item['trip']}: public page is off (off: true in trips/{item['trip']}/share.yaml)")
                 elif item["status"] == "no_plan":
-                    print(f"{item['trip']}: no committed plan yet; its first committed plan will publish a page")
+                    print(f"{item['trip']}: no committed plan yet; the agent asks about a page after its first plan")
+                elif item["status"] == "unconfirmed":
+                    print(f"{item['trip']}: not published — waiting for the user's yes (the agent asks once; "
+                          f"or publish: true in trips/{item['trip']}/share.yaml)")
+                elif item["status"] == "declined":
+                    print(f"{item['trip']}: not published — the user said no (publish: false in trips/{item['trip']}/share.yaml)")
+                elif item["status"] == "kept":
+                    print(f"{item['trip']}: page kept as it was, not updated — {item['url']} (until the user says yes; "
+                          f"off: true in trips/{item['trip']}/share.yaml removes it)")
                 elif item["status"] == "blocked":
                     print(f"{item['trip']}: not published — the privacy scan found {', '.join(item['categories'])} "
                           f"in {item['files']} file(s); see tripwright share status")
                 else:
                     print(f"{item['trip']}: not published — {item['reason']}; fix it and run this command again")
             if not results:
-                print("No trips yet; the first committed plan will publish a page.")
+                print("No trips yet; the agent asks whether a trip gets a page after its first plan is saved.")
             published = sum(item["status"] == "published" for item in results)
             turned_off = sum(item["status"] == "off" for item in results)
-            failed = sum(item["status"] not in ("published", "off", "no_plan") for item in results)
-            print(f"{message} {published} published, {turned_off} off, {failed} not published.")
+            waiting = sum(item["status"] in ("unconfirmed", "declined", "kept") for item in results)
+            failed = sum(item["status"] not in ("published", "off", "no_plan", "unconfirmed", "declined", "kept") for item in results)
+            print(f"{message} {published} published, {turned_off} off, {waiting} without the user's yes, {failed} not published.")
             return 2 if failed else 0
         if arguments.action == "status":
             from tripwright.repo.workspace import Repository
@@ -409,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     new_trip = commands.add_parser("new-trip", help="Open another trip folder and import long-term entries as pending")
     new_trip.add_argument("trip")
     new_trip.add_argument("--message", help="What the user said (recorded as a host restatement)")
-    share = commands.add_parser("share", help="Connect or inspect the privacy-scanned public trip pages")
+    share = commands.add_parser("share", help="Connect or inspect the public trip pages (published after the user's yes)")
     share.add_argument("action", choices=["key", "connect", "status"])
     share.add_argument("repository", nargs="?", help="connect: the public repository's SSH address")
     share.add_argument("--branch", default="main")

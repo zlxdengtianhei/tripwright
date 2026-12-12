@@ -181,6 +181,8 @@ class Committer:
                 for revision in committed:
                     if self.repo.git.log(revision)[0]["trailers"].get("Tripwright-Version"):
                         self.publisher.schedule(revision)
+                if committed and self.publisher.take_answer():
+                    self.publisher.schedule(committed[-1])  # the user's answer about the public page is in this commit
             return dict(committed=committed, pushed=pushed, adopted=adopted, unsynced=len(self.outbox.open(self.owner)))
 
     def _commit(self) -> list[str]:

@@ -37,7 +37,7 @@ def test_a_blocked_share_page_leaves_a_contract_notice_without_values_until_a_cl
     repo = trip_repo(tmp_path / "trip", plan)
     publish(repo, data_dir=data)
     leaking = deepcopy(plan)
-    leaking["days"][1]["notes"] = "机场见，电话 +43 660 1234567"
+    leaking["days"][1]["notes"] = "机场见，订单号 FX20300714A"
     trip_repo(repo, leaking)
     with pytest.raises(ShareBlocked):
         publish(repo, data_dir=data)
@@ -46,8 +46,8 @@ def test_a_blocked_share_page_leaves_a_contract_notice_without_values_until_a_cl
     notice = notices[0]
     assert errors("share_blocked_notice", notice) == [] and errors("notice", notice) == []
     # categories and page names only
-    assert notice["paths"] == ["2030-07-15.html"] and "phone number" in notice["user_line"] and "phone number" in notice["detail"]
-    assert "1234567" not in json.dumps(notice, ensure_ascii=False)
+    assert notice["paths"] == ["2030-07-15.html"] and "booking reference" in notice["user_line"] and "booking reference" in notice["detail"]
+    assert "FX20300714A" not in json.dumps(notice, ensure_ascii=False)
     # bad samples: the conflict notice's shape, or no page, is not a share_blocked notice
     assert errors("share_blocked_notice", dict(notice, paths=[]))
     assert errors("share_blocked_notice", dict(notice, op_id="OP-1"))

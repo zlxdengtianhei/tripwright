@@ -1,4 +1,12 @@
-"""Publish committed, privacy-scanned trip pages to one Git repository (no GitHub API or token)."""
+"""Publish committed, scanned trip pages to one Git repository (no GitHub API or token).
+
+A trip gets a public page only when the user said yes (the user, 2026-12-12: 默认不部署，由 Agent 问并告知风险).
+The answer lives in the trip's `share.yaml`: `publish: true` publishes and keeps the page up to date, `publish: false`
+leaves it (a page already online stays as it was), `off: true` removes it. The user gives it in the conversation:
+the agent records a `share_page` setting with the user's words (on, no or off), and the next publish writes it into
+`share.yaml`, so it lasts with the trip. A trip with a `path` from before and no `publish` keeps its page as it is,
+without updates, until the user answers. Without an answer nothing is published.
+"""
 from __future__ import annotations
 
 import json
@@ -24,6 +32,11 @@ AUTHOR = {"GIT_AUTHOR_NAME": "tripwright", "GIT_AUTHOR_EMAIL": "share@tripwright
 NOTICE_KEY = "share-blocked"
 _PUBLISH_LOCK_TIMEOUT = 120
 PATH = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$")
+SETTING = "share_page"
+# the user's answer, as the setting's value says it → what it writes into share.yaml
+CHOICES = {"on": dict(publish=True), "yes": dict(publish=True), "true": dict(publish=True), "publish": dict(publish=True),
+           "no": dict(publish=False), "false": dict(publish=False), "keep": dict(publish=False),
+           "off": dict(publish=False, off=True), "remove": dict(publish=False, off=True)}
 log = logging.getLogger("tripwright.share")
 
 
@@ -142,8 +155,9 @@ def connect(data_dir, repo_url: str, branch: str = "main", *, environ=os.environ
         shutil.rmtree(old, ignore_errors=True)
     write_json(connection_file(data_dir), dict(repo_url=repo_url, branch=branch, pages_url=pages_url(repo_url)))
     base = pages_url(repo_url) or "<public-pages-base>/"
-    return (f"Connected on {branch}. Public pages: {base}<path>/. Every trip with a committed plan publishes when you "
-            f"connect and again after every plan commit; set off: true in trips/<trip>/share.yaml to disable and remove one.")
+    return (f"Connected on {branch}. Public pages: {base}<path>/. A trip publishes only after the user says yes: the agent "
+            f"asks once, after a plan is saved, and says what goes public; publish: true in trips/<trip>/share.yaml does "
+            f"the same, off: true removes a page.")
 
 
 @contextmanager
@@ -199,6 +213,8 @@ def _settings(repository, trip: str, rev: str) -> dict:
         raise PublishError("share.yaml must be a mapping")
     if False in value:  # YAML 1.1 reads the documented, unquoted key `off` as boolean False
         value["off"] = value.pop(False)
+    if "publish" in value and not isinstance(value["publish"], bool):
+        value["publish"] = str(value["publish"]).strip().casefold() in ("true", "yes", "on", "1")
     path = value.get("path")
     if path is not None and (not isinstance(path, str) or not PATH.fullmatch(path)):
         raise PublishError("share.yaml path must be a lowercase URL path segment (letters, digits and '-')")
@@ -207,25 +223,90 @@ def _settings(repository, trip: str, rev: str) -> dict:
 
 def _default_path(repository, trip: str, rev: str, settings: dict, committer) -> tuple[str, dict]:
     """The random name is committed in the trip repository, never only on the service volume."""
+    return _write_settings(repository, trip, dict(settings, path=_random_path(trip)), committer, "tripwright: choose public page path")
+
+
+def _random_path(trip: str) -> str:
+    return re.sub(r"^\d{4}-\d{2}-", "", trip).lower() + "-" + "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(2))
+
+
+def _write_settings(repository, trip: str, settings: dict, committer, message: str) -> tuple[str, dict]:
+    """Commit (and push) the trip's share.yaml; the committed revision and the settings."""
     from tripwright.repo import layout
 
     relative = f"{layout.trip_folder(trip)}/share.yaml"
-    settings = dict(settings, path=re.sub(r"^\d{4}-\d{2}-", "", trip).lower() + "-" + "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(2)))
     lock = committer.lock if committer is not None else nullcontext()
     with lock:
         target = repository.root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(layout.dump(settings), encoding="utf-8")
         when = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        revision = repository.git.commit("tripwright: choose public page path", add=[relative], remove=[], when=when)
+        revision = repository.git.commit(message, add=[relative], remove=[], when=when)
         if repository.remote():
             outcome = repository.git.push(repository.remote(), repository.branch)
             if outcome != "ok":
-                raise PublishError("The private trip repository did not accept the new public path; nothing was published")
+                raise PublishError("The private trip repository did not accept the public page settings; nothing was published")
             repository.git.fetch(repository.remote(), repository.branch)
         if committer is not None:
             committer.set_head(revision, trip=trip)
     return revision, settings
+
+
+def answer(store, owner: str, *, at: str | None = None) -> dict | None:
+    """The user's newest answer to "publish this trip?" for the current trip: the `share_page` setting the user's own
+    message set (an agent's inference never publishes), as `{id, choice}` with choice a CHOICES value, else None."""
+    from tripwright import consider
+    from tripwright.storage import now
+
+    at = at or now()
+    found = [item for item in consider.settings(store, owner, at=at) if item["key"] == SETTING and consider.said_by_user(store, owner, item)]
+    chosen = consider.best(found, SETTING)
+    if chosen is None:
+        return None
+    word = str(chosen.get("value")).strip().casefold()
+    choice = CHOICES.get(word) or (dict(publish=True) if chosen.get("value") is True else dict(publish=False) if chosen.get("value") is False else None)
+    return dict(id=chosen["id"], choice=choice) if choice is not None else None
+
+
+def decided(settings: dict) -> bool:
+    """Whether share.yaml holds the user's answer (publish or off)."""
+    return "publish" in settings or bool(settings.get("off"))
+
+
+def choice(repository, trip: str, rev: str = "HEAD") -> dict:
+    """The committed share.yaml of a trip, `{}` when there is none (for the service's question)."""
+    return _settings(repository, trip, rev)
+
+
+def _answered(repository, store, owner: str, trip: str, rev: str, settings: dict, previous: dict, committer) -> tuple[str, dict]:
+    """Write the user's newest answer into share.yaml once (the setting's id is kept on the record, so an answer is
+    written once and a later hand edit of share.yaml stands); a yes also picks the random path."""
+    given = answer(store, owner)
+    if given is None or previous.get("answer") == given["id"]:
+        return rev, settings
+    wanted = dict(settings, **given["choice"])
+    if not wanted.get("off"):
+        wanted.pop("off", None)
+    if wanted.get("publish") and not wanted.get("path"):
+        wanted["path"] = _random_path(trip)
+    if wanted != settings:
+        rev, settings = _write_settings(repository, trip, wanted, committer, "tripwright: record the user's public page choice")
+    _record(store, owner, trip, answer=given["id"])  # after the write: an answer the repository refused is tried again
+    return rev, settings
+
+
+def _page_url(connection: dict, path: str) -> str:
+    base = (connection.get("pages_url") or "").rstrip("/") + "/" if connection.get("pages_url") else None
+    return f"{base}{path}/" if base else path
+
+
+def _current_trip(repository, rev: str) -> str | None:
+    from tripwright.repo import index
+
+    try:
+        return index.config_of(repository.committed(rev, "tripwright.yaml")).get("current_trip")
+    except ValueError:
+        return None
 
 
 def _record(store, owner: str, trip: str, **changes) -> dict:
@@ -276,6 +357,7 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
 
     repository = Repository(repo_root, owner=owner)
     data_dir = Path(data_dir) if data_dir is not None else __import__("tripwright.remote.connection", fromlist=["data_directory"]).data_directory()
+    asked_for = trip
     own_store = store is None
     store = store or __import__("tripwright.storage", fromlist=["Store"]).Store(repository.state_path)
     clock = now or datetime.now(timezone.utc)
@@ -288,11 +370,22 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
         if connection is None:
             raise PublishError("No public repository: run tripwright share key and share connect")
         with _publish_lock(data_dir):
-            settings = _settings(repository, trip, rev)
+            # the settings as they stand now (the newest commit), the plan as the version being published has it: a
+            # yes or a path written after that version was committed still counts
+            settings = _settings(repository, trip, "HEAD")
             if settings.get("repository"):
                 return _record(store, owner, trip, ok=False, status="separate_repository", plan_version=version,
                                error="A per-trip repository needs another deployment or manual publication; nothing was pushed")
             previous = _record(store, owner, trip)
+            if asked_for is None or asked_for == _current_trip(repository, rev):
+                # the answer in the ledger is the current trip's: written into share.yaml once, where it lasts
+                rev, settings = _answered(repository, store, owner, trip, rev, settings, previous, committer)
+            if not settings.get("off") and settings.get("publish") is not True:
+                # no yes from the user: nothing is pushed; a page from before (its path) stays online as it was
+                kept = settings.get("path")
+                return _record(store, owner, trip, ok=True, plan_version=version, changed=False, blocked=None, error=None,
+                               status="kept" if kept else "declined" if settings.get("publish") is False else "unconfirmed",
+                               url=_page_url(connection, kept) if kept else None, path=kept or None)
             if not settings.get("path") and not settings.get("off"):
                 rev, settings = _default_path(repository, trip, rev, settings, committer)
             path = settings.get("path") or previous.get("path")
@@ -306,7 +399,7 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
                 _, build = _roots(data_dir)
                 built = share_site(plan, build / trip, people=people, english=settings.get("english"),
                                    extras=dict(intro=settings.get("intro"), route=settings.get("route"), changes=settings.get("changes")),
-                                   theme=settings.get("theme"), now=clock)
+                                   theme=settings.get("theme"), now=clock, redact=bool(settings.get("redact")))
                 for name in {old, path} - {None}:
                     shutil.rmtree(clone / name, ignore_errors=True)
                 shutil.copytree(built["out"], clone / path)
@@ -321,8 +414,7 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
                 run(["git", "push", "--quiet", "origin", f"HEAD:{connection['branch']}"], cwd=clone,
                     env=_git_environment(data_dir, connection["repo_url"]))
                 changed = True
-        base = (connection.get("pages_url") or "").rstrip("/") + "/" if connection.get("pages_url") else None
-        url = f"{base}{path}/" if base else path
+        url = _page_url(connection, path)
         # The notice first, then the record: whoever reads the record (a test polling it, a visitor's next turn) then
         # sees the notice that goes with it, never the one from the version before (CI 43153221577, 2026-11-12).
         notice(store, owner, None)
@@ -344,7 +436,8 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
 
 
 def republish(repo_root, *, data_dir=None, owner: str = "local", store=None) -> list[dict]:
-    """`share connect`'s catch-up: every trip with a committed plan publishes once at its current head.
+    """`share connect`'s catch-up: every trip with a committed plan and the user's yes publishes once at its current head;
+    the others are listed as they are (unconfirmed, declined, kept, off).
 
     One entry per trip for the command to print; blocked findings stay categories and file counts, never values.
     """
@@ -385,6 +478,7 @@ class Publisher:
         self.committer, self.quiet = committer, quiet
         self.data_dir = __import__("tripwright.remote.connection", fromlist=["data_directory"]).data_directory()
         self.revision = None
+        self.pending_answer = False  # the user answered whether the trip gets a page: publish after the next commit
         self.wakeup = threading.Event()
         self.stopping = threading.Event()
         self.thread = None
@@ -397,6 +491,14 @@ class Publisher:
         if self.thread is None or not self.thread.is_alive():
             self.thread = threading.Thread(target=self._work, name="tripwright-share", daemon=True)
             self.thread.start()
+
+    def answered(self):
+        """The user answered "publish this trip?" in a turn: the commit that records it schedules a publish."""
+        self.pending_answer = True
+
+    def take_answer(self) -> bool:
+        pending, self.pending_answer = self.pending_answer, False
+        return pending
 
     def _work(self):
         last = time.monotonic()

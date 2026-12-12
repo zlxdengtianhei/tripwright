@@ -1,5 +1,7 @@
 """The page friends read (tripwright.site.share) and its publication (tripwright.site.publish). All people, places,
-stays, flights and numbers here are invented; the share repository is a local bare repository and `gh` is a fake."""
+stays, flights and numbers here are invented; the share repository is a local bare repository and `gh` is a fake.
+
+The rewrites below are those of a redacted page (`redact: true`); a page in full, the default, is in test_share_full."""
 from __future__ import annotations
 
 import json
@@ -77,8 +79,8 @@ PEOPLE = [dict(id="fiona", name="Fiona Example", trips=["2030-07-fiktiv"]), dict
           dict(id="odile", name="Odile Sample", trips=["2029-01-other"])]
 
 
-def build(tmp_path, plan=None, *, english=None, name="site"):
-    return share_site(plan or sample_plan(), tmp_path / name, people=PEOPLE, english=english, now=NOW)
+def build(tmp_path, plan=None, *, english=None, name="site", redact=True):
+    return share_site(plan or sample_plan(), tmp_path / name, people=PEOPLE, english=english, now=NOW, redact=redact)
 
 
 def site_text(folder: Path) -> str:
@@ -260,7 +262,7 @@ def test_a_flight_booked_under_a_train_like_code_is_still_rewritten(tmp_path):
 
 
 def test_scan_reports_names_stays_and_policy_words_by_category_without_values(tmp_path):
-    rules = Rules.of(sample_plan(), PEOPLE, Policy(["Geheimwort"]))
+    rules = Rules.of(sample_plan(), PEOPLE, Policy(["Geheimwort"]), redact=True)
     folder = tmp_path / "raw"
     folder.mkdir()
     (folder / "a.html").write_text('<a href="https://www.google.com/maps/search/?api=1&query=Odile%20Sample">x</a>')
@@ -277,7 +279,7 @@ def test_placeholder_names_are_coded_but_pronouns_are_left(tmp_path):
     plan = sample_plan()
     plan["people"] = [dict(id="me", name="我"), dict(id="mate-1", name="队友 1")]
     plan["days"][0]["notes"] = "我和队友 1 先走"
-    result = share_site(plan, tmp_path / "site", people=[], now=NOW)
+    result = share_site(plan, tmp_path / "site", people=[], now=NOW, redact=True)
     html = (result["out"] / "2030-07-14.html").read_text()
     assert "我和旅伴 B 先走" in html and "队友 1" not in html
 
@@ -304,7 +306,9 @@ def test_an_unrelated_folder_is_never_replaced(tmp_path):
 GIT = ["git", "-c", "user.name=Example Writer", "-c", "user.email=writer@example.test", "-c", "commit.gpgsign=false"]
 
 
-def trip_repo(root: Path, plan: dict) -> Path:
+def trip_repo(root: Path, plan: dict, *, agreed: bool = True) -> Path:
+    """A trip repository with this plan committed; `agreed`: the trip's share.yaml says publish: true (the user's yes),
+    when it has no share.yaml yet."""
     root.mkdir(parents=True, exist_ok=True)
     (root / ".gitignore").write_text(".tripwright/\n")
     (root / "tripwright.yaml").write_text(layout.dump(dict(format=1, current_trip=plan["id"], timezone="Europe/Vienna")))
@@ -314,6 +318,8 @@ def trip_repo(root: Path, plan: dict) -> Path:
     for path, text in layout.plan_files(plan, plan["id"]).items():
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
         (folder / path).write_text(text)
+    if agreed and not (folder / "share.yaml").exists():
+        (folder / "share.yaml").write_text(layout.dump(dict(publish=True)))
     if not (root / ".git").exists():
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
     subprocess.run([*GIT, "-C", str(root), "add", "-A"], check=True)
@@ -333,9 +339,11 @@ def public(tmp_path, monkeypatch):
     return bare, data
 
 
-def share_settings(repo: Path, trip: str, **settings):
+def share_settings(repo: Path, trip: str, *, replace: bool = False, **settings):
+    """Change the trip's share.yaml (keeping its other keys unless `replace`) and commit it."""
     path = repo / "trips" / trip / "share.yaml"
-    path.write_text(layout.dump(settings), encoding="utf-8")
+    kept = {} if replace or not path.exists() else layout.parse("share.yaml", path.read_text(encoding="utf-8")) or {}
+    path.write_text(layout.dump(dict(kept, **settings)), encoding="utf-8")
     subprocess.run([*GIT, "-C", str(repo), "add", str(path)], check=True)
     subprocess.run([*GIT, "-C", str(repo), "commit", "-q", "-m", "share settings"], check=True)
 
@@ -369,7 +377,10 @@ def test_publish_uses_a_random_committed_subpath_and_fixed_identity(tmp_path, pu
     files = remote_files(bare)
     assert f"{path}/index.html" in files and files["robots.txt"].startswith("User-agent:")
     assert ".nojekyll" in files and "index.html" not in files
-    assert not any(private in text for text in files.values() for private in PRIVATE)
+    # the page in full: names, the stay and its address as the plan has them; a booking's own reference never
+    day = files[f"{path}/2030-07-14.html"]
+    assert "Fiona Example" in day and "Hotel Fictiva Rosengarten, Musterweg 17, 1070 Wien" in day
+    assert not any(secret in text for text in files.values() for secret in ("ZX93KD7", "5550123987"))
     author = subprocess.run(["git", "-C", str(bare), "log", "-1", "--format=%an <%ae> %cn <%ce>", "main"],
                             capture_output=True, text=True, check=True).stdout.strip()
     assert author == "tripwright <share@tripwright.invalid> tripwright <share@tripwright.invalid>"
@@ -384,19 +395,19 @@ def test_blocked_scan_records_categories_then_clean_publish_closes_notice(tmp_pa
     publish(repo, data_dir=data, now=NOW)
     online = head(bare)
     leaking = deepcopy(plan)
-    leaking["days"][1]["notes"] = "机场见，电话 +43 660 1234567"
+    leaking["days"][1]["notes"] = "机场见，订单号 FX20300714A"
     trip_repo(repo, leaking)
-    with pytest.raises(ShareBlocked, match="phone number.*2030-07-15.html") as blocked:
+    with pytest.raises(ShareBlocked, match="booking reference.*2030-07-15.html") as blocked:
         publish(repo, data_dir=data)
-    assert "1234567" not in str(blocked.value)
+    assert "FX20300714A" not in str(blocked.value)
     assert head(bare) == online
     store = Store(repo / ".tripwright/state.sqlite")
     try:
         shown = open_notices(store, "local")
         assert [item["kind"] for item in shown] == ["share_blocked"]
         record = store.get("share", "local", plan["id"])
-        assert record["status"] == "blocked" and record["blocked"] == {"phone number": ["2030-07-15.html"]}
-        assert "1234567" not in json.dumps(record, ensure_ascii=False)
+        assert record["status"] == "blocked" and record["blocked"] == {"booking reference": ["2030-07-15.html"]}
+        assert "FX20300714A" not in json.dumps(record, ensure_ascii=False)
     finally:
         store.close()
     trip_repo(repo, plan)
