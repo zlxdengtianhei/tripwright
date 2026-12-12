@@ -44,11 +44,13 @@ class WeatherPlace(Model):
 
 
 class LinkLeg(Model):
-    """One flight of a fare search link: IATA codes and YYYY-MM-DD, or YYYY-MM for Skyscanner's month of prices."""
+    """One leg of a fare search link. A flight (by air, the default): IATA codes and YYYY-MM-DD, or YYYY-MM for
+    Skyscanner's month of prices. By ground (bus and train, Omio and FlixBus): city names and YYYY-MM-DD."""
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     origin: str = Field(alias="from")
     destination: str = Field(alias="to")
     date: str
+    by: Literal["air", "ground"] = "air"
 
 
 def solver_clock(value: str) -> str:
@@ -146,12 +148,13 @@ class Arguments(BaseModel):
     limit: int | None = None
     origin: str | None = None
     destination: str | None = None
-    when: str | None = None
+    when: str | None = Field(default=None, description=(
+        "transit: ISO time with its UTC offset (2027-03-15T18:00+01:00), or without one and arguments.timezone set."))
     arrive_by: bool | None = None
     fresh: bool | None = None
     place: WeatherPlace | None = Field(default=None, description=(
         "weather and opening: a stored place (ID or name) or {name,lat,lon}; links: the town or area of a stay, a name "
-        "as the booking site should search it."))
+        "as the booking sites should search it (Booking.com, Airbnb; Hostelworld for a city it has an ID for)."))
     date: str | None = None
     lat: float | None = None
     lon: float | None = None
@@ -185,7 +188,11 @@ class Arguments(BaseModel):
         "transit: every departure from `when` up to this time (ISO with offset, or HH:MM with date; an HH:MM earlier "
         "than `when` means the next day). The service pages on from the last departure found until the results pass "
         "`until` or the data ends, one route search of the daily budget per page, and answers with the continuous "
-        "coverage, one sentence per departure and a summary. For \"the last ones tonight\": until the day's end."))
+        "coverage, one sentence per departure and a summary. For \"the last ones tonight\": until the day's end. A long "
+        "window lists 10 departures in full at a time (the summary names them all); `page` says how to get the rest."))
+    offset: Annotated[int, Field(strict=True, ge=0)] | None = Field(default=None, description=(  # strict: "3", 1.5, true refused
+        "transit with until: list departures in full from this position on (the answer's page.next_offset); the same "
+        "search comes from its 30-minute cache, no new route search. saved with list: pages the group."))
     # web_evidence (A5)
     url: str | None = Field(default=None, description="web_evidence: the page's address (http or https).")
     quote: Annotated[str, Field(min_length=1, max_length=2000)] | None = Field(default=None, description=(
@@ -210,7 +217,8 @@ class Arguments(BaseModel):
     legs: list[LinkLeg] | None = Field(default=None, description=(
         "links: the flights, each {from, to, date}: IATA codes (LHR, JFK) and YYYY-MM-DD, or YYYY-MM for a month of "
         "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
-        "an open jaw (up to 6 legs)."))
+        "an open jaw (up to 6 legs). by=\"ground\" makes a leg a bus and train search (Omio, FlixBus) between two cities "
+        "named in words, e.g. Paris to Vienna, each leg its own search; a city the service has no ID for is refused."))
     checkin: str | None = Field(default=None, description="links: a stay's first night, YYYY-MM-DD.")
     checkout: str | None = Field(default=None, description="links: the day a stay ends, YYYY-MM-DD.")
     adults: int | None = Field(default=None, ge=1, le=9, description="links: adults travelling; default 1.")
@@ -1227,6 +1235,34 @@ def window_until(itineraries: list[Itinerary], start: datetime, until: datetime,
             "until": views.stamp(until, tz), "pages": pages, **({"limited": limited} if limited else {})}
 
 
+UNTIL_SHOWN = 10  # departures an until answer lists in full; arguments.offset pages on (2026-12-12 replay: an 18-hour
+# window came back as 99,000 characters, which a chat host saves to a file instead of reading)
+EVIDENCE_SHOWN = ("id", "kind", "source", "fetched_at", "valid_until", "stale", "notes", "date", "facts")
+
+
+def until_page(shown: dict, evidence: dict, offset: int, told_from: int, language: str) -> dict:
+    """One page of an until answer: UNTIL_SHOWN connections and their sentences from `offset`; the window, the summary
+    (every departure's boarding time) and the stored evidence stay whole. `told_from` is where the per-departure
+    sentences start in shown["sentences"]. Says how many follow and how to get them."""
+    total = len(shown["connections"])
+    if offset > total or (offset and offset == total):
+        raise ValueError(f"Invalid query arguments: arguments.offset is {offset}, but this window has {total} departures "
+                         f"(positions 0 to {max(total - 1, 0)})")
+    end = offset + UNTIL_SHOWN
+    sentences = shown["sentences"]
+    told = sentences[told_from:told_from + total]
+    page = dict(offset=offset, shown=len(shown["connections"][offset:end]), total=total, more=max(0, total - end))
+    if page["more"]:
+        page.update(next_offset=end, how=(
+            f"还有 {page['more']} 班没列全（summary 里有每班的上车时刻）：同样的参数加 offset={end} 取下一页，"
+            "30 分钟内从缓存取，不再查一次" if language == "zh" else
+            f"{page['more']} more departures are not listed in full (summary has each boarding time): send the same "
+            f"arguments with offset={end}; within 30 minutes they come from the cache, no new search"))
+    shown.update(connections=shown["connections"][offset:end], page=page,
+                 sentences=sentences[:told_from] + told[offset:end] + sentences[told_from + total:])
+    return dict({key: evidence[key] for key in EVIDENCE_SHOWN if key in evidence}, connections_stored=total)
+
+
 def window_summary(shown: list[dict], window: dict, language: str) -> str:
     """An until window as one sentence a host copies: every departure up to `until` (boarding time and line), the next
     one after it when the search found one, and how far the search went — “Wien Hauptbahnhof → Flughafen Wien
@@ -1576,17 +1612,19 @@ def fare_links(arguments: dict, language: str) -> dict:
     """query(kind="links"): prefilled fare search links (render.links), built offline. The deployment's own Skyscanner
     partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID."""
     from tripwright.render import links
-    legs = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or []]
+    legs = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg.get("by", "air") == "air"]
+    ground = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg.get("by") == "ground"]
     place = arguments.get("place")
     if isinstance(place, dict):
         place = place.get("name")
     try:
-        rows = links.search_links(legs=legs or None, place=place, checkin=arguments.get("checkin"), checkout=arguments.get("checkout"),
+        rows = links.search_links(legs=legs or None, ground=ground or None, place=place, checkin=arguments.get("checkin"), checkout=arguments.get("checkout"),
                                   adults=arguments.get("adults", 1), rooms=arguments.get("rooms", 1), currency=arguments.get("currency"),
                                   partner=os.environ.get("TRIPWRIGHT_SKYSCANNER_PARTNER_ID") or None)
     except ValueError as error:
         raise ValueError(f"Invalid query arguments: {error}") from None
-    names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com"}
+    names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com", "omio": "Omio",
+             "flixbus": "FlixBus", "airbnb": "Airbnb", "hostelworld": "Hostelworld"}
     views = dict(zh=dict(day="当天结果", month="整月价格", multicity="多程", search="搜索结果"),
                  en=dict(day="results", month="month of prices", multicity="multi-city", search="search results"))["zh" if language == "zh" else "en"]
     summary = ("比价链接（已填好行程与日期；价格在页面上，服务没查价）：" if language == "zh" else
@@ -2527,6 +2565,7 @@ class QueryRouter:
                                 else transit_summary(shown["connections"], span, language))
             if until_info is not None:
                 shown["sentences"].append(shown["summary"])
+                until_info["told_from"] = len(head_sentences(meta, notes, language))
             if sourced.source.startswith("demo:"):
                 demo_marked(shown, language)
             evidence.update(value=json_value(views.localized(sourced.value, tz)), window=span, coverage=notes, sentences=shown["sentences"])
@@ -2536,6 +2575,8 @@ class QueryRouter:
         uncovered = bool(shown and shown.get("reason"))
         response = dict(status="unverified" if uncovered or sourced.stale or sourced.source.startswith("demo:") or target and not evidence["facts"] else "sourced",
                         evidence=evidence, notice="Only facts explicitly bound to the matching plan object can pass; weather evidence establishes forecast availability, not outdoor safety.")
+        if shown and until_info is not None:
+            response["evidence"] = until_page(shown, evidence, arguments.get("offset") or 0, until_info["told_from"], language)
         if shown:
             response.update(shown)
         if saved_info:

@@ -48,7 +48,7 @@ def test_search_links_say_which_formats_are_documented_and_an_open_jaw_gets_one_
     assert [(row["site"], row["view"]) for row in month] == [("skyscanner", "month")]
     both = links.search_links(legs=[("LHR", "JFK", "2027-02-10")], place="Manhattan", checkin="2027-02-10", checkout="2027-02-12")
     assert [(row["site"], row["for"]) for row in both] == [("skyscanner", "flight"), ("skyscanner", "flight"),
-                                                          ("google-flights", "flight"), ("booking", "stay")]
+                                                          ("google-flights", "flight"), ("booking", "stay"), ("airbnb", "stay")]
 
 
 @pytest.mark.parametrize("call, message", [

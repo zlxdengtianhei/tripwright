@@ -178,7 +178,7 @@ Any client that can add a remote MCP server works with the settings in [What eve
 
 ## Optional connectors
 
-TripWright looks up no fares itself: it gives prefilled Skyscanner, Google Flights and Booking.com search links (`query(kind="links")`) and records the prices the app finds, with the time it found them. For live prices inside the conversation, the user can add two official fare connectors next to TripWright. They are optional; add them only if the user wants them.
+TripWright looks up no fares itself: it gives prefilled search links (`query(kind="links")`): Skyscanner and Google Flights for flights, Omio and FlixBus for trains and buses between the European cities it has IDs for, Booking.com, Airbnb and Hostelworld for stays and records the prices the app finds, with the time it found them. For live prices inside the conversation, the user can add two official fare connectors next to TripWright. They are optional; add them only if the user wants them.
 
 | Connector | Address | What it finds |
 | --- | --- | --- |

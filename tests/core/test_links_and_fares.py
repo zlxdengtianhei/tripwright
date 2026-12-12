@@ -49,7 +49,7 @@ def test_links_are_built_offline_store_nothing_and_say_how_to_record_a_price(mak
     assert (result["status"], result["kind"]) == ("links", "links")
     assert [(row["site"], row["view"], row["format"]) for row in result["links"]] == [
         ("skyscanner", "day", "documented"), ("skyscanner", "month", "documented"), ("google-flights", "day", "observed"),
-        ("booking", "search", "observed")]
+        ("booking", "search", "observed"), ("airbnb", "search", "observed")]  # Manhattan: no Hostelworld city ID, no link
     assert result["links"][0]["url"] == ("https://skyscanner.net/g/referrals/v1/flights/day-view/?origin=lhr&destination=jfk"
                                          "&outboundDate=2027-02-10&inboundDate=2027-02-17&adultsv2=1&currency=SEK")
     assert result["links"][3]["url"] == ("https://www.booking.com/searchresults.html?ss=Manhattan&checkin=2027-02-10"
@@ -132,3 +132,30 @@ def test_a_fare_read_on_a_page_is_recorded_without_the_service_fetching_that_pag
     result = query(service, "web_evidence", **page)
     assert (result["quote_found"], result["counts_as_checked"]) == ("unchecked", True)
     assert result["evidence"]["notes"] == ["A fare is read on a results page built for one search; the service does not fetch it."]
+
+
+def test_ground_legs_and_a_stay_give_omio_flixbus_airbnb_and_hostelworld_offline(make, monkeypatch):
+    # 2026-12-12, second batch: invented Paris → Vienna by bus or train, three nights in Vienna
+    service = make(anchored_plan(), router=offline)
+    before = service.store.all("evidence", "alice")
+    result = query(service, "links", legs=[{"from": "巴黎", "to": "Wien", "date": "2027-03-15", "by": "ground"}],
+                   place="Vienna", checkin="2027-03-15", checkout="2027-03-18", adults=2)
+    assert [(row["site"], row["for"], row["format"]) for row in result["links"]] == [
+        ("omio", "ground", "documented"), ("flixbus", "ground", "observed"), ("booking", "stay", "observed"),
+        ("airbnb", "stay", "observed"), ("hostelworld", "stay", "observed")]
+    assert "Omio 当天结果" in result["summary"] and "Hostelworld 搜索结果" in result["summary"]
+    assert all("opened once with an invented search" in row["note"] for row in result["links"] if row["site"] != "booking")
+    assert service.store.all("evidence", "alice") == before
+
+
+def test_a_ground_city_without_an_id_is_refused_and_says_which_cities_it_knows(make):
+    service = make(anchored_plan(), router=offline)
+    with pytest.raises(ValueError, match="No bus and train search city for 'Atlantis'.*vienna"):
+        query(service, "links", legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-03-15", "by": "ground"}])
+    with pytest.raises(ValueError, match="full date"):
+        query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03", "by": "ground"}])
+    with pytest.raises(ValueError, match="by"):
+        query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03-15", "by": "sea"}])
+    # a city written in words without by=ground is still a flight leg: refused, and the refusal names by="ground"
+    with pytest.raises(ValueError, match='by=\\"ground\\"|by="ground"'):
+        query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03-15"}])

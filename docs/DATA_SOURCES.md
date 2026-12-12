@@ -2,7 +2,7 @@
 
 **默认真实数据来自 Transitous、Open-Meteo 和 Nominatim。** 交通主要是时刻表，覆盖与日期都有边界；没有查到某班车不等于没有车。能查明的稳定事实由 agent 查好，无法取得的实时信息才在回答末尾给出 App、搜索内容、操作与链接。
 
-**English.** TripWright uses Transitous for transport, Open-Meteo for weather, and Nominatim for geocoding. Transport results are timetable-based unless a leg is explicitly marked as live. Coverage and validity checks are partial, not worldwide guarantees. Where Transitous has no data or no real time for a region, a deployment can run its own MOTIS with that region's GTFS and GTFS-RT ([transit-sources.md](transit-sources.md)); Wiener Linien and VAO adapters are not implemented. Provider terms apply independently of the project's MIT license. For fares the service has no price source of its own: `query(kind="links")` builds prefilled Skyscanner, Google Flights and Booking.com search links without any network call, and a price the app found is recorded with the time it was found and counts as current for 12 hours. Kiwi.com and trivago offer optional fare connectors that the user adds to the AI app; the service never calls them ([Optional connectors](#可选连接器)).
+**English.** TripWright uses Transitous for transport, Open-Meteo for weather, and Nominatim for geocoding. Transport results are timetable-based unless a leg is explicitly marked as live. Coverage and validity checks are partial, not worldwide guarantees. Where Transitous has no data or no real time for a region, a deployment can run its own MOTIS with that region's GTFS and GTFS-RT ([transit-sources.md](transit-sources.md)); Wiener Linien and VAO adapters are not implemented. Provider terms apply independently of the project's MIT license. For fares the service has no price source of its own: `query(kind="links")` builds prefilled search links without any network call (Skyscanner and Google Flights; Omio and FlixBus for trains and buses between the European cities in `render/ground_cities.yaml`; Booking.com, Airbnb and Hostelworld for stays), and a price the app found is recorded with the time it was found and counts as current for 12 hours. Kiwi.com and trivago offer optional fare connectors that the user adds to the AI app; the service never calls them ([Optional connectors](#可选连接器)).
 
 MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源；未设置时是虚构数据。命令行 `tripwright query` 默认选择 `live`。所有结果都应保留来源与是否虚构的说明。
 
@@ -53,13 +53,19 @@ MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源�
 
 Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口只给签约的商业伙伴，个人部署拿不到（2026-12-12 查）。所以服务端不查票价，只做两件事：
 
-- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码；带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读，光写地名不收，服务不把地名换成代码；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
+- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码；带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读，光写地名不收，服务不把地名换成代码；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），火车大巴给 `legs` 并在每程写 `by: "ground"`（城市写名字，如 `{from: "Paris", to: "Vienna", date: "2027-03-15", by: "ground"}`，每程各搜一次），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
 
   | 网站 | 给什么 | 格式出处 |
   | --- | --- | --- |
-  | Skyscanner | 单程、往返用当天结果页；开口程（如飞进都灵、从米兰飞回）用多程页；单程、往返另给整月价格页 | 官方文档：[Affiliates Link API](https://developers.skyscanner.net/docs/referrals/flights-parameters) |
+  | Skyscanner | 单程、往返用当天结果页；开口程（如飞进纽约、从波士顿飞回）用多程页；单程、往返另给整月价格页 | 官方文档：[Affiliates Link API](https://developers.skyscanner.net/docs/referrals/flights-parameters) |
   | Google Flights | 单程、往返一条；开口程每程一条 | 常见格式，Google 没有文档 |
   | Booking.com | 住宿搜索结果页 | 常见格式，Booking 没有公开文档 |
+  | Omio | 火车、大巴、航班一起比的当天结果页（按 Omio 的城市名搜） | 官方文档：[Omio 联盟工具页](https://www.omio.com/affiliate/search-widget)的跟踪链接模板，取其中不带联盟编号的那层 |
+  | FlixBus | 大巴当天结果页（国际站，欧元） | 常见格式，FlixBus 没有文档；城市要用 FlixBus 的编号 |
+  | Airbnb | 住宿搜索结果页 | 常见格式，Airbnb 没有文档 |
+  | Hostelworld | 青旅搜索结果页，只给有编号的城市 | 常见格式，Hostelworld 没有文档；不带城市编号时落到 404 |
+
+  火车大巴与 Hostelworld 要城市编号，服务随代码带一张小表 `src/tripwright/render/ground_cities.yaml`（欧洲 34 个城市，每条写出处与读取日期 2026-12-12）；城市名、德法意写法、中文名都认，大小写与重音不论。表里没有的城市，火车大巴那一程拒收并列出表里有哪些，Hostelworld 不出链接。Omio、FlixBus、Airbnb、Hostelworld 的格式 2026-12-12 各用一条虚构行程打开过一次，页面上起讫地（或地名）与日期确实填好了；FlixBus 的往返写法、Omio 按编号搜的写法没核到，没用。
 
   链接由服务本地拼出：不联网，不占 Transitous 的 720 次，不存证据。这些链接都没在手机上打开过；Skyscanner 的链接按文档先 301 跳到结果页，我们的机房地址被它拒绝（403），落地页没看到。部署者自己有 Skyscanner 联盟编号时可设 `TRIPWRIGHT_SKYSCANNER_PARTNER_ID`，链接带上 `mediaPartnerId`；不设就不带。服务和查证员都不读 Skyscanner 的页面：它的服务条款禁止未经授权的自动程序读取，由用户自己点开链接。
 - **票价证据** `query(kind="web_evidence", type="fare")`：宿主在页面上或从连接的查价工具读到的价格，原句连同币种记进仓，时刻由服务记。票价按小时变，12 小时后标“已过期，要重查”，不再当成现价；入场费、通票这类固定价格仍用 `type="price"`，30 天。服务不去抓票价页：结果页按每次搜索生成，原句在抓到的页面里找不到，服务也不替用户访问比价站。从连接的工具查到的，加 `read_from="connector"`，`url` 填它给的订票链接。
