@@ -208,7 +208,7 @@ class Arguments(BaseModel):
         "the summary in about 10 KB; full adds every connection and every leg time. The evidence keeps the full result."))
     # links (2026-12-12)
     legs: list[LinkLeg] | None = Field(default=None, description=(
-        "links: the flights, each {from, to, date}: IATA codes (ARN, TRN) and YYYY-MM-DD, or YYYY-MM for a month of "
+        "links: the flights, each {from, to, date}: IATA codes (LHR, JFK) and YYYY-MM-DD, or YYYY-MM for a month of "
         "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
         "an open jaw (up to 6 legs)."))
     checkin: str | None = Field(default=None, description="links: a stay's first night, YYYY-MM-DD.")

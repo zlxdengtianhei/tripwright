@@ -53,7 +53,7 @@ MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源�
 
 Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口只给签约的商业伙伴，个人部署拿不到（2026-12-12 查）。所以服务端不查票价，只做两件事：
 
-- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码，日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
+- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码；带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读，光写地名不收，服务不把地名换成代码；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
 
   | 网站 | 给什么 | 格式出处 |
   | --- | --- | --- |

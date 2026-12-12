@@ -88,16 +88,26 @@ def scotty_query(origin: str, destination: str, day: str, clock: str, *, arrive:
 
 SKYSCANNER = "https://skyscanner.net/g/referrals/v1/flights"
 SKYSCANNER_DOCS = "https://developers.skyscanner.net/docs/referrals/flights-parameters"
-CODE = re.compile(r"[A-Za-z]{3,4}")  # an IATA airport or city code (ARN, STO), or one of Skyscanner's own city codes (lond)
+CODE = re.compile(r"[A-Za-z]{3,4}")  # an IATA airport or city code (LHR, LON), or one of Skyscanner's own city codes (lond)
 CURRENCY = re.compile(r"[A-Z]{3}")
 MONTH = re.compile(r"\d{4}-\d{2}")
 MAX_LEGS = 6  # Skyscanner's multicity page takes origin0 … origin5
 
 
+WRITTEN_CODE = re.compile(r"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])")  # "Newark EWR", "London (LHR)": a capital code in a name
+
+
 def code(value: str) -> str:
-    if not CODE.fullmatch(value.strip()):
-        raise ValueError(f"A flight link needs an IATA airport or city code (e.g. ARN), got {value!r}")
-    return value.strip().upper()
+    """An IATA airport or city code. A name that carries exactly one capital three-letter code ("Newark EWR") gives that
+    code; the service maps no place name to a code, so a bare name, or a name with two codes, is refused."""
+    if CODE.fullmatch(value.strip()):
+        return value.strip().upper()
+    written = sorted(set(WRITTEN_CODE.findall(value)))
+    if len(written) == 1:
+        return written[0]
+    why = ("it holds more than one code; pass one code per leg" if written else
+           "the service maps no place name to a code; pass the airport's code (LHR) or the city's (LON)")
+    raise ValueError(f"A flight link needs an IATA airport or city code (e.g. LHR), got {value!r}: {why}")
 
 
 def day_or_month(value: str) -> str:
@@ -125,7 +135,8 @@ def skyscanner_flights(legs: list[tuple[str, str, str]], *, adults: int = 1, cur
     the results page; www.skyscanner.net refused a data-centre address with 403, so the landing page has not been seen.
     Not opened on a phone."""
     if not 1 <= len(legs) <= MAX_LEGS:
-        raise ValueError(f"A Skyscanner flight link takes 1 to {MAX_LEGS} legs, got {len(legs)}")
+        raise ValueError(f"A Skyscanner flight link takes 1 to {MAX_LEGS} legs, got {len(legs)}: legs are one trip; for "
+                         "other dates or airports, call links once for each search")
     tail = [("adultsv2", adults), ("currency", currency), ("mediaPartnerId", partner)]
     if len(legs) == 1 or is_return(legs):
         (origin, destination, outbound), back = legs[0], legs[1][2] if len(legs) == 2 else None
