@@ -2,7 +2,7 @@
 
 **默认真实数据来自 Transitous、Open-Meteo 和 Nominatim。** 交通主要是时刻表，覆盖与日期都有边界；没有查到某班车不等于没有车。能查明的稳定事实由 agent 查好，无法取得的实时信息才在回答末尾给出 App、搜索内容、操作与链接。
 
-**English.** TripWright uses Transitous for transport, Open-Meteo for weather, and Nominatim for geocoding. Transport results are timetable-based unless a leg is explicitly marked as live. Coverage and validity checks are partial, not worldwide guarantees. Where Transitous has no data or no real time for a region, a deployment can run its own MOTIS with that region's GTFS and GTFS-RT ([transit-sources.md](transit-sources.md)); Wiener Linien and VAO adapters are not implemented. Provider terms apply independently of the project's MIT license.
+**English.** TripWright uses Transitous for transport, Open-Meteo for weather, and Nominatim for geocoding. Transport results are timetable-based unless a leg is explicitly marked as live. Coverage and validity checks are partial, not worldwide guarantees. Where Transitous has no data or no real time for a region, a deployment can run its own MOTIS with that region's GTFS and GTFS-RT ([transit-sources.md](transit-sources.md)); Wiener Linien and VAO adapters are not implemented. Provider terms apply independently of the project's MIT license. For fares the service has no price source of its own: `query(kind="links")` builds prefilled Skyscanner, Google Flights and Booking.com search links without any network call, and a price the app found is recorded with the time it was found and counts as current for 12 hours. Kiwi.com and trivago offer optional fare connectors that the user adds to the AI app; the service never calls them ([Optional connectors](#可选连接器)).
 
 MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源；未设置时是虚构数据。命令行 `tripwright query` 默认选择 `live`。所有结果都应保留来源与是否虚构的说明。
 
@@ -45,9 +45,38 @@ MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源�
 | 换季后的日期、缺失数据集 | 已知时写出有效期或覆盖限制 | 去运营方 App／官网查目标日期；结果为空不等于没有车 |
 | 餐馆、场馆的营业规则 | 保存的地点资料；宿主读取店家／场馆页面后记下原句与来源 | 找不到可靠页面就说明未知，提供已核实的官网或询问方式 |
 | 订位、余位、门票库存、按需巴士预约 | 没有通用的预订或库存接口 | 去服务商的官方预约入口，或询问工作人员；不编余位、电话或操作按钮 |
-| 票价与票能否使用 | 保存的票务资料、可核实的运营方规则 | 不承诺完整实时票价，必要时去运营方购票入口查询 |
+| 票价与票能否使用 | 预填比价链接＋宿主查价、记查价时刻（见下节）；保存的票务资料、可核实的运营方规则 | 不承诺完整实时票价；记下超过 12 小时的票价算过期，要重查；必要时去运营方购票入口查询 |
 
 工具的 `how_to_check` 把软件名、搜索词、出发时间、步骤和链接与交通事实分开。回答在最末一节“怎么查、怎么问”使用这些内容。需要问人时先给一句起草邀请；用户要了，再提供英语与当地语言，可按需加其他语言。用户在 App 或现场看到更新后，可以告诉 agent，由它按有来源的实况记录。
+
+## 票价：比价链接与查价时刻
+
+Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口只给签约的商业伙伴，个人部署拿不到（2026-12-12 查）。所以服务端不查票价，只做两件事：
+
+- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码，日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
+
+  | 网站 | 给什么 | 格式出处 |
+  | --- | --- | --- |
+  | Skyscanner | 单程、往返用当天结果页；开口程（如飞进都灵、从米兰飞回）用多程页；单程、往返另给整月价格页 | 官方文档：[Affiliates Link API](https://developers.skyscanner.net/docs/referrals/flights-parameters) |
+  | Google Flights | 单程、往返一条；开口程每程一条 | 常见格式，Google 没有文档 |
+  | Booking.com | 住宿搜索结果页 | 常见格式，Booking 没有公开文档 |
+
+  链接由服务本地拼出：不联网，不占 Transitous 的 720 次，不存证据。这些链接都没在手机上打开过；Skyscanner 的链接按文档先 301 跳到结果页，我们的机房地址被它拒绝（403），落地页没看到。部署者自己有 Skyscanner 联盟编号时可设 `TRIPWRIGHT_SKYSCANNER_PARTNER_ID`，链接带上 `mediaPartnerId`；不设就不带。服务和查证员都不读 Skyscanner 的页面：它的服务条款禁止未经授权的自动程序读取，由用户自己点开链接。
+- **票价证据** `query(kind="web_evidence", type="fare")`：宿主在页面上或从连接的查价工具读到的价格，原句连同币种记进仓，时刻由服务记。票价按小时变，12 小时后标“已过期，要重查”，不再当成现价；入场费、通票这类固定价格仍用 `type="price"`，30 天。服务不去抓票价页：结果页按每次搜索生成，原句在抓到的页面里找不到，服务也不替用户访问比价站。从连接的工具查到的，加 `read_from="connector"`，`url` 填它给的订票链接。
+
+## 可选连接器
+
+这两家官方 MCP 连接器直接返回实时价和订票链接。它们是可选的，由用户决定连不连；连法和 TripWright 一样，在 AI 应用里加一个远程 MCP 服务器（见 [deploy/CLIENTS.md](../deploy/CLIENTS.md#optional-connectors)）。
+
+| 连接器 | 地址 | 查什么 |
+| --- | --- | --- |
+| Kiwi.com | `https://mcp.kiwi.com` | 机票：价格、航线与经停、行李、订票链接 |
+| trivago | `https://mcp.trivago.com/mcp` | 住宿：多家订房站的价格 |
+
+- 不要注册，不要 key。
+- TripWright 服务端不调它们；是宿主（你的 AI 应用）调用。
+- 查询的起讫地、日期、人数会发给这两家，适用它们各自的条款。
+- ChatGPT 里另有 Skyscanner、Omio、Booking.com 的 app，可同样使用。
 
 ## 天气与地名
 
