@@ -270,13 +270,40 @@ def hostelworld_stays(place: str, checkin: str, checkout: str, *, adults: int = 
     return checked(f"https://www.hostelworld.com/pwa/s?{query_string(pairs)}")
 
 
+VIO_DOCS = "https://developers.vio.com/docs/White-Label/integration.html"
+
+
+def vio_rooms(adults: int, rooms: int) -> str:
+    """Vio's room layout: one number of adults per room, rooms separated by "|", the adults spread as evenly as they go
+    (3 adults in 2 rooms: "2|1"). Documented on Vio's search form widget page."""
+    if rooms > adults:
+        raise ValueError(f"{rooms} rooms need at least {rooms} adults, got {adults}")
+    return "|".join(str(adults // rooms + (1 if room < adults % rooms else 0)) for room in range(rooms))
+
+
+def vio_stays(place: str, checkin: str, checkout: str, *, adults: int = 1, rooms: int = 1, currency: str | None = None) -> str | None:
+    """Vio hotel search results (documented: VIO_DOCS, the DeepLinks section, read 2026-12-12; its example is a partner's
+    own domain, and www.vio.com takes the same path). It needs Vio's place ID: a name or coordinates go back to the home
+    page and an unknown ID gives an empty page, so a place without an ID in ground_cities.yaml gets no link (None). Opened
+    on 2026-12-12 with invented stays: "Paris / Mar 15 / Mar 18 / 2 adults", "Vienna / Apr 10 / Apr 12 / 1 adult"; two
+    rooms showed "3 guests", the split into rooms not seen on the page. Prices there are per night. Not opened on a phone."""
+    city = ground_names().get(folded(place))
+    if city is None or "vio" not in ground_cities()[city]:
+        return None
+    first, last = stay_dates(checkin, checkout)
+    pairs = [("placeId", ground_cities()[city]["vio"]["id"]), ("checkIn", first), ("checkOut", last), ("rooms", vio_rooms(adults, rooms)),
+             *([("curr", currency), ("forceCurrencyChange", 1)] if currency else [])]
+    return checked(f"https://www.vio.com/Hotel/Search?{query_string(pairs)}")
+
+
 DOCUMENTED = "documented"  # the vendor publishes this link format
 OBSERVED = "observed"  # a format in common use that the vendor does not document; it may stop working without notice
 
 
-OPENED = {"omio", "flixbus", "airbnb", "hostelworld"}  # opened with an invented search on 2026-12-12 (see each builder)
-SOURCES = {"skyscanner": SKYSCANNER_DOCS, "omio": OMIO_DOCS}
-KINDS = {"booking": "stay", "airbnb": "stay", "hostelworld": "stay", "omio": "ground", "flixbus": "ground"}
+OPENED = {"omio", "flixbus", "airbnb", "hostelworld", "vio"}  # opened with an invented search on 2026-12-12 (see each builder)
+SOURCES = {"skyscanner": SKYSCANNER_DOCS, "omio": OMIO_DOCS, "vio": VIO_DOCS}
+ASIDES = {"vio": ", per night unless \"Show total price\" is switched on"}  # what a host must know to read the page
+KINDS = {"booking": "stay", "airbnb": "stay", "hostelworld": "stay", "vio": "stay", "omio": "ground", "flixbus": "ground"}
 
 
 def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list[tuple[str, str, str]] | None = None,
@@ -293,7 +320,7 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
         source = SOURCES.get(site) if form == DOCUMENTED else None
         note = (f"Documented format ({source}, read 2026-12-12)" if source else "Common format, not documented by the site") + \
                ("; opened once with an invented search on 2026-12-12 and the page had it filled in" if site in OPENED else "") + \
-               "; not opened on a phone; the price is on the page."
+               "; not opened on a phone; the price is on the page" + ASIDES.get(site, "") + "."
         rows.append({"site": site, "for": KINDS.get(site, "flight"), "view": view, "url": url,
                      "prefilled": prefilled, "format": form, "format_source": source, "note": note})
 
@@ -330,6 +357,9 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
         hostel = hostelworld_stays(place, checkin, checkout, adults=adults)
         if hostel:
             row("hostelworld", "search", hostel, ["place", "dates", "adults"], OBSERVED)
+        hotels = vio_stays(place, checkin, checkout, adults=adults, rooms=rooms, currency=currency) if rooms <= adults else None
+        if hotels:
+            row("vio", "search", hotels, ["place", "dates", "adults", "rooms"] + (["currency"] if currency else []), DOCUMENTED)
     if not rows:
         raise ValueError("Give legs (flights or, with by=\"ground\", buses and trains) or place, checkin and checkout (a stay)")
     return rows

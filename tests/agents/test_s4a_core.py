@@ -85,7 +85,9 @@ def test_the_main_skill_did_not_grow(outputs):
     # archived and unchecked, the first message holds one part only, and every message is the answer itself
     # 2026-11-24: 14,166 bytes, a hit's `snippet` line is copied word for word with its source (user Q20; the rule had
     # been written only into fragments that no role includes)
-    assert len(outputs[MAIN].encode()) <= 14166
+    # 2026-12-12: 14,270 bytes, each price is looked up with a fare tool or page and recorded as a fare before it is
+    # quoted (fare replays: about 50 fare-tool calls a build, no price recorded; the role saying it was never read)
+    assert len(outputs[MAIN].encode()) <= 14270
 
 
 def test_sources_load_the_core_from_the_checkout():

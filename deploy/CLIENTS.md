@@ -176,19 +176,39 @@ Any client that can add a remote MCP server works with the settings in [What eve
 - **Kimi Work, QwenWork desktop (千问办公), ZCode:** their documentation describes adding a remote MCP server: Kimi Work's Plugin Builder asks for the MCP address; QwenWork uses **扩展 → 连接器 → + 添加** with type `streamable-http`; ZCode uses its MCP settings with type HTTP. We have not checked these step by step.
 - **A client that runs only local (stdio) servers:** set its command to `npx` with the arguments `-y mcp-remote <address>`, a bridge that Linear's MCP documentation uses. Paste the address into that client's settings from the clipboard; it then sits in the client's configuration.
 
-## Optional connectors
+## Fare connectors: which to add where
 
-TripWright looks up no fares itself: it gives prefilled search links (`query(kind="links")`): Skyscanner and Google Flights for flights, Omio and FlixBus for trains and buses between the European cities it has IDs for, Booking.com, Airbnb and Hostelworld for stays and records the prices the app finds, with the time it found them. For live prices inside the conversation, the user can add two official fare connectors next to TripWright. They are optional; add them only if the user wants them.
+TripWright looks up no fares itself: it gives prefilled search links (`query(kind="links")`): Skyscanner and Google Flights for flights, Omio and FlixBus for trains and buses between the European cities it has IDs for, Booking.com, Airbnb, Hostelworld and Vio for stays, and records the prices the app finds, with the time it found them. Live prices come from fare connectors that the user adds to the AI app next to TripWright; the researcher uses the connected ones first, then the links. Which ones to add depends on the app.
+
+Official connectors that need no sign-in and answered a search from our server on 2026-12-12 (an invented London–Paris flight on 15 March 2027, a Paris stay for two from 15 to 18 March):
 
 | Connector | Address | What it finds |
 | --- | --- | --- |
 | Kiwi.com | `https://mcp.kiwi.com` | Flights: prices, routes and stops, baggage, booking links |
 | trivago | `https://mcp.trivago.com/mcp` | Stays: prices across booking sites |
+| lastminute.com | `https://mcp.lastminute.com/mcp` | Flights; also hotels and flight-and-hotel packages |
+| Skiplagged | `https://mcp.skiplagged.com/mcp` | Flights, hotels, cars; its hidden-city fares break airline rules, so the user must be told when one is quoted |
+| ALL Accor | `https://mcp.dams.aws.accor.com/green/v1/mcp/apps` | Accor's own hotels only |
+| Super.com | `https://www.super.com/travel/mcp` | Hotels; no number of guests, prices in USD |
 
-- Add each one the way the section for your app adds TripWright, with this address and the name `kiwi` or `trivago`. Both need no key and no sign-in.
-- The TripWright service never calls them; the app does.
-- The places, dates and number of travellers of each search go to Kiwi.com or trivago, under their own terms.
-- ChatGPT also has Skyscanner, Omio and Booking.com apps that work the same way.
+Which to add, by app:
+
+- **Claude (web, desktop, mobile):** add Kiwi.com and trivago from the connector directory; Booking.com, Expedia, eDreams and Rome2Rio (trains and buses) are there too. Those four refused our server's address (403 or 406), so we could not check them; from Anthropic's side they probably work. With Claude in Chrome, the app can also open the Skyscanner and Booking.com links in the user's own Chrome and read the prices.
+- **Claude Code:** add Kiwi.com and trivago (and any other from the table) with `claude mcp add --transport http <name> <address>`. Booking.com's own documentation says Claude Code is not supported, and a connector added on claude.ai does not appear here. Started with `--chrome`, Claude Code can read the result pages in the user's Chrome; without it, a server-side fetch of Skyscanner or Booking.com meets a captcha.
+- **ChatGPT:** add the Skyscanner, Omio, Trainline, FlixBus, Booking.com, Expedia, trivago or Vio apps from Apps (availability varies by region and plan). These have no connector address for other apps.
+- **Devin, Codex, Cursor, Gemini CLI:** add the connectors in the table the way the section for your app adds TripWright.
+- **Not recommended:** connectors that need a sign-in or a key (Turkish Airlines, Hertz, Mapbox, Google Maps Grounding Lite, Vio's partner server), and third-party scrapers of Airbnb, Skyscanner or Omio.
+
+The places, dates and number of travellers of each search go to the connector's company, under its own terms. What each app can and cannot do (connect TripWright, add connectors, read pages, where prices come from), and what a self-hosted deployment cannot do, is in [docs/DATA_SOURCES.md](../docs/DATA_SOURCES.md#各运行环境能做什么) (in Chinese). In short:
+
+| App | Connects TripWright | Opens a browser | Prices from |
+| --- | --- | --- | --- |
+| Claude web, desktop | yes (public HTTPS address) | with Claude in Chrome | connectors; pages via Claude in Chrome |
+| Claude Code | yes (also a local address) | with `--chrome` | connectors it adds; pages with `--chrome` |
+| ChatGPT | on the web; see [ChatGPT](#chatgpt) for the plans | its own cloud browser, not the user's | its Apps |
+| Devin | yes | its session browser | connectors |
+| Gemini web | US, English, 18+ only, per Google's help page | not checked | not checked |
+| Self-hosted TripWright | is the server | never | never: only the app connected to it |
 
 ## Helper roles in each app
 

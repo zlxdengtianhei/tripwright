@@ -142,8 +142,9 @@ def test_ground_legs_and_a_stay_give_omio_flixbus_airbnb_and_hostelworld_offline
                    place="Vienna", checkin="2027-03-15", checkout="2027-03-18", adults=2)
     assert [(row["site"], row["for"], row["format"]) for row in result["links"]] == [
         ("omio", "ground", "documented"), ("flixbus", "ground", "observed"), ("booking", "stay", "observed"),
-        ("airbnb", "stay", "observed"), ("hostelworld", "stay", "observed")]
-    assert "Omio 当天结果" in result["summary"] and "Hostelworld 搜索结果" in result["summary"]
+        ("airbnb", "stay", "observed"), ("hostelworld", "stay", "observed"), ("vio", "stay", "documented")]
+    assert "Omio 当天结果" in result["summary"] and "Hostelworld 搜索结果" in result["summary"] and "Vio 搜索结果" in result["summary"]
+    assert result["links"][-1]["url"] == "https://www.vio.com/Hotel/Search?placeId=25007&checkIn=2027-03-15&checkOut=2027-03-18&rooms=2"
     assert all("opened once with an invented search" in row["note"] for row in result["links"] if row["site"] != "booking")
     assert service.store.all("evidence", "alice") == before
 
