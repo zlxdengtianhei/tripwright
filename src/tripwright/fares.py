@@ -1,0 +1,66 @@
+"""How a host is told to look up and record prices, at the moment it answers a price question (2026-12-12).
+
+Replays of six fare questions (18 cells a build, two builds): hosts called a connected fare tool (Kiwi.com) 49 and 53
+times, recorded no price with `web_evidence type="fare"`, and guessed a room price with trivago connected. The researcher
+role's fares section says all of it, but it reaches a host only when `flow.dispatch` names the researcher after a
+propose, and no host proposed; one line at the end of `after_first_part` did not change it either (0 fare records in
+both builds). So the steps travel where a host reads first: the server instructions (core.yaml, from the session's
+start), and, for a message that asks about prices, a `fares` block right after `turn`'s `next`, with the arguments of
+the recording call written out. `links` returns the same arguments.
+
+Which message asks about prices is a word match, nothing more: the service calls no model (principle 8). A miss costs
+the block, not the answer: the server instructions still say it.
+"""
+from __future__ import annotations
+
+import re
+
+# Words of a price question: a price or budget, buying a ticket, a stay, a currency, or a fare site by name. Not a
+# flight or a departure alone: "how do I get to my 10:05 flight" asks for a way, not for a price.
+ASKS = re.compile(
+    r"票价|价格|价钱|多少钱|便宜|预算|花费|费用|买票|订票|购票|机票|车票|火车票|大巴票|船票|订房|房价|酒店|住宿|旅馆|青旅|民宿|住一晚|住两晚|住几晚"
+    r"|克朗|欧元|美元|英镑|€|£|\$|(?<![A-Za-z])(?-i:SEK|EUR|USD|GBP)(?![A-Za-z])"
+    r"|(?<![A-Za-z])(?:prices?|fares?|tickets?|cheap(?:er|est)?|budget|how much|costs?|hotels?|hostels?|accommodation"
+    r"|rooms? for|book(?:ing)? (?:a|the) (?:flight|train|bus|room|hotel)|skyscanner|kiwi\.com|omio|flixbus|booking\.com"
+    r"|trivago|airbnb|hostelworld|vio|google flights)(?![A-Za-z])",
+    re.IGNORECASE)
+
+
+def asks(text: str | None) -> bool:
+    """Whether a message's words ask about prices (tickets, stays, a budget, a fare site)."""
+    return bool(ASKS.search(text or ""))
+
+
+# The arguments of the one call that records a price; the host fills in the three angle-bracket values.
+RECORD = dict(
+    zh=dict(kind="web_evidence", arguments=dict(
+        type="fare", read_from="connector", url="<比价工具给的订票链接；自己读的结果页就写它的网址、read_from 改 page>",
+        quote="<带币种的那一行，照原样>", claim="<哪张票或哪间房、哪天、几个人>")),
+    en=dict(kind="web_evidence", arguments=dict(
+        type="fare", read_from="connector", url="<the booking link the fare tool gave; for a results page you read, its "
+                                                "address, with read_from page>",
+        quote="<the line with the price and its currency, as given>", claim="<which ticket or room, which day, for how many>")))
+
+STEPS = dict(
+    zh=["查价：机票用已连的比价工具（例：Kiwi.com 的 search-flight），住宿用 trivago、Booking.com 这类（要过夜的段也查房价）；能开浏览器的（例：连着 Chrome）可以打开 "
+        "Skyscanner、Booking 的结果页读价；都没有就用 query(kind='links') 给预填链接，让用户自己开。不自己估价。",
+        "记价：写进回答的每个价格，写之前各记一条：query(kind='web_evidence', arguments=fares.record.arguments)，"
+        "填好尖括号里的三项；几条可以同时发。记下的价 12 小时内有效。",
+        "回答里每个价写明从哪查到、几点查的；没查到的价写“没查到”，不写估计值。"],
+    en=["Look it up: flights with a connected fare tool (e.g. Kiwi.com's search-flight), stays with trivago, Booking.com and the like (a night the plan needs is priced too); a host "
+        "that can open a browser (e.g. connected to Chrome) may open Skyscanner's or Booking's results page and read the "
+        "price; with neither, give query(kind='links') prefilled links for the user to open. Never estimate a price.",
+        "Record it: each price you will quote, before you quote it, with query(kind='web_evidence', "
+        "arguments=fares.record.arguments), its three angle-bracket values filled in; send several at once. A recorded "
+        "fare is current for 12 hours.",
+        "Say for each price where and when it was looked up; a price not found is said to be not found, not estimated."])
+
+# One sentence for `next`, where a host reads first; it points to the block and adds nothing the block lacks.
+POINTER = dict(zh="这一问涉及价格：写价格之前照 fares 查价，每个价先用 fares.record 记一条。",
+               en="This message asks about prices: before quoting one, look it up and record it as fares says.")
+
+
+def block(language: str) -> dict:
+    """The `fares` block of a turn that answers a price question."""
+    words = "en" if language == "en" else "zh"
+    return dict(do=STEPS[words], record=RECORD[words])

@@ -154,7 +154,7 @@ class Arguments(BaseModel):
     fresh: bool | None = None
     place: WeatherPlace | None = Field(default=None, description=(
         "weather and opening: a stored place (ID or name) or {name,lat,lon}; links: the town or area of a stay, a name "
-        "as the booking sites should search it (Booking.com, Airbnb; Hostelworld for a city it has an ID for)."))
+        "as the booking sites should search it (Booking.com, Airbnb; Hostelworld and Vio for a city they have an ID for)."))
     date: str | None = None
     lat: float | None = None
     lon: float | None = None
@@ -1624,13 +1624,16 @@ def fare_links(arguments: dict, language: str) -> dict:
     except ValueError as error:
         raise ValueError(f"Invalid query arguments: {error}") from None
     names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com", "omio": "Omio",
-             "flixbus": "FlixBus", "airbnb": "Airbnb", "hostelworld": "Hostelworld"}
+             "flixbus": "FlixBus", "airbnb": "Airbnb", "hostelworld": "Hostelworld", "vio": "Vio"}
     views = dict(zh=dict(day="当天结果", month="整月价格", multicity="多程", search="搜索结果"),
                  en=dict(day="results", month="month of prices", multicity="multi-city", search="search results"))["zh" if language == "zh" else "en"]
     summary = ("比价链接（已填好行程与日期；价格在页面上，服务没查价）：" if language == "zh" else
                "Fare search links (route and dates filled in; prices are on the pages, the service looked up none): ") + \
         ("；" if language == "zh" else "; ").join(f"{names[row['site']]} {views[row['view']]}" for row in rows)
-    return dict(status="links", kind="links", links=rows, summary=summary, notice=FARE_NOTICE)
+    # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
+    from tripwright import fares
+    return dict(status="links", kind="links", links=rows, summary=summary, notice=FARE_NOTICE,
+                record=fares.RECORD["zh" if language == "zh" else "en"])
 
 
 class QueryRouter:

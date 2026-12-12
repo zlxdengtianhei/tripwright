@@ -18,7 +18,7 @@ from tripwright.events import Events
 from tripwright.jobs import Jobs
 from tripwright.ledger import Carry, Changes, Fact, Item, Ledger, PendingCheck, Proposal, Relation
 from tripwright.query import QueryRouter, checked_arguments, lookup_failed
-from tripwright import catalog, decide, recall, standing
+from tripwright import catalog, decide, fares, recall, standing
 from tripwright.render import first_part
 from tripwright.render.opening import material as opening_material
 from tripwright.repo import files as repo_files, memory, notices, replay
@@ -41,14 +41,6 @@ ALONGSIDE = dict(zh="同一个 key 下已有一条禁止在生效：“{old}”�
                     "{alongside}, and the service asks the user which one stays.")
 FIRST_TITLES = dict(zh="按存的计划先说（时刻还没核）", en="From the stored plan first (times not checked yet)")
 SECOND_TITLES = dict(zh="核过之后", en="After checking")
-# 2026-12-12 replays: hosts quoted fares from a connected fare tool (Kiwi.com) and guessed a room price with trivago
-# connected, and recorded none of them: the researcher's fares section is read only when flow.dispatch names it, after a
-# propose. This line reaches every turn that answers with a first part.
-FARES = {"zh": "价格先用已连的比价工具（机票、住宿）查，不自己估；写进回答的每个价格都用 web_evidence 记一条（type 'fare'，"
-               "比价工具查到的加 read_from 'connector'）。",
-         "en": "A price: look it up with a connected fare tool (flights, stays) rather than estimate it, and record each price "
-               "you quote with web_evidence (type 'fare'; read_from 'connector' when such a tool gave it)."}
-
 # Every message to the user is the answer itself, never a note about what the host is doing (baseline 2026-11-19: the first
 # message of one run read “I'll start by recording your message.”).
 WORK_NOTES = dict(
@@ -551,6 +543,21 @@ def whole_sentences(text: str, limit: int) -> str:
     return text[:cut + 1].rstrip() if cut > 0 else text[:limit]
 
 
+def with_fares(response: dict, language: str, *, bound: int) -> dict:
+    """A turn that answers a price question (fares.asks): the `fares` block right after `next`, the field a host reads
+    first, and one sentence pointing to it in `next` when it fits the bound and at the head of `after_first_part`."""
+    pointer = fares.POINTER["en" if language == "en" else "zh"]
+    space = " " if language == "en" else ""
+    said = dict(response)
+    if len(said["next"]) + len(space) + len(pointer) <= bound:
+        said["next"] = said["next"] + space + pointer
+    if said.get("after_first_part"):
+        opening = AFTER_OPEN[language] if said["after_first_part"].startswith(AFTER_OPEN[language]) else ""
+        said["after_first_part"] = opening + pointer + space + said["after_first_part"][len(opening):]
+    head = {key: said.pop(key) for key in list(said) if key == "next"}
+    return dict(head, fares=fares.block(language), **said)
+
+
 class Tripwright:
     def __init__(self, store: Store, *, query_router: QueryRouter | None = None, query_timeout: float = 30,
                  deep_timeout: float = 120, repository=None, commit_wait: float = 0.0, language: str = "zh"):
@@ -916,6 +923,8 @@ class Tripwright:
                 response["points"] = told
             if points_note:
                 response["points_note"] = points_note
+            if scenario != "system" and fares.asks(text):
+                response = with_fares(response, language, bound=1100 if opens else 600)
         if self.committer is not None:
             response["sync"] = self.committer.status()
             self.committer.poke()
@@ -1271,8 +1280,6 @@ class Tripwright:
             optional.append(consider.words(language or self.language)["ask_next"])
         if considered.get("more_how"):
             optional.append(considered["more_how"])
-        if first or road or opens:
-            optional.append(FARES["en" if en else "zh"])  # last: it fills room left, never displaces the lines above
         separator = " " if en else ""
         for part in optional:
             if len(separator.join([*parts, part])) <= 600:

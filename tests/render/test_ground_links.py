@@ -48,6 +48,24 @@ def test_stays_on_airbnb_and_on_hostelworld_where_the_city_has_an_id():
         links.airbnb_stays("Paris", "2027-04-12", "2027-04-10")
 
 
+def test_hotels_on_vio_where_the_city_has_a_place_id():
+    # 2026-12-12: opened with these invented stays, "Paris / Mar 15 / Mar 18 / 2 adults" and "Vienna / Apr 10 / Apr 12 / 3 guests"
+    assert links.vio_stays("Paris", "2027-03-15", "2027-03-18", adults=2) == \
+        "https://www.vio.com/Hotel/Search?placeId=43958&checkIn=2027-03-15&checkOut=2027-03-18&rooms=2"
+    assert links.vio_stays("维也纳", "2027-04-10", "2027-04-12", adults=3, rooms=2, currency="EUR") == \
+        ("https://www.vio.com/Hotel/Search?placeId=25007&checkIn=2027-04-10&checkOut=2027-04-12&rooms=2%7C1"
+         "&curr=EUR&forceCurrencyChange=1")
+    assert links.vio_stays("Manhattan", "2027-03-15", "2027-03-18") is None  # no place ID: no link (an empty page with a wrong one)
+    assert [links.vio_rooms(adults, rooms) for adults, rooms in ((1, 1), (4, 2), (5, 3))] == ["1", "2|2", "2|2|1"]
+    with pytest.raises(ValueError, match="at least 2 adults"):
+        links.vio_rooms(1, 2)
+    # more rooms than adults: the other sites still get their links, Vio none
+    rows = links.search_links(place="Paris", checkin="2027-03-15", checkout="2027-03-18", adults=1, rooms=2)
+    assert "vio" not in [row["site"] for row in rows] and rows
+    [vio] = [row for row in links.search_links(place="Paris", checkin="2027-03-15", checkout="2027-03-18") if row["site"] == "vio"]
+    assert (vio["format"], vio["format_source"], vio["for"]) == ("documented", links.VIO_DOCS, "stay") and "per night" in vio["note"]
+
+
 def test_search_links_gives_one_search_per_ground_leg_beside_the_flights():
     rows = links.search_links(legs=[("LHR", "CDG", "2027-03-14")], ground=[("Paris", "Vienna", "2027-03-15"),
                                                                           ("Vienna", "Munich", "2027-03-18")])
@@ -68,6 +86,9 @@ def test_every_city_in_the_table_has_names_an_omio_name_a_flixbus_id_and_sources
         assert len(city["flixbus"]["id"]) == 36 and city["flixbus"]["source"].startswith("https://global.api.flixbus.com/")
         if "hostelworld" in city:
             assert isinstance(city["hostelworld"]["id"], int) and city["hostelworld"]["source"].startswith("https://www.hostelworld.com/")
+        if "vio" in city:
+            assert isinstance(city["vio"]["id"], int) and city["vio"]["source"] == f"https://www.vio.com/p/{city['vio']['id']}/en/" + \
+                city["vio"]["source"].split("/en/", 1)[1]
     # no two cities answer to the same written name
     written = [name for key, city in cities.items() for name in {links.folded(name) for name in (key, *city["names"])}]
     assert len(written) == len(set(written))

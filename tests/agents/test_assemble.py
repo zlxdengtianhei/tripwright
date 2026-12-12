@@ -177,8 +177,10 @@ def test_main_skill_stays_within_its_pre_latest_byte_budget(outputs):
     # 2026-11-24 (judge2-twsnip-d, user Q20 "参考的这部分内容是否需要把原句输出一下"): the rule to copy a hit's
     # `snippet` line word for word with its source was only in fragments no role includes; the role and the core steps
     # now carry it, a deliberate 284-byte growth.
-    assert len(text.encode()) <= 14166
-    assert len((text + "y" * 14167).encode()) > 14166
+    # 2026-12-12 (fare replays: about 50 fare-tool calls a build, no price recorded): the prices rule joins the second core
+    # rule, so it reaches every host from the session's start, a deliberate 104-byte growth.
+    assert len(text.encode()) <= 14270
+    assert len((text + "y" * 14271).encode()) > 14270
 
 
 def test_a9_instructions_and_examples_are_generated_for_every_host(outputs):

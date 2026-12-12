@@ -2,7 +2,7 @@
 
 **默认真实数据来自 Transitous、Open-Meteo 和 Nominatim。** 交通主要是时刻表，覆盖与日期都有边界；没有查到某班车不等于没有车。能查明的稳定事实由 agent 查好，无法取得的实时信息才在回答末尾给出 App、搜索内容、操作与链接。
 
-**English.** TripWright uses Transitous for transport, Open-Meteo for weather, and Nominatim for geocoding. Transport results are timetable-based unless a leg is explicitly marked as live. Coverage and validity checks are partial, not worldwide guarantees. Where Transitous has no data or no real time for a region, a deployment can run its own MOTIS with that region's GTFS and GTFS-RT ([transit-sources.md](transit-sources.md)); Wiener Linien and VAO adapters are not implemented. Provider terms apply independently of the project's MIT license. For fares the service has no price source of its own: `query(kind="links")` builds prefilled search links without any network call (Skyscanner and Google Flights; Omio and FlixBus for trains and buses between the European cities in `render/ground_cities.yaml`; Booking.com, Airbnb and Hostelworld for stays), and a price the app found is recorded with the time it was found and counts as current for 12 hours. Kiwi.com and trivago offer optional fare connectors that the user adds to the AI app; the service never calls them ([Optional connectors](#可选连接器)).
+**English.** TripWright uses Transitous for transport, Open-Meteo for weather, and Nominatim for geocoding. Transport results are timetable-based unless a leg is explicitly marked as live. Coverage and validity checks are partial, not worldwide guarantees. Where Transitous has no data or no real time for a region, a deployment can run its own MOTIS with that region's GTFS and GTFS-RT ([transit-sources.md](transit-sources.md)); Wiener Linien and VAO adapters are not implemented. Provider terms apply independently of the project's MIT license. For fares the service has no price source of its own: `query(kind="links")` builds prefilled search links without any network call (Skyscanner and Google Flights; Omio and FlixBus for trains and buses between the European cities in `render/ground_cities.yaml`; Booking.com, Airbnb, Hostelworld and Vio for stays), and a price the app found is recorded with the time it was found and counts as current for 12 hours. Official fare connectors (Kiwi.com, trivago, lastminute.com, Skiplagged and others) are added to the AI app, not to the service, which never calls them; which ones to add depends on the app ([fare connectors](#比价连接器按运行环境推荐)). What each kind of app can do, and what a deployment of the service cannot do, is in [What each app can do](#各运行环境能做什么).
 
 MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源；未设置时是虚构数据。命令行 `tripwright query` 默认选择 `live`。所有结果都应保留来源与是否虚构的说明。
 
@@ -64,25 +64,64 @@ Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口�
   | FlixBus | 大巴当天结果页（国际站，欧元） | 常见格式，FlixBus 没有文档；城市要用 FlixBus 的编号 |
   | Airbnb | 住宿搜索结果页 | 常见格式，Airbnb 没有文档 |
   | Hostelworld | 青旅搜索结果页，只给有编号的城市 | 常见格式，Hostelworld 没有文档；不带城市编号时落到 404 |
+  | Vio | 酒店比价结果页（多家订房站的价），只给有编号的城市；页面上的价缺省按晚 | 官方文档：[Vio 白标集成页](https://developers.vio.com/docs/White-Label/integration.html)的 DeepLinks 一节；城市编号取自 Vio 公开 sitemap 里各城市页；按名字或经纬度搜会跳回首页 |
 
-  火车大巴与 Hostelworld 要城市编号，服务随代码带一张小表 `src/tripwright/render/ground_cities.yaml`（欧洲 34 个城市，每条写出处与读取日期 2026-12-12）；城市名、德法意写法、中文名都认，大小写与重音不论。表里没有的城市，火车大巴那一程拒收并列出表里有哪些，Hostelworld 不出链接。Omio、FlixBus、Airbnb、Hostelworld 的格式 2026-12-12 各用一条虚构行程打开过一次，页面上起讫地（或地名）与日期确实填好了；FlixBus 的往返写法、Omio 按编号搜的写法没核到，没用。
+  火车大巴、Hostelworld 与 Vio 要城市编号，服务随代码带一张小表 `src/tripwright/render/ground_cities.yaml`（欧洲 34 个城市，其中 10 个有 Vio 编号；每条写出处与读取日期 2026-12-12）；城市名、德法意写法、中文名都认，大小写与重音不论。表里没有的城市，火车大巴那一程拒收并列出表里有哪些，Hostelworld 与 Vio 不出链接。Omio、FlixBus、Airbnb、Hostelworld、Vio 的格式 2026-12-12 各用虚构行程打开过，页面上起讫地（或地名）与日期确实填好了；FlixBus 的往返写法、Omio 按编号搜的写法没核到，没用。
 
-  链接由服务本地拼出：不联网，不占 Transitous 的 720 次，不存证据。这些链接都没在手机上打开过；Skyscanner 的链接按文档先 301 跳到结果页，我们的机房地址被它拒绝（403），落地页没看到。部署者自己有 Skyscanner 联盟编号时可设 `TRIPWRIGHT_SKYSCANNER_PARTNER_ID`，链接带上 `mediaPartnerId`；不设就不带。服务和查证员都不读 Skyscanner 的页面：它的服务条款禁止未经授权的自动程序读取，由用户自己点开链接。
+  链接由服务本地拼出：不联网，不占 Transitous 的 720 次，不存证据。这些链接都没在手机上打开过；Skyscanner 的链接按文档先 301 跳到结果页，我们的机房地址被它拒绝（403），落地页没看到。部署者自己有 Skyscanner 联盟编号时可设 `TRIPWRIGHT_SKYSCANNER_PARTNER_ID`，链接带上 `mediaPartnerId`；不设就不带。服务自己不读这些页面。能在用户自己的 Chrome 里开浏览器的 AI 应用（例：Claude Code 连着 Chrome、Claude 桌面开了 Claude in Chrome），查证员可以打开 Skyscanner、Booking.com 的结果页读价，读到的价记成 `fare`、`read_from="page"`；遇到验证码由用户自己点。Skyscanner 的条款不许未经授权的自动程序读取；这一路是用户在自己的浏览器里让 AI 代看，算不算授权由用户自己判断。从服务器上抓不行：2026-12-12 从我们的机房地址用一条虚构行程打开，Skyscanner 跳到验证码页，Booking.com 回的是人机验证页。
 - **票价证据** `query(kind="web_evidence", type="fare")`：宿主在页面上或从连接的查价工具读到的价格，原句连同币种记进仓，时刻由服务记。票价按小时变，12 小时后标“已过期，要重查”，不再当成现价；入场费、通票这类固定价格仍用 `type="price"`，30 天。服务不去抓票价页：结果页按每次搜索生成，原句在抓到的页面里找不到，服务也不替用户访问比价站。从连接的工具查到的，加 `read_from="connector"`，`url` 填它给的订票链接。
 
-## 可选连接器
+## 比价连接器：按运行环境推荐
 
-这两家官方 MCP 连接器直接返回实时价和订票链接。它们是可选的，由用户决定连不连；连法和 TripWright 一样，在 AI 应用里加一个远程 MCP 服务器（见 [deploy/CLIENTS.md](../deploy/CLIENTS.md#optional-connectors)）。
+这些是比价站或订房、航司自己出的 MCP 连接器，直接返回实时价和订票链接。它们加在 AI 应用里，不加在 TripWright 服务上；服务端不调它们。查证员的做法是：已连的先用，再给预填链接。加不加、加哪几家，看你用的是哪种 AI 应用（下一节的表）。
 
-| 连接器 | 地址 | 查什么 |
-| --- | --- | --- |
-| Kiwi.com | `https://mcp.kiwi.com` | 机票：价格、航线与经停、行李、订票链接 |
-| trivago | `https://mcp.trivago.com/mcp` | 住宿：多家订房站的价格 |
+下表 2026-12-12 查（出处：各家在 [Claude 连接器目录](https://claude.com/marketplace/connectors-plugins?categories=travel)的条目与自己的文档）。“实测”是我们从服务器上发 MCP 握手、再用虚构行程（伦敦→巴黎 2027-03-15；巴黎 2027-03-15 至 03-18、2 人）调一次搜索的结果。
 
-- 不要注册，不要 key。
-- TripWright 服务端不调它们；是宿主（你的 AI 应用）调用。
-- 查询的起讫地、日期、人数会发给这两家，适用它们各自的条款。
-- ChatGPT 里另有 Skyscanner、Omio、Booking.com 的 app，可同样使用。
+**不用登录、实测调通的（推荐先加）：**
+
+| 连接器 | 地址 | 查什么 | 实测 |
+| --- | --- | --- | --- |
+| Kiwi.com | `https://mcp.kiwi.com` | 机票：价格、经停、行李、订票链接 | 调通：伦敦→巴黎 15 条，首条 “52 EUR” |
+| trivago | `https://mcp.trivago.com/mcp` | 住宿：多家订房站的价 | 调通：巴黎一家 “€213/晚、€640/住期”；一次返回约 394 KB，带图片和排版要求 |
+| lastminute.com | `https://mcp.lastminute.com/mcp` | 机票，另有酒店与机票加酒店 | 调通：“total_price 46.18 EUR” |
+| Skiplagged | `https://mcp.skiplagged.com/mcp` | 机票、酒店、租车 | 调通：“€36 … Nonstop, easyJet”，注明价格由美元折算、是约数。它含“隐藏城市”票（中途下机），违反航司条款，用到时要告诉用户 |
+| ALL Accor | `https://mcp.dams.aws.accor.com/green/v1/mcp/apps` | 只有雅高旗下酒店 | 调通：一家四星 1281 EUR（整个住期，含税） |
+| Super.com | `https://www.super.com/travel/mcp` | 酒店 | 调通，但没有人数参数，币种固定美元 |
+
+**官方、不用登录，但从服务器上连不上的：** Booking.com（`https://demandapi-mcp.booking.com/v1/mcp/8132308`，它的文档写不支持 Claude Code）、Expedia（`https://www.expedia.com/mcp`）、eDreams、Rome2Rio（火车、大巴、路线）、Turo（租车）、Wyndham、Uber。从我们的机房地址握手都被网站防火墙拦下（403 或 406）。它们在 Claude 网页、桌面里由 Anthropic 那边去连，大概能用，我们没核；在 Claude Code 或你自己服务器上的程序里，大概率连不上。Tripadvisor 能连上，但 3 次搜索都超时。
+
+**要登录或要 key 的（只列出，不推荐自动接）：** Turkish Airlines（要 Miles&Smiles 账号，只有土航航班）、Hertz（要登录）、Mapbox（OAuth 登录）、Google Maps Grounding Lite（要 Google Cloud 的 key，可能收费）、Vio（要合作方 key；普通用户用上面的 Vio 预填链接）。
+
+**只有 ChatGPT 应用、没有可填的连接器地址的：** Skyscanner（只做机票）、Omio、Trainline、FlixBus、Vio、Booking.com、Expedia。在 ChatGPT 里从 Apps 加。Airbnb、Hostelworld、Kayak 没有官方连接器；网上的 Airbnb、Skyscanner、Omio 连接器是第三方抓取的，可能违反条款、随时失效，不推荐。
+
+- 查询的起讫地、日期、人数会发给你连的那家，适用它的条款。
+- 一个连接器连上了不等于会被用：2026-12-12 的 36 格重放里 trivago 一直连着、一次没被调；那 6 题都在问交通，没有一题问住宿价。
+
+## 各运行环境能做什么
+
+TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价；它不调模型、不开浏览器、不查价。下表说的是“连着 TripWright 的那个 AI 应用”能做什么。“实测”是 2026-12-12 我们在一台 Mac 上逐家试的；“没核”是查不到、也没试。
+
+| 运行环境 | 连 TripWright | 加别的连接器 | 开浏览器读页 | 能读 Skyscanner、Booking 结果页吗 | 价格从哪来 |
+| --- | --- | --- | --- | --- | --- |
+| Claude 网页（claude.ai） | 能（实测）：Plugins → Add custom connector；地址要公网 HTTPS、443 端口；Free 只能加 1 个自定义连接器 | 能：目录里一键加（上面的 Kiwi、trivago、Booking.com、Expedia 等） | 有网页搜索和读页；装了 Claude in Chrome 扩展时，实测它在用户 Chrome 里开过 FlixBus 与 Booking.com 页 | 经 Claude in Chrome 能打开；读没读到价没核 | 连接器；开了 Claude in Chrome 的也可读页；再加预填链接 |
+| Claude 桌面应用 | 官方帮助写能加自定义连接器；没实测 | 能（同网页） | 设置里打开 Claude in Chrome 后能（官方帮助，要付费计划）；没实测 | 没核 | 连接器；开了 Claude in Chrome 的也可读页 |
+| Claude Code 命令行 | 能（实测）：`claude mcp add --transport http tripwright <地址>`；本机跑，内网和 localhost 也能连 | 能，任何远程 MCP；但 Booking.com 文档写不支持 Claude Code，claude.ai 里加的连接器不会自动出现在这里（实测） | 不连 Chrome 时只有网页抓取，读不了靠脚本渲染的页 | 不能：服务器端抓取被验证码拦下（实测） | 自己加的连接器（上面“调通”的 6 家）＋预填链接 |
+| Claude Code 连 Chrome（`claude --chrome`） | 能（同上） | 能（同上） | 能：用你自己的 Chrome 和登录状态，遇到登录或验证码会停下等你（官方文档；要付费计划、用 `/login` 登录） | 能打开；读价没实测 | 连接器＋自己读页（记成 `read_from="page"`）＋预填链接 |
+| ChatGPT | 只在网页版加。官方帮助现写完整的自定义 MCP 给 Business、Enterprise、Edu；我们 2026-11-12 在 Free 上实测能加能用；Plus 没核（见 [deploy/CLIENTS.md](../deploy/CLIENTS.md#chatgpt)） | 能：Apps 里有 Booking.com、Expedia、Skyscanner、Omio、Trainline、FlixBus、trivago、Vio 等，按地区和计划有限制 | 付费计划有云端浏览器（在 OpenAI 的机器上跑，不用你的浏览器） | 没核；官方帮助写网站可能拦自动程序 | Apps；再加预填链接 |
+| Devin | 能（实测）：网页 Customize → MCPs → Import JSON；命令行 `devin mcp add`。个人加的连接器会同步进你所有 Devin 会话 | 能 | 会话机器里有浏览器，验证码可由你接手 | 没核；它在云端机器上，推断会像服务器一样碰到验证码 | 连接器、会话浏览器；实测里主要靠网页搜索 |
+| Gemini 网页 | 官方帮助写能加自定义应用，但限美国、英文界面、18 岁以上；实测中文界面里没有入口 | 目录应用（实测 8 个） | 没核 | 没核 | 没核 |
+| Gemini 命令行 | 能加上（实测 `gemini mcp add`，显示 Connected）；实测时网页搜索一路一直限额报错，没走到 TripWright | 能 | 只有网页抓取与搜索，没有浏览器 | 不能（服务器端抓取，同 Claude Code 命令行） | 自己加的连接器＋预填链接 |
+| 你自己用 Docker 部署的 TripWright | 它就是服务端。网页版应用（Claude 网页、ChatGPT）要它有公网 HTTPS 地址；本机命令行可以连内网或 localhost | 不适用：连接器加在 AI 应用里 | 不开浏览器 | 不读 | 自己不出价；价格只来自连它的 AI 应用 |
+
+出处：Claude 自定义连接器 <https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp>；Claude in Chrome <https://support.claude.com/en/articles/12012173-get-started-with-claude-in-chrome>、<https://code.claude.com/docs/en/chrome>；Claude Code 连接 MCP <https://code.claude.com/docs/en/mcp>；ChatGPT 开发者模式 <https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt>、云端浏览器 <https://help.openai.com/en/articles/11752874-using-cloud-browser-in-chatgpt>；Devin <https://docs.devin.ai/work-with-devin/mcp>；Gemini 自定义应用 <https://support.google.com/gemini/answer/17209137?hl=en>；Gemini CLI <https://www.geminicli.com/docs/tools/mcp-server>；Booking.com 连接器 <https://developers.booking.com/mcp/booking-connector/about>。均 2026-12-12 读。
+
+### 部署上做不到的事
+
+- **服务自己不查价、不开网页。** 你自己用 Docker 部署了 TripWright，它也只存计划、给预填链接、记下 AI 应用查到的价；查价要靠你用的 AI 应用（它的连接器或浏览器），或你自己点开链接。
+- **内网或 localhost 上的服务，网页版应用连不上。** Claude 网页、ChatGPT 从它们自己的机房来连，要公网 HTTPS 地址（Claude 还要 443 端口）；只有在你电脑上跑的命令行工具（Claude Code、Gemini CLI、Devin 命令行）能连内网地址。
+- **服务器上的程序读不了 Skyscanner、Booking.com 的结果页。** 从服务器打开会碰到验证码或人机验证。只有用你自己浏览器的 AI 应用（Claude Code 连 Chrome、Claude 桌面或扩展里的 Claude in Chrome）能打开；验证码要你自己点。
+- **不少官方连接器拦机房地址。** Booking.com、Expedia、eDreams、Rome2Rio 等，从我们的服务器握手就被拦。在 Claude 网页里加、由 Anthropic 去连，大概能用（没核）；放在你自己服务器上的程序代你调，大概率不通。
+- **有些应用不让所有人加自定义连接器。** ChatGPT 只能在网页版加，官方帮助写的计划与我们在 Free 上的实测不完全一致（见 [deploy/CLIENTS.md](../deploy/CLIENTS.md#chatgpt)）；Gemini 网页限美国、英文界面、18 岁以上。连不上 TripWright 的环境，只能用它们自带的应用查价。
 
 ## 天气与地名
 
