@@ -365,8 +365,10 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
     try:
         plan, people = load_trip(repo_root, trip=trip, rev=rev)
         trip = plan["id"]
-        entries = repository.git.log(rev)
-        version = (entries[0]["trailers"].get("Tripwright-Version") or [None])[-1] if entries else None
+        # the version this revision carries: its own, or the newest before it (a publish after the user's yes runs at a
+        # commit that recorded only that answer)
+        version = next(((entry["trailers"].get("Tripwright-Version") or [None])[-1] for entry in repository.git.log(rev)
+                        if entry["trailers"].get("Tripwright-Version")), None)
         if connection is None:
             raise PublishError("No public repository: run tripwright share key and share connect")
         with _publish_lock(data_dir):
