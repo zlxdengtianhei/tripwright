@@ -53,7 +53,7 @@ MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源�
 
 Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口只给签约的商业伙伴，个人部署拿不到（2026-12-12 查）。所以服务端不查票价，只做两件事：
 
-- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码；带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读，光写地名不收，服务不把地名换成代码；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），火车大巴给 `legs` 并在每程写 `by: "ground"`（城市写名字，如 `{from: "Paris", to: "Vienna", date: "2027-03-15", by: "ground"}`，每程各搜一次），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
+- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码，或城市名、机场名：带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读；光写地名时服务查随代码签入的地名表 `render/flight_places.tsv`（OpenTravelData CC BY 4.0、OurAirports 公有领域，由 `scripts/build_flight_places.py` 生成），城市名给城市代码（`London` → `LON`），机场名或机场自己的词给机场（`London Heathrow`、`Stansted`），返回的 `codes` 写明每个名字用了哪个代码；同名的两城大小相近（`Birmingham`）或认不出时拒收，并列出候选或最接近的名字，加国家代码可选定（`Birmingham, GB`）；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），火车大巴给 `legs` 并在每程写 `by: "ground"`（`bus`、`train`、`coach` 也算）（城市写名字，如 `{from: "Paris", to: "Vienna", date: "2027-03-15", by: "ground"}`，每程各搜一次），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
 
   | 网站 | 给什么 | 格式出处 |
   | --- | --- | --- |
@@ -69,7 +69,7 @@ Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口�
   火车大巴、Hostelworld 与 Vio 要城市编号，服务随代码带一张小表 `src/tripwright/render/ground_cities.yaml`（欧洲 34 个城市，其中 10 个有 Vio 编号；每条写出处与读取日期 2026-12-12）；城市名、德法意写法、中文名都认，大小写与重音不论。表里没有的城市，火车大巴那一程拒收并列出表里有哪些，Hostelworld 与 Vio 不出链接。Omio、FlixBus、Airbnb、Hostelworld、Vio 的格式 2026-12-12 各用虚构行程打开过，页面上起讫地（或地名）与日期确实填好了；FlixBus 的往返写法、Omio 按编号搜的写法没核到，没用。
 
   链接由服务本地拼出：不联网，不占 Transitous 的 720 次，不存证据。这些链接都没在手机上打开过；Skyscanner 的链接按文档先 301 跳到结果页，我们的机房地址被它拒绝（403），落地页没看到。部署者自己有 Skyscanner 联盟编号时可设 `TRIPWRIGHT_SKYSCANNER_PARTNER_ID`，链接带上 `mediaPartnerId`；不设就不带。服务自己不读这些页面。能在用户自己的 Chrome 里开浏览器的 AI 应用（例：Claude Code 连着 Chrome、Claude 桌面开了 Claude in Chrome），查证员可以打开 Skyscanner、Booking.com 的结果页读价，读到的价记成 `fare`、`read_from="page"`；遇到验证码由用户自己点。Skyscanner 的条款不许未经授权的自动程序读取；这一路是用户在自己的浏览器里让 AI 代看，算不算授权由用户自己判断。从服务器上抓不行：2026-12-12 从我们的机房地址用一条虚构行程打开，Skyscanner 跳到验证码页，Booking.com 回的是人机验证页。
-- **票价证据** `query(kind="web_evidence", type="fare")`：宿主在页面上或从连接的查价工具读到的价格，原句连同币种记进仓，时刻由服务记。票价按小时变，12 小时后标“已过期，要重查”，不再当成现价；入场费、通票这类固定价格仍用 `type="price"`，30 天。服务不去抓票价页：结果页按每次搜索生成，原句在抓到的页面里找不到，服务也不替用户访问比价站。从连接的工具查到的，加 `read_from="connector"`，`url` 填它给的订票链接。
+- **票价证据** `query(kind="web_evidence", type="fare")`：宿主在页面上或从连接的查价工具读到的价格，原句连同币种记进仓，时刻由服务记。票价按小时变，12 小时后标“已过期，要重查”，不再当成现价；入场费、通票这类固定价格仍用 `type="price"`，30 天。服务不去抓票价页：结果页按每次搜索生成，原句在抓到的页面里找不到，服务也不替用户访问比价站。从连接的工具查到的，加 `read_from="connector"`，`url` 填它给的订票链接。记下的票价返回 `cite`：站点、查价时刻（行程时区）、链接连成一段，宿主写价时照抄在价后。问住宿的话（关键词判定），`turn` 返回的 `fares` 块先放 `stay`：先用 trivago 查房价，没连就照填 `stay.links` 给 Vio、Booking.com 链接，`stay.record` 的 claim 要写清入住退房日、人数、每晚价还是总价。
 
 ## 比价连接器：按运行环境推荐
 

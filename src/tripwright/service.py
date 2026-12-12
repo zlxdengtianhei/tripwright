@@ -543,10 +543,11 @@ def whole_sentences(text: str, limit: int) -> str:
     return text[:cut + 1].rstrip() if cut > 0 else text[:limit]
 
 
-def with_fares(response: dict, language: str, *, bound: int) -> dict:
+def with_fares(response: dict, language: str, *, bound: int, text: str | None = None) -> dict:
     """A turn that answers a price question (fares.asks): the `fares` block right after `next`, the field a host reads
-    first, and one sentence pointing to it in `next` when it fits the bound and at the head of `after_first_part`."""
-    pointer = fares.POINTER["en" if language == "en" else "zh"]
+    first, and one sentence pointing to it in `next` when it fits the bound and at the head of `after_first_part`. A
+    stay question (fares.stays) gets the stay steps first in the block and the stay sentence."""
+    pointer = fares.pointer(language, text)
     space = " " if language == "en" else ""
     said = dict(response)
     if len(said["next"]) + len(space) + len(pointer) <= bound:
@@ -555,7 +556,7 @@ def with_fares(response: dict, language: str, *, bound: int) -> dict:
         opening = AFTER_OPEN[language] if said["after_first_part"].startswith(AFTER_OPEN[language]) else ""
         said["after_first_part"] = opening + pointer + space + said["after_first_part"][len(opening):]
     head = {key: said.pop(key) for key in list(said) if key == "next"}
-    return dict(head, fares=fares.block(language), **said)
+    return dict(head, fares=fares.block(language, text), **said)
 
 
 class Tripwright:
@@ -924,7 +925,7 @@ class Tripwright:
             if points_note:
                 response["points_note"] = points_note
             if scenario != "system" and fares.asks(text):
-                response = with_fares(response, language, bound=1100 if opens else 600)
+                response = with_fares(response, language, bound=1100 if opens else 600, text=text)
         if self.committer is not None:
             response["sync"] = self.committer.status()
             self.committer.poke()
