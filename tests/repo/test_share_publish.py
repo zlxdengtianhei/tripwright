@@ -1,9 +1,10 @@
-"""Effective plan commits trigger one background publication to a local bare repository."""
+"""Effective plan commits of a trip the user said yes to trigger one background publication to a local bare
+repository."""
 import subprocess
 import time
 from copy import deepcopy
 
-from repo_fixtures import Writer, new_repository, plan, seeded
+from repo_fixtures import Writer, new_repository, page_answer, plan, seeded
 from tripwright.site.publish import connect
 
 
@@ -25,7 +26,7 @@ def outcome(writer, trip, status, version):
         except ValueError:
             pass
         time.sleep(0.05)
-    raise AssertionError("publication did not finish")
+    raise AssertionError(f"publication did not finish: {record if 'record' in locals() else None}")
 
 
 def test_effective_commit_publishes_then_blocked_and_clean_versions(writer, tmp_path):
@@ -34,6 +35,7 @@ def test_effective_commit_publishes_then_blocked_and_clean_versions(writer, tmp_
     connect(tmp_path / "data", str(bare))
     writer.service.committer.publisher.data_dir = tmp_path / "data"
     writer.service.committer.publisher.quiet = 0.05
+    page_answer(writer)
     original = plan()
     changed = deepcopy(original)
     changed["title"] = "Changed by an effective commit"
@@ -53,7 +55,7 @@ def test_effective_commit_publishes_then_blocked_and_clean_versions(writer, tmp_
     leaking["days"][0]["notes"] = "Booking number: ZQ81AB772"
     blocked = change(writer, leaking, "blocked")
     record = outcome(writer, original["id"], "blocked", blocked)
-    assert record["blocked"] == {"order-like identifier": [original["days"][0]["date"] + ".html"]}
+    assert record["blocked"] == {"booking reference": [original["days"][0]["date"] + ".html"]}
     assert "ZQ81AB772" not in str(record)
     assert any(item["kind"] == "share_blocked" for item in writer.turn("Next turn", "notice")["notices"])
 
@@ -94,8 +96,10 @@ def test_first_plan_without_new_trip_opens_git_trip_and_replaces_failure(tmp_pat
             publish(value.root, data_dir=tmp_path / "data", store=value.store)
         assert value.store.get("share", "local", "unknown")["error"] == "trip_unavailable"
         content = plan()
-        version = change(value, content, "first-without-new-trip")
-        record = outcome(value, content["id"], "published", version)
+        change(value, content, "first-without-new-trip")
+        page_answer(value)
+        version = value.service.versions.current("local")
+        record = outcome(value, content["id"], "published", dict(id=version["id"]))
         config = layout.parse("tripwright.yaml", (value.root / "tripwright.yaml").read_text())
         assert config["current_trip"] == content["id"]
         assert (value.root / "trips" / content["id"] / "plan/days/2030-06-10.yaml").is_file()

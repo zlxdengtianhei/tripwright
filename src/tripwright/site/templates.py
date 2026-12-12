@@ -385,7 +385,7 @@ SHARE_BASE = """<!doctype html>
 <main class="wrap">
 {% block main %}{% endblock %}
 </main>
-<footer class="wrap">{{ label('分享给朋友看的行程概览：人名用代号，住处只写城区。时刻与安排以出行当天为准。','A shared overview of the plan: people appear as codes and places to stay only by district. Times and plans may still change.') }}{% if untranslated %}<br>{{ label('部分内容只有中文。','Some texts are in Chinese only.') }}{% endif %}<br>{{ label('更新于','Updated') }} {{ updated }}</footer>
+<footer class="wrap">{% if redacted %}{{ label('分享给朋友看的行程概览：人名用代号，住处只写城区。时刻与安排以出行当天为准。','A shared overview of the plan: people appear as codes and places to stay only by district. Times and plans may still change.') }}{% else %}{{ label('分享给朋友看的行程概览，内容照计划原样公开。时刻与安排以出行当天为准。','A shared overview of the plan, shown as the plan has it. Times and plans may still change.') }}{% endif %}{% if untranslated %}<br>{{ label('部分内容只有中文。','Some texts are in Chinese only.') }}{% endif %}<br>{{ label('更新于','Updated') }} {{ updated }}</footer>
 <script>{{ script|safe }}</script>
 </body>
 </html>"""
@@ -478,7 +478,7 @@ SHARE_DAY = """{% extends 'base' %}{% import 'figure' as f with context %}
 <p class="crumb"><a href="index.html" data-lang-link>← {{ label('总览','Overview') }}</a></p>
 <p class="kicker">{{ t(day.label) }} · {{ t(day.short) }}</p>
 <h1 class="daytitle">{{ t(day.title, day.marks) }}</h1>
-<p class="meta">{% if day.sunset %}{{ label('日落','Sunset') }} {{ day.sunset }}{% endif %}{% if day.stay %}{% if day.sunset %} · {% endif %}{{ label('住处','Stay') }}: {{ t(day.stay) }}{% endif %}</p>
+<p class="meta">{% if day.sunset %}{{ label('日落','Sunset') }} {{ day.sunset }}{% endif %}{% if day.stay %}{% if day.sunset %} · {% endif %}{{ label('住处','Stay') }}: {{ t(day.stay) }}{% if day.stay_map %} <a class="gmap" href="{{ day.stay_map }}" target="_blank" rel="noopener noreferrer">{{ label('地图','Map') }} ↗</a>{% endif %}{% endif %}</p>
 <div class="day{% if day.figure %} with-figure{% endif %}">
 {% if day.anchors %}
 <section class="blk keytimes">

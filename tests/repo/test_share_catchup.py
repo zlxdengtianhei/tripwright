@@ -8,7 +8,7 @@ from __future__ import annotations
 import subprocess
 from copy import deepcopy
 
-from repo_fixtures import TRIP, Writer, new_repository, plan, seeded
+from repo_fixtures import TRIP, Writer, new_repository, page_answer, plan, seeded
 from tripwright.repo.files import check
 from tripwright.site.publish import connect, republish
 
@@ -23,6 +23,7 @@ def test_a_running_service_accepts_a_catch_up_publish_from_the_command_line(tmp_
         connect(data, str(bare))
         writer.service.committer.publisher.data_dir = data
         writer.service.committer.publisher.quiet = 0.05
+        page_answer(writer)
         before = check(writer.repository)["problems"]
 
         results = republish(writer.root, data_dir=data, owner="local")
@@ -48,7 +49,7 @@ def test_a_running_service_accepts_a_catch_up_publish_from_the_command_line(tmp_
         assert len(after) <= len(before)
         head = subprocess.run(["git", "-C", str(writer.root), "log", "--format=%s", "-3"],
                               capture_output=True, text=True, check=True).stdout.splitlines()
-        assert "tripwright: choose public page path" in head
+        assert "tripwright: record the user's public page choice" in head  # the yes, written into share.yaml with its path
     finally:
         writer.service.committer.stop()
         writer.close()

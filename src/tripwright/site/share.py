@@ -1,17 +1,28 @@
-"""The page friends read: the committed plan as a static site with the private parts rewritten (D-83).
+"""The page friends read: the committed plan as a static site (D-83).
 
 A home page (intro, route, map, one row per day) and one page per day: key times, a figure, places to go with a map
 link each, how to get around, then the details folded. The places to go carry numbered pins, the same on the figure
 (`figure`); the look is a scheme (`theme`). Decisions, memory, messages, evidence, fares and bookings are never read
-into it. Rewrites, from the trip's own records:
+into it.
+
+By default the page shows the plan as the private repository has it (the user, 2026-12-12: privacy is not the main
+burden; the trip, the search results, the travellers and the addresses go public, because a wrong address on the way
+there costs more): people by name, a place to stay by its name and address with a map link, flight numbers as written.
+The user chooses whether a trip gets a page at all (site/publish.py). The scan then stops only what someone holding
+the page could use directly (`privacy.PUBLIC_BLOCKS`: keys and tokens, payment cards, identity documents, booking and
+ticket references, and a word of the user's own list).
+
+`redact=True` (`redact: true` in share.yaml) keeps the older rewrites, from the trip's own records:
 - every person in `profile/people.yaml` and the plan's `people` becomes a code (Traveler A / 旅伴 A), the user too;
 - a place to stay loses its name, address and coordinates: "a hostel in 1100 Wien" / "1100 Wien 的青旅"; the way in
   and out of it is written as for any other place, but minutes of walking from the door and door wording are cut;
-- a flight number becomes "flight" / "航班".
-The pages are written to a new folder beside the output and scanned there (`scan_tree`). A name, a stay's name or a
-flight number the scan still finds is swapped for its generic word and the page is kept; an email, a phone number,
-an order or ticket number, a passport number or a word of the user's own list stops the build: the old output stays,
-and the finding names its category and page, never the value. Only a clean folder replaces the output, in one rename.
+- a flight number becomes "flight" / "航班";
+and its stricter scan: a name, a stay's name or a flight number the scan still finds is swapped for its generic word
+and the page is kept; an email or a phone number stops the build too.
+
+The pages are written to a new folder beside the output and scanned there (`scan_tree`). A finding that stops the
+build leaves the old output as it was, and names its category and page, never the value. Only a clean folder replaces
+the output, in one rename.
 
 English is the default language. Program words are bilingual; the user's own words (Chinese in the plan) are shown in
 English from `english` (rewritten Chinese → English, supplied by the agent), else as they are, and listed in
@@ -32,9 +43,10 @@ from urllib.parse import quote
 from jinja2 import DictLoader, Environment, select_autoescape
 from markupsafe import Markup, escape
 
-from . import figure as fig, theme as themes
+from . import figure as fig, privacy, theme as themes
 from .assets import SHARE_SCRIPT
-from .privacy import POLICY_WORD, Policy, PrivacyError, STAY_WORDS, flight_numbers, phone_digits, phone_numbers, redact, scan_text, stay_text, swap_words
+from .privacy import (POLICY_WORD, Policy, PrivacyError, STAY_WORDS, flight_numbers, phone_digits, phone_numbers, redact,
+                      scan_text, stay_text, swap_words)
 from .templates import SHARE_BASE, SHARE_DAY, SHARE_FIGURE, SHARE_INDEX, SHARE_LOG
 
 MARKER = ".tripwright-share"
@@ -104,17 +116,21 @@ def _tokens(text: str) -> list[str]:
 
 @dataclass
 class Rules:
-    """What the trip's own records say is private, as two rewrite policies (Chinese and English words) and one scan."""
+    """What the trip's own records say is private, as two rewrite policies (Chinese and English words) and one scan.
+    `codes` are the words a person is shown by: the name, or Traveler A / 旅伴 A when `redact`."""
     zh: Policy
     en: Policy
     codes: dict[str, tuple[str, str]]
+    redact: bool = True
 
     @classmethod
-    def of(cls, plan: dict, people: list[dict] = (), extra: Policy | None = None) -> "Rules":
-        zh, en = Policy(flight="航班"), Policy(flight="flight")
+    def of(cls, plan: dict, people: list[dict] = (), extra: Policy | None = None, *, redact: bool = True) -> "Rules":
         persons = {}
         for person in [*plan.get("people", []), *people]:
             persons.setdefault(person.get("id") or person.get("name"), person)
+        if not redact:
+            return cls.full(plan, persons, extra)
+        zh, en = Policy(flight="航班"), Policy(flight="flight")
         codes = {}
         for index, (identifier, person) in enumerate(persons.items()):
             letter = chr(ord("A") + index) if index < 26 else str(index + 1)
@@ -167,12 +183,34 @@ class Rules:
             for key, value in _private_fields(booking):
                 zh.add(value, None, "order-like identifier")
                 en.add(value, None, "order-like identifier")
-        if extra is not None:
-            for policy in (zh, en):
-                policy.replacements.extend(extra.replacements)
-                policy.forbidden.extend(extra.forbidden)
-                policy.categories.update(extra.categories)
+        _extend(zh, en, extra)
         return cls(zh=zh, en=en, codes=codes)
+
+    @classmethod
+    def full(cls, plan: dict, persons: dict, extra: Policy | None) -> "Rules":
+        """The plan as it is: people by name, nothing rewritten; the scan looks for `PUBLIC_BLOCKS` and the values a
+        booking keeps under order-like keys (its reference, its confirmation number)."""
+        zh, en = Policy(blocks=privacy.PUBLIC_BLOCKS), Policy(blocks=privacy.PUBLIC_BLOCKS)
+        codes = {}
+        for index, (identifier, person) in enumerate(persons.items()):
+            letter = chr(ord("A") + index) if index < 26 else str(index + 1)
+            name = str(person.get("name") or "").strip()
+            codes[identifier] = (name, name) if name else (f"旅伴 {letter}", f"Traveler {letter}")
+        for booking in plan.get("bookings", []):
+            for _, value in _private_fields(booking):
+                zh.add(value, None, "booking reference")
+                en.add(value, None, "booking reference")
+        _extend(zh, en, extra)
+        return cls(zh=zh, en=en, codes=codes, redact=False)
+
+
+def _extend(zh: Policy, en: Policy, extra: Policy | None):
+    """The user's own list (a word, or a word => its replacement) on top of the trip's rules."""
+    if extra is not None:
+        for policy in (zh, en):
+            policy.replacements.extend(extra.replacements)
+            policy.forbidden.extend(extra.forbidden)
+            policy.categories.update(extra.categories)
 
 
 # in a flight booking's own words any designator counts, also one that looks like a train (EN 8811) or ICAO (RYR755)
@@ -263,6 +301,9 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
     rules = words.rules
     extras = extras or {}
     places = {place["id"]: place for place in plan.get("places", [])}
+    # a stay is hidden (district and kind only, no point, no walk from the door) only on a redacted page; on a full
+    # page it is a place like any other, with its name, address and map link (the user, 2026-12-12: 地址不能搞错)
+    hidden = is_stay if rules.redact else (lambda place: False)
     everyone = {person.get("id") or person.get("name") for person in plan.get("people", [])}
     zone = ZoneInfo(plan.get("timezone") or "UTC")
     marks = _changes(extras.get("changes"))
@@ -281,7 +322,7 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
         place = places.get(identifier)
         if place is None:
             return None
-        if is_stay(place):
+        if hidden(place):
             return dict(id=identifier, stay=stay_phrase(place))
         local = redact(str(place.get("name_local") or place.get("name") or ""), rules.en)
         name = words(place.get("name"))
@@ -331,6 +372,9 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
             here = places.get(block.get("place"))
             before = places.get(blocks[index - 1].get("place")) if index else None
             after = places.get(blocks[index + 1].get("place")) if index + 1 < len(blocks) else None
+            if not rules.redact:
+                flags.append((False, False))
+                continue
             arriving = is_stay(here) or any(
                 re.search(r"回|back", f"{words(blocks[index].get(key)).zh} {words(blocks[index].get(key)).en}", re.I)
                 for key in ("text", "note") if words(blocks[index].get(key)))
@@ -403,8 +447,11 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
     for number, raw in enumerate(raw_days, 1):
         short, long, label, chip = _date_words(raw["date"], number)
         base = places.get(raw.get("base"))
-        stay = None
-        if base is not None:
+        stay, stay_map = None, None
+        if base is not None and is_stay(base) and not rules.redact:
+            shown = place_view(base["id"])
+            stay, stay_map = shown["name"] or words(shown["local"]), shown["map_url"]
+        elif base is not None:
             stay = stay_phrase(base) if is_stay(base) else words.pair(
                 f"过夜：{redact(str(base.get('name') or base.get('name_local')), rules.zh)}",
                 f"Overnight: {redact(str(base.get('name_local') or base.get('name')), rules.en)}")
@@ -420,7 +467,7 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
         days.append(dict(
             date=raw["date"], short=short, long=long, label=label, chip=chip, title=words(raw.get("title")) or long,
             head=None, rest=None,
-            area=words(raw.get("area")), sunset=raw.get("sunset"), stay=stay, notes=words(raw.get("notes")), rain=words(raw.get("rain_plan")),
+            area=words(raw.get("area")), sunset=raw.get("sunset"), stay=stay, stay_map=stay_map, notes=words(raw.get("notes")), rain=words(raw.get("rain_plan")),
             anchors=[dict(time=anchor.get("time"), text=words(anchor.get("text")),
                           at=datetime.fromisoformat(f"{raw['date']}T{anchor.get('time')}").replace(tzinfo=zone).isoformat())
                      for anchor in sorted(raw.get("anchors", []), key=lambda anchor: anchor.get("time") or "")],
@@ -442,7 +489,7 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
         if any(stop["lat"] is not None for stop in route) else None
     return dict(trip_title=words(plan.get("title")) or words.pair("行程", "Trip"), days=days, route=route,
                 kicker=_span(plan.get("start"), plan.get("end")), intro=words(extras.get("intro")), zone=plan.get("timezone") or "UTC",
-                figure=route_figure,
+                figure=route_figure, redacted=rules.redact,
                 travelers=travelers if len(everyone) > 1 and travelers.en else None)
 
 
@@ -673,16 +720,16 @@ SWAPPED = ("person name", "lodging", "flight number")
 
 def share_site(plan: dict, out_dir, *, people: list[dict] = (), english: dict[str, str] | None = None,
                privacy_policy: Policy | None = None, now: datetime | None = None, extras: dict | None = None,
-               theme: str | None = None) -> dict:
+               theme: str | None = None, redact: bool = False) -> dict:
     """Build the share pages into `out_dir`: written and scanned in a new folder beside it, swapped in only when clean.
 
-    A person's name, a stay's name or a flight number that the scan finds anyway is swapped for its generic word in the
-    page it was found on, and the build goes on; anything else it finds raises ShareBlocked (categories and pages, no
-    values) and leaves `out_dir` as it was. Returns `{out, pages, untranslated, swapped, rules}`; `swapped` maps each
-    swapped category to its pages."""
+    The plan as it is, unless `redact`. On a redacted page a person's name, a stay's name or a flight number that the
+    scan finds anyway is swapped for its generic word in the page it was found on, and the build goes on. Anything else
+    the scan finds raises ShareBlocked (categories and pages, no values) and leaves `out_dir` as it was. Returns
+    `{out, pages, untranslated, swapped, rules}`; `swapped` maps each swapped category to its pages."""
     if not plan or not plan.get("days"):
         raise ValueError("No committed plan with days to share")
-    rules = Rules.of(plan, list(people), privacy_policy)
+    rules = Rules.of(plan, list(people), privacy_policy, redact=redact)
     pages, untranslated = render_pages(plan, rules, english=english, now=now, extras=extras, theme=theme)
     output = Path(out_dir).expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)

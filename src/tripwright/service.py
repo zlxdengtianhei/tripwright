@@ -178,6 +178,36 @@ RESTORED_SAY = dict(zh=dict(page="已撤回：计划回到第 {restored} 版，�
                             offer="We also have a cautious mode: I show you a change first and save it only after you agree. "
                                   "Worth considering; to switch, reply “ask me first from now on”."))
 SAY_HOW = dict(zh="回答末尾原样带上 say。", en="End the answer with say as it is.")
+# Whether this trip gets a public page (the user, 2026-12-12: 默认不部署；行程确认或网页回答完成后，由 Agent 主动询问
+# 用户是否部署并告知风险). Asked once per trip, after a plan is saved, while a public repository is connected and the
+# trip has no answer; the commit receipt carries it in tell_user.say, else the next turn in ask. `kept`: the trip had
+# a page before this rule, which now stays as it was until the user answers.
+SHARE_ASK = dict(
+    zh=dict(new="要不要把这趟行程发成公开网页，方便分享和导航？先说清：发了以后，计划里的内容会照原样公开在 GitHub 的公开仓库和公开网页上，"
+                "包括住址、同行人名字、住的地方、查到的班次和人数，拿到链接或翻到仓库的人都能看到；之后每次改计划，页面跟着更新。"
+                "密钥和令牌、银行卡号、证件号、订单号和取票码不会发出去。要发就说一声；不回就不发，以后想发随时说。",
+            kept="这趟行程已有公开网页（{url}）。现在改成发前先问你：从这一版起它不再自动更新，网上留着旧版。要继续更新吗？先说清：继续的话，"
+                 "页面会照计划原样显示住址、同行人名字、住的地方、班次和人数，公开在 GitHub 的公开仓库和公开网页上，谁都能看到。"
+                 "说“继续”就更新，说“撤掉”就删掉这页；不回就保持旧版不动。",
+            default="用户没答，这趟不发公开网页", kept_default="用户没答，公开网页保持旧版、不更新"),
+    en=dict(new="Shall I put this trip on a public web page, for sharing and finding the way? First, what that means: the plan "
+                "goes public as it is, in a public GitHub repository and on a public page, with the addresses, the names of the "
+                "people travelling, where you stay, the departures found and how many travel; anyone with the link or who finds "
+                "the repository can read it, and each later change of the plan updates it. Keys and tokens, card numbers, ID "
+                "numbers and booking or ticket references are never published. Say yes if you want it; without an answer "
+                "nothing is published, and you can ask for it any time.",
+            kept="This trip already has a public page ({url}). Pages are now published only after you say so: from this "
+                 "version on it is not updated, and the old version stays online. Shall I keep it up to date? First, what that "
+                 "means: the page then shows the plan as it is, with the addresses, the names of the people travelling, where "
+                 "you stay, the departures and how many travel, in a public GitHub repository and on a public page anyone "
+                 "can read. Say “keep it updated” to update it or “take it down” to remove it; without an answer it stays "
+                 "as it is.",
+            default="The user did not answer; no public page for this trip",
+            kept_default="The user did not answer; the public page stays as it was, without updates"))
+SHARE_THEN = ("Record the user's answer in turn's record as this setting, with the user's own words in quote: value on (publish "
+              "and keep it updated), no (do not publish; a page already online stays as it is) or off (remove the page). "
+              "Never record it without the user's words. After on, the page is built and pushed in the background within "
+              "about a minute; state(view='sync') gives its address under public_pages.")
 # What `propose(ctx_id, restore_version=N)` tells the host to do next: the version is saved already (2026-11-28: the host
 # decides which version the user wants back; the service only does it, in this one call).
 RESTORE_NEXT = dict(zh=dict(taken="撤回已经做好了（服务已回到第 {number} 版，那几轮记下的条目随撤回撤掉）：不要再 commit，"
@@ -682,6 +712,9 @@ class Tripwright:
                 if refused_record:
                     recorded = dict(recorded, not_recorded=[*recorded["not_recorded"],
                                                             self._refused_record(record, refused_record, event_id, language=language)])
+                if self.committer is not None and any(item.get("key") == "share_page" for item in self.store.all("items", owner)
+                                                      if item["id"] in recorded["changed"]):
+                    self.committer.publisher.answered()  # the answer about the public page: publish after this turn's commit
                 ineffective = self._settings_not_in_effect(owner, [item for item in self.store.all("items", owner)
                                                                     if (item.get("source") or {}).get("event") == event_id], language)
                 if ineffective:
@@ -713,6 +746,9 @@ class Tripwright:
             at = context["snapshot"]["taken_at"]
             known = consider.sources(self.store, owner, plan or None, at=at, language=language)
             asked = consider.asks(self.store, owner, plan or None, scenario=scenario, scope=scope, at=at, language=language, known=known)
+            share_question = self._share_question(owner, plan or None, language) if current["number"] else None
+            if share_question:
+                asked.append(share_question)
             considered = consider.build(self.store, owner, pack=shown["pack"], plan=plan or None, scenario=scenario, at=at, language=language)
             context.update(pack=shown["pack"], asked=[dict(id=question["id"], scope=question.get("scope", {})) for question in asked],
                            options_pending=bool(recorded.get("crowding")))
@@ -1836,6 +1872,14 @@ class Tripwright:
         # next ends with how to undo it. The receipt is the last thing it reads before writing (2026-11-13: the same
         # sentence in propose's tell_user was not said in 2 runs of 2).
         undo = self._saved_say(owner, draft, version, ask_first)
+        if not ledger_only(draft):
+            # the plan is saved: the first time on this trip, ask whether it gets a public page, at the end of the answer
+            language = "en" if self._reply_language(owner) == "en" else "zh"
+            question = self._share_question(owner, version.get("plan"), language)
+            if question:
+                gap = " " if language == "en" else ""
+                undo = dict(undo or dict(how=SAY_HOW[language]), say=gap.join(filter(None, [(undo or {}).get("say"), question["say"]])),
+                            share_page=question)
         ids = {item.get("id") for item in (draft.get("changes") or {}).get("items", [])}
         ineffective = self._settings_not_in_effect(owner, [item for item in self.store.all("items", owner) if item["id"] in ids],
                                                    self._reply_language(owner)) if ids else []
@@ -1852,7 +1896,7 @@ class Tripwright:
             return None
         proactive = not ask_first and not self.asks_first(owner)
         language = "en" if self._reply_language(owner) == "en" else "zh"
-        page = "page" if self._page_connected() else "plain"
+        page = "page" if self._page_publishing(owner) else "plain"
         restored = version.get("restored_from")
         if restored is not None:
             words = RESTORED_SAY[language]
@@ -1959,12 +2003,59 @@ class Tripwright:
         return self._taken_back(owner, draft, "reinstate")
 
     def _page_connected(self) -> bool:
-        """A public page is connected: the committer's publisher rebuilds it in the background after each new version."""
+        """A public repository is connected: a trip whose user said yes is rebuilt in the background after each new version."""
         if self.committer is None:
             return False
         from tripwright.site.publish import share_connection
 
         return share_connection(self.committer.publisher.data_dir) is not None
+
+    def _share_choice(self, owner: str, trip: str | None) -> tuple[dict, dict | None]:
+        """The trip's committed share.yaml (`{}` without one) and the user's newest answer in the ledger, or None."""
+        from tripwright.site import publish
+
+        committer = self.committer
+        if committer is None:
+            return {}, None
+        try:
+            settings = publish.choice(committer.repo, trip, committer.repo.canonical()) if trip else {}
+        except (publish.PublishError, ValueError):
+            settings = {"invalid": True}  # the publisher records why; a broken share.yaml is not asked about
+        return settings, publish.answer(self.store, owner)
+
+    def _page_publishing(self, owner: str) -> bool:
+        """The current trip's page is rebuilt after each new version: connected, and the user said yes."""
+        if not self._page_connected():
+            return False
+        settings, given = self._share_choice(owner, self.current_trip(owner))
+        return bool((given["choice"] if given else settings).get("publish")) and not (given["choice"] if given else settings).get("off")
+
+    def _share_question(self, owner: str, plan: dict | None, language: str) -> dict | None:
+        """Once per trip, the question whether it gets a public page (SHARE_ASK); None when it is not to be asked: no
+        public repository, no saved plan, an answer in share.yaml or the ledger, or asked already. Asking marks it."""
+        from tripwright.site import publish
+
+        if not plan or not plan.get("days") or self.committer is None or not self._page_connected():
+            return None
+        trip = plan.get("id")
+        settings, given = self._share_choice(owner, trip)
+        if settings.get("invalid") or publish.decided(settings) or given is not None:
+            return None
+        try:
+            if self.store.get("share", owner, trip).get("asked"):
+                return None
+        except ValueError:
+            pass
+        words = SHARE_ASK["en" if language == "en" else "zh"]
+        connection = publish.share_connection(self.committer.publisher.data_dir) or {}
+        kept = settings.get("path")
+        publish._record(self.store, owner, trip, asked=now())
+        return dict(id="share_page",
+                    say=words["kept"].format(url=publish._page_url(connection, kept)) if kept else words["new"],
+                    default=words["kept_default" if kept else "default"], then=SHARE_THEN,
+                    record=dict(items=[dict(kind=consider.SETTING, key=publish.SETTING, value="on, no or off", subject=["*"],
+                                            strength="prefer", quote="<the user's words>", text="<one sentence>",
+                                            source={"event": "this", "basis": "user_explicit"})]))
 
     def result(self, owner: str, job_id: str, *, cancel: bool = False, ack_events: list[str] | None = None,
                report: dict | None = None) -> dict:

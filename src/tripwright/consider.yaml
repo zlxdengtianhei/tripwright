@@ -11,6 +11,7 @@ kinds:
   ask_languages: {stability: stable, zh: 询问语言, en: Languages for asking}
   stability: {stability: stable, zh: 改动频率, en: Change rate}
   save_mode: {stability: stable, zh: 存前问不问, en: Save mode}
+  share_page: {stability: stable, zh: 发不发公开网页, en: Public page}
   long_term: {stability: stable, zh: 长期偏好, en: Long-term preference}
   note: {stability: changing, zh: 地区须知, en: Local note}
   must_go: {stability: changing, zh: 必须去的, en: Must-go answer}
@@ -28,6 +29,7 @@ settings:
   must_go: must_go
   stability: stability
   save_mode: save_mode
+  share_page: share_page
 
 # 每个场景列哪些种类、最多几条（超出的数出来，`state(view='memory')` 列全）。快问只列直接相关的；没有计划时（从零计划）列全。
 scenarios:
@@ -41,7 +43,7 @@ scenarios:
   scratch: {limit: null, kinds: [rule, decision, preference, want_to_go, long_term, must_go, person, destination, source, app, ask_languages, note, stability, save_mode]}
 
 # 列的次序：必须项在前，接着是定了基本不变的，再是常变的。
-order: [rule, decision, must_go, destination, person, long_term, preference, want_to_go, source, app, ask_languages, note, stability, save_mode]
+order: [rule, decision, must_go, destination, person, long_term, preference, want_to_go, source, app, ask_languages, note, stability, save_mode, share_page]
 
 # 起草询问时语言代号的叫法（regions.yaml 的 languages 与 ask_languages 条目用代号）。
 languages:

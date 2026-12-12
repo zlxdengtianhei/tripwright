@@ -2,7 +2,7 @@
 
 An example file holds `trip` (the Trip shape, Chinese as the original text), `english` (each Chinese text → its English)
 and optionally `share` (the home page's `intro` and `route`, and `changes`, what really changed; see `share.render_pages`). It is built the same way as a
-trip repository's page, privacy scan included, but nothing is read from or written to a repository."""
+trip repository's page with `redact: true`, scan included, but nothing is read from or written to a repository."""
 from __future__ import annotations
 
 import argparse
@@ -26,8 +26,10 @@ def load_example(path) -> tuple[dict, dict[str, str], dict]:
 
 
 def build_example(path, out_dir, **options) -> dict:
+    """An example page is redacted unless `redact=False` is given: the homepage's example is a real trip, shown with
+    codes for its people and districts for its stays."""
     plan, english, extras = load_example(path)
-    return share_site(plan, out_dir, english=english, extras=extras, **options)
+    return share_site(plan, out_dir, english=english, extras=extras, **dict(dict(redact=True), **options))
 
 
 def main(argv=None) -> int:

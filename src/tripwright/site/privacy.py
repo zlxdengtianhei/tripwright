@@ -29,6 +29,87 @@ PHONE = (
 )
 POLICY_WORD = "private policy word"
 
+# What a public page may never carry, whatever the plan says (the user, 2026-12-12: privacy is not the main burden; the
+# trip, its search results, the number of travellers, the addresses and the companions go public as the private
+# repository has them). Only what someone holding the page could use directly is stopped: keys and tokens, payment card
+# numbers, identity document numbers and booking or ticket references. This is the one place to change that list: add
+# a category here and give its patterns in BLOCKED; `Policy.blocks` and the share pages read it from here.
+PUBLIC_BLOCKS = ("credential", "bank card", "identity document", "booking reference")  # credential: keys, tokens, passwords, door codes
+# The older, stricter scan (`share.yaml` redact: true, and the private site build): every category above, plus emails,
+# phone numbers, flight numbers and any long number that looks like an order.
+REDACTED_BLOCKS = ("email", "order-like identifier", "flight number", "phone number", "credential", "bank card", "identity document")
+
+CREDENTIAL = (
+    re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])", re.I),
+    re.compile(r"(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,})"),
+    re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"),
+    re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}"),
+    re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    # a labelled key or password: its value has a digit (a word after "secret:" is a description, not a key)
+    re.compile(r"(?:api[ _-]?key|access[ _-]?token|auth[ _-]?token|secret|password|passwd|wi-?fi\s*(?:password|key)|密码|口令|密钥|令牌)"
+               r"\s*[:=：]\s*(?=[A-Za-z0-9_\-+/=.]*\d)[A-Za-z0-9_\-+/=.]{6,}", re.I),
+    # the code that opens the door of the stay, whose address the page shows
+    re.compile(r"(?:门禁码|门禁密码|门锁密码|开门密码|密码锁|钥匙盒|door\s*code|key\s*(?:box|safe)\s*code|lock\s*box\s*code|keybox|"
+               r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)\s*[:：#]?\s*[A-Za-z0-9#*]{3,}", re.I),
+)
+CARD = re.compile(r"(?<![\d+.,/-])(?:\d{4}[ -]){3}\d{1,7}(?![\d.,])|(?<![\d+.,/-])\d{13,19}(?![\d.,])")
+IDENTITY = (
+    re.compile(r"(?:护照号码?|护照|身份证号码?|身份证|证件号码?|港澳通行证|台胞证|passport\s*(?:no\.?|number|#)?|"
+               r"(?<![A-Za-z])(?:national\s*)?id(?:entity)?\s*card\s*(?:no\.?|number)?|Reisepass(?:nummer)?|Ausweis(?:nummer)?|"
+               r"num[ée]ro\s*de\s*passeport)\s*[:：#]?\s*[A-Za-z]{0,2}[0-9][A-Za-z0-9]{5,}", re.I),
+    re.compile(r"(?<![0-9])[1-9][0-9]{5}(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx](?![0-9])"),
+)
+BOOKING = (
+    re.compile(r"\bHM[A-Z0-9]{8,}\b"),
+    re.compile(r"(?:订单号|订单编号|预订号|确认号|确认码|预订码|订座号|取票号|取票码|票号|电子客票号?|Buchungsnummer|Reservierungsnummer|"
+               r"Bestellnummer|Buchungscode|Booking\s*(?:number|no\.?|reference|ref\.?|code|id)|"
+               r"(?:confirmation|reservation|order|ticket|e-?ticket)\s*(?:number|no\.?|code|id)|PNR|r[ée]f[ée]rence\s*de\s*r[ée]servation)"
+               r"\s*[:：#]?\s*[A-Za-z0-9][A-Za-z0-9-]{4,}", re.I),
+)
+
+
+def luhn(digits: str) -> bool:
+    total, double = 0, False
+    for character in reversed(digits):
+        value = int(character) * (2 if double else 1)
+        total += value - 9 if value > 9 else value
+        double = not double
+    return total % 10 == 0
+
+
+def bank_cards(text: str) -> list[str]:
+    """Payment card numbers: 13 to 19 digits, alone or in groups of four, that pass the Luhn check."""
+    found = []
+    for match in CARD.finditer(text):
+        digits = re.sub(r"\D", "", match.group(0))
+        if 13 <= len(digits) <= 19 and luhn(digits) and len(set(digits)) > 1:
+            found.append(match.group(0))
+    return found
+
+
+def identity_numbers(text: str) -> list[str]:
+    found = [match.group(0) for match in IDENTITY[0].finditer(text)]
+    for match in IDENTITY[1].finditer(text):
+        value = match.group(0).upper()
+        weights = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+        if "10X98765432"[sum(int(digit) * weight for digit, weight in zip(value, weights)) % 11] == value[-1]:
+            found.append(match.group(0))
+    return found
+
+
+# category → whether a line carries it; the categories a scan looks for are a policy's `blocks`
+DETECTORS = {
+    "email": lambda line: bool(EMAIL.search(line)),
+    "order-like identifier": lambda line: any(pattern.search(line) for pattern in ORDER),
+    "credential": lambda line: any(pattern.search(line) for pattern in CREDENTIAL),
+    "bank card": lambda line: bool(bank_cards(line)),
+    "identity document": lambda line: bool(identity_numbers(line)),
+    "booking reference": lambda line: any(pattern.search(line) for pattern in BOOKING),
+}
+
 # A stay is shown as its district and type, never as a point: the way in and out of it is written as for any other
 # place (line, stops, times), without what pins it to one corner of the district: minutes of walking from the door
 # ("步行 4 分钟", "walk 5′", "a 4 minute walk") and door wording ("门口", "楼下", "at the door").
@@ -101,9 +182,12 @@ class Policy:
     """Private words: each line is `word` (denied) or `word => replacement` (replaced, then denied if still there).
 
     `add` takes the same with a category, which a scan reports instead of the word. `flight` replaces flight numbers.
-    `public_phones` (digits) are a business's published numbers, which a scan lets through."""
+    `public_phones` (digits) are a business's published numbers, which a scan lets through. `blocks` are the categories
+    a scan looks for besides the words: the stricter REDACTED_BLOCKS unless given (a share page in full gives
+    PUBLIC_BLOCKS)."""
 
-    def __init__(self, lines: Iterable[str] = (), *, flight: str | None = None):
+    def __init__(self, lines: Iterable[str] = (), *, flight: str | None = None, blocks: Iterable[str] = REDACTED_BLOCKS):
+        self.blocks = tuple(blocks)
         self.replacements = []
         self.forbidden = []
         self.categories: dict[re.Pattern, str] = {}
@@ -167,15 +251,17 @@ def scan_text(text: str, policy: Policy | None = None) -> list[tuple[int, str]]:
     """(line number, category) for each private finding; the found words themselves are never returned."""
     policy = policy or Policy()
     findings = []
+    blocks = policy.blocks
     for number, line in enumerate(unquote(html.unescape(text)).splitlines(), 1):
-        if EMAIL.search(line):
-            findings.append((number, "email"))
-        if any(pattern.search(line) for pattern in ORDER):
-            findings.append((number, "order-like identifier"))
-        if flight_numbers(line):
-            findings.append((number, "flight number"))
-        if any(phone_digits(found) not in policy.public_phones for found in phone_numbers(line)):
-            findings.append((number, "phone number"))
+        for category in blocks:
+            if category == "flight number":
+                hit = bool(flight_numbers(line))
+            elif category == "phone number":
+                hit = any(phone_digits(found) not in policy.public_phones for found in phone_numbers(line))
+            else:
+                hit = DETECTORS[category](line)
+            if hit:
+                findings.append((number, category))
         for category in dict.fromkeys(policy.categories.get(pattern, POLICY_WORD) for pattern in policy.forbidden if pattern.search(line)):
             findings.append((number, category))
     return findings

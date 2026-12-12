@@ -83,5 +83,17 @@ def seeded(writer: Writer, *, days: int = 1) -> dict:
     return version
 
 
+def page_answer(writer: Writer, key: str = "page-yes", value: str = "on", *, basis: str = "user_explicit") -> dict:
+    """The user answers "publish this trip?" in a turn (the share_page setting, the user's own words), and the turn
+    is committed: the publisher then picks the answer up."""
+    plan = writer.service.versions.current(writer.owner)["plan"]
+    words = {"on": "Yes, put this trip on a public page", "no": "No public page, thanks", "off": "Take the public page down"}[value]
+    turn = writer.turn(words + ".", key, speaker=plan["people"][0]["id"], record=dict(items=[dict(
+        kind="setting", key="share_page", value=value, subject=["*"], strength="prefer", quote=words, text=words,
+        source={"event": "this", "basis": basis})]))
+    writer.service.committer.flush()
+    return turn
+
+
 def by_id(tables: dict) -> dict:
     return {table: {record["id"]: record for record in records} for table, records in tables.items()}

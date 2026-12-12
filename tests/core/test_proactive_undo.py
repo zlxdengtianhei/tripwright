@@ -118,7 +118,7 @@ def test_nothing_to_go_back_to_gives_no_versions_list(trip):
 
 
 def test_with_a_public_page_the_sentence_says_the_page_is_being_updated(trip, monkeypatch):
-    monkeypatch.setattr(type(trip), "_page_connected", lambda self: True)
+    monkeypatch.setattr(type(trip), "_page_publishing", lambda self, owner: True)  # connected, and the user said yes
     server = create_server(trip, local_user="alice", manage_jobs=False)
     _, _, version = host_change(server, trip, "page")
     assert version["tell_user"]["say"] == "当前是主动模式：改动已存，现在开始更新页面；想撤回，直接回复“撤回”。"

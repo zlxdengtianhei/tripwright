@@ -1,4 +1,5 @@
-"""`share connect` publishes every existing trip once: one line per trip, safe failures, exit codes.
+"""`share connect` publishes once every existing trip the user said yes to and lists the others: one line per trip,
+safe failures, exit codes.
 
 All people, places and numbers are invented; the public repository is a local bare repository.
 """
@@ -66,8 +67,8 @@ def test_connect_publishes_every_existing_trip_and_skips_the_one_turned_off(tmp_
     path = settings_path(root, first["id"])
     assert f"{first['id']}: published — {path}" in out
     assert f"{OFF_TRIP}: public page is off (off: true in trips/{OFF_TRIP}/share.yaml)" in out
-    assert "1 published, 1 off, 0 not published." in out
-    assert "Connected on main." in out and "publishes when you connect" in out
+    assert "1 published, 1 off, 0 without the user's yes, 0 not published." in out
+    assert "Connected on main." in out and "only after the user says yes" in out
     files = remote_files(bare)
     assert f"{path}/index.html" in files and f"{path}/2030-07-14.html" in files
     assert {name.split("/")[0] for name in files} == {path, "robots.txt", ".nojekyll"}
@@ -87,7 +88,7 @@ def test_connect_again_retries_and_prints_the_page_addresses_again(tmp_path, cap
     assert main(["share", "connect", str(bare)]) == 0
 
     out = capsys.readouterr().out
-    assert f"2030-07-fiktiv: published — {path}" in out and "1 published, 0 off, 0 not published." in out
+    assert f"2030-07-fiktiv: published — {path}" in out and "1 published, 0 off, 0 without the user's yes, 0 not published." in out
     assert f"{path}/index.html" in remote_files(bare)
 
 
@@ -96,19 +97,19 @@ def test_connect_reports_scan_categories_without_values_and_keeps_the_connection
     monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(data))
     bare = bare_public(tmp_path)
     leaking = sample_plan()
-    leaking["days"][1]["notes"] = "机场见，电话 +43 660 1234567"
+    leaking["days"][1]["notes"] = "机场见，订单号 FX20300714A"
     root = mirror(data, leaking)
 
     assert main(["share", "connect", str(bare)]) == 2
 
     out = capsys.readouterr().out
     line = next(item for item in out.splitlines() if "2030-07-fiktiv" in item)
-    assert line == ("2030-07-fiktiv: not published — the privacy scan found phone number in 1 file(s); "
+    assert line == ("2030-07-fiktiv: not published — the privacy scan found booking reference in 1 file(s); "
                     "see tripwright share status")
-    assert "1234567" not in out
-    assert "0 published, 0 off, 1 not published." in out
+    assert "FX20300714A" not in out
+    assert "0 published, 0 off, 0 without the user's yes, 1 not published." in out
     assert (data / "share.json").is_file()
-    assert record(root, "2030-07-fiktiv")["blocked"] == {"phone number": ["2030-07-15.html"]}
+    assert record(root, "2030-07-fiktiv")["blocked"] == {"booking reference": ["2030-07-15.html"]}
     assert not any(name.count("/") and name.endswith("index.html") for name in remote_files(bare))
 
 
@@ -129,10 +130,10 @@ def test_connect_reports_a_public_push_failure_and_keeps_the_connection(tmp_path
     line = next(item for item in out.splitlines() if "2030-07-fiktiv" in item)
     assert line == ("2030-07-fiktiv: not published — git push failed; check the public repository and its write access; "
                     "fix it and run this command again")
-    assert "0 published, 0 off, 1 not published." in out and (data / "share.json").is_file()
+    assert "0 published, 0 off, 0 without the user's yes, 1 not published." in out and (data / "share.json").is_file()
 
 
-def test_connect_without_any_trip_says_the_first_plan_will_publish_a_page(tmp_path, capsys, monkeypatch):
+def test_connect_without_any_trip_says_the_agent_asks_after_the_first_plan(tmp_path, capsys, monkeypatch):
     data = tmp_path / "data"
     monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(data))
     bare = bare_public(tmp_path)
@@ -140,8 +141,8 @@ def test_connect_without_any_trip_says_the_first_plan_will_publish_a_page(tmp_pa
     assert main(["share", "connect", str(bare)]) == 0
 
     out = capsys.readouterr().out
-    assert "No trips yet; the first committed plan will publish a page." in out
-    assert "0 published, 0 off, 0 not published." in out
+    assert "No trips yet; the agent asks whether a trip gets a page after its first plan is saved." in out
+    assert "0 published, 0 off, 0 without the user's yes, 0 not published." in out
 
 
 def test_connect_names_a_trip_without_a_committed_plan_and_does_not_count_it_failed(tmp_path, capsys, monkeypatch):
@@ -158,8 +159,8 @@ def test_connect_names_a_trip_without_a_committed_plan_and_does_not_count_it_fai
     assert main(["share", "connect", str(bare)]) == 0
 
     out = capsys.readouterr().out
-    assert "2030-09-empty: no committed plan yet; its first committed plan will publish a page" in out
-    assert "1 published, 0 off, 0 not published." in out
+    assert "2030-09-empty: no committed plan yet; the agent asks about a page after its first plan" in out
+    assert "1 published, 0 off, 0 without the user's yes, 0 not published." in out
 
 
 def test_connect_counts_a_trip_with_its_own_repository_as_not_published(tmp_path, capsys, monkeypatch):
@@ -171,7 +172,7 @@ def test_connect_counts_a_trip_with_its_own_repository_as_not_published(tmp_path
 
     assert main(["share", "connect", str(bare)]) == 2
     out = capsys.readouterr().out
-    assert "2030-07-fiktiv: not published" in out and "0 published, 0 off, 1 not published." in out
+    assert "2030-07-fiktiv: not published" in out and "0 published, 0 off, 0 without the user's yes, 1 not published." in out
     assert directories(bare) == set()
 
 
@@ -302,3 +303,36 @@ def test_connect_waits_for_the_publish_lock_before_replacing_the_public_clone(tm
         assert not swapped.wait(0.2)
     worker.join(5)
     assert not worker.is_alive() and failures == [] and swapped.is_set()
+
+
+def test_connect_publishes_nothing_without_the_users_yes_and_keeps_an_older_page_as_it_was(tmp_path, capsys, monkeypatch):
+    """A trip without an answer is listed, not published; a trip that had a page before the rule (share.yaml with a
+    path and no publish) keeps that page online as it was, without the newer version."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(data))
+    bare = bare_public(tmp_path)
+    root = data / "tenants" / "personal" / "mirror"
+    older = sample_plan()
+    older["id"] = OFF_TRIP
+    trip_repo(root, older)
+    assert main(["share", "connect", str(bare)]) == 0
+    path = settings_path(root, OFF_TRIP)
+    share_settings(root, OFF_TRIP, replace=True, path=path)  # what an older deployment left in share.yaml
+    changed = deepcopy(older)
+    changed["days"][0]["title"] = "不该上线的新版"
+    trip_repo(root, changed)
+    waiting = sample_plan()
+    trip_repo(root, waiting, agreed=False)
+    capsys.readouterr()
+
+    assert main(["share", "connect", str(bare)]) == 0
+
+    out = capsys.readouterr().out
+    assert (f"{waiting['id']}: not published — waiting for the user's yes (the agent asks once; "
+            f"or publish: true in trips/{waiting['id']}/share.yaml)") in out
+    assert f"{OFF_TRIP}: page kept as it was, not updated — {path}" in out
+    assert "0 published, 0 off, 2 without the user's yes, 0 not published." in out
+    files = remote_files(bare)
+    assert {name.split("/")[0] for name in files} == {path, "robots.txt", ".nojekyll"}
+    assert "不该上线的新版" not in files[f"{path}/2030-07-14.html"]
+    assert record(root, waiting["id"])["status"] == "unconfirmed" and record(root, OFF_TRIP)["status"] == "kept"
