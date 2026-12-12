@@ -43,6 +43,14 @@ class WeatherPlace(Model):
     id: str | None = None
 
 
+class LinkLeg(Model):
+    """One flight of a fare search link: IATA codes and YYYY-MM-DD, or YYYY-MM for Skyscanner's month of prices."""
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    origin: str = Field(alias="from")
+    destination: str = Field(alias="to")
+    date: str
+
+
 def solver_clock(value: str) -> str:
     """A clock time the day solver reads: HH:MM, or HH:MM(+1) for the next day."""
     from tripwright.solver.day import ServiceError, mins
@@ -141,7 +149,9 @@ class Arguments(BaseModel):
     when: str | None = None
     arrive_by: bool | None = None
     fresh: bool | None = None
-    place: WeatherPlace | None = None
+    place: WeatherPlace | None = Field(default=None, description=(
+        "weather and opening: a stored place (ID or name) or {name,lat,lon}; links: the town or area of a stay, a name "
+        "as the booking site should search it."))
     date: str | None = None
     lat: float | None = None
     lon: float | None = None
@@ -182,16 +192,31 @@ class Arguments(BaseModel):
         "web_evidence: the sentence as written on the page, verbatim, in its own language."))
     claim: Annotated[str, Field(min_length=1, max_length=1000)] | None = Field(default=None, description=(
         "web_evidence: what the quote is to support, e.g. 'The document desk closes 40 minutes before departure'."))
-    type: Literal["rule", "opening_hours", "event", "place", "price", "other"] | None = Field(default=None, description=(
-        "web_evidence: what kind of fact the quote states."))
-    read_from: Literal["page", "search_snippet"] | None = Field(default=None, description=(
+    type: Literal["rule", "opening_hours", "event", "place", "price", "fare", "other"] | None = Field(default=None, description=(
+        "web_evidence: what kind of fact the quote states. fare = a ticket or room price found for given dates, current "
+        "for 12 hours; the service fetches no fare page. price = a standing price (an entrance fee, a pass), current "
+        "for 30 days."))
+    read_from: Literal["page", "search_snippet", "connector"] | None = Field(default=None, description=(
         "web_evidence: page = read on the page itself (default); search_snippet = only a search result's snippet "
-        "was read, which is recorded but never counts as checked."))
+        "was read, which is recorded but never counts as checked; connector = the answer of another tool the app has "
+        "connected (e.g. Kiwi.com's search-flight): url is the booking link it gave, quote the line it returned; the "
+        "service fetches nothing."))
     check_quote: bool | None = Field(default=None, description=(
         "web_evidence: false skips the service's one fetch of the page to look for the quote."))
     detail: Literal["compact", "full"] | None = Field(default=None, description=(
         "latest_departure: compact (default) gives the first choice, the fallback, the first later ones, the window and "
         "the summary in about 10 KB; full adds every connection and every leg time. The evidence keeps the full result."))
+    # links (2026-12-12)
+    legs: list[LinkLeg] | None = Field(default=None, description=(
+        "links: the flights, each {from, to, date}: IATA codes (LHR, JFK) and YYYY-MM-DD, or YYYY-MM for a month of "
+        "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
+        "an open jaw (up to 6 legs)."))
+    checkin: str | None = Field(default=None, description="links: a stay's first night, YYYY-MM-DD.")
+    checkout: str | None = Field(default=None, description="links: the day a stay ends, YYYY-MM-DD.")
+    adults: int | None = Field(default=None, ge=1, le=9, description="links: adults travelling; default 1.")
+    rooms: int | None = Field(default=None, ge=1, le=9, description="links: rooms for a stay; default 1.")
+    currency: str | None = Field(default=None, description="links: the currency the pages should show, e.g. SEK; "
+                                                           "default: the site's own choice.")
     # open_places (A7)
     near: str | None = Field(default=None, description=(
         "open_places: where to measure from: a place of the trip (ID or name) or 'lat,lon'."))
@@ -255,12 +280,15 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                              f"or {{name,lat,lon}}; available: {available}")
         arguments["place"] = dict(name=found.get("name_local") or found["name"], lat=found["coords"][0], lon=found["coords"][1],
                                   id=found["id"])
+    stay = None  # links: a stay's place is a name for the booking site, not a stored place
+    if kind == "links" and isinstance(arguments.get("place"), str):
+        stay, arguments = arguments["place"], {key: value for key, value in arguments.items() if key != "place"}
     try:
         parsed = Arguments.model_validate(arguments)
     except ValidationError as error:
         raise ValueError("Invalid query arguments: " + "; ".join(input_problems(error, "arguments", SHAPES))) from None
     problems = []
-    if parsed.target is not None and kind in ("latest_departure", "web_evidence", "open_places"):
+    if parsed.target is not None and kind in ("latest_departure", "web_evidence", "open_places", "links"):
         problems.append(f"arguments.target binds transit or weather evidence to a plan fact; {kind} does not take it"
                         + (" (use arguments.anchor_id)" if kind == "latest_departure" else ""))
     if parsed.target is None:
@@ -291,7 +319,7 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                 problems.append(f"arguments.url {error}, got {parsed.url!r}")
     if problems:
         raise ValueError("Invalid query arguments: " + "; ".join(problems))
-    return parsed.model_dump(exclude_none=True, by_alias=True)
+    return dict(parsed.model_dump(exclude_none=True, by_alias=True), **({"place": stay} if stay is not None else {}))
 
 
 def json_value(value):
@@ -1539,6 +1567,34 @@ def stored_web(store: Store, owner: str, new: dict) -> dict | None:
     return None
 
 
+FARE_NOTICE = ("Links only: the service fetched no page and no price. Give the user the links; a price read on one of "
+               "these pages or from a connected fare tool is recorded with query(kind=\"web_evidence\", "
+               "type=\"fare\"), once per price, with its currency in the quote; it is current for 12 hours.")
+
+
+def fare_links(arguments: dict, language: str) -> dict:
+    """query(kind="links"): prefilled fare search links (render.links), built offline. The deployment's own Skyscanner
+    partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID."""
+    from tripwright.render import links
+    legs = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or []]
+    place = arguments.get("place")
+    if isinstance(place, dict):
+        place = place.get("name")
+    try:
+        rows = links.search_links(legs=legs or None, place=place, checkin=arguments.get("checkin"), checkout=arguments.get("checkout"),
+                                  adults=arguments.get("adults", 1), rooms=arguments.get("rooms", 1), currency=arguments.get("currency"),
+                                  partner=os.environ.get("TRIPWRIGHT_SKYSCANNER_PARTNER_ID") or None)
+    except ValueError as error:
+        raise ValueError(f"Invalid query arguments: {error}") from None
+    names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com"}
+    views = dict(zh=dict(day="当天结果", month="整月价格", multicity="多程", search="搜索结果"),
+                 en=dict(day="results", month="month of prices", multicity="multi-city", search="search results"))["zh" if language == "zh" else "en"]
+    summary = ("比价链接（已填好行程与日期；价格在页面上，服务没查价）：" if language == "zh" else
+               "Fare search links (route and dates filled in; prices are on the pages, the service looked up none): ") + \
+        ("；" if language == "zh" else "; ").join(f"{names[row['site']]} {views[row['view']]}" for row in rows)
+    return dict(status="links", kind="links", links=rows, summary=summary, notice=FARE_NOTICE)
+
+
 class QueryRouter:
     def __init__(self, store: Store, *, transit: TransitProvider | None = None,
                  weather: WeatherProvider | None = None, geocode: GeocodeProvider | None = None, mode: str | None = None,
@@ -1572,6 +1628,8 @@ class QueryRouter:
                 return await self._web(owner, arguments, language)
             if kind == "open_places":
                 return dict(self._open_places(arguments, plan, zone, at, language), offer=trip_sources(self.store, owner, plan, None, language)[1])
+            if kind == "links":
+                return fare_links(arguments, language)
             return await self._query(owner, kind, arguments, plan, zone=zone, language=language)
 
     def _zone(self, arguments: dict, plan: dict | None, zone: str | None) -> str | None:
@@ -2272,6 +2330,12 @@ class QueryRouter:
         found, check = "unchecked", None
         if read_from == "search_snippet":
             check = "A search snippet is not the page; the quote was not checked."
+        elif read_from == "connector":
+            check = "Read from a connected tool's answer; there is no page for the service to fetch."
+        elif arguments["type"] == "fare":
+            # a fare's page is a results page built for one search (and may be a fare site's, which the service does
+            # not visit), so its quote could not be found there: it is recorded as read, unchecked
+            check = "A fare is read on a results page built for one search; the service does not fetch it."
         elif arguments.get("check_quote") is False:
             check = "The quote check was not asked for."
         elif self.pages is None:

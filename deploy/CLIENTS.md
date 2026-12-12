@@ -176,6 +176,20 @@ Any client that can add a remote MCP server works with the settings in [What eve
 - **Kimi Work, QwenWork desktop (千问办公), ZCode:** their documentation describes adding a remote MCP server: Kimi Work's Plugin Builder asks for the MCP address; QwenWork uses **扩展 → 连接器 → + 添加** with type `streamable-http`; ZCode uses its MCP settings with type HTTP. We have not checked these step by step.
 - **A client that runs only local (stdio) servers:** set its command to `npx` with the arguments `-y mcp-remote <address>`, a bridge that Linear's MCP documentation uses. Paste the address into that client's settings from the clipboard; it then sits in the client's configuration.
 
+## Optional connectors
+
+TripWright looks up no fares itself: it gives prefilled Skyscanner, Google Flights and Booking.com search links (`query(kind="links")`) and records the prices the app finds, with the time it found them. For live prices inside the conversation, the user can add two official fare connectors next to TripWright. They are optional; add them only if the user wants them.
+
+| Connector | Address | What it finds |
+| --- | --- | --- |
+| Kiwi.com | `https://mcp.kiwi.com` | Flights: prices, routes and stops, baggage, booking links |
+| trivago | `https://mcp.trivago.com/mcp` | Stays: prices across booking sites |
+
+- Add each one the way the section for your app adds TripWright, with this address and the name `kiwi` or `trivago`. Both need no key and no sign-in.
+- The TripWright service never calls them; the app does.
+- The places, dates and number of travellers of each search go to Kiwi.com or trivago, under their own terms.
+- ChatGPT also has Skyscanner, Omio and Booking.com apps that work the same way.
+
 ## Helper roles in each app
 
 TripWright has three roles: the main agent, which answers and records what the message states — screenshots transcribed, new requirements linked to earlier decisions, all in `turn`'s `record`, so they are in the ledger before any plan change; `tripwright-researcher`, which checks facts (and ticket prices and discounts on request); `tripwright-verifier`, which checks a changed plan before it is saved. The result of `turn` carries `flow`: `flow.dispatch` names the role a step needs, with one short reminder of the steps; `state`, `query`, `propose`, `commit` and `explain` repeat that reminder at most once in three results. A draft that still carries the message's records is split by the service: it commits those first, so a plan held back by the verifier does not take the requirements with it. On a quick question on the road the main agent looks the facts up itself, by design: the researcher is named only as optional there, and not dispatching it is no missed step. An app that cannot dispatch sub-agents gets the order of the roles for each situation from `state(view="role", role="single")` and each role's steps from `state(view="role", role=...)`; the same agent then does them in turn.

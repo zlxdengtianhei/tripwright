@@ -380,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     query = commands.add_parser("query", help="Look up transit, the latest departure for a deadline, record a web check, or "
                                               "the MCP query tool's JSON on stdout, a one-line summary on stderr")
     query.add_argument("kind", choices=["transit", "latest_departure", "web_evidence", "open_places", "weather", "geocode",
-                                        "nearby", "saved", "opening"])
+                                        "nearby", "saved", "opening", "links"])
     query.add_argument("--arguments", help="The query arguments as one JSON object (flags below override its keys)")
     for flag, alias, key, kind in QUERY_FLAGS:
         query.add_argument(*[name for name in (flag, alias) if name], dest=key, type=kind)

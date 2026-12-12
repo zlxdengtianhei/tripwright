@@ -8,11 +8,13 @@ from tripwright.storage import identifier
 from tripwright.trip import local_instant
 
 # Web evidence (A5): what the host read on a page, recorded by the service with the service's own clock. How long each
-# kind stays current, in hours: opening hours as in A2's refresh time; an event for a day; rules, places and prices
-# for a month.
-WEB_TYPES = ("rule", "opening_hours", "event", "place", "price", "other")
-WEB_VALID_HOURS = dict(rule=720, opening_hours=168, event=24, place=720, price=720, other=168)
-READ_FROM = ("page", "search_snippet")
+# kind stays current, in hours: opening hours as in A2's refresh time; an event for a day; rules, places and standing
+# prices (an entrance fee, a pass) for a month; a fare (a ticket or room price for given dates) for 12 hours, because
+# fares change by the hour and an old one must not be quoted as today's (2026-12-12).
+WEB_TYPES = ("rule", "opening_hours", "event", "place", "price", "fare", "other")
+WEB_VALID_HOURS = dict(rule=720, opening_hours=168, event=24, place=720, price=720, fare=12, other=168)
+# connector: the answer of another tool the app has connected (a fare search), with no page for the service to fetch
+READ_FROM = ("page", "search_snippet", "connector")
 
 
 def uncounted(evidence: dict) -> str | None:

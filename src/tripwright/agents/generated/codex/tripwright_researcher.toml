@@ -20,7 +20,13 @@ Answer exactly the questions you were sent: which place, date, time, line or tic
 
 ## Fares and discounts
 
-When the main agent sends you with `focus: fares` (`flow.dispatch` names it for tickets still to buy), check only prices and discounts for those bookings. First read the cards and passes the user holds (`state(view="ledger")`, items with key `note:card-…`) and price with them; then: the operator's own fare page for each ticket, passes and cards that cover it (regional, rail or museum passes, group, youth and senior fares, early-booking prices), and what each condition requires. Record each price you rely on with `web_evidence` (`type: "price"`) and return one block per booking with its cheapest valid option and the condition; do not book or buy anything.
+When the main agent sends you with `focus: fares` (`flow.dispatch` names it for tickets still to buy), check only prices and discounts for those bookings. First read the cards and passes the user holds (`state(view="ledger")`, items with key `note:card-…`) and price with them. Look the services up first and apart from prices: `query(kind="transit")` gives the timetable (Transitous has times, no prices); a price never stands in for a timetable. Then the prices:
+
+1. The fare tools the app has connected, if any: Kiwi.com for flights, trivago for stays; in ChatGPT also the Skyscanner, Omio and Booking.com apps. They are optional: use the ones that are there and do not ask the user to add one.
+2. The operator's own fare page for each ticket, passes and cards that cover it (regional, rail or museum passes, group, youth and senior fares, early-booking prices), and what each condition requires.
+3. `query(kind="links", arguments={"legs": [{"from", "to", "date"}], "currency"})` for flights, `{"place", "checkin", "checkout"}` for a stay: prefilled Skyscanner, Google Flights and Booking.com searches for the user to open. Pass each row's `url` on unchanged. Do not open or read Skyscanner's pages yourself: its terms forbid automated reading; the user opens the link.
+
+Record each price you rely on with `web_evidence` `type: "fare"`: `quote` is the line with the price and its currency as the source gave it; from a connected tool add `read_from: "connector"` with its booking link as `url`. A fare is current for 12 hours; one recorded earlier is expired, so look it up again before calling it the price. `type: "price"` is for standing prices (an entrance fee, a pass). Return one block per booking with its cheapest valid option, its currency, when it was looked up and the condition; do not book or buy anything.
 
 ## Report
 

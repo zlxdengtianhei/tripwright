@@ -47,13 +47,13 @@ CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯]+")
 LIVE = ("active", "open", "review", "pending", None)
 LOOKUP_KINDS = ("transit", "latest_departure", "weather")
 WORDS = {
-    "zh": dict(said="{who}原话 {when}", page="{host} 页面，{when} 读", snippet="{host} 搜索摘要，{when} 读（不算核过）",
+    "zh": dict(said="{who}原话 {when}", page="{host} 页面，{when} 读", connector="{host}，{when} 由连接的工具查到", snippet="{host} 搜索摘要，{when} 读（不算核过）",
                lookup="{source}，{when} 查", expired="已过期，要重查", not_in_force="已不作数", plan="计划里存的",
                booking="预订里存的", checked="（{checked}）", user="你", someone="", unknown="时刻不明",
                shot="{date} 你发的截图第 {shot} 张的转写", shot_no_number="{date} 你发的截图（第几张没记下）的转写",
                shot_no_date="你发的截图（哪天没记下）的转写",
                shot_no_date_number="你发的截图第 {shot} 张的转写（哪天没记下）", received="{date} 收到"),
-    "en": dict(said="{who}words, {when}", page="{host}, read {when}", snippet="{host} search snippet, read {when} (not a check)",
+    "en": dict(said="{who}words, {when}", page="{host}, read {when}", connector="{host}, from a connected tool, {when}", snippet="{host} search snippet, read {when} (not a check)",
                lookup="{source}, fetched {when}", expired="expired, look again", not_in_force="no longer in force",
                plan="stored in the plan", booking="stored in the bookings", checked=" ({checked})", user="your ", someone="",
                unknown="time unknown", shot="your screenshot of {date}, number {shot}, transcribed",
@@ -358,7 +358,7 @@ def corpus(store, owner: str, plan: dict | None, *, at: datetime, zone: str | No
         expired = bool(record.get("stale")) or bool(record.get("valid_until")) and aware_utc(record["valid_until"]) <= at
         if record.get("kind") == "web":
             host = record.get("source") or ""
-            source = (w["snippet"] if record.get("read_from") == "search_snippet" else w["page"]).format(host=host, when=local(record.get("fetched_at"), zone))
+            source = w[{"search_snippet": "snippet", "connector": "connector"}.get(record.get("read_from"), "page")].format(host=host, when=local(record.get("fetched_at"), zone))
             add("web", record["id"], record.get("claim") or "", source + (f"；{w['expired']}" if expired else ""),
                 " ".join(str(record.get(key) or "") for key in ("claim", "quote", "url", "type"))
                 + " " + " ".join([*(record.get("names") or []), *(record.get("asks") or [])]), in_force=not expired,
