@@ -294,6 +294,24 @@ def pushed(text: str, limit: int, language: str = "zh") -> tuple[str, bool]:
     return short(whole, None, limit - len(mark)) + mark, True
 
 
+def pushed_hits(hits: list[dict], wholes: dict[tuple[str, str], str], *, limit: int, whole: int, budget: int,
+                language: str = "zh") -> list[tuple[str, bool]]:
+    """A turn's pushed text for each hit (in rank order) and whether it is cut. The first `whole` hits that `limit`
+    would cut come whole instead, from `wholes` ({(found, id): the entry's text}), their texts together at most
+    `budget` characters (one that does not fit stays cut; a later one may still come whole); the rest as `pushed`.
+    A host that does not fetch still reads the best entries whole (2026-12-13, 44 questions: Claude Haiku fetched in 35
+    of the 128 turns that showed it a cut entry, and answered from the cut text in the others)."""
+    out, taken, used = [], 0, 0
+    for hit in hits:
+        full = re.sub(r"\s+", " ", str(wholes.get((hit.get("found"), hit.get("id"))) or hit.get("text") or "")).strip()
+        if len(full) > limit and taken < whole and used + len(full) <= budget:
+            out.append((full, False))
+            taken, used = taken + 1, used + len(full)
+        else:
+            out.append(pushed(hit.get("text"), limit, language))
+    return out
+
+
 def local(at: str | None, zone: str | None) -> str | None:
     if not at:
         return None

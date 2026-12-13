@@ -292,6 +292,12 @@ OPEN_FIRST = dict(
        "without waiting for the user. " + SEPARATE_PARTS["en"] + " " + WORK_NOTES["en"])
 RECALL_LIMIT = 6  # entries a turn's `recall` lists
 RECALL_TEXT = 140  # characters of each entry's text in a turn
+# The best-ranked entries longer than RECALL_TEXT come whole instead (recall.pushed_hits): two, RECALL_WHOLE_TEXT characters
+# together at most. Counted on recorded turns of 44 questions (2026-12-13), over the turns where an entry the question
+# needed had been cut: with two, 75 of 93 such entries reach the host whole from the turn alone (one: 46; three: 80), for
+# about 1,200 characters more a turn; hosts that fetch got 49 of them whole.
+RECALL_WHOLE = 2
+RECALL_WHOLE_TEXT = 3000
 # After query(kind="conflict") (decide.py): what the host does with the question, and with the next message.
 DECIDE_HOW = dict(
     zh="把 say 原样放进这次回答（第二段开头），只问这一问；计划先不改。用户下一句话就是回答：照他选的那项 propose；没选就照默认，不再问。"
@@ -330,7 +336,7 @@ AFTER_OPEN = dict(zh="第一条发出去以后照这里做：", en="After the fi
 # designed text say what `+n` and `omitted` are and how `list` opens them (without them a merged row's other members, and the
 # entries the budget left out, cannot be reached by id).
 RECALL_USE = dict(
-    zh=f"recall.found 是字面最像的几条，每条只给开头 {RECALL_TEXT} 字，短的就是全文（opening_material 里“仓里存的”是其中最好的）：没过期的直接用、写出处，不重查。"
+    zh=f"recall.found 是字面最像的几条：排在最前的 {RECALL_WHOLE} 条长条目给全文，其余每条只给开头 {RECALL_TEXT} 字，短的就是全文（opening_material 里“仓里存的”是其中最好的）：没过期的直接用、写出处，不重查。"
        "recall.catalog 是仓里现有条目的目录，一行一条：id、类别、开头几十个字（短的整条都在；行尾 +n 是开头相同、并在这一行的条数）。"
        "写回答前把 catalog 从头看一遍，只挑回答这句话真用得上的——票的规则、订了什么、用户以前说过的、以前查过的事——"
        "即使和用户的说法没有一个词相同；用 query(kind='saved', arguments={ids:[…]}) 一次取回全文和出处，最多 8 条；用不上就一条也不取。"
@@ -342,8 +348,8 @@ RECALL_USE = dict(
        "仓里没有怎么办：每个要答的点，取回之前先判它是哪一种。①仓里有、没过期：用它，写出处。②仓里有、标了过期：按那一行说的地方重查。"
        "③仓里没有，而这是公开能查到的事（营业时间、票价、规则、活动、交通、景点）：说仓里没存，用你自己的网页搜索查，搜当地语言的关键词加城市名，官方页优先，最多 3 页；"
        "读到要写进回答的，一页一次 query(kind='web_evidence') 记进仓，asks 写用户这句原话。④仓里没有，而这事只有用户自己知道（订了什么、偏好、以前说过什么）：说仓里没存，问用户，不上网。",
-    en=f"recall.found is the few entries that match the words best, each to its first {RECALL_TEXT} characters, so a short one is whole "
-       "(the “In the repository” lines of opening_material are the best "
+    en=f"recall.found is the few entries that match the words best: the first {RECALL_WHOLE} long ones whole, each other to its first "
+       f"{RECALL_TEXT} characters, so a short one is whole (the “In the repository” lines of opening_material are the best "
        "of them): use what has not expired, with its source, without looking again. recall.catalog lists everything the repository holds, "
        "one row each: id, kind, the first few dozen characters (a short entry is whole; a trailing +n counts the entries with the same "
        "beginning merged into the row). Before writing the answer read the catalog from the top and pick only what this message really needs "
@@ -1056,7 +1062,9 @@ class Tripwright:
         # the catalog (catalog.py): a row for every entry the repository holds, so the host can pick by meaning what
         # the lexical top few missed; computed from the same entries, without this message's own records
         listed = catalog.build(found["pool"]["entries"], at=aware(at), zone=zone, language=language, scores=found["pool"]["scores"])
-        texts = [recall.pushed(entry["text"], RECALL_TEXT, language) for entry in found["found"]]
+        wholes = {(entry["found"], entry["id"]): entry.get("text") for entry in found["pool"]["entries"]}
+        texts = recall.pushed_hits(found["found"], wholes, limit=RECALL_TEXT, whole=RECALL_WHOLE, budget=RECALL_WHOLE_TEXT,
+                                   language=language)
         # `cut`: the ids of the entries pushed cut, for RECALL_CUT; the turn takes it out before the host sees the block
         return dict(found=[dict({key: entry[key] for key in ("found", "id", "source", "path", "line", "commit", "snippet",
                                                               "snippet_line", "snippet_exact", "cited_as") if key in entry},
