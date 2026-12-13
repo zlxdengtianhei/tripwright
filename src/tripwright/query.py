@@ -1733,16 +1733,28 @@ class QueryRouter:
         from tripwright import stays
 
         legs = [leg for stamp, leg in self.links_legs.get(owner, []) if time.time() - stamp < 12 * 3600]
+        legs += [leg for _, leg in self._fare_claims(owner) if leg]
+        return list(dict.fromkeys(legs))
+
+    def _fare_claims(self, owner: str) -> list[tuple[str, tuple | None]]:
+        """Each current fare record's claim with the leg it names (stays.claim_leg; None for a room)."""
+        from tripwright import stays
+
+        claims = []
         for record in self.store.all("evidence", owner):
             if record.get("type") != "fare" or record.get("expired"):
                 continue
             if record.get("valid_until") and aware(record["valid_until"]) <= clock():
                 continue  # the service's clock: a replay pins it to the question's time
-            seen = stays.claim_leg(record.get("claim"), aware(record["fetched_at"]).date() if record.get("fetched_at")
-                                   else clock().date())
-            if seen:
-                legs.append(seen)
-        return list(dict.fromkeys(legs))
+            today = aware(record["fetched_at"]).date() if record.get("fetched_at") else clock().date()
+            claims.append((str(record.get("claim") or ""), stays.claim_leg(record.get("claim"), today)))
+        return claims
+
+    def _priced(self, owner: str) -> set[str]:
+        """The check-in days a room fare is recorded for (stays.room_day)."""
+        from tripwright import stays
+
+        return {day for claim, leg in self._fare_claims(owner) if not leg and (day := stays.room_day(claim, clock().date()))}
 
     def _told(self, owner: str) -> set:
         return self.told.setdefault(owner, set())
@@ -2494,18 +2506,23 @@ class QueryRouter:
         return response
 
     def _with_nights(self, owner: str, response: dict, language: str, plan: dict | None) -> dict:
-        """A recorded fare's answer with `stay` after `say` when this session's legs (fare claims and links legs) now
-        put a night on the way that no earlier answer told (2026-12-13: in 24 replayed overnight questions every host
-        recorded its flight fares and sent only the ground leg to links, so neither alone showed the night)."""
+        """A recorded fare's answer with `stay` after `say`, and one sentence at the end of `say`, while this session's
+        legs (fare claims and links legs) put a night on the way whose room price is not recorded yet. In 24 replayed
+        overnight questions every host recorded its flight fares and sent only the ground leg to links, so neither
+        alone showed the night (2026-12-13); told once, as a step it may skip, hosts in 10 replays offered to look the
+        room up later and priced none, while they recorded two or three more fares after it: so every fare answer
+        repeats it until a room fare for that night is recorded."""
         from tripwright import stays
 
         found = stays.nights(self._session_legs(owner), booked=stays.plan_legs(plan)[1])
-        told = self._told(owner)
-        new = [night for night in found if stays.night_key(night) not in told]
+        priced = self._priced(owner)
+        new = [night for night in found if night["checkin"] not in priced]
         if not new:
             return response
-        told.update(stays.night_key(night) for night in new)
+        self._told(owner).update(stays.night_key(night) for night in new)
         head = {key: response[key] for key in ("status", "kind", "cite", "say") if key in response}
+        if "say" in head:
+            head["say"] = head["say"] + stays.reminder(new, language)
         return dict(head, stay=stays.block(new, language), **{key: value for key, value in response.items() if key not in head})
 
     async def _query(self, owner: str, kind: str, arguments: dict, plan: dict | None, *, zone: str | None = None,

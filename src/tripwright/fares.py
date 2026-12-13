@@ -46,14 +46,14 @@ STEPS = dict(
     zh=["查价：机票用已连的比价工具（例：Kiwi.com 的 search-flight），住宿用 trivago、Booking.com 这类（要过夜的段也查房价）；能开浏览器的（例：连着 Chrome）可以打开 "
         "Skyscanner、Booking 的结果页读价；都没有就用 query(kind='links') 给预填链接，让用户自己开。不自己估价。",
         "记价：写进回答的每个价格，写之前各记一条：query(kind='web_evidence', arguments=fares.record.arguments)，"
-        "填好尖括号里的三项；几条可以同时发。记下的价 12 小时内有效。",
+        "填好尖括号里的三项；几条可以同时发。记下的价 12 小时内有效。记价返回带 stay 的，写回答前照它把途中那一晚的房价也查了、记了。",
         "回答里每个价后面照抄记价返回的 cite（站点、查价时刻、链接）；没查到的价写“没查到”，不写估计值。"],
     en=["Look it up: flights with a connected fare tool (e.g. Kiwi.com's search-flight), stays with trivago, Booking.com and the like (a night the plan needs is priced too); a host "
         "that can open a browser (e.g. connected to Chrome) may open Skyscanner's or Booking's results page and read the "
         "price; with neither, give query(kind='links') prefilled links for the user to open. Never estimate a price.",
         "Record it: each price you will quote, before you quote it, with query(kind='web_evidence', "
         "arguments=fares.record.arguments), its three angle-bracket values filled in; send several at once. A recorded "
-        "fare is current for 12 hours.",
+        "fare is current for 12 hours. When a recording returns `stay`, price that night as it says before you answer.",
         "After each price in the answer, copy the `cite` its recording returned (site, time looked up, link); a price "
         "not found is said to be not found, not estimated."])
 

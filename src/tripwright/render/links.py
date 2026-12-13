@@ -398,8 +398,12 @@ def ground_names() -> dict[str, str]:
 
 
 def ground_city(value: str) -> dict:
-    """The city a ground leg names, from ground_cities.yaml; any other place is refused, with the cities it knows."""
-    key = ground_names().get(folded(value or ""))
+    """The city a ground leg names, from ground_cities.yaml; a station of one names its city by its first words
+    ("Paris Gare de Lyon", "Wien Hbf", 2026-12-13: refused in replays, and the host retried with the city); any other place
+    is refused, with the cities it knows."""
+    words = str(value or "").split()
+    key = next((found for size in range(len(words), 0, -1) if (found := ground_names().get(folded(" ".join(words[:size]))))),
+               None)
     if key is None:
         raise ValueError(f"No bus and train search city for {value!r}: the service has IDs only for "
                          f"{', '.join(sorted(ground_cities()))}; for another place search the operator's site directly")
