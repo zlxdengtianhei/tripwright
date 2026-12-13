@@ -92,3 +92,15 @@ def test_every_city_in_the_table_has_names_an_omio_name_a_flixbus_id_and_sources
     # no two cities answer to the same written name
     written = [name for key, city in cities.items() for name in {links.folded(name) for name in (key, *city["names"])}]
     assert len(written) == len(set(written))
+
+
+@pytest.mark.parametrize("station, city", [("Roma Termini", "rome"), ("Wien Hbf", "vienna"), ("Berlin Hbf", "berlin"),
+                                           ("Paris Gare de Lyon", "paris"), ("Venezia Santa Lucia", "venice")])
+def test_a_station_named_by_its_city_first_is_that_city(station, city):
+    """Hosts send the station a timetable shows (2026-12-13: refused 24 times in replays, then retried with the city)."""
+    assert links.ground_city(station)["key"] == city
+
+
+def test_a_station_of_a_city_without_an_id_is_still_refused():
+    with pytest.raises(ValueError, match="No bus and train search city for 'Sevilla Santa Justa'"):
+        links.ground_city("Sevilla Santa Justa")

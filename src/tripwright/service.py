@@ -18,7 +18,7 @@ from tripwright.events import Events
 from tripwright.jobs import Jobs
 from tripwright.ledger import Carry, Changes, Fact, Item, Ledger, PendingCheck, Proposal, Relation
 from tripwright.query import QueryRouter, checked_arguments, lookup_failed
-from tripwright import catalog, decide, fares, recall, standing
+from tripwright import catalog, decide, fares, recall, standing, stays
 from tripwright.render import first_part
 from tripwright.render.opening import material as opening_material
 from tripwright.repo import files as repo_files, memory, notices, replay
@@ -543,9 +543,10 @@ def whole_sentences(text: str, limit: int) -> str:
     return text[:cut + 1].rstrip() if cut > 0 else text[:limit]
 
 
-def with_fares(response: dict, language: str, *, bound: int) -> dict:
+def with_fares(response: dict, language: str, *, bound: int, plan: dict | None = None) -> dict:
     """A turn that answers a price question (fares.asks): the `fares` block right after `next`, the field a host reads
-    first, and one sentence pointing to it in `next` when it fits the bound and at the head of `after_first_part`."""
+    first, and one sentence pointing to it in `next` when it fits the bound and at the head of `after_first_part`. A
+    stored plan whose legs put a night on the way (stays.nights) adds that night's step to the block (2026-12-13)."""
     pointer = fares.POINTER["en" if language == "en" else "zh"]
     space = " " if language == "en" else ""
     said = dict(response)
@@ -555,7 +556,9 @@ def with_fares(response: dict, language: str, *, bound: int) -> dict:
         opening = AFTER_OPEN[language] if said["after_first_part"].startswith(AFTER_OPEN[language]) else ""
         said["after_first_part"] = opening + pointer + space + said["after_first_part"][len(opening):]
     head = {key: said.pop(key) for key in list(said) if key == "next"}
-    return dict(head, fares=fares.block(language), **said)
+    legs, booked = stays.plan_legs(plan)
+    found = stays.nights(legs, booked=booked)
+    return dict(head, fares=fares.block(language, stays.block(found, language) if found else None), **said)
 
 
 class Tripwright:
@@ -924,7 +927,7 @@ class Tripwright:
             if points_note:
                 response["points_note"] = points_note
             if scenario != "system" and fares.asks(text):
-                response = with_fares(response, language, bound=1100 if opens else 600)
+                response = with_fares(response, language, bound=1100 if opens else 600, plan=plan)
         if self.committer is not None:
             response["sync"] = self.committer.status()
             self.committer.poke()

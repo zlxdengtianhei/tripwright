@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import time
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timedelta, timezone
@@ -1619,9 +1620,12 @@ FARE_NOTICE = ("Links only: the service fetched no page and no price. Give the u
                "type=\"fare\"), once per price, with its currency in the quote; it is current for 12 hours.")
 
 
-def fare_links(arguments: dict, language: str) -> dict:
+def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen: list[tuple] | None = None,
+               told: set | None = None) -> dict:
     """query(kind="links"): prefilled fare search links (render.links), built offline. The deployment's own Skyscanner
-    partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID."""
+    partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID. Legs that put a night on the way
+    (stays.nights: one leg reaches a place, the next leaves it a day or two later) add `stay`, right after `kind`: the
+    night, the step, the trivago call and stay links for it, and its recording call (2026-12-13)."""
     from tripwright.render import links
     legs = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg_by(leg.get("by", "air")) == "air"]
     ground = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg_by(leg.get("by")) == "ground"]
@@ -1645,8 +1649,19 @@ def fare_links(arguments: dict, language: str) -> dict:
     codes = {given: links.code(given) for origin, destination, _ in legs for given in (origin, destination)
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
-    from tripwright import fares
-    return dict(status="links", kind="links", links=rows, summary=summary, notice=FARE_NOTICE,
+    from tripwright import fares, stays
+    own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
+    every = list(dict.fromkeys(own + list(seen or [])))
+    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
+    # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
+    mine = {f"{origin} → {destination} {day}" for origin, destination, day, _ in own}
+    found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
+             or told is None or stays.night_key(night) not in told]
+    if told is not None:
+        told.update(stays.night_key(night) for night in found)
+    stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
+        if found else {}
+    return dict(status="links", kind="links", **stay, links=rows, summary=summary, notice=FARE_NOTICE,
                 record=fares.RECORD["zh" if language == "zh" else "en"], **({"codes": codes} if codes else {}))
 
 
@@ -1667,6 +1682,10 @@ class QueryRouter:
                  pages: PageReader | None = None):
         self.store = store
         self.repository = None  # set by the service when the trip lives in a Git repository: `saved` then asks its index
+        # legs a host sent to links, and the nights already told, per owner (2026-12-13): a hint for this process's
+        # session only, kept 12 hours like a fare, never stored (stays.py)
+        self.links_legs: dict[str, list[tuple[float, tuple]]] = {}
+        self.told: dict[str, set] = {}
         self.mode = mode or os.environ.get("TRIPWRIGHT_PROVIDERS", "synthetic")
         if self.mode not in ("synthetic", "live"):
             raise ValueError("TRIPWRIGHT_PROVIDERS must be synthetic or live")
@@ -1691,12 +1710,54 @@ class QueryRouter:
             if kind == "latest_departure":
                 return await self._latest(owner, arguments, plan, zone, at, language)
             if kind == "web_evidence":
-                return await self._web(owner, arguments, language, zone=self._zone(arguments, plan, zone))
+                return await self._web(owner, arguments, language, zone=self._zone(arguments, plan, zone), plan=plan)
             if kind == "open_places":
                 return dict(self._open_places(arguments, plan, zone, at, language), offer=trip_sources(self.store, owner, plan, None, language)[1])
             if kind == "links":
-                return fare_links(arguments, language)
+                self._remember_legs(owner, arguments)
+                return fare_links(arguments, language, plan, seen=self._session_legs(owner), told=self._told(owner))
             return await self._query(owner, kind, arguments, plan, zone=zone, language=language)
+
+    def _remember_legs(self, owner: str, arguments: dict):
+        """Keep a links call's legs for this session (before they are checked: a refused ground city is still where the
+        user goes)."""
+        legs = [leg for leg in arguments.get("legs") or [] if isinstance(leg, dict)]
+        kept = [(stamp, leg) for stamp, leg in self.links_legs.get(owner, []) if time.time() - stamp < 12 * 3600]
+        kept += [(time.time(), (str(leg.get("from") or ""), str(leg.get("to") or ""), str(leg.get("date") or ""),
+                                leg_by(leg.get("by", "air")))) for leg in legs]
+        self.links_legs[owner] = kept
+
+    def _session_legs(self, owner: str) -> list[tuple]:
+        """The legs this session has shown: those sent to links in the last 12 hours, and those the current fare
+        records' claims describe (stays.claim_leg)."""
+        from tripwright import stays
+
+        legs = [leg for stamp, leg in self.links_legs.get(owner, []) if time.time() - stamp < 12 * 3600]
+        legs += [leg for _, leg in self._fare_claims(owner) if leg]
+        return list(dict.fromkeys(legs))
+
+    def _fare_claims(self, owner: str) -> list[tuple[str, tuple | None]]:
+        """Each current fare record's claim with the leg it names (stays.claim_leg; None for a room)."""
+        from tripwright import stays
+
+        claims = []
+        for record in self.store.all("evidence", owner):
+            if record.get("type") != "fare" or record.get("expired"):
+                continue
+            if record.get("valid_until") and aware(record["valid_until"]) <= clock():
+                continue  # the service's clock: a replay pins it to the question's time
+            today = aware(record["fetched_at"]).date() if record.get("fetched_at") else clock().date()
+            claims.append((str(record.get("claim") or ""), stays.claim_leg(record.get("claim"), today)))
+        return claims
+
+    def _priced(self, owner: str) -> set[str]:
+        """The check-in days a room fare is recorded for (stays.room_day)."""
+        from tripwright import stays
+
+        return {day for claim, leg in self._fare_claims(owner) if not leg and (day := stays.room_day(claim, clock().date()))}
+
+    def _told(self, owner: str) -> set:
+        return self.told.setdefault(owner, set())
 
     def _zone(self, arguments: dict, plan: dict | None, zone: str | None) -> str | None:
         return arguments.get("timezone") or (plan or {}).get("timezone") or zone
@@ -2391,7 +2452,8 @@ class QueryRouter:
                 values.append(dict(found=hit["found"], id=hit["id"], text=hit["text"], **extra))
         return values
 
-    async def _web(self, owner: str, arguments: dict, language: str, *, zone: str | None = None) -> dict:
+    async def _web(self, owner: str, arguments: dict, language: str, *, zone: str | None = None,
+                   plan: dict | None = None) -> dict:
         read_from = arguments.get("read_from", "page")
         found, check = "unchecked", None
         if read_from == "search_snippet":
@@ -2439,7 +2501,29 @@ class QueryRouter:
                         notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
         if not counted:
             response["reason"] = evidence["not_counted"]
+        if evidence.get("type") == "fare":
+            response = self._with_nights(owner, response, language, plan)
         return response
+
+    def _with_nights(self, owner: str, response: dict, language: str, plan: dict | None) -> dict:
+        """A recorded fare's answer with `stay` after `say`, and one sentence at the end of `say`, while this session's
+        legs (fare claims and links legs) put a night on the way whose room price is not recorded yet. In 24 replayed
+        overnight questions every host recorded its flight fares and sent only the ground leg to links, so neither
+        alone showed the night (2026-12-13); told once, as a step it may skip, hosts in 10 replays offered to look the
+        room up later and priced none, while they recorded two or three more fares after it: so every fare answer
+        repeats it until a room fare for that night is recorded."""
+        from tripwright import stays
+
+        found = stays.nights(self._session_legs(owner), booked=stays.plan_legs(plan)[1])
+        priced = self._priced(owner)
+        new = [night for night in found if night["checkin"] not in priced]
+        if not new:
+            return response
+        self._told(owner).update(stays.night_key(night) for night in new)
+        head = {key: response[key] for key in ("status", "kind", "cite", "say") if key in response}
+        if "say" in head:
+            head["say"] = head["say"] + stays.reminder(new, language)
+        return dict(head, stay=stays.block(new, language), **{key: value for key, value in response.items() if key not in head})
 
     async def _query(self, owner: str, kind: str, arguments: dict, plan: dict | None, *, zone: str | None = None,
                      language: str = "zh") -> dict:
