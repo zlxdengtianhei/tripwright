@@ -126,12 +126,16 @@ def code(value: str) -> str:
         found = flight_place(text)
         if found is not None and not isinstance(found, Unsure):
             return found
+        if isinstance(found, Unsure):
+            unplaced(value, found)  # "LEON", "naha": a name of two places in any case, not a Skyscanner code (2026-12-13)
         if text.isupper() or text.islower():
             return text.upper()  # a Skyscanner city code (lond); "York" in title case is a name, refused below
     capitals = not any(char.islower() for char in text)
     found = flight_place(text) if capitals else None  # "NEW YORK", "SAN FRANCISCO": a name, not the code NEW or SAN
     if found is not None and not isinstance(found, Unsure):
         return found
+    if isinstance(found, Unsure):
+        unplaced(value, found)  # "SAN JOSE", "LA PAZ": its words are not the codes SAN or PAZ (2026-12-13)
     written = sorted(set(WRITTEN_CODE.findall(text)))
     if len(written) == 1:
         return within(written[0], text)
@@ -141,8 +145,13 @@ def code(value: str) -> str:
     found = found if capitals else flight_place(text)
     if found is not None and not isinstance(found, Unsure):
         return found
+    unplaced(value, found or refused(text))
+
+
+def unplaced(value, why: str):
+    """Refuse a name that gives no one code, with why (an Unsure sentence, or the nearest names)."""
     raise ValueError(f"A flight link needs an IATA airport or city code (e.g. LHR, LON) or a city or airport name, got "
-                     f"{value!r}: {found or refused(text)}; or for a bus or train search give the leg by=\"ground\"")
+                     f"{value!r}: {why}; or for a bus or train search give the leg by=\"ground\"")
 
 
 def within(written: str, text: str) -> str:

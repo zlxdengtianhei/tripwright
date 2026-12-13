@@ -53,7 +53,7 @@ MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源�
 
 Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口只给签约的商业伙伴，个人部署拿不到（2026-12-12 查）。所以服务端不查票价，只做两件事：
 
-- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码，或城市名、机场名：带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读；光写地名时服务查随代码签入的地名表 `render/flight_places.tsv`（来源、改动与署名见下文“机票地名表”），城市名给城市代码（`London` → `LON`），机场名或机场自己的词给机场（`London Heathrow`、`Stansted`），返回的 `codes` 写明每个名字用了哪个代码；同名的两城大小相近（`Birmingham`）或认不出时拒收，并列出候选或最接近的名字，不同国家的加国家代码可选定（`Birmingham, GB`），同一国家的照列出的代码选；全大写的名字（`NEW YORK`）也按名字查，四个字母的先查表（`ROME` → `ROM`）；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），火车大巴给 `legs` 并在每程写 `by: "ground"`（`bus`、`train`、`coach` 也算）（城市写名字，如 `{from: "Paris", to: "Vienna", date: "2027-03-15", by: "ground"}`，每程各搜一次），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
+- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码，或城市名、机场名：带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读；光写地名时服务查随代码签入的地名表 `render/flight_places.tsv`（来源、改动与署名见下文“机票地名表”），城市名给城市代码（`London` → `LON`），机场名或机场自己的词给机场（`London Heathrow`、`Stansted`），返回的 `codes` 写明每个名字用了哪个代码；同名的两城大小相近（`Birmingham`）或认不出时拒收，并列出候选或最接近的名字，不同国家的加国家代码可选定（`Birmingham, GB`），同一国家的照列出的代码选；全大写的名字（`NEW YORK`）也按名字查，四个字母的先查表（`ROME` → `ROM`），同名两地的名字全大写、全小写也照样拒收（`SAN JOSE`、`LEON`）；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），火车大巴给 `legs` 并在每程写 `by: "ground"`（`bus`、`train`、`coach` 也算）（城市写名字，如 `{from: "Paris", to: "Vienna", date: "2027-03-15", by: "ground"}`，每程各搜一次），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
 
   | 网站 | 给什么 | 格式出处 |
   | --- | --- | --- |
