@@ -29,8 +29,31 @@ def test_a_leg_into_a_place_and_the_next_out_of_it_a_day_later_put_a_night_there
 
 
 def test_an_airport_and_its_city_are_one_place_and_legs_may_come_in_any_order():
-    legs = [("Paris Beauvais", "London", "2027-04-12"), ("Wien", "巴黎", "2027-04-10")]  # BVA is a Paris airport
+    legs = [("Beauvais", "London", "2027-04-12"), ("Wien", "巴黎", "2027-04-10")]  # BVA is a Paris airport
     assert [(night["place"], night["checkout"], night["nights"]) for night in stays.nights(legs)] == [("巴黎", "2027-04-12", 2)]
+
+
+def test_a_change_of_airport_within_one_city_neither_arrives_nor_leaves():
+    """Newark and JFK are both New York: the same-day ride between them does not take the night away."""
+    legs = [("LHR", "EWR", "2027-05-01"), ("Newark", "JFK", "2027-05-01"), ("JFK", "MIA", "2027-05-02")]
+    assert [(night["place"], night["checkin"], night["checkout"]) for night in stays.nights(legs)] == [
+        ("EWR", "2027-05-01", "2027-05-02")]
+
+
+def test_by_air_a_name_is_its_airport_and_by_ground_the_town_itself(monkeypatch):
+    """Beauvais's airport is a Paris airport: flying from "Beauvais" is flying from Paris; a bus to a town of that name
+    is a bus to that town. Here Beauvais is made a bus and train city for the test."""
+    from tripwright.render import links
+
+    monkeypatch.setattr(links, "ground_names", lambda: {"beauvais": "beauvais", "paris": "paris"})
+    assert "code:PAR" in stays.keys("Beauvais", "air") and "code:PAR" not in stays.keys("Beauvais", "ground")
+    assert "code:PAR" not in stays.keys("Beauvais")  # a bus and train city's name, mode unknown: the town
+    # by bus from Paris to Beauvais, flying home from Beauvais the next day: the bus leaves Paris and a night is spent
+    # in Beauvais; read as the airport, the bus would be a ride within Paris and that night would be lost
+    legs = [("London", "Paris", "2027-06-01", "air"), ("Paris", "Beauvais", "2027-06-02", "ground"),
+            ("Beauvais", "LHR", "2027-06-03", "air")]
+    assert [(night["place"], night["checkin"]) for night in stays.nights(legs)] == [
+        ("Paris", "2027-06-01"), ("Beauvais", "2027-06-02")]
 
 
 def test_of_two_trains_on_two_days_only_the_earlier_one_puts_a_night_on_the_way():
@@ -85,7 +108,8 @@ def test_links_in_english_and_links_without_a_night_on_the_way(make):
     service = make(None, router=offline)
     english = fare_links(dict(legs=[{"from": "Vienna", "to": "Paris", "date": "2027-04-10", "by": "ground"},
                                     {"from": "CDG", "to": "LHR", "date": "2027-04-11"}]), "en")
-    assert english["stay"]["say"].startswith("These legs put a night on the way (read from each leg's departure date): Paris, 2027-04-10 to 2027-04-11")
+    assert english["stay"]["say"].startswith(
+        "These legs put a night on the way (read from each leg's departure date): Paris, 2027-04-10 to 2027-04-11")
     assert english["stay"]["nights"][0]["claim"].endswith("1 adult, <per night or for the stay>")
     plain = query(service, "links", legs=[{"from": "LHR", "to": "JFK", "date": "2027-02-10"},
                                           {"from": "JFK", "to": "LHR", "date": "2027-02-17"}])
@@ -123,6 +147,6 @@ def test_the_plans_legs_are_its_travel_blocks_by_name_and_a_stay_booking_places_
     plan = dict(plan_on_the_way(), bookings=[dict(id="bk", date="2027-04-10", kind="hotel", what="Hotel Example",
                                                   subject=["p1"], status="booked")])
     legs, booked = stays.plan_legs(plan)
-    assert legs == [("Vienna", "Paris", "2027-04-10"), ("CDG", "London", "2027-04-11")]
+    assert legs == [("Vienna", "Paris", "2027-04-10", "rail"), ("CDG", "London", "2027-04-11", "air")]
     assert booked == {"2027-04-10"}
     assert stays.plan_legs(None) == ([], set())

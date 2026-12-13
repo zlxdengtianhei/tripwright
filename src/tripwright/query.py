@@ -1648,7 +1648,7 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None) -> dict
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
     from tripwright import fares, stays
-    every = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or []]
+    every = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
     found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
     stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
         if found else {}

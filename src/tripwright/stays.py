@@ -24,9 +24,12 @@ STAY_KINDS = {"stay", "hotel", "hostel", "lodging", "accommodation", "room", "ap
               "旅馆"}
 
 
-def keys(name) -> frozenset[str]:
-    """What a place name is known as: its folded name, its bus and train city, its flight code and that code's city
-    ("Beauvais", "BVA" and "Paris" are one place for a night: BVA is a Paris airport)."""
+def keys(name, by: str | None = None) -> frozenset[str]:
+    """What a place name is known as: its folded name, its bus and train city, its flight code and that airport's
+    city ("BVA" and "Paris" are one place for a night: BVA is a Paris airport). On a leg by air a town's name is its
+    airport, so flying from "Beauvais" is flying from Paris. On a leg by ground it is the town itself and stops at its
+    own code: the table gives some towns' airports to a bigger city an hour away, and a bus to such a town does not stay
+    in that city. A leg of unknown mode reads a bus and train city's name as the town."""
     from tripwright.render import links
 
     text = str(name or "").strip()
@@ -43,7 +46,8 @@ def keys(name) -> frozenset[str]:
     if code:
         places = links.flight_places()["places"]
         found.add("code:" + code)
-        if ("airport", code) in places:
+        town = by == "ground" or (by is None and ground)
+        if ("airport", code) in places and not town:
             found.add("code:" + places[("airport", code)][2])
     return frozenset(found)
 
@@ -55,21 +59,24 @@ def day(value) -> Date | None:
         return None  # YYYY-MM, a month of prices: no night to read
 
 
-def nights(legs: list[tuple[str, str, str]], *, booked: set[str] | None = None) -> list[dict]:
-    """The nights on the way: for each leg (from, to, YYYY-MM-DD) the first leg that leaves the place it reaches, on
-    the same day or later; a later day puts the nights between there. Legs may come in any order and hold alternatives
-    (two buses on two days): each arrival is read on its own, and one place and check-in is given once. `booked` holds
-    the check-in dates the plan already sleeps somewhere."""
-    dated = [(origin, destination, when, keys(origin), keys(destination)) for origin, destination, text in legs
-             if (when := day(text)) is not None]
+def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
+    """The nights on the way: for each leg (from, to, YYYY-MM-DD, and "air" or "ground" when known) the first leg
+    that leaves the place it reaches, on the same day or later; a later day puts the nights between there. Legs may
+    come in any order and hold alternatives (two buses on two days): each arrival is read on its own, and one place and
+    check-in is given once. A leg within one place (Newark to JFK, both New York) neither arrives nor leaves: a
+    same-day change of airport does not take the night away. `booked` holds the check-in dates the plan already
+    sleeps somewhere."""
+    dated = [(leg[0], leg[1], when, keys(leg[0], mode(leg)), keys(leg[1], mode(leg))) for leg in legs
+             if (when := day(leg[2])) is not None]
     if not dated:
         return []
     home = min(dated, key=lambda leg: leg[2])[3]
     found, seen = [], set()
-    for origin, destination, arrived, _, there in dated:
-        if not there or there & home:
+    for origin, destination, arrived, start, there in dated:
+        if not there or there & home or there & start:
             continue
-        onward = sorted((leg for leg in dated if leg[3] & there and leg[2] >= arrived), key=lambda leg: leg[2])
+        onward = sorted((leg for leg in dated if leg[3] & there and not leg[4] & there and leg[2] >= arrived),
+                        key=lambda leg: leg[2])
         if not onward or onward[0][2] == arrived:
             continue
         leaves = onward[0]
@@ -86,7 +93,18 @@ def nights(legs: list[tuple[str, str, str]], *, booked: set[str] | None = None) 
     return sorted(found, key=lambda night: night["checkin"])
 
 
-def plan_legs(plan: dict | None) -> tuple[list[tuple[str, str, str]], set[str]]:
+GROUND_MODES = {"ground", "bus", "coach", "train", "rail", "railway", "ferry", "boat", "car", "drive", "taxi", "walk",
+                "transit"}
+AIR_MODES = {"air", "flight", "fly", "plane"}
+
+
+def mode(leg: tuple) -> str | None:
+    """A leg's "air" or "ground", from its fourth item (a links leg's `by`, a plan block's `mode`); None if unknown."""
+    said = str(leg[3]).strip().casefold() if len(leg) > 3 and leg[3] else ""
+    return "air" if said in AIR_MODES else "ground" if said in GROUND_MODES else None
+
+
+def plan_legs(plan: dict | None) -> tuple[list[tuple], set[str]]:
     """The stored plan's travel blocks as legs (from, to, the day's date), place IDs read as their names, and the
     dates whose night the plan already places (a day `base`, a stay booking that is not cancelled)."""
     plan = plan or {}
@@ -101,7 +119,8 @@ def plan_legs(plan: dict | None) -> tuple[list[tuple[str, str, str]], set[str]]:
                 for block in track.get("blocks") or []:
                     end = block.get("destination") or block.get("place")
                     if block.get("kind") == "travel" and block.get("origin") and end:
-                        legs.append((names.get(block["origin"], block["origin"]), names.get(end, end), when))
+                        legs.append((names.get(block["origin"], block["origin"]), names.get(end, end), when,
+                                     block.get("mode")))
     for booking in plan.get("bookings") or []:
         if str(booking.get("kind", "")).casefold() in STAY_KINDS and booking.get("status") != "cancelled":
             booked.add(str(booking.get("date")))
@@ -156,6 +175,6 @@ def block(found: list[dict], language: str = "zh", *, adults: int = 1, currency:
                                       adults=adults, currency=currency)
         except ValueError:
             rows = []
-        listed.append(dict(night, trivago=trivago(night, adults, words), links=[dict(site=row["site"], url=row["url"]) for row in rows],
-                           claim=claim(night, adults, words)))
+        listed.append(dict(night, trivago=trivago(night, adults, words),
+                           links=[dict(site=row["site"], url=row["url"]) for row in rows], claim=claim(night, adults, words)))
     return dict(say=say(found, words), nights=listed, record=fares.RECORD[words])
