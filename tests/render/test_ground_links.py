@@ -104,3 +104,16 @@ def test_a_station_named_by_its_city_first_is_that_city(station, city):
 def test_a_station_of_a_city_without_an_id_is_still_refused():
     with pytest.raises(ValueError, match="No bus and train search city for 'Sevilla Santa Justa'"):
         links.ground_city("Sevilla Santa Justa")
+
+
+@pytest.mark.parametrize("town", ["Frankfurt Oder", "London Ontario"])
+def test_a_town_named_after_a_known_city_is_not_that_city(town):
+    with pytest.raises(ValueError, match="No bus and train search city"):
+        links.ground_city(town)
+
+
+def test_a_station_word_after_the_city_is_needed_and_a_railways_short_name_is_no_airport():
+    from tripwright import stays
+
+    assert links.ground_city("Lyon Part-Dieu")["key"] == "lyon" and links.ground_city("Berlin Ostbahnhof")["key"] == "berlin"
+    assert stays.resolved("Basel SBB") != "SBB" and stays.resolved("Zürich HB") == "ZRH"

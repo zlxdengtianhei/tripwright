@@ -1621,7 +1621,7 @@ FARE_NOTICE = ("Links only: the service fetched no page and no price. Give the u
 
 
 def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen: list[tuple] | None = None,
-               told: set | None = None) -> dict:
+               told: set | None = None, nights=None) -> dict:
     """query(kind="links"): prefilled fare search links (render.links), built offline. The deployment's own Skyscanner
     partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID. Legs that put a night on the way
     (stays.nights: one leg reaches a place, the next leaves it a day or two later) add `stay`, right after `kind`: the
@@ -1652,7 +1652,8 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
     from tripwright import fares, stays
     own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
     every = list(dict.fromkeys(own + list(seen or [])))
-    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
+    # `nights`: the router's session_nights, which adds the nights the user's words put where the legs only leave
+    found = nights(every) if nights is not None else stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
     # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
     mine = {f"{origin} → {destination} {day}" for origin, destination, day, _ in own}
     found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
@@ -1715,7 +1716,8 @@ class QueryRouter:
                 return dict(self._open_places(arguments, plan, zone, at, language), offer=trip_sources(self.store, owner, plan, None, language)[1])
             if kind == "links":
                 self._remember_legs(owner, arguments)
-                return fare_links(arguments, language, plan, seen=self._session_legs(owner), told=self._told(owner))
+                return fare_links(arguments, language, plan, seen=self._session_legs(owner), told=self._told(owner),
+                                  nights=lambda legs: self.session_nights(owner, plan, legs))
             return await self._query(owner, kind, arguments, plan, zone=zone, language=language)
 
     def _remember_legs(self, owner: str, arguments: dict):
@@ -1750,11 +1752,30 @@ class QueryRouter:
             claims.append((str(record.get("claim") or ""), stays.claim_leg(record.get("claim"), today)))
         return claims
 
-    def _priced(self, owner: str) -> set[str]:
-        """The check-in days a room fare is recorded for (stays.room_day)."""
+    def _rooms(self, owner: str) -> list[tuple[str, str]]:
+        """The room fares recorded: (check-in day, claim) (stays.room_day)."""
         from tripwright import stays
 
-        return {day for claim, leg in self._fare_claims(owner) if not leg and (day := stays.room_day(claim, clock().date()))}
+        return [(day, claim) for claim, leg in self._fare_claims(owner) if not leg and (day := stays.room_day(claim, clock().date()))]
+
+    def _words(self, owner: str) -> list[str]:
+        """The user's messages the host recorded with turn in the last 12 hours, oldest first (stays.stated)."""
+        since = clock() - timedelta(hours=12)
+        texts = []
+        for event in self.store.all("events", owner):
+            received, receipt = event.get("received") or {}, event.get("receipt") or {}
+            if received.get("text") and receipt.get("received_at") and aware(receipt["received_at"]) >= since:
+                texts.append((receipt["received_at"], received["text"]))
+        return [text for _, text in sorted(texts)]
+
+    def session_nights(self, owner: str, plan: dict | None, legs: list[tuple] | None = None) -> list[dict]:
+        """The nights this session's legs put on the way, and those the user's words put where the legs only leave."""
+        from tripwright import stays
+
+        legs = self._session_legs(owner) if legs is None else legs
+        booked = stays.plan_legs(plan)[1]
+        found = stays.nights(legs, booked=booked) if len(legs) > 1 else []
+        return sorted(found + stays.stated(legs, self._words(owner), found, booked=booked), key=lambda night: night["checkin"])
 
     def _told(self, owner: str) -> set:
         return self.told.setdefault(owner, set())
@@ -2509,14 +2530,13 @@ class QueryRouter:
         """A recorded fare's answer with `stay` after `say`, and one sentence at the end of `say`, while this session's
         legs (fare claims and links legs) put a night on the way whose room price is not recorded yet. In 24 replayed
         overnight questions every host recorded its flight fares and sent only the ground leg to links, so neither
-        alone showed the night (2026-12-13); told once, as a step it may skip, hosts in 10 replays offered to look the
+        alone showed the night (2026-12-13); told only once, as a step it may skip, hosts in 10 replays offered to look the
         room up later and priced none, while they recorded two or three more fares after it: so every fare answer
         repeats it until a room fare for that night is recorded."""
         from tripwright import stays
 
-        found = stays.nights(self._session_legs(owner), booked=stays.plan_legs(plan)[1])
-        priced = self._priced(owner)
-        new = [night for night in found if night["checkin"] not in priced]
+        found = self.session_nights(owner, plan)
+        new = stays.unpriced(found, self._rooms(owner))
         if not new:
             return response
         self._told(owner).update(stays.night_key(night) for night in new)

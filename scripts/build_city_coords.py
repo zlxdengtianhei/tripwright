@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,7 @@ HEADER = """# Where the cities of flight_places.tsv are (stays.py: the room sear
 def build(optd: Path) -> dict[str, tuple[float, float]]:
     wanted = {line.split("\t")[1] for line in PLACES.read_text(encoding="utf-8").splitlines()
               if line.startswith("city\t")}
+    csv.field_size_limit(sys.maxsize)  # alt_name_section holds very long fields, as in build_flight_places.py
     found: dict[str, tuple[float, float, float]] = {}
     with optd.open(encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle, delimiter="^"):
