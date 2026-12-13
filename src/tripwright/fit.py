@@ -60,7 +60,9 @@ def fit(tool: str, result: Any, budget: int | None = None) -> Any:
         shown = headed(out, notes, budget)
         if size(shown) <= budget:
             return shown
-    return headed(out, notes, budget)
+    # still too long (its length is in text, not lists): what was cut is said, unless that came out longer
+    shown = headed(out, notes, budget)
+    return shown if size(shown) < size(result) else result
 
 
 def headed(result: dict, notes: list[dict], budget: int) -> dict:
