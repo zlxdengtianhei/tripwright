@@ -21,7 +21,7 @@ from datetime import date as Date
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
 from tripwright.storage import Store, clock, identifier, now
 from tripwright.trip import Model, aware, input_problems, json_type, local_instant, minutes, opening_at, zone
@@ -43,14 +43,24 @@ class WeatherPlace(Model):
     id: str | None = None
 
 
+# What hosts write for a leg's `by` (2026-12-12: one replay sent by="bus" and was refused).
+BY = {"air": "air", "flight": "air", "fly": "air", "plane": "air", "ground": "ground", "bus": "ground", "coach": "ground",
+      "train": "ground", "rail": "ground", "railway": "ground", "ferry": "ground", "boat": "ground"}
+
+
+def leg_by(value):
+    return BY.get(value.strip().casefold(), value) if isinstance(value, str) else value
+
+
 class LinkLeg(Model):
-    """One leg of a fare search link. A flight (by air, the default): IATA codes and YYYY-MM-DD, or YYYY-MM for
-    Skyscanner's month of prices. By ground (bus and train, Omio and FlixBus): city names and YYYY-MM-DD."""
+    """One leg of a fare search link. A flight (by air, the default): IATA codes or city and airport names, and
+    YYYY-MM-DD, or YYYY-MM for Skyscanner's month of prices. By ground (bus and train, Omio and FlixBus): city names and
+    YYYY-MM-DD. `by` also takes bus, train, coach, rail, ferry (ground) and flight, plane (air)."""
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     origin: str = Field(alias="from")
     destination: str = Field(alias="to")
     date: str
-    by: Literal["air", "ground"] = "air"
+    by: Annotated[Literal["air", "ground"], BeforeValidator(leg_by)] = "air"
 
 
 def solver_clock(value: str) -> str:
@@ -215,7 +225,8 @@ class Arguments(BaseModel):
         "the summary in about 10 KB; full adds every connection and every leg time. The evidence keeps the full result."))
     # links (2026-12-12)
     legs: list[LinkLeg] | None = Field(default=None, description=(
-        "links: the flights, each {from, to, date}: IATA codes (LHR, JFK) and YYYY-MM-DD, or YYYY-MM for a month of "
+        "links: the flights, each {from, to, date}: IATA codes (LHR, LON) or city and airport names (London, "
+        "London Heathrow; the service turns them into codes and says which), and YYYY-MM-DD, or YYYY-MM for a month of "
         "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
         "an open jaw (up to 6 legs). by=\"ground\" makes a leg a bus and train search (Omio, FlixBus) between two cities "
         "named in words, e.g. Paris to Vienna, each leg its own search; a city the service has no ID for is refused."))
@@ -1612,8 +1623,8 @@ def fare_links(arguments: dict, language: str) -> dict:
     """query(kind="links"): prefilled fare search links (render.links), built offline. The deployment's own Skyscanner
     partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID."""
     from tripwright.render import links
-    legs = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg.get("by", "air") == "air"]
-    ground = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg.get("by") == "ground"]
+    legs = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg_by(leg.get("by", "air")) == "air"]
+    ground = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg_by(leg.get("by")) == "ground"]
     place = arguments.get("place")
     if isinstance(place, dict):
         place = place.get("name")
@@ -1630,10 +1641,24 @@ def fare_links(arguments: dict, language: str) -> dict:
     summary = ("比价链接（已填好行程与日期；价格在页面上，服务没查价）：" if language == "zh" else
                "Fare search links (route and dates filled in; prices are on the pages, the service looked up none): ") + \
         ("；" if language == "zh" else "; ").join(f"{names[row['site']]} {views[row['view']]}" for row in rows)
+    # a name given for a flight leg, and the code the link used for it (2026-12-12), so the host can say which airport
+    codes = {given: links.code(given) for origin, destination, _ in legs for given in (origin, destination)
+             if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
     from tripwright import fares
     return dict(status="links", kind="links", links=rows, summary=summary, notice=FARE_NOTICE,
-                record=fares.RECORD["zh" if language == "zh" else "en"])
+                record=fares.RECORD["zh" if language == "zh" else "en"], **({"codes": codes} if codes else {}))
+
+
+def fare_cite(evidence: dict, language: str, zone: str | None) -> dict:
+    """A recorded fare's `cite` (fares.cite) and the sentence that says to copy it, before the record itself; other web
+    checks get neither."""
+    from tripwright import fares
+
+    if evidence.get("type") != "fare":
+        return {}
+    told = "写这个价时，紧跟着照抄 cite。" if language != "en" else "When you quote this price, copy `cite` right after it."
+    return dict(cite=fares.cite(evidence, language, zone), say=told)
 
 
 class QueryRouter:
@@ -1666,7 +1691,7 @@ class QueryRouter:
             if kind == "latest_departure":
                 return await self._latest(owner, arguments, plan, zone, at, language)
             if kind == "web_evidence":
-                return await self._web(owner, arguments, language)
+                return await self._web(owner, arguments, language, zone=self._zone(arguments, plan, zone))
             if kind == "open_places":
                 return dict(self._open_places(arguments, plan, zone, at, language), offer=trip_sources(self.store, owner, plan, None, language)[1])
             if kind == "links":
@@ -2366,7 +2391,7 @@ class QueryRouter:
                 values.append(dict(found=hit["found"], id=hit["id"], text=hit["text"], **extra))
         return values
 
-    async def _web(self, owner: str, arguments: dict, language: str) -> dict:
+    async def _web(self, owner: str, arguments: dict, language: str, *, zone: str | None = None) -> dict:
         read_from = arguments.get("read_from", "page")
         found, check = "unchecked", None
         if read_from == "search_snippet":
@@ -2393,7 +2418,8 @@ class QueryRouter:
         earlier = stored_web(self.store, owner, evidence)
         if earlier is not None:
             words = ("已存过 {id}（{when} 读的同一页同一句），没再记" if language == "zh" else "Already recorded as {id} (the same page and quote, read {when}); not recorded again")
-            return dict(status="sourced" if earlier.get("counts_as_checked") else "unverified", kind="web_evidence", evidence=earlier,
+            return dict(status="sourced" if earlier.get("counts_as_checked") else "unverified", kind="web_evidence",
+                        **fare_cite(earlier, language, zone), evidence=earlier,
                         quote_found=earlier.get("quote_found"), counts_as_checked=earlier.get("counts_as_checked", False), reused=True,
                         summary=words.format(id=earlier["id"], when=earlier.get("fetched_at")),
                         notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
@@ -2407,7 +2433,8 @@ class QueryRouter:
                    f"{'可以写核过，要带原句' if counted else '不算核过：' + why}）" if language == "zh" else
                    f"Recorded {evidence['id']}: {evidence['claim']} ({evidence['source']}, {quote_word}; "
                    f"{'may be called checked, with the quote' if counted else 'not checked: ' + evidence['not_counted']})")
-        response = dict(status="sourced" if counted else "unverified", kind="web_evidence", evidence=evidence, quote_found=found,
+        response = dict(status="sourced" if counted else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
+                        evidence=evidence, quote_found=found,
                         counts_as_checked=counted, summary=summary,
                         notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
         if not counted:

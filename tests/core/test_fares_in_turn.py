@@ -38,7 +38,7 @@ def test_a_price_question_gets_the_fares_block_right_after_next(service):
     # the steps name the fare tools, a page the host can open, the links, and the recording call
     steps = "".join(answer["fares"]["do"])
     assert "Kiwi.com" in steps and "trivago" in steps and "Skyscanner" in steps and "query(kind='links')" in steps
-    assert "不自己估价" in steps and "fares.record.arguments" in steps
+    assert "不自己估价" in steps and "fares.record.arguments" in steps and "cite" in steps
     record = answer["fares"]["record"]
     assert record["kind"] == "web_evidence" and record["arguments"]["type"] == "fare"
     assert set(record["arguments"]) == {"type", "read_from", "url", "quote", "claim"}
@@ -72,6 +72,23 @@ def test_the_record_arguments_filled_in_are_a_call_the_service_accepts(service):
     assert result["evidence"]["read_from"] == "connector" and result["counts_as_checked"] is True
 
 
+def test_a_recorded_fare_comes_back_with_a_cite_to_copy_after_the_price(service):
+    """About a third of the prices in 18 replayed answers said where, when and with which link they were found
+    (2026-12-12). The recording answers with the three in one piece, before the record itself."""
+    arguments = dict(fares.RECORD["zh"]["arguments"], url="https://www.kiwi.com/u/example-booking",
+                     quote="London Heathrow → New York, 15 Mar, direct: 3 210 SEK", claim="LHR to JFK on 15 March 2027, 1 adult",
+                     timezone="Europe/London")
+    result = asyncio.run(service.query("alice", "web_evidence", arguments))
+    assert list(result)[:4] == ["status", "kind", "cite", "say"]
+    assert result["cite"].startswith("（kiwi.com，") and result["cite"].endswith("查，https://www.kiwi.com/u/example-booking）")
+    assert "GMT" in result["cite"] or "BST" in result["cite"]
+    again = asyncio.run(service.query("alice", "web_evidence", arguments))  # the same record, reused: the same cite
+    assert again["reused"] is True and again["cite"] == result["cite"]
+    other = dict(arguments, type="opening_hours", read_from="page", url="https://example.org/hours", quote="Open 9-17",
+                 claim="Open 9 to 17", check_quote=False)
+    assert "cite" not in asyncio.run(service.query("alice", "web_evidence", other))
+
+
 def test_links_return_the_same_recording_arguments(service):
     result = asyncio.run(service.query("alice", "links", dict(place="Paris", checkin="2027-03-15", checkout="2027-03-18")))
     assert result["record"]["arguments"]["type"] == "fare" and result["record"] in (fares.RECORD["zh"], fares.RECORD["en"])
@@ -96,5 +113,6 @@ def test_the_server_instructions_carry_the_price_rule_within_claude_codes_cap():
     text = server_instructions()
     assert len(text) <= 2048
     assert "record it with `query(kind=\"web_evidence\", type=\"fare\")`" in text and "never estimate" in text
+    assert "copy its `cite`" in text
     agents = (ROOT / "src/tripwright/agents/generated/repo/AGENTS.init.md").read_text(encoding="utf-8")
     assert "Look each price up with a connected fare tool" in agents

@@ -9,7 +9,8 @@ start), and, for a message that asks about prices, a `fares` block right after `
 the recording call written out. `links` returns the same arguments.
 
 Which message asks about prices is a word match, nothing more: the service calls no model (principle 8). A miss costs
-the block, not the answer: the server instructions still say it.
+the block, not the answer: the server instructions still say it. A recorded fare comes back with a `cite` to copy after
+the price (2026-12-12).
 """
 from __future__ import annotations
 
@@ -46,14 +47,15 @@ STEPS = dict(
         "Skyscanner、Booking 的结果页读价；都没有就用 query(kind='links') 给预填链接，让用户自己开。不自己估价。",
         "记价：写进回答的每个价格，写之前各记一条：query(kind='web_evidence', arguments=fares.record.arguments)，"
         "填好尖括号里的三项；几条可以同时发。记下的价 12 小时内有效。",
-        "回答里每个价写明从哪查到、几点查的；没查到的价写“没查到”，不写估计值。"],
+        "回答里每个价后面照抄记价返回的 cite（站点、查价时刻、链接）；没查到的价写“没查到”，不写估计值。"],
     en=["Look it up: flights with a connected fare tool (e.g. Kiwi.com's search-flight), stays with trivago, Booking.com and the like (a night the plan needs is priced too); a host "
         "that can open a browser (e.g. connected to Chrome) may open Skyscanner's or Booking's results page and read the "
         "price; with neither, give query(kind='links') prefilled links for the user to open. Never estimate a price.",
         "Record it: each price you will quote, before you quote it, with query(kind='web_evidence', "
         "arguments=fares.record.arguments), its three angle-bracket values filled in; send several at once. A recorded "
         "fare is current for 12 hours.",
-        "Say for each price where and when it was looked up; a price not found is said to be not found, not estimated."])
+        "After each price in the answer, copy the `cite` its recording returned (site, time looked up, link); a price "
+        "not found is said to be not found, not estimated."])
 
 # One sentence for `next`, where a host reads first; it points to the block and adds nothing the block lacks.
 POINTER = dict(zh="这一问涉及价格：写价格之前照 fares 查价，每个价先用 fares.record 记一条。",
@@ -64,3 +66,21 @@ def block(language: str) -> dict:
     """The `fares` block of a turn that answers a price question."""
     words = "en" if language == "en" else "zh"
     return dict(do=STEPS[words], record=RECORD[words])
+
+
+def cite(evidence: dict, language: str, zone: str | None = None) -> str:
+    """What follows a recorded price in the answer: the site, the time it was looked up (in the trip's zone when there
+    is one, else UTC) and the link, in one piece the host copies (2026-12-12: about a third of the prices in 18
+    replayed answers said where, when and with which link they were found)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    when = datetime.fromisoformat(str(evidence["fetched_at"]))
+    try:
+        when = when.astimezone(ZoneInfo(zone)) if zone else when
+    except (KeyError, ValueError):
+        pass  # an unknown zone keeps UTC
+    stamp = when.strftime("%Y-%m-%d %H:%M ") + (when.tzname() or "UTC")
+    site = str(evidence.get("source") or "").removeprefix("www.")
+    return f"（{site}，{stamp} 查，{evidence.get('url')}）" if language != "en" else \
+        f"({site}, looked up {stamp}, {evidence.get('url')})"

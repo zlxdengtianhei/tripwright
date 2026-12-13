@@ -179,8 +179,10 @@ def test_main_skill_stays_within_its_pre_latest_byte_budget(outputs):
     # now carry it, a deliberate 284-byte growth.
     # 2026-12-12 (fare replays: about 50 fare-tool calls a build, no price recorded): the prices rule joins the second core
     # rule, so it reaches every host from the session's start, a deliberate 104-byte growth.
-    assert len(text.encode()) <= 14270
-    assert len((text + "y" * 14271).encode()) > 14270
+    # 2026-12-12 (fare replays, second build: about a third of the prices said where, when and with which link they were
+    # found): the rule says to copy the recording's `cite` after the price, a deliberate 29-byte growth.
+    assert len(text.encode()) <= 14299
+    assert len((text + "y" * 14300).encode()) > 14299
 
 
 def test_a9_instructions_and_examples_are_generated_for_every_host(outputs):

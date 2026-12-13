@@ -70,8 +70,8 @@ def test_the_deployments_skyscanner_partner_id_is_added_only_when_set(make, monk
 
 def test_bad_link_arguments_are_named(make):
     service = make(anchored_plan(), router=offline)
-    with pytest.raises(ValueError, match=r"Invalid query arguments: A flight link needs an IATA airport or city code \(e.g. LHR\), got 'London'"):
-        query(service, "links", legs=[{"from": "London", "to": "JFK", "date": "2027-02-10"}])
+    with pytest.raises(ValueError, match=r"Invalid query arguments: A flight link needs an IATA airport or city code \(e.g. LHR, LON\) or a city or airport name, got 'Atlantis'"):
+        query(service, "links", legs=[{"from": "Atlantis", "to": "JFK", "date": "2027-02-10"}])
     with pytest.raises(ValueError, match=r"arguments.legs.0.to"):
         query(service, "links", legs=[{"from": "LHR", "date": "2027-02-10"}])
     with pytest.raises(ValueError, match="Give legs"):
@@ -79,8 +79,9 @@ def test_bad_link_arguments_are_named(make):
 
 
 def test_a_place_written_with_its_code_gives_the_code(make):
-    """Hosts write names such as "Newark EWR" and "London (LHR)"; one capital three-letter code in the
-    text is the code. A bare name, or two codes, is still refused, and the refusal says the service maps no names."""
+    """Hosts write names such as "Newark EWR" and "London (LHR)"; one capital three-letter code in the text is the
+    code. Two codes are refused; a bare name is looked up (tests/render/test_flight_places.py) and the response says
+    which code it gave."""
     service = make(anchored_plan(), router=offline)
     for written, code in (("Newark EWR", "ewr"), ("London (LHR)", "lhr"), ("EWR – Newark Liberty", "ewr")):
         urls = [row["url"] for row in query(service, "links", legs=[{"from": written, "to": "LHR", "date": "2027-02-20"}])["links"]
@@ -88,8 +89,11 @@ def test_a_place_written_with_its_code_gives_the_code(make):
         assert urls and all(f"origin={code}&" in url for url in urls)
     with pytest.raises(ValueError, match=r"got 'New York EWR JFK'.*one code"):
         query(service, "links", legs=[{"from": "New York EWR JFK", "to": "LHR", "date": "2027-02-20"}])
-    with pytest.raises(ValueError, match=r"got 'London'.*maps no place name to a code"):
-        query(service, "links", legs=[{"from": "London", "to": "JFK", "date": "2027-02-10"}])
+    named = query(service, "links", legs=[{"from": "London", "to": "JFK", "date": "2027-02-10"}])
+    assert named["codes"] == {"London": "LON"}
+    assert any("origin=lon&destination=jfk" in row["url"] for row in named["links"])
+    with pytest.raises(ValueError, match=r"got 'Lodnon'.*no city or airport of that name.*London, GB \(LON\)"):
+        query(service, "links", legs=[{"from": "Lodnon", "to": "JFK", "date": "2027-02-10"}])
 
 
 def test_too_many_legs_says_to_ask_once_per_search(make):
@@ -157,6 +161,19 @@ def test_a_ground_city_without_an_id_is_refused_and_says_which_cities_it_knows(m
         query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03", "by": "ground"}])
     with pytest.raises(ValueError, match="by"):
         query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03-15", "by": "sea"}])
-    # a city written in words without by=ground is still a flight leg: refused, and the refusal names by="ground"
+    # a city written in words without by=ground is a flight leg between the two cities' codes (2026-12-12); a name
+    # the flight table cannot place is refused, and the refusal names by="ground"
+    flight = query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03-15"}])
+    assert flight["codes"] == {"Paris": "PAR", "Vienna": "VIE"}
     with pytest.raises(ValueError, match='by=\\"ground\\"|by="ground"'):
-        query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03-15"}])
+        query(service, "links", legs=[{"from": "Atlantis", "to": "Vienna", "date": "2027-03-15"}])
+
+
+def test_a_leg_by_bus_or_train_is_a_ground_leg_and_by_flight_an_air_one(make):
+    """One replay sent by="bus" and was refused (2026-12-12): the words hosts use for a leg's way are taken."""
+    service = make(anchored_plan(), router=offline)
+    for by in ("bus", "Train", "coach"):
+        rows = query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03-15", "by": by}])["links"]
+        assert {row["site"] for row in rows} == {"omio", "flixbus"}
+    rows = query(service, "links", legs=[{"from": "LHR", "to": "JFK", "date": "2027-03-15", "by": "flight"}])["links"]
+    assert {row["for"] for row in rows} == {"flight"}

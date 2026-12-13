@@ -52,7 +52,7 @@ def test_search_links_say_which_formats_are_documented_and_an_open_jaw_gets_one_
 
 
 @pytest.mark.parametrize("call, message", [
-    (lambda: links.skyscanner_flights([("London", "JFK", "2027-02-10")]), "IATA"),
+    (lambda: links.skyscanner_flights([("Atlantis", "JFK", "2027-02-10")]), "IATA"),
     (lambda: links.skyscanner_flights([("LHR", "JFK", "10.02.2027")]), "Invalid isoformat"),
     (lambda: links.skyscanner_month([("LHR", "JFK", "2027-02-10"), ("BOS", "LHR", "2027-02-17")]), "open jaw"),
     (lambda: links.skyscanner_flights([("LHR", "JFK", "2027-02-10")] * 7), "1 to 6 legs"),
