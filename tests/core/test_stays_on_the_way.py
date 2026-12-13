@@ -209,8 +209,10 @@ def test_a_ground_leg_sent_to_links_and_a_flight_fare_recorded_the_next_day_put_
     assert first["stay"]["nights"][0]["trivago"]["arguments"]["arrival"] == "2027-04-09"
     again = fare(service, "CDG→LIS 2027-04-10 10:45 AF1024, 1 adult", quote="140 EUR")
     assert "stay" not in again  # told once
-    # links asked again still answers with the night: its stay links are what the call is for
+    # links asked again with a leg of that night answers with it: its stay links are what the call is for; links for
+    # another part of the trip does not repeat it
     assert "stay" in query(service, "links", legs=[{"from": "Wien", "to": "Paris", "date": "2027-04-09", "by": "train"}])
+    assert "stay" not in query(service, "links", legs=[{"from": "LIS", "to": "VIE", "date": "2027-04-20"}])
 
 
 def test_fares_recorded_first_and_the_ground_leg_sent_after_put_the_night_in_the_links_answer(make, monkeypatch):

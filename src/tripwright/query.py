@@ -1650,9 +1650,13 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
     from tripwright import fares, stays
-    every = list(dict.fromkeys([(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air")))
-                                for leg in arguments.get("legs") or []] + list(seen or [])))
+    own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
+    every = list(dict.fromkeys(own + list(seen or [])))
     found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
+    # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
+    mine = {f"{origin} → {destination} {day}" for origin, destination, day, _ in own}
+    found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
+             or told is None or stays.night_key(night) not in told]
     if told is not None:
         told.update(stays.night_key(night) for night in found)
     stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
