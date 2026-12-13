@@ -1619,9 +1619,11 @@ FARE_NOTICE = ("Links only: the service fetched no page and no price. Give the u
                "type=\"fare\"), once per price, with its currency in the quote; it is current for 12 hours.")
 
 
-def fare_links(arguments: dict, language: str) -> dict:
+def fare_links(arguments: dict, language: str, plan: dict | None = None) -> dict:
     """query(kind="links"): prefilled fare search links (render.links), built offline. The deployment's own Skyscanner
-    partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID."""
+    partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID. Legs that put a night on the way
+    (stays.nights: one leg reaches a place, the next leaves it a day or two later) add `stay`, right after `kind`: the
+    night, the step, the trivago call and stay links for it, and its recording call (2026-12-13)."""
     from tripwright.render import links
     legs = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg_by(leg.get("by", "air")) == "air"]
     ground = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg_by(leg.get("by")) == "ground"]
@@ -1645,8 +1647,12 @@ def fare_links(arguments: dict, language: str) -> dict:
     codes = {given: links.code(given) for origin, destination, _ in legs for given in (origin, destination)
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
-    from tripwright import fares
-    return dict(status="links", kind="links", links=rows, summary=summary, notice=FARE_NOTICE,
+    from tripwright import fares, stays
+    every = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or []]
+    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
+    stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
+        if found else {}
+    return dict(status="links", kind="links", **stay, links=rows, summary=summary, notice=FARE_NOTICE,
                 record=fares.RECORD["zh" if language == "zh" else "en"], **({"codes": codes} if codes else {}))
 
 
@@ -1695,7 +1701,7 @@ class QueryRouter:
             if kind == "open_places":
                 return dict(self._open_places(arguments, plan, zone, at, language), offer=trip_sources(self.store, owner, plan, None, language)[1])
             if kind == "links":
-                return fare_links(arguments, language)
+                return fare_links(arguments, language, plan)
             return await self._query(owner, kind, arguments, plan, zone=zone, language=language)
 
     def _zone(self, arguments: dict, plan: dict | None, zone: str | None) -> str | None:

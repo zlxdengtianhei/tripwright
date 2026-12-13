@@ -74,6 +74,28 @@ def test_a_name_that_is_one_citys_own_and_a_bigger_citys_alias_is_not_taken_sile
     assert links.code("Roma") == "ROM"
 
 
+# A name of two places stays refused in capitals and in small letters (2026-12-13 review): "SAN JOSE" once gave SAN,
+# its own first word read as a code, "LA PAZ" gave LAX by its words LA and PAZ, and "LEON" passed as a Skyscanner code.
+@pytest.mark.parametrize("given, names", [
+    ("SAN JOSE", r"San Jose, US \(SJC\); San José, CR \(SJO\)"),
+    ("LA PAZ", r"La Paz, BO \(LPB\); La Paz, MX \(LAP\)"),
+    ("JÜ-LIN", r"Yulinshi, CN \(UYN\); Yulin, CN \(YLX\)"),
+    ("SAULT STE. MARIE", r"Sault Ste. Marie, CA \(YAM\); Sault Ste. Marie, US \(SSM\)"),
+    ("LEON", r"León, ES \(LEN\) and another name of León de los Aldama, MX \(BJX\)"),
+    ("leon", r"León, ES \(LEN\) and another name of León de los Aldama, MX \(BJX\)"),
+    ("NAHA", r"Naha Airport, ID \(NAH\); Naha Airport, JP \(OKA\)"),
+    ("naha", r"Naha Airport, ID \(NAH\); Naha Airport, JP \(OKA\)"),
+])
+def test_a_name_of_two_places_in_capitals_or_small_letters_is_refused_with_both(given, names):
+    with pytest.raises(ValueError, match=names):
+        links.code(given)
+
+
+def test_the_name_with_its_country_settles_it_in_capitals_too_and_codes_still_pass():
+    assert [links.code(value) for value in ("SAN JOSE, US", "LA PAZ, BO", "LEON, ES")] == ["SJC", "LPB", "LEN"]
+    assert [links.code(value) for value in ("LOND", "lond", "NEW YORK", "LONDON (LHR)")] == ["LOND", "LOND", "NYC", "LHR"]
+
+
 def test_a_name_of_no_place_is_refused_with_the_nearest_it_knows():
     with pytest.raises(ValueError, match=r"got 'Lodnon'.*the nearest it knows: London, GB \(LON\); London, CA \(YXU\).*by=\"ground\""):
         links.code("Lodnon")  # the bigger London first

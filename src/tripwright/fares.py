@@ -62,9 +62,12 @@ POINTER = dict(zh="这一问涉及价格：写价格之前照 fares 查价，每
                en="This message asks about prices: before quoting one, look it up and record it as fares says.")
 
 
-def block(language: str) -> dict:
-    """The `fares` block of a turn that answers a price question."""
+def block(language: str, stay: dict | None = None) -> dict:
+    """The `fares` block of a turn that answers a price question. `stay` (stays.block): the stored plan puts a night on
+    the way; its step comes second, after looking up the fares, and its calls follow (2026-12-13)."""
     words = "en" if language == "en" else "zh"
+    if stay:
+        return dict(do=[STEPS[words][0], stay["say"], *STEPS[words][1:]], stay=stay, record=RECORD[words])
     return dict(do=STEPS[words], record=RECORD[words])
 
 

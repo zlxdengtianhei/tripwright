@@ -1,0 +1,128 @@
+"""A night on the way is priced too (2026-12-13).
+
+In nine replays of a question where the user stays an extra day on the way home and never says "hotel", hosts priced
+that night once. The night is in the dates: one leg reaches a place, the next leaves it a day later. The service reads
+it from the legs a host sends to `query(kind="links")` and from the stored plan's travel blocks at `turn`, and answers
+with the night, a trivago call and stay links for it, and the recording call. Dates and places only, no model.
+
+Offline; invented trips (Vienna, Paris, London, New York, 2027)."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from test_a5_latest_and_evidence import make, query  # noqa: F401  (make is a fixture)
+from test_links_and_fares import offline
+from tripwright import fares, stays
+from tripwright.query import fare_links
+
+# Vienna to Paris by train on 10 April, a day in Paris, the flight home to London from Charles de Gaulle on 11 April
+ON_THE_WAY = [("Vienna", "Paris", "2027-04-10"), ("CDG", "LHR", "2027-04-11")]
+
+
+def test_a_leg_into_a_place_and_the_next_out_of_it_a_day_later_put_a_night_there():
+    found = stays.nights(ON_THE_WAY)
+    assert [(night["place"], night["checkin"], night["checkout"], night["nights"]) for night in found] == [
+        ("Paris", "2027-04-10", "2027-04-11", 1)]
+    assert found[0]["arrive"] == "Vienna → Paris 2027-04-10" and found[0]["leave"] == "CDG → LHR 2027-04-11"
+
+
+def test_an_airport_and_its_city_are_one_place_and_legs_may_come_in_any_order():
+    legs = [("Paris Beauvais", "London", "2027-04-12"), ("Wien", "巴黎", "2027-04-10")]  # BVA is a Paris airport
+    assert [(night["place"], night["checkout"], night["nights"]) for night in stays.nights(legs)] == [("巴黎", "2027-04-12", 2)]
+
+
+def test_of_two_trains_on_two_days_only_the_earlier_one_puts_a_night_on_the_way():
+    legs = [("Vienna", "Paris", "2027-04-10"), ("Vienna", "Paris", "2027-04-11"), ("CDG", "LHR", "2027-04-11")]
+    assert [night["checkin"] for night in stays.nights(legs)] == ["2027-04-10"]
+
+
+@pytest.mark.parametrize("legs", [
+    [("Vienna", "Paris", "2027-04-10"), ("CDG", "LHR", "2027-04-10")],  # a connection on the same day
+    [("LHR", "JFK", "2027-04-10"), ("JFK", "LHR", "2027-04-20")],  # ten nights: a trip's destination, not a stop
+    [("LHR", "JFK", "2027-04-10")],  # nowhere onward
+    [("Vienna", "Paris", "2027-04"), ("CDG", "LHR", "2027-04-11")],  # a month of prices has no night
+])
+def test_no_night_on_the_way(legs):
+    assert stays.nights(legs) == []
+
+
+def test_a_night_back_home_is_not_a_night_away():
+    """Home is where the earliest leg leaves from: London, between Paris and New York."""
+    legs = [("London", "Paris", "2027-04-10"), ("Paris", "London", "2027-04-11"), ("LHR", "JFK", "2027-04-12")]
+    assert [night["place"] for night in stays.nights(legs)] == ["Paris"]
+
+
+def test_a_night_the_plan_already_places_is_left_out():
+    assert stays.nights(ON_THE_WAY, booked={"2027-04-10"}) == []
+
+
+def test_links_with_a_night_on_the_way_answer_with_the_stay_right_after_kind(make):
+    service = make(None, router=offline)
+    result = query(service, "links", legs=[{"from": "Vienna", "to": "Paris", "date": "2027-04-10", "by": "train"},
+                                           {"from": "CDG", "to": "LHR", "date": "2027-04-11"}], adults=2, currency="EUR")
+    assert list(result)[:3] == ["status", "kind", "stay"]
+    stay = result["stay"]
+    assert "Paris 2027-04-10 入住、2027-04-11 退房" in stay["say"] and "trivago" in stay["say"] and "凌晨" in stay["say"]
+    night = stay["nights"][0]
+    assert night["trivago"] == dict(tool="trivago-accommodation-radius-search", arguments=dict(
+        latitude="<Paris 市中心的纬度>", longitude="<Paris 市中心的经度>", arrival="2027-04-10", departure="2027-04-11",
+        adults=2, rooms=1))
+    assert [row["site"] for row in night["links"]] == ["booking", "airbnb", "hostelworld", "vio"]
+    assert "checkin=2027-04-10&checkout=2027-04-11&group_adults=2" in night["links"][0]["url"]
+    assert night["claim"] == "<哪家>，Paris，2027-04-10 入住、2027-04-11 退房，2 人，<每晚价还是总价>"
+    assert stay["record"] == fares.RECORD["zh"]
+    # the night's claim filled in is a recording the service takes
+    arguments = dict(stay["record"]["arguments"], url="https://www.trivago.com/en-US/example-hotel",
+                     quote="Hotel Example: 120 EUR per night", claim=night["claim"].replace("<哪家>", "Hotel Example")
+                     .replace("<每晚价还是总价>", "每晚价"))
+    recorded = asyncio.run(service.query("alice", "web_evidence", arguments))
+    assert recorded["evidence"]["type"] == "fare" and recorded["cite"].startswith("（trivago.com，")
+
+
+def test_links_in_english_and_links_without_a_night_on_the_way(make):
+    service = make(None, router=offline)
+    english = fare_links(dict(legs=[{"from": "Vienna", "to": "Paris", "date": "2027-04-10", "by": "ground"},
+                                    {"from": "CDG", "to": "LHR", "date": "2027-04-11"}]), "en")
+    assert english["stay"]["say"].startswith("These legs put a night on the way (read from each leg's departure date): Paris, 2027-04-10 to 2027-04-11")
+    assert english["stay"]["nights"][0]["claim"].endswith("1 adult, <per night or for the stay>")
+    plain = query(service, "links", legs=[{"from": "LHR", "to": "JFK", "date": "2027-02-10"},
+                                          {"from": "JFK", "to": "LHR", "date": "2027-02-17"}])
+    assert "stay" not in plain
+
+
+def plan_on_the_way(base: str | None = None) -> dict:
+    """An invented stored plan: the train from Vienna to Paris on 10 April, the flight home from Paris on 11 April."""
+    def day(date, block):
+        return dict(date=date, title=date, area="europe", **({"base": base} if base and date == "2027-04-10" else {}),
+                    plans=[dict(name="main", tracks=[dict(subject=["p1"], blocks=[block])])])
+    places = [dict(id=key, name=name, name_local=name, area="europe") for key, name in
+              (("vienna", "Vienna"), ("paris", "Paris"), ("cdg", "CDG"), ("london", "London"), ("hotel", "Hotel Example"))]
+    return dict(id="trip-on-the-way", title="Vienna to London by Paris", start="2027-04-10", end="2027-04-11",
+                timezone="Europe/Paris", areas=["europe"], people=[dict(id="p1", name="Traveller")], places=places, days=[
+                    day("2027-04-10", dict(id="b-train", start="09:00", end="20:00", kind="travel", mode="rail",
+                                           origin="vienna", destination="paris", text="Vienna → Paris")),
+                    day("2027-04-11", dict(id="b-flight", start="19:00", end="19:30", kind="travel", mode="air",
+                                           origin="cdg", destination="london", text="CDG → London"))])
+
+
+def test_a_price_question_on_a_stored_plan_with_a_night_on_the_way_gets_its_step_second(make):
+    block = make(plan_on_the_way()).turn("alice", "火车票和回伦敦的机票各多少钱？")["fares"]
+    assert block["do"][0] == fares.STEPS["zh"][0] and block["do"][2:] == fares.STEPS["zh"][1:]
+    assert "Paris 2027-04-10 入住、2027-04-11 退房" in block["do"][1] and block["do"][1] == block["stay"]["say"]
+    assert block["stay"]["nights"][0]["trivago"]["arguments"]["arrival"] == "2027-04-10"
+    assert block["record"] == fares.RECORD["zh"]
+
+
+def test_a_stored_plan_that_already_places_the_night_gets_the_plain_block(make):
+    assert make(plan_on_the_way(base="hotel")).turn("alice", "火车票和回伦敦的机票各多少钱？")["fares"] == fares.block("zh")
+
+
+def test_the_plans_legs_are_its_travel_blocks_by_name_and_a_stay_booking_places_a_night():
+    plan = dict(plan_on_the_way(), bookings=[dict(id="bk", date="2027-04-10", kind="hotel", what="Hotel Example",
+                                                  subject=["p1"], status="booked")])
+    legs, booked = stays.plan_legs(plan)
+    assert legs == [("Vienna", "Paris", "2027-04-10"), ("CDG", "London", "2027-04-11")]
+    assert booked == {"2027-04-10"}
+    assert stays.plan_legs(None) == ([], set())
