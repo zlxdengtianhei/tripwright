@@ -115,6 +115,104 @@ def input_problems(error, root: str, shapes: dict[str, str] | None = None) -> li
     return problems
 
 
+def _model_shape(model: type[Model], notes: dict[str, str] | None = None) -> str:
+    """One-line description of a Model's required and optional fields, derived from its Pydantic definition so it
+    stays in sync with the schema."""
+    required, optional = [], []
+    for name, field in model.model_fields.items():
+        label = f"{name} ({notes[name]})" if notes and name in notes else name
+        (required if field.is_required() else optional).append(label)
+    parts = list(required)
+    if optional:
+        parts.append("optional " + ", ".join(optional))
+    return "{" + ", ".join(parts) + "}"
+
+
+def plan_shapes() -> dict[str, str]:
+    """Compact field guides for every object inside a Trip plan, derived from the models in this module."""
+    block_brief = "{id, start: 'HH:MM', end?: 'HH:MM', kind: 'visit'|'travel'|'meal'|'flex'|'anchor'|'reserve', text|place|options, note?}"
+    track_brief = f"{{subject: [person_id], blocks: [{block_brief}]}}"
+    plan_brief = f"{{name, id?, note?, tracks: [{track_brief}]}}"
+    return {
+        "plan": _model_shape(Trip, {"start": "YYYY-MM-DD", "end": "YYYY-MM-DD", "areas": "list of area names",
+                                    "people": "[{id, name}]", "days": "[Day]"}),
+        "plan.days.*": _model_shape(Day, {
+            "date": "YYYY-MM-DD", "area": "must be in plan.areas",
+            "plans": f"[{plan_brief}] or []",
+            "notes": "unbooked fares or day notes",
+        }),
+        "plan.days.*.plans.*": _model_shape(Plan, {"tracks": f"[{track_brief}]"}),
+        "plan.days.*.plans.*.tracks.*": _model_shape(Track, {"subject": "[person_id]", "blocks": f"[{block_brief}]"}),
+        "plan.days.*.plans.*.tracks.*.blocks.*": _model_shape(Block, {
+            "start": "HH:MM", "end": "HH:MM; required unless kind='anchor'",
+            "kind": "'visit'|'travel'|'meal'|'flex'|'anchor'|'reserve'",
+            "text": "required if no place or options",
+        }),
+        "plan.days.*.anchors.*": _model_shape(Anchor, {
+            "time": "HH:MM", "subject": "[person_id]", "deadline": "'external'|'plan'", "where": "'on_site'|'online'",
+        }),
+        "plan.places.*": _model_shape(Place, {"area": "must be in plan.areas"}),
+        "plan.bookings.*": _model_shape(Booking, {
+            "date": "YYYY-MM-DD", "subject": "[person_id]",
+            "status": "'to_buy'|'to_book'|'to_contact'|'bought'|'booked'|'contacted'|'on_site'|'cancelled'",
+        }),
+        "plan.bookings.*.fares.*": _model_shape(Fare, {"subject": "[person_id]"}),
+    }
+
+
+SHAPE_TIPS = {
+    "plan.days.*": "Timed blocks live under plan.days.*.plans[].tracks[].blocks[]; unbooked fares or day notes go in plan.days.*.notes (plans may be []).",
+    "plan.days.*.plans.*": "Blocks live inside tracks[] ({subject: [person_id], blocks: [...]}), not directly on a plan; for unbooked fares or notes use plan.days.*.notes or plan.days.*.plans.*.note.",
+}
+
+
+def plan_problems(error) -> list[str]:
+    """Validation problems for a Trip plan: each field error plus, for structural errors (unknown field, missing
+    required field, or wrong array/object container), one deduplicated expected shape per affected model so a host
+    can fix the structure in a single retry without guessing."""
+    shapes = plan_shapes()
+    problems = input_problems(error, "plan", shapes)
+    guides: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for detail in error.errors():
+        kind = detail["type"]
+        if kind not in ("extra_forbidden", "missing", "list_type"):
+            continue
+        pattern = ".".join(["plan", *("*" if isinstance(part, int) else str(part) for part in detail["loc"])])
+        if kind in ("extra_forbidden", "missing"):
+            target = pattern.rsplit(".", 1)[0]
+            if target in shapes and target not in seen:
+                seen.add(target)
+                tip = f" {SHAPE_TIPS[target]}" if target in SHAPE_TIPS else ""
+                guides.append((target, f"Expected shape for {target}: {shapes[target]}.{tip}".rstrip()))
+        elif kind == "list_type":
+            item = f"{pattern}.*"
+            if item in shapes and pattern not in seen:
+                seen.add(pattern)
+                tip = f" {SHAPE_TIPS[item]}" if item in SHAPE_TIPS else ""
+                guides.append((pattern, f"Expected shape for {pattern}: [{shapes[item]}] (or []).{tip}".rstrip()))
+    problems.extend(guide for _, guide in guides)
+    return problems
+
+
+def blank_plan() -> dict[str, Any]:
+    """Minimal valid Trip for state(view='blank'), including one example day so callers see days[].notes and
+    days[].plans[].tracks[].blocks[] directly instead of empty arrays."""
+    blank = Trip(
+        id="new-trip", title="New trip", start="2030-01-01", end="2030-01-01", timezone="UTC",
+        areas=["area"], people=[Person(id="p1", name="Traveler")],
+        days=[Day(
+            date="2030-01-01", title="Day 1", area="area",
+            plans=[Plan(name="A", tracks=[Track(
+                subject=["p1"],
+                blocks=[Block(id="d1-b1", start="09:00", end="10:00", kind="visit", text="Example activity")],
+            )])],
+            notes="Optional day notes or unbooked fare quotes (plans may be [] when saving notes only)",
+        )],
+    )
+    return blank.model_dump(mode="json")
+
+
 def zone(name: str) -> ZoneInfo:
     try:
         return ZoneInfo(name)

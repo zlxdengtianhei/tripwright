@@ -1595,23 +1595,28 @@ def day_word(moment_at: datetime, now_at: datetime, tz: ZoneInfo, language: str)
     return local.strftime("%m-%d ")
 
 
+def _same_web_record(record: dict, new: dict) -> bool:
+    page = lambda url: re.sub(r"^https?://(www\.)?", "", str(url or "")).rstrip("/").split("#")[0]
+    letters = lambda text: re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+    if record.get("kind") != "web" or page(record.get("url")) != page(new["url"]):
+        return False
+    quote = letters(new["quote"])
+    old = letters(record.get("quote"))
+    if not old or not (old == quote or old in quote or quote in old):
+        return False
+    if record.get("valid_until") and aware(record["valid_until"]) <= aware(new["fetched_at"]):
+        return False
+    if new.get("counts_as_checked") and not record.get("counts_as_checked"):
+        return False
+    return True
+
+
 def stored_web(store: Store, owner: str, new: dict) -> dict | None:
     """An earlier web record of the same page whose quote is the new one's (or contains it, or is contained in it),
     still valid, and that counts as checked whenever the new one does; None when there is none."""
-    page = lambda url: re.sub(r"^https?://(www\.)?", "", str(url or "")).rstrip("/").split("#")[0]
-    letters = lambda text: re.sub(r"\s+", " ", str(text or "")).strip().casefold()
-    quote = letters(new["quote"])
     for record in store.all("evidence", owner):
-        if record.get("kind") != "web" or page(record.get("url")) != page(new["url"]):
-            continue
-        old = letters(record.get("quote"))
-        if not old or not (old == quote or old in quote or quote in old):
-            continue
-        if record.get("valid_until") and aware(record["valid_until"]) <= aware(new["fetched_at"]):
-            continue
-        if new.get("counts_as_checked") and not record.get("counts_as_checked"):
-            continue
-        return record
+        if _same_web_record(record, new):
+            return record
     return None
 
 
@@ -1685,6 +1690,9 @@ class QueryRouter:
         # legs a host sent to links, and the nights already told, per owner (2026-12-13): a hint for this process's
         # session only, kept 12 hours like a fare, never stored (stays.py)
         self.links_legs: dict[str, list[tuple[float, tuple]]] = {}
+        # fares whose claim did not match the active trip: held in memory for 12 hours so they never pollute the
+        # wrong trip's folder, yet can still be cited now and adopted when a matching trip opens or switches in
+        self.pending_fares: dict[str, list[tuple[float, dict]]] = {}
         self.told: dict[str, set] = {}
         self.mode = mode or os.environ.get("TRIPWRIGHT_PROVIDERS", "synthetic")
         if self.mode not in ("synthetic", "live"):
@@ -1703,14 +1711,15 @@ class QueryRouter:
             self.pages = pages  # synthetic: no page is fetched unless a reader is given
 
     async def query(self, owner: str, kind: str, arguments: dict, plan: dict | None, *, zone: str | None = None,
-                    at: str | None = None, language: str = "zh") -> dict:
+                    at: str | None = None, language: str = "zh", defer_trip_mismatch: dict | None = None) -> dict:
         """`zone` is the trip's time zone (the service's; `arguments.timezone` overrides it); `at` is now."""
         with request_scope(client=owner):
             arguments = self._local_times(arguments, plan, zone)
             if kind == "latest_departure":
                 return await self._latest(owner, arguments, plan, zone, at, language)
             if kind == "web_evidence":
-                return await self._web(owner, arguments, language, zone=self._zone(arguments, plan, zone), plan=plan)
+                return await self._web(owner, arguments, language, zone=self._zone(arguments, plan, zone), plan=plan,
+                                       defer_trip_mismatch=defer_trip_mismatch)
             if kind == "open_places":
                 return dict(self._open_places(arguments, plan, zone, at, language), offer=trip_sources(self.store, owner, plan, None, language)[1])
             if kind == "links":
@@ -1736,12 +1745,31 @@ class QueryRouter:
         legs += [leg for _, leg in self._fare_claims(owner) if leg]
         return list(dict.fromkeys(legs))
 
+    def _pending_fares(self, owner: str) -> list[dict]:
+        """Unexpired session fares held off the current trip because their claim did not match it."""
+        kept = [(stamp, record) for stamp, record in self.pending_fares.get(owner, []) if time.time() - stamp < 12 * 3600]
+        self.pending_fares[owner] = kept
+        return [record for _, record in kept]
+
+    def take_pending_fares(self, owner: str, predicate) -> list[dict]:
+        """Pop and return every unexpired pending fare for `owner` matching `predicate(record)`."""
+        kept, taken = [], []
+        for stamp, record in self.pending_fares.get(owner, []):
+            if time.time() - stamp >= 12 * 3600:
+                continue
+            if predicate(record):
+                taken.append(record)
+            else:
+                kept.append((stamp, record))
+        self.pending_fares[owner] = kept
+        return taken
+
     def _fare_claims(self, owner: str) -> list[tuple[str, tuple | None]]:
         """Each current fare record's claim with the leg it names (stays.claim_leg; None for a room)."""
         from tripwright import stays
 
         claims = []
-        for record in self.store.all("evidence", owner):
+        for record in [*self.store.all("evidence", owner), *self._pending_fares(owner)]:
             if record.get("type") != "fare" or record.get("expired"):
                 continue
             if record.get("valid_until") and aware(record["valid_until"]) <= clock():
@@ -2453,7 +2481,7 @@ class QueryRouter:
         return values
 
     async def _web(self, owner: str, arguments: dict, language: str, *, zone: str | None = None,
-                   plan: dict | None = None) -> dict:
+                   plan: dict | None = None, defer_trip_mismatch: dict | None = None) -> dict:
         read_from = arguments.get("read_from", "page")
         found, check = "unchecked", None
         if read_from == "search_snippet":
@@ -2475,6 +2503,24 @@ class QueryRouter:
             except PageUnavailable as error:
                 check = f"The page could not be checked: {error.reason}"
         evidence = web_record(arguments, quote_found=found, check=check)
+        if defer_trip_mismatch is not None and evidence.get("type") == "fare":
+            earlier = next((record for record in self._pending_fares(owner) if _same_web_record(record, evidence)), None)
+            if earlier is not None:
+                evidence = earlier
+                reused = True
+            else:
+                self.pending_fares.setdefault(owner, []).append((time.time(), evidence))
+                reused = False
+            counted = evidence["counts_as_checked"]
+            summary = (f"暂存报价 {evidence['id']}（未挂进当前行程 {defer_trip_mismatch.get('current')}）：{evidence['claim']}"
+                       if language == "zh" else
+                       f"Held fare {evidence['id']} outside current trip {defer_trip_mismatch.get('current')}: {evidence['claim']}")
+            response = dict(status="sourced" if counted else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
+                            evidence=evidence, quote_found=evidence.get("quote_found"), counts_as_checked=counted,
+                            **({"reused": True} if reused else {}), stored_in_trip=None,
+                            trip_mismatch=defer_trip_mismatch, summary=summary,
+                            notice=defer_trip_mismatch.get("say") or "Held in session only: claim did not match the current trip.")
+            return self._with_nights(owner, response, language, plan)
         # Q19 (2026-11-23) 收到就入库 without copies: the same page and the same quote (or one containing the other), still
         # valid and counted the same, is the record already in the repository; it is returned as it is (`reused`)
         earlier = stored_web(self.store, owner, evidence)

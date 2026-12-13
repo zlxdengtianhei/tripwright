@@ -1,0 +1,659 @@
+"""Multi-trip catalog and deterministic trip matching (no model calls, principle 8).
+
+A Tripwright repository holds one folder per trip under `trips/<id>/`, while the SQLite index follows one active trip
+at a time. Without visibility into all stored trips, a host cannot tell whether another trip already fits the user's
+message (leading to fares recorded under the wrong trip or duplicate trips created when saving). This module:
+
+1. Reads the compact catalog of every trip in a repository (`trips/*/trip.yaml` plus committed day filenames, overlaid
+   with the active trip's in-memory plan so uncommitted changes are visible immediately).
+2. Extracts dates and canonical city/place keys from a message or fare claim using the checked-in city/airport tables
+   (`render.links.flight_places`, `render.links.ground_names`) and `recall.names_in`, ignoring clock-framing prefixes
+   ("现在是 2027-01-10，伦敦时间"), fetch timestamps, and booking cancellation deadlines.
+3. Classifies which trip a message refers to (`current`, `other`, `none`, `ambiguous`) and checks whether a proposed
+   new trip ID overlaps an existing trip so the service can switch cleanly on unambiguous matches, warn or hold
+   mismatched fares without polluting the wrong trip, and ask the user instead of creating a duplicate trip.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date as Date
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+from tripwright import recall
+from tripwright.render import links
+from tripwright.repo import layout
+
+# Clock/timezone prefixes ("现在是 2027-01-10，伦敦时间。", "As of 2027-01-10, London time.") and fetch timestamps
+# are about "now", never about the trip's dates or destination.
+CLOCK_PREFIX = re.compile(
+    r"(?:现在是|当前(?:时间)?是?|as of|now is)\s*[^。\n;；]*?"
+    r"(?:\d{4}[-/年]\s*\d{1,2}[-/月]\s*\d{1,2}\s*日?|\d{1,2}:\d{2})"
+    r"[^。\n;；]*?(?:时间|time|UTC|GMT|CET|CEST|BST|EST|PST)?[。.,，;；]?\s*",
+    re.IGNORECASE,
+)
+STAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\s*(?:UTC|GMT|CET|CEST|BST|EST|PST|[+-]\d{2}:?\d{2}))?",
+    re.IGNORECASE,
+)
+DEADLINE = re.compile(
+    r"(?:\d{4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*[日号]\s*前(?:可)?(?:免费|全额)?(?:取消|退|不用付款|付款)"
+    r"|(?:free cancellation|cancel(?:lation)?|pay(?:ment)?)\s+(?:before|until|by)\s+\d{1,2}\s+[A-Za-z]+(?:\s+\d{4})?",
+    re.IGNORECASE,
+)
+TZ_PHRASE = re.compile(r"[\u4e00-\u9fff]{2,6}时间|\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s+time\b")
+CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
+IATA_TOKEN = re.compile(r"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])")
+LATIN_WORD = re.compile(r"[A-Za-zÀ-Þ][A-Za-zÀ-Þ'’-]*")
+SLUG_ID = re.compile(r"(?<![0-9A-Za-z._-])\d{4}-\d{2}-[0-9A-Za-z][0-9A-Za-z._-]*(?![0-9A-Za-z._-])")
+ISO_DATE = re.compile(
+    r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)"
+    r"(?:\s*(?:至|到|[-–—~]|\.{2}|/|\bto\b)\s*(?:(\d{4})-)?(?:(\d{1,2})-)?(\d{1,2})(?!\d))?",
+    re.IGNORECASE,
+)
+CN_DATE = re.compile(
+    r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]"
+    r"(?:[^。.\n]{0,18}?(?:至|到|、|和|[-–—~])\s*(?:(\d{1,2})\s*月\s*)?(\d{1,2})\s*[日号])?"
+)
+CN_YM = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月(?!\s*\d)")
+ISO_YM = re.compile(r"(?<!\d)(20\d{2})-(\d{2})(?!-\d|\d)")
+CN_MD = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]")
+MONTHS = {
+    name: num for num, names in enumerate((
+        ("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"),
+        ("may",), ("jun", "june"), ("jul", "july"), ("aug", "august"),
+        ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"), ("dec", "december"),
+    ), 1) for name in names
+}
+MONTH_PAT = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+EN_DMY = re.compile(
+    rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*(?:to|[-–—~])\s*(\d{{1,2}})(?:st|nd|rd|th)?)?\s+{MONTH_PAT}\.?,?\s+(\d{{4}})(?!\d)",
+    re.IGNORECASE,
+)
+EN_MDY = re.compile(
+    rf"\b{MONTH_PAT}\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*(?:to|[-–—~])\s*(\d{{1,2}})(?:st|nd|rd|th)?)?,?\s+(\d{{4}})(?!\d)",
+    re.IGNORECASE,
+)
+EN_MY = re.compile(rf"\b{MONTH_PAT}\.?\s+(20\d{{2}})\b", re.IGNORECASE)
+EXPLICIT_NEW = re.compile(
+    r"新行程|新一趟|新开一?趟|另开一?趟|另建一?趟|单独开|分开存|建一个?新|开一个?新"
+    r"|\b(?:new trip|separate trip|another trip|create a new|start a new|open a new)\b",
+    re.IGNORECASE,
+)
+
+IATA_STOP = frozenset({
+    "EUR", "GBP", "USD", "SEK", "CHF", "JPY", "CNY", "AUD", "CAD", "NOK", "DKK", "PLN", "CZK", "HUF",
+    "UTC", "GMT", "CET", "CEST", "BST", "EST", "PST", "CST", "EDT", "PDT",
+    "ETA", "VIP", "APP", "URL", "PDF", "API", "FAQ", "TAX", "MAX", "MIN", "STD", "ONE", "TWO", "DAY",
+    "ALL", "NEW", "NOW", "TOP", "END", "AIR", "BUS", "CAR", "VIA", "FOR", "NOT", "AND", "THE", "YOU",
+    "ARE", "HAS", "WAS", "ITS", "MAY", "CAN", "USE", "OUT", "SET", "GET", "ADD", "TRY", "RUN", "WAY",
+    "WHO", "YES", "SEE", "PER", "AGO", "OWN", "TOO", "ANY", "FEW", "OFF", "FAR", "OLD", "BIG", "RED",
+    "SUN", "SAT", "MON", "TUE", "WED", "THU", "FRI", "JAN", "FEB", "MAR", "APR", "JUN", "JUL", "AUG",
+    "SEP", "OCT", "NOV", "DEC", "PRO", "WEB", "MCP", "CLI", "SSH", "VPS", "MAC", "RTN",
+})
+
+LATIN_STOP = frozenset({
+    "nice", "bath", "reading", "orange", "mobile", "normal", "deal", "victoria", "york",
+    "saint", "santa", "north", "south", "east", "west", "central", "airport", "station",
+    "terminal", "hotel", "hostel", "coach", "train", "flight", "ticket", "price", "prices",
+    "fare", "fares", "night", "nights", "adult", "adults", "person", "people", "travel",
+    "traveler", "traveller", "booking", "bookings", "return", "direct", "budget", "single",
+    "double", "standard", "classic", "deluxe", "apartment", "room", "rooms", "breakfast",
+    "garden", "bridge", "street", "square", "market", "palace", "castle", "park", "port",
+    "city", "town", "island", "mount", "lake", "river", "beach", "hill", "valley", "forest",
+    "green", "white", "black", "blue", "gold", "silver", "grand", "royal", "union", "liberty",
+    "metro", "express", "center", "centre", "europe", "world", "example", "area", "plan",
+    "trip", "save", "saved", "note", "notes", "stay", "page", "time", "date", "cost", "best",
+    "last", "next", "more", "home", "work", "free", "only", "same", "both", "each", "just",
+    "from", "into", "over", "with", "that", "this", "have", "will", "what", "when", "where",
+    "also", "base", "rain", "food", "walk", "rail", "main", "real", "open", "cheap", "cheaper",
+    "cheapest", "check", "search", "quote", "quoted", "please", "thank", "thanks", "would",
+    "could", "should", "about", "there", "their", "which", "these", "those", "under", "after",
+    "before", "between", "through", "during", "without", "within", "along", "across", "around",
+    "today", "tomorrow", "tonight", "morning", "evening", "afternoon", "minute", "minutes",
+    "hour", "hours", "week", "weeks", "month", "months", "year", "years", "first", "second",
+    "third", "other", "another", "still", "already", "since", "until", "while", "going",
+    "leaving", "arriving", "depart", "departure", "arrival", "round", "total", "local",
+    "online", "offline", "change", "update", "remove", "delete", "create", "start", "close",
+    "place", "places", "anchor", "anchors", "block", "blocks", "track", "tracks", "draft",
+    "version", "history", "memory", "profile", "record", "records", "query", "state", "turn",
+    "propose", "commit", "result", "explain", "links", "transit", "weather", "opening", "nearby",
+    "skyscanner", "edreams", "vueling", "easyjet", "flixbus", "eurostar", "trivago", "airbnb",
+    "omio", "kiwi", "blablacar", "hostelworld", "rioca", "posto", "viktoria", "artur",
+})
+
+
+@cache
+def _place_tables() -> dict[str, Any]:
+    """Indexed city/airport spellings from render.links.flight_places and ground_names:
+    - `cjk`: Chinese/CJK spelling (len >= 2) -> canonical city code
+    - `latin`: folded single/multi-word Latin city spelling -> canonical city code
+    - `iata`: 3-letter uppercase IATA city/airport code -> canonical city code
+    - `labels`: canonical city code -> preferred display name
+    """
+    fp = links.flight_places()
+    places = fp["places"]
+    spellings = fp["spellings"]
+    cjk_ranks: dict[str, tuple[float, str]] = {}
+    latin_ranks: dict[str, tuple[float, str]] = {}
+    iata: dict[str, str] = {}
+    labels: dict[str, str] = {}
+
+    for (kind, code), (_, rank, city_code, canon) in places.items():
+        if kind == "city":
+            iata[code] = city_code
+            labels.setdefault(city_code, canon)
+        elif kind == "airport" and code not in iata:
+            iata[code] = city_code
+
+    for (kind, code), names in spellings.items():
+        if kind != "city":
+            continue
+        _, rank, city_code, _ = places[(kind, code)]
+        for raw in names:
+            name = raw.strip()
+            if not name:
+                continue
+            if CJK_RUN.search(name):
+                if len(name) >= 2 and (name not in cjk_ranks or rank > cjk_ranks[name][0]):
+                    cjk_ranks[name] = (rank, city_code)
+            else:
+                # Keep space-separated folded form so multi-word names ("new york") match cleanly.
+                norm = " ".join(links.folded(part) for part in LATIN_WORD.findall(name) if links.folded(part))
+                if not norm:
+                    continue
+                if " " not in norm and (len(norm) < 4 or norm in LATIN_STOP):
+                    continue
+                if norm not in latin_ranks or rank > latin_ranks[norm][0]:
+                    latin_ranks[norm] = (rank, city_code)
+
+    cjk = {key: code for key, (_, code) in cjk_ranks.items()}
+    latin = {key: code for key, (_, code) in latin_ranks.items()}
+    longest_cjk = max((len(key) for key in cjk), default=0)
+    return dict(cjk=cjk, latin=latin, iata=iata, labels=labels, longest_cjk=longest_cjk)
+
+
+def _safe_date(year: int, month: int, day: int) -> Date | None:
+    try:
+        return Date(year, month, day)
+    except ValueError:
+        return None
+
+
+def clean_text(text: str | None) -> str:
+    """Remove clock-framing prefixes, fetch timestamps, cancellation deadlines and timezone labels so only the
+    trip's own dates and places remain."""
+    cleaned = str(text or "")
+    cleaned = CLOCK_PREFIX.sub(" ", cleaned)
+    cleaned = STAMP.sub(" ", cleaned)
+    cleaned = DEADLINE.sub(" ", cleaned)
+    cleaned = TZ_PHRASE.sub(" ", cleaned)
+    return cleaned
+
+
+def extract_dates(text: str) -> dict[str, Any]:
+    """Extract explicit full dates (`YYYY-MM-DD`), explicit `YYYY-MM` months, and (only when no full date is present)
+    year-less `(month, day)` pairs."""
+    dates: set[Date] = set()
+    months: set[str] = set()
+    md_only: set[tuple[int, int]] = set()
+
+    for match in ISO_DATE.finditer(text):
+        y1, m1, d1 = int(match[1]), int(match[2]), int(match[3])
+        first = _safe_date(y1, m1, d1)
+        if first:
+            dates.add(first)
+            months.add(f"{first:%Y-%m}")
+            if match[6]:
+                y2 = int(match[4]) if match[4] else y1
+                m2 = int(match[5]) if match[5] else m1
+                d2 = int(match[6])
+                second = _safe_date(y2, m2, d2)
+                if second:
+                    dates.add(second)
+                    months.add(f"{second:%Y-%m}")
+
+    for match in CN_DATE.finditer(text):
+        y1, m1, d1 = int(match[1]), int(match[2]), int(match[3])
+        first = _safe_date(y1, m1, d1)
+        if first:
+            dates.add(first)
+            months.add(f"{first:%Y-%m}")
+            if match[5]:
+                m2 = int(match[4]) if match[4] else m1
+                d2 = int(match[5])
+                second = _safe_date(y1, m2, d2)
+                if second:
+                    dates.add(second)
+                    months.add(f"{second:%Y-%m}")
+
+    for match in EN_DMY.finditer(text):
+        d1, d2, mon, year = int(match[1]), match[2], MONTHS[match[3].casefold()], int(match[4])
+        first = _safe_date(year, mon, d1)
+        if first:
+            dates.add(first)
+            months.add(f"{first:%Y-%m}")
+        if d2:
+            second = _safe_date(year, mon, int(d2))
+            if second:
+                dates.add(second)
+                months.add(f"{second:%Y-%m}")
+
+    for match in EN_MDY.finditer(text):
+        mon, d1, d2, year = MONTHS[match[1].casefold()], int(match[2]), match[3], int(match[4])
+        first = _safe_date(year, mon, d1)
+        if first:
+            dates.add(first)
+            months.add(f"{first:%Y-%m}")
+        if d2:
+            second = _safe_date(year, mon, int(d2))
+            if second:
+                dates.add(second)
+                months.add(f"{second:%Y-%m}")
+
+    for match in CN_YM.finditer(text):
+        y, m = int(match[1]), int(match[2])
+        if 1 <= m <= 12:
+            months.add(f"{y:04d}-{m:02d}")
+    for match in ISO_YM.finditer(text):
+        y, m = int(match[1]), int(match[2])
+        if 1 <= m <= 12:
+            months.add(f"{y:04d}-{m:02d}")
+    for match in EN_MY.finditer(text):
+        months.add(f"{int(match[2]):04d}-{MONTHS[match[1].casefold()]:02d}")
+
+    if not dates:
+        for match in CN_MD.finditer(text):
+            m, d = int(match[1]), int(match[2])
+            if 1 <= m <= 12 and 1 <= d <= 31:
+                md_only.add((m, d))
+
+    return dict(dates=sorted(dates), months=sorted(months), md=sorted(md_only))
+
+
+def extract_places(text: str) -> dict[str, str]:
+    """Extract canonical place keys -> display label from `text`, using the checked-in city/airport tables and
+    general place names in recall.yaml / place_aliases.yaml."""
+    tables = _place_tables()
+    found: dict[str, str] = {}
+
+    for run in CJK_RUN.findall(text):
+        pos = 0
+        while pos < len(run):
+            hit = None
+            for length in range(min(tables["longest_cjk"], len(run) - pos), 1, -1):
+                piece = run[pos:pos + length]
+                code = tables["cjk"].get(piece)
+                if code:
+                    hit = (length, piece, code)
+                    break
+            if hit:
+                length, piece, code = hit
+                found.setdefault(f"city:{code}", piece)
+                pos += length
+            else:
+                pos += 1
+
+    # Uppercase 3-letter airport/city IATA codes (LHR, CDG, ORY, LTN, VIE, JFK, ...)
+    for code in IATA_TOKEN.findall(text):
+        if code in IATA_STOP:
+            continue
+        city = tables["iata"].get(code)
+        if city:
+            found.setdefault(f"city:{city}", tables["labels"].get(city, city))
+
+    # Latin single and two-word city names (Paris, London, Vienna, Wien, New York, Lisbon, ...)
+    raw_words = LATIN_WORD.findall(text)
+    folded_words = [links.folded(word) for word in raw_words]
+    i = 0
+    while i < len(folded_words):
+        matched_multi = False
+        for span in (3, 2):
+            if i + span <= len(folded_words):
+                phrase = " ".join(folded_words[i:i + span])
+                code = tables["latin"].get(phrase)
+                if code:
+                    found.setdefault(f"city:{code}", " ".join(raw_words[i:i + span]))
+                    i += span
+                    matched_multi = True
+                    break
+        if matched_multi:
+            continue
+        word = folded_words[i]
+        code = tables["latin"].get(word)
+        if code:
+            found.setdefault(f"city:{code}", raw_words[i])
+        i += 1
+
+    # Country/region aliases from recall.yaml & place_aliases.yaml not already captured as a city code
+    for token in recall.names_in(text):
+        key = token.removeprefix("§name:")
+        # Skip if recall's alias already maps to a city we found (e.g. paris -> city:PAR)
+        city = tables["latin"].get(key)
+        if city:
+            found.setdefault(f"city:{city}", tables["labels"].get(city, key))
+        elif key not in LATIN_STOP:
+            found.setdefault(f"name:{key}", key)
+
+    return found
+
+
+def signals(text: str | None, points: list[dict] | None = None) -> dict[str, Any]:
+    """Dates, months, canonical places, and explicit trip slugs mentioned in a message (and its points)."""
+    parts = [str(text or "")]
+    for point in points or []:
+        if isinstance(point, dict):
+            for field in ("said", "place"):
+                if point.get(field):
+                    parts.append(str(point[field]))
+    raw = " ".join(parts)
+    cleaned = clean_text(raw)
+    date_info = extract_dates(cleaned)
+    places = extract_places(cleaned)
+    slugs = sorted(set(SLUG_ID.findall(raw)))
+    return dict(
+        dates=date_info["dates"],
+        months=date_info["months"],
+        md=date_info["md"],
+        places=places,
+        slugs=slugs,
+    )
+
+
+def catalog(repository, *, current_trip: str | None = None, current_plan: dict | None = None) -> list[dict[str, Any]]:
+    """Compact summary of every trip folder under `trips/` in `repository`, overlaid with the active trip's
+    in-memory `current_plan` so uncommitted edits are visible immediately."""
+    if repository is None:
+        return []
+    trips_root: Path = repository.root / layout.TRIPS
+    entries: dict[str, dict[str, Any]] = {}
+    if trips_root.is_dir():
+        for folder in sorted(trips_root.iterdir()):
+            if not folder.is_dir():
+                continue
+            trip_file = folder / "trip.yaml"
+            if not trip_file.is_file():
+                continue
+            try:
+                meta = layout.parse("trip.yaml", trip_file.read_text(encoding="utf-8")) or {}
+            except (OSError, ValueError):
+                meta = {}
+            trip_id = str(meta.get("id") or folder.name)
+            days_dir = folder / "plan" / "days"
+            days = sorted(path.stem for path in days_dir.glob("*.yaml")) if days_dir.is_dir() else []
+            entries[trip_id] = dict(
+                id=trip_id,
+                title=meta.get("title"),
+                start=str(meta["start"]) if meta.get("start") else (days[0] if days else None),
+                end=str(meta["end"]) if meta.get("end") else (days[-1] if days else None),
+                areas=list(meta.get("areas") or []),
+                days=days,
+                current=(trip_id == current_trip),
+            )
+    if current_trip:
+        existing = entries.get(current_trip) or dict(
+            id=current_trip, title=None, start=None, end=None, areas=[], days=[], current=True
+        )
+        if current_plan and (current_plan.get("id") in (None, current_trip)):
+            days = [str(day["date"]) for day in current_plan.get("days") or [] if day.get("date")]
+            existing = dict(
+                id=current_trip,
+                title=current_plan.get("title"),
+                start=str(current_plan["start"]) if current_plan.get("start") else (days[0] if days else None),
+                end=str(current_plan["end"]) if current_plan.get("end") else (days[-1] if days else None),
+                areas=list(current_plan.get("areas") or []),
+                days=days,
+                current=True,
+            )
+        else:
+            existing = dict(existing, current=True)
+        entries[current_trip] = existing
+    for trip_id, entry in entries.items():
+        entry["current"] = (trip_id == current_trip)
+    return sorted(entries.values(), key=lambda item: (item["start"] or item["id"], item["id"]))
+
+
+def _trip_signals(entry: dict[str, Any]) -> dict[str, Any]:
+    """Dates, months and canonical places belonging to one stored trip entry."""
+    start = Date.fromisoformat(entry["start"]) if entry.get("start") else None
+    end = Date.fromisoformat(entry["end"]) if entry.get("end") else start
+    months: set[str] = set()
+    if start and end:
+        cur = Date(start.year, start.month, 1)
+        limit = Date(end.year, end.month, 1)
+        while cur <= limit:
+            months.add(f"{cur:%Y-%m}")
+            cur = Date(cur.year + (1 if cur.month == 12 else 0), (cur.month % 12) + 1, 1)
+    for match in ISO_YM.finditer(entry["id"]):
+        months.add(f"{int(match[1]):04d}-{int(match[2]):02d}")
+    # Split trip slug separators so "2027-03-paris" yields "paris" cleanly.
+    slug_words = re.sub(r"[-_.]+", " ", entry["id"])
+    text = " ".join(filter(None, [slug_words, entry.get("title") or "", " ".join(entry.get("areas") or [])]))
+    places = extract_places(text)
+    md_days: set[tuple[int, int]] = set()
+    if start and end and (end - start).days <= 62:
+        cur = start
+        while cur <= end:
+            md_days.add((cur.month, cur.day))
+            cur = Date.fromordinal(cur.toordinal() + 1)
+    return dict(start=start, end=end, months=months, places=places, md_days=md_days)
+
+
+def _score(msg: dict[str, Any], entry: dict[str, Any], trip_sig: dict[str, Any]) -> dict[str, Any]:
+    """Compare message signals against one stored trip."""
+    id_hit = entry["id"] in msg["slugs"]
+    date_in_range = 0
+    date_conflict = False
+    if msg["dates"] and trip_sig["start"] and trip_sig["end"]:
+        in_range = [d for d in msg["dates"] if trip_sig["start"] <= d <= trip_sig["end"]]
+        date_in_range = len(in_range)
+        if not in_range:
+            # Explicit full date(s) outside this trip's [start, end]
+            min_gap = min(
+                min(abs((d - trip_sig["start"]).days), abs((d - trip_sig["end"]).days))
+                for d in msg["dates"]
+            )
+            date_conflict = min_gap >= 2
+    elif msg["dates"] and trip_sig["months"]:
+        # Unplanned trip (only trip.yaml with YYYY-MM in its slug)
+        if any(f"{d:%Y-%m}" in trip_sig["months"] for d in msg["dates"]):
+            date_in_range = 0  # counted via month_hit below
+        else:
+            date_conflict = True
+    elif msg["months"] and trip_sig["months"] and not (set(msg["months"]) & trip_sig["months"]):
+        date_conflict = True
+
+    md_hit = sum(1 for md in msg["md"] if md in trip_sig["md_days"])
+    month_hit = len(set(msg["months"]) & trip_sig["months"])
+    place_hits = len(set(msg["places"]) & set(trip_sig["places"]))
+
+    # Clear match score tuple for ranking (higher is better)
+    rank = (
+        1 if id_hit else 0,
+        1 if (date_in_range > 0 and place_hits > 0) else 0,
+        date_in_range,
+        md_hit,
+        1 if (month_hit > 0 and place_hits > 0) else 0,
+        place_hits,
+        month_hit,
+    )
+    matched = bool(id_hit or (not date_conflict and (date_in_range or md_hit or place_hits or month_hit)))
+    return dict(
+        id=entry["id"],
+        id_hit=id_hit,
+        date_in_range=date_in_range,
+        md_hit=md_hit,
+        month_hit=month_hit,
+        place_hits=place_hits,
+        date_conflict=date_conflict,
+        matched=matched,
+        rank=rank,
+    )
+
+
+def format_list(trips: list[dict[str, Any]], language: str = "zh") -> str:
+    """One-line human- and host-readable listing of stored trips."""
+    parts = []
+    for item in trips:
+        span = f"{item['start']}..{item['end']}" if item.get("start") and item.get("end") else (item.get("start") or "")
+        detail = "，".join(filter(None, [item.get("title"), span])) if language != "en" else ", ".join(filter(None, [item.get("title"), span]))
+        mark = ("（当前）" if language != "en" else " (current)") if item.get("current") else ""
+        parts.append(f"{item['id']}（{detail}）{mark}" if detail and language != "en" else
+                     f"{item['id']} ({detail}){mark}" if detail else f"{item['id']}{mark}")
+    return ("、".join(parts) if language != "en" else "; ".join(parts))
+
+
+def match(
+    trips: list[dict[str, Any]],
+    current_trip: str | None,
+    text: str | None,
+    *,
+    points: list[dict] | None = None,
+    scenario: str = "plan",
+    recent_matched_current: bool = False,
+    language: str = "zh",
+) -> dict[str, Any]:
+    """Determine which trip in `trips` a message refers to.
+
+    Returns `{status, current, target?, matched, mentioned, auto_switch, say}` where `status` is one of:
+    - `current`: fits the current trip (or no conflicting signal).
+    - `other`: uniquely matches another existing trip (`auto_switch=True` when the signal is strong and unambiguous).
+    - `none`: message names explicit dates/places that fit no stored trip (e.g. a Vienna stay while only Paris exists).
+    - `ambiguous`: multiple trips match equally, or a planning/saving message names no trip/date/place while multiple
+      trips exist and the current trip was not recently matched.
+    """
+    if not trips:
+        return dict(status="current", current=current_trip, matched=[], mentioned={}, auto_switch=False, say=None)
+
+    msg = signals(text, points)
+    mentioned = dict(
+        dates=[d.isoformat() for d in msg["dates"]],
+        months=msg["months"],
+        places=sorted(set(msg["places"].values())),
+    )
+    scores = {entry["id"]: _score(msg, entry, _trip_signals(entry)) for entry in trips}
+    cur_score = scores.get(current_trip) if current_trip else None
+    has_signal = bool(msg["slugs"] or msg["dates"] or msg["md"] or msg["months"] or msg["places"])
+    listed = format_list(trips, language)
+    en = language == "en"
+
+    # 1. Any explicit match against stored trips?
+    matched_ids = [tid for tid, s in scores.items() if s["matched"]]
+    if matched_ids:
+        best_rank = max(scores[tid]["rank"] for tid in matched_ids)
+        winners = [tid for tid in matched_ids if scores[tid]["rank"] == best_rank]
+        if len(winners) == 1:
+            winner = winners[0]
+            ws = scores[winner]
+            if winner == current_trip:
+                return dict(status="current", current=current_trip, target=current_trip, matched=[winner],
+                            mentioned=mentioned, auto_switch=False, say=None)
+            # Another single trip strictly won!
+            cur_zero = (cur_score is None) or (cur_score["date_in_range"] == 0 and cur_score["place_hits"] == 0 and not cur_score["id_hit"])
+            strong = bool(ws["id_hit"] or ws["date_in_range"] > 0 or (ws["month_hit"] > 0 and ws["place_hits"] > 0))
+            auto = bool(cur_zero and strong)
+            say = (
+                f"This message matches existing trip {winner} (current is {current_trip}). Stored trips: {listed}. "
+                f"Switch with turn(trip='{winner}') before saving."
+                if en else
+                f"这条消息匹配已有行程 {winner}（当前是 {current_trip}）。已有行程：{listed}。存之前先用 turn(trip='{winner}') 切过去。"
+            )
+            return dict(status="other", current=current_trip, target=winner, matched=[winner],
+                        mentioned=mentioned, auto_switch=auto, say=say)
+
+        # Tie between multiple trips (e.g. two Paris trips, message says "Paris" without date)
+        if current_trip in winners and recent_matched_current and not msg["dates"]:
+            return dict(status="current", current=current_trip, target=current_trip, matched=winners,
+                        mentioned=mentioned, auto_switch=False, say=None)
+        tied = format_list([item for item in trips if item["id"] in winners], language)
+        say = (
+            f"Multiple trips match ({tied}); current is {current_trip}. If the conversation makes it clear, call "
+            f"turn(trip='<id>'); otherwise ask the user which trip to use instead of creating a new one."
+            if en else
+            f"有几趟行程都匹配（{tied}），当前是 {current_trip}。能从对话确定就调 turn(trip='<id>') 切过去；认不出先问用户存哪一趟，不要另建一趟。"
+        )
+        return dict(status="ambiguous", current=current_trip, matched=winners, mentioned=mentioned, auto_switch=False, say=say)
+
+    # 2. No stored trip matched — check whether the message explicitly refers to a DIFFERENT date/place (status="none")
+    if has_signal and (msg["dates"] or (msg["months"] and msg["places"])):
+        any_conflict = any(s["date_conflict"] for s in scores.values())
+        if any_conflict or (msg["dates"] and msg["places"]):
+            about = "、".join(filter(None, [
+                "、".join(mentioned["places"]),
+                "、".join(mentioned["dates"] or mentioned["months"]),
+            ])) if not en else ", ".join(filter(None, [
+                ", ".join(mentioned["places"]),
+                ", ".join(mentioned["dates"] or mentioned["months"]),
+            ]))
+            say = (
+                f"Current trip is {current_trip}, which does not match {about}, and no stored trip matches ({listed}). "
+                f"Answer and cite normally, but do not mix these records into {current_trip}; if the user wants to save "
+                f"them into a trip, ask whether to open a new trip first, then call turn(new_trip='YYYY-MM-name')."
+                if en else
+                f"当前行程是 {current_trip}，和这条消息说的 {about} 对不上，仓库里也没有匹配的行程（已有：{listed}）。"
+                f"先正常查价回答，不要把这趟的记录混进 {current_trip}；如果用户后面要存进行程，先问要不要新开一趟，再用 turn(new_trip='YYYY-MM-name') 开新行程。"
+            )
+            return dict(status="none", current=current_trip, matched=[], mentioned=mentioned, auto_switch=False, say=say)
+
+    # 3. No date/place/id signal in the message: if saving/planning with 2+ trips and no recent match on current -> ask!
+    if len(trips) >= 2 and scenario in ("plan", "replan") and not recent_matched_current:
+        say = (
+            f"This repository holds {len(trips)} trips: {listed}. This message does not say which trip to save into: "
+            f"if the conversation makes it clear, switch with turn(trip='<id>') first (or keep {current_trip} if it fits); "
+            f"if unsure, ask the user which trip to save into (listing them) instead of creating a new trip."
+            if en else
+            f"仓库里有 {len(trips)} 趟行程：{listed}。这条消息没说明要存进哪一趟：能从前文确定是哪一趟就先调 turn(trip='<id>') 切过去再存"
+            f"（已在那趟就直接存）；认不出时先问用户存进哪一趟（列出这几趟），不要直接另建一趟。"
+        )
+        return dict(status="ambiguous", current=current_trip, matched=[], mentioned=mentioned, auto_switch=False, say=say)
+
+    return dict(status="current", current=current_trip, target=current_trip, matched=[current_trip] if current_trip else [],
+                mentioned=mentioned, auto_switch=False, say=None)
+
+
+def overlap(trips: list[dict[str, Any]], new_id: str, text: str | None = None) -> list[dict[str, Any]]:
+    """Existing trips that strongly overlap a proposed non-existent `new_id` (same YYYY-MM and shared canonical place,
+    or a month-less slug sharing a canonical place with no conflicting date in `text`), unless `text` explicitly asks
+    to create a new/separate trip."""
+    if not trips or EXPLICIT_NEW.search(str(text or "")):
+        return []
+    slug_text = re.sub(r"[-_.]+", " ", new_id)
+    new_months = {f"{int(m[1]):04d}-{int(m[2]):02d}" for m in ISO_YM.finditer(new_id)}
+    new_places = set(extract_places(slug_text))
+    if not new_places:
+        return []
+    msg = signals(text)
+    hits = []
+    for entry in trips:
+        if entry["id"] == new_id:
+            continue
+        ts = _trip_signals(entry)
+        shared_places = new_places & set(ts["places"])
+        if not shared_places:
+            continue
+        shared_months = new_months & ts["months"]
+        if shared_months:
+            hits.append(entry)
+        elif not new_months and not _score(msg, entry, ts)["date_conflict"]:
+            hits.append(entry)
+    return hits
+
+
+def fare_fits_trip(claim: str | None, entry: dict[str, Any]) -> bool:
+    """Whether an unattached session fare's claim fits a newly opened or switched-to trip `entry`."""
+    if not claim or not entry:
+        return False
+    msg = signals(claim)
+    ts = _trip_signals(entry)
+    scored = _score(msg, entry, ts)
+    if scored["date_conflict"]:
+        return False
+    return bool(scored["date_in_range"] or scored["place_hits"] or scored["month_hit"])
+
+
+def switched_say(old_trip: str | None, new_trip: str, trips: list[dict[str, Any]], language: str = "zh") -> str:
+    listed = format_list(trips, language)
+    if language == "en":
+        return f"Switched active trip from {old_trip} to {new_trip} because this message matches {new_trip}. Stored trips: {listed}."
+    return f"已按这条消息的日期与地点自动从 {old_trip} 切到已有行程 {new_trip}。仓库里的行程：{listed}。"

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import time
 from datetime import timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -18,13 +19,13 @@ from tripwright.events import Events
 from tripwright.jobs import Jobs
 from tripwright.ledger import Carry, Changes, Fact, Item, Ledger, PendingCheck, Proposal, Relation
 from tripwright.query import QueryRouter, checked_arguments, lookup_failed
-from tripwright import catalog, decide, fares, recall, standing, stays
+from tripwright import catalog, decide, fares, recall, standing, stays, trips
 from tripwright.render import first_part
 from tripwright.render.opening import material as opening_material
-from tripwright.repo import files as repo_files, memory, notices, replay
+from tripwright.repo import files as repo_files, layout, memory, notices, replay
 from tripwright.repo.outbox import Outbox
 from tripwright.storage import Store, clock, encode, identifier, now
-from tripwright.trip import Trip, aware, input_problems, json_type, local_instant
+from tripwright.trip import Trip, aware, blank_plan, input_problems, json_type, local_instant, plan_problems, plan_shapes
 from tripwright.usage import checked_usages
 from tripwright.versions import Versions, commit_key, ledger_only, proposal_key
 
@@ -522,11 +523,11 @@ def merged_blocks(plan: dict, blocks) -> dict:
 
 def checked_plan(plan) -> None:
     """A plan of the wrong shape is refused with one line per field path, what it needs and what was sent (B3f X1a),
-    e.g. `plan.days.0.anchors.1.deadline must be 'external' or 'plan', got string`."""
+    plus deduplicated expected object shapes for structural errors so a host can fix the shape in one retry."""
     try:
         Trip.model_validate(plan)
     except ValidationError as error:
-        raise ValueError("Invalid plan: " + "; ".join(input_problems(error, "plan"))) from None
+        raise ValueError("Invalid plan: " + "; ".join(plan_problems(error))) from None
 
 
 def encode_copy(value):
@@ -587,6 +588,7 @@ class Tripwright:
         self.versions.requery = self._requery
         self.jobs.async_cleanup = lambda: self.query_router.aclose()
         self.repository = repository
+        self._last_trip_match: dict[str, tuple[float, str | None, str]] = {}
         self.committer = None
         if repository is not None:
             from tripwright.repo.committer import Committer
@@ -607,10 +609,45 @@ class Tripwright:
         return plan["id"] if plan else None
 
     def trip_folder(self, owner: str) -> str | None:
-        from tripwright.repo.layout import trip_folder
-
         trip = self.current_trip(owner)
-        return trip_folder(trip) if trip and self.repository is not None else None
+        return layout.trip_folder(trip) if trip and self.repository is not None else None
+
+    def _trips(self, owner: str) -> list[dict]:
+        """Compact summary of every trip in this repository, with the active trip overlaid from in-memory state."""
+        if self.repository is None:
+            return []
+        return trips.catalog(self.repository, current_trip=self.current_trip(owner),
+                             current_plan=self.versions.current(owner)["plan"])
+
+    def _recent_trip_ok(self, owner: str, current_trip: str | None) -> bool:
+        """Whether the active trip was explicitly requested, auto-switched to, or matched by a turn in the last
+        FRAME_MINUTES minutes (so a brief follow-up like 'save those prices' knows which trip it continues)."""
+        seen = self._last_trip_match.get(owner)
+        if not seen or not current_trip:
+            return False
+        stamp, trip_id, status = seen
+        return trip_id == current_trip and status in ("current", "switched", "requested") and (time.monotonic() - stamp) <= FRAME_MINUTES * 60
+
+    def _take_matching_fares(self, owner: str, trip_id: str) -> list[dict]:
+        """Pop any in-memory pending fares (held back when they mismatched an earlier trip) that fit `trip_id` and
+        are not already in `trip_id`'s evidence table."""
+        from tripwright.query import stored_web
+
+        entry = next((item for item in self._trips(owner) if item["id"] == trip_id), None)
+        if entry is None:
+            return []
+        matched = self.query_router.take_pending_fares(owner, lambda record: trips.fare_fits_trip(record.get("claim"), entry))
+        if not matched:
+            return []
+        present = {record["id"] for record in self.store.all("evidence", owner)}
+        kept = []
+        for record in matched:
+            if record["id"] in present or stored_web(self.store, owner, record) is not None:
+                continue
+            self.store.put("evidence", owner, record, insert=True)
+            present.add(record["id"])
+            kept.append(record)
+        return kept
 
     def repository_files(self, tables, *, trip, upto, repo, at, notices):
         return repo_files.repository_files(self, tables, trip=trip, upto=upto, repo=repo, at=at, notices=notices)
@@ -654,9 +691,12 @@ class Tripwright:
              native_ref: str | None = None, channel: str = "conversation", subject: list[str] | None = None,
              scope: dict | None = None, scenario: str = "plan", focus_keys: list[str] | None = None,
              exclude_keys: list[str] | None = None, speaker: str | None = None, record: dict | None = None,
-             new_trip: str | None = None, points: list | None = None) -> dict:
+             new_trip: str | None = None, trip: str | None = None, points: list | None = None) -> dict:
         self.bound(owner)
         language = message_language(text)
+        if trip and new_trip and trip != new_trip:
+            raise ValueError("Pass either trip or new_trip, not two different trip IDs")
+        requested_trip = trip or new_trip
         current_plan = self.versions.current(owner)["plan"]
         speaker = person_id(speaker, current_plan, "speaker")
         subject = person_list(subject, current_plan, "subject")
@@ -672,9 +712,6 @@ class Tripwright:
         # A bad point never refuses the message (trip60): what passes is kept, a place the user's words contradict is
         # replaced by the one they name, and points_note says what changed.
         points, points_note = first_part.lenient_points(points)
-        if points:
-            points, replaced_places = packs.placed_by_words(current_plan, points)
-            points_note += replaced_places
         request_id = request_id or identifier("REQ")
         prior = self.outbox.find(owner, "turn", request_id)
         nature_key = "host_restatement" if nature == "user_verbatim" and not native_ref else nature
@@ -686,15 +723,62 @@ class Tripwright:
             request_id = identifier("REQ")
             prior = None
         self.take_in()
-        if new_trip and prior is None:
-            memory.prepare_new_trip(self, owner, new_trip)
+        switch_to: str | None = None
+        trip_match: dict | None = None
+        if requested_trip and prior is None:
+            if self.committer is None:
+                memory.prepare_new_trip(self, owner, requested_trip)
+            else:
+                layout.trip_folder(requested_trip)
+                if requested_trip != self.current_trip(owner):
+                    existing_trips = self._trips(owner)
+                    if requested_trip not in {item["id"] for item in existing_trips}:
+                        overlaps = trips.overlap(existing_trips, requested_trip, text)
+                        if overlaps:
+                            en = language == "en"
+                            names = trips.format_list(overlaps, language)
+                            all_listed = trips.format_list(existing_trips, language)
+                            first_id = overlaps[0]["id"]
+                            raise ValueError(
+                                f"Trip {requested_trip!r} overlaps existing trip {names}. Existing trips: {all_listed}. "
+                                f"Call turn(trip={first_id!r}) to save into it, or ask the user which trip they mean before creating a new one."
+                                if en else
+                                f"新行程 {requested_trip!r} 与已有行程 {names} 重叠。仓库已有行程：{all_listed}。"
+                                f"存进已有行程请调 turn(trip={first_id!r})；认不出时先问用户存哪一趟，不要直接另建一趟。"
+                            )
+                    memory.prepare_new_trip(self, owner, requested_trip)
+                    switch_to = requested_trip
+        elif self.repository is not None and prior is None:
+            existing_trips = self._trips(owner)
+            if existing_trips:
+                current_id = self.current_trip(owner)
+                matched = trips.match(
+                    existing_trips, current_id, text, points=points, scenario=scenario,
+                    recent_matched_current=self._recent_trip_ok(owner, current_id), language=language,
+                )
+                if matched["status"] == "other" and matched.get("auto_switch"):
+                    try:
+                        memory.prepare_new_trip(self, owner, matched["target"])
+                        switch_to = matched["target"]
+                        trip_match = dict(matched, status="switched", from_trip=current_id, to=matched["target"], auto_switch=True)
+                    except ValueError as error:
+                        trip_match = dict(matched, auto_switch=False, switch_blocked=str(error))
+                elif matched["status"] in ("other", "none", "ambiguous"):
+                    trip_match = matched
+        adopted_fares: list[str] = []
         with self.store.transaction():
-            opened = memory.switch(self, owner, new_trip) if new_trip and prior is None else None
+            opened = memory.switch(self, owner, switch_to) if switch_to and prior is None else None
+            adopted_records = self._take_matching_fares(owner, switch_to) if switch_to and prior is None else []
+            adopted_fares = [record["id"] for record in adopted_records]
+            active_plan = self.versions.current(owner)["plan"]
+            if points:
+                points, replaced_places = packs.placed_by_words(active_plan, points)
+                points_note += replaced_places
             receipt = self.events.receive(owner, text, request_id, nature=nature, native_ref=native_ref, channel=channel, speaker=speaker)
             event_id = receipt["event_id"]
             recorded = dict(changed=[], not_recorded=[], warnings=[], needs_replan=False)
             if prior is None:
-                imported = memory.import_entries(self, owner, opened, new_trip, event_id) if opened else []
+                imported = memory.import_entries(self, owner, opened, switch_to, event_id) if opened else []
                 imports = dict(items=[self.store.get("items", owner, entry) for entry in imported if self._has("items", owner, entry)],
                                carry=[self.store.get("carry", owner, entry) for entry in imported]) if opened else None
                 changes = None
@@ -736,8 +820,12 @@ class Tripwright:
                 self.ledger.ensure_profile(owner)
                 event = self.store.get("events", owner, event_id)
                 op = self.outbox.add(owner, kind="turn", tool="turn", key=request_id, event=event_id, records=recorded["changed"],
-                                     replay=dict(event=event, input=record_input, changes=changes, new_trip=new_trip, imports=imports),
+                                     replay=dict(event=event, input=record_input, changes=changes, new_trip=switch_to, imports=imports),
                                      state="received" if self.committer else "effective", recorded=recorded)
+                if adopted_records and self.committer is not None:
+                    self.outbox.add(owner, kind="job", tool="job", key=f"adopt:{event_id}",
+                                    records=[record["id"] for record in adopted_records],
+                                    replay=dict(evidence=adopted_records))
             else:
                 op = prior
                 recorded = prior.get("recorded", recorded)
@@ -832,7 +920,7 @@ class Tripwright:
                                       latest=first_part.asks_latest(text),
                                       unknown=self._unknown_places(plan, told, language=language), language=language,
                                       scenario=scenario, options=bool(possible or recorded.get("crowding")), road=road,
-                                      opens=opens)
+                                      opens=opens, has_plan=bool(plan))
             # Claude reads the first fields first: the immediate action and both service-written headings lead.
             if opens:
                 lead = OPEN_FIRST["en" if language == "en" else "zh"]
@@ -928,6 +1016,34 @@ class Tripwright:
                 response["points_note"] = points_note
             if scenario != "system" and fares.asks(text):
                 response = with_fares(response, language, bound=1100 if opens else 600, plan=plan)
+        if self.repository is not None:
+            active_id = self.current_trip(owner)
+            if prior is None:
+                if requested_trip:
+                    self._last_trip_match[owner] = (time.monotonic(), active_id, "requested")
+                elif trip_match:
+                    self._last_trip_match[owner] = (time.monotonic(), active_id, trip_match["status"])
+                elif active_id:
+                    self._last_trip_match[owner] = (time.monotonic(), active_id, "current")
+            if adopted_fares:
+                response["adopted_fares"] = adopted_fares
+            listed_trips = self._trips(owner)
+            if listed_trips:
+                response["trips"] = listed_trips
+            if trip_match is not None:
+                if trip_match["status"] == "switched":
+                    trip_match["say"] = trips.switched_say(trip_match.get("from_trip"), trip_match["to"], listed_trips, language)
+                response["trip_match"] = trip_match
+                if trip_match["status"] in ("other", "none", "ambiguous") and trip_match.get("say"):
+                    note = trip_match["say"]
+                    space = " " if language == "en" else ""
+                    if response.get("after_first_part"):
+                        after = response["after_first_part"]
+                        opening_prefix = AFTER_OPEN[language] if after.startswith(AFTER_OPEN[language]) else ""
+                        fare_pointer = fares.POINTER["en" if language == "en" else "zh"]
+                        if after[len(opening_prefix):].startswith(fare_pointer):
+                            opening_prefix = opening_prefix + fare_pointer + space
+                        response["after_first_part"] = opening_prefix + note + space + after[len(opening_prefix):]
         if self.committer is not None:
             response["sync"] = self.committer.status()
             self.committer.poke()
@@ -1218,7 +1334,8 @@ class Tripwright:
 
     def _next(self, considered: dict, asked: list[dict], recorded: dict, *, first: dict | None,
               second_title: str | None, latest: bool = False, unknown: list[str] = (), language: str | None = None,
-              scenario: str | None = None, options: bool = False, road: bool = False, opens: bool = False) -> str:
+              scenario: str | None = None, options: bool = False, road: bool = False, opens: bool = False,
+              has_plan: bool = True) -> str:
         """Only this message's next actions, bounded for a chat tool result. With `opens` the first message's
         instruction is turn's `next` (OPEN_FIRST), and this is what follows it."""
         en = (language or self.language) == "en"
@@ -1257,9 +1374,14 @@ class Tripwright:
         elif options and scenario in ("plan", "compare"):
             parts.append("Do not change the plan until the user chooses an option." if en else "等用户选了一套再改计划。")
         elif scenario in ("plan", "replan"):
-            parts.append("For an actual plan edit: state(view='day',date=...), edit its json, propose(days=[json]), commit; "
-                         "do not resend the whole trip." if en else
-                         "真要改计划：state(view='day',date=...)，改返回的 json，propose(days=[json])，再 commit；不重发整份行程。")
+            if has_plan:
+                parts.append("For an actual plan edit: state(view='day',date=...), edit its json, propose(days=[json]), commit; "
+                             "do not resend the whole trip." if en else
+                             "真要改计划：state(view='day',date=...)，改返回的 json，propose(days=[json])，再 commit；不重发整份行程。")
+            else:
+                parts.append("New plan: call state(view='blank') for the full Trip/Day/notes/tracks/blocks shape, then "
+                             "propose(plan=...) and commit." if en else
+                             "新建计划：先调 state(view='blank') 看完整字段结构（含 days[].notes 与 plans[].tracks[].blocks[] 示例），再 propose(plan=...)、commit。")
         refused = [line["fix"] for line in recorded.get("not_recorded", []) if line.get("part") == "record"]
         if refused:
             parts.append(("record: " if en else "record 没记：") + refused[0])
@@ -1419,10 +1541,18 @@ class Tripwright:
         zone = (plan or {}).get("timezone") or (self.repository.timezone() if self.repository is not None else None)
         if kind == "latest_departure":
             self._keep_frame(owner, arguments, plan, zone)
+        defer_mismatch = None
+        if kind == "web_evidence" and arguments.get("type") == "fare" and self.repository is not None and plan is not None:
+            listed = self._trips(owner)
+            fare_match = trips.match(listed, self.current_trip(owner), arguments.get("claim") or "",
+                                     scenario="quick", language=language)
+            if fare_match["status"] in ("none", "other"):
+                defer_mismatch = fare_match
 
         async def lookup():
             async with asyncio.timeout(self.query_timeout):
-                return await self.query_router.query(owner, kind, arguments, plan, zone=zone, at=now(), language=language)
+                return await self.query_router.query(owner, kind, arguments, plan, zone=zone, at=now(), language=language,
+                                                     defer_trip_mismatch=defer_mismatch)
 
         before = {record["id"] for record in self.store.all("evidence", owner)}
         try:
@@ -1774,7 +1904,7 @@ class Tripwright:
             raise ValueError("Invalid proposal: " + " | ".join(problems))
         trip = self.current_trip(owner)
         if self.repository is not None and arguments.get("plan") is not None and trip and arguments["plan"].get("id") != trip:
-            raise ValueError(f"plan.id must be the current trip {trip!r}; open another trip with turn(new_trip=...)")
+            raise ValueError(f"plan.id must be the current trip {trip!r}; switch or open another trip with turn(trip=...) or turn(new_trip=...)")
         self.take_in()
         draft = self.versions.propose(owner, restore_from=restored, **arguments)
         context = self.store.get("contexts", owner, draft["ctx_id"])
@@ -2144,11 +2274,14 @@ class Tripwright:
     def _state(self, owner: str, view: str, date: str | None, draft_id: str | None) -> dict:
         current = self.versions.current(owner)
         if view in ("current", "plan"):
+            if self.repository is not None:
+                return dict(current, trips=self._trips(owner))
             return current
+        if view == "trips":
+            return dict(current=self.current_trip(owner), trips=self._trips(owner))
         if view == "blank":
-            blank = Trip(id="new-trip", title="New trip", start="2030-01-01", end="2030-01-01", timezone="UTC",
-                         areas=["area"], people=[dict(id="p1", name="Traveler")])
-            return dict(plan=blank.model_dump(mode="json"))
+            return dict(plan=blank_plan(), shapes=plan_shapes(),
+                        note="Put unbooked fares or day notes in days[].notes (plans may be []); timed blocks go in days[].plans[].tracks[].blocks[].")
         if view == "day":
             # The text view remains; json is the same day object that propose(days=[...]) accepts.
             text = repo_files.day_text(self, owner, date or "")
