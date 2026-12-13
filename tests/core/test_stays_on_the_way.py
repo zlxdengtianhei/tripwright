@@ -325,6 +325,10 @@ def test_the_users_words_put_the_night_where_the_legs_only_leave(make, monkeypat
     assert (only["place"], only["checkin"], only["checkout"]) == ("Vienna", "2027-06-21", "2027-06-22")
     assert "维也纳我想留一天" in only["said"] and "用户说“" in told["stay"]["say"]
     assert only["trivago"]["arguments"]["latitude"] == 48.208
+    # an earlier leg from Vienna (another part of the session) gets no night of its own: the words are about the way home
+    fare(service, "VIE→CDG 2027-06-16 07:30, 1 adult")
+    later = fare(service, "VIE→LHR 2027-06-22 22:10, 1 adult", quote="150 EUR")
+    assert [(each["place"], each["checkin"]) for each in later["stay"]["nights"]] == [("Vienna", "2027-06-21")]
 
 
 @pytest.mark.parametrize("words", ["回程从维也纳飞，机票选晚上那班。", "Pick the evening flight home from Vienna."])

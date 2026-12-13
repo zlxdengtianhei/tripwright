@@ -315,10 +315,13 @@ def stated(legs: list[tuple], words: list[str], found: list[dict], *, booked: se
     if not dated or not words:
         return []
     home = min(dated, key=lambda leg: leg[2])[3]
-    out, seen = [], {night_key(night) for night in found}
-    for origin, destination, left, start, there, by in sorted(dated, key=lambda leg: leg[2]):
-        if not start or start & home or start & there or any(leg[4] & start for leg in dated):
+    out, seen, done = [], {night_key(night) for night in found}, []
+    # the last leg that leaves a place: "stay a day there, then fly home" is the night before the way home
+    for origin, destination, left, start, there, by in sorted(dated, key=lambda leg: leg[2], reverse=True):
+        if not start or start & home or start & there or any(leg[4] & start for leg in dated) or \
+                any(start & place for place in done):
             continue
+        done.append(start)
         words_said = said(words, str(origin))
         checkin = (left - timedelta(days=1)).isoformat()
         if not words_said or checkin in (booked or set()):
@@ -329,7 +332,7 @@ def stated(legs: list[tuple], words: list[str], found: list[dict], *, booked: se
             continue
         seen.add(night_key(night))
         out.append(night)
-    return out
+    return sorted(out, key=lambda night: night["checkin"])
 
 
 GROUND_MODES = {"ground", "bus", "coach", "train", "rail", "railway", "ferry", "boat", "car", "drive", "taxi", "walk",
