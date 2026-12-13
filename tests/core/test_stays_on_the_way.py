@@ -9,6 +9,7 @@ Offline; invented trips (Vienna, Paris, London, New York, 2027)."""
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 
 import pytest
 
@@ -30,14 +31,14 @@ def test_a_leg_into_a_place_and_the_next_out_of_it_a_day_later_put_a_night_there
 
 def test_an_airport_and_its_city_are_one_place_and_legs_may_come_in_any_order():
     legs = [("Beauvais", "London", "2027-04-12"), ("Wien", "巴黎", "2027-04-10")]  # BVA is a Paris airport
-    assert [(night["place"], night["checkout"], night["nights"]) for night in stays.nights(legs)] == [("巴黎", "2027-04-12", 2)]
+    assert [(night["place"], night["checkout"], night["nights"]) for night in stays.nights(legs)] == [("Paris", "2027-04-12", 2)]
 
 
 def test_a_change_of_airport_within_one_city_neither_arrives_nor_leaves():
     """Newark and JFK are both New York: the same-day ride between them does not take the night away."""
     legs = [("LHR", "EWR", "2027-05-01"), ("Newark", "JFK", "2027-05-01"), ("JFK", "MIA", "2027-05-02")]
     assert [(night["place"], night["checkin"], night["checkout"]) for night in stays.nights(legs)] == [
-        ("EWR", "2027-05-01", "2027-05-02")]
+        ("New York City", "2027-05-01", "2027-05-02")]  # the night is named by the airport's city
 
 
 def test_by_air_a_name_is_its_airport_and_by_ground_the_town_itself(monkeypatch):
@@ -150,3 +151,93 @@ def test_the_plans_legs_are_its_travel_blocks_by_name_and_a_stay_booking_places_
     assert legs == [("Vienna", "Paris", "2027-04-10", "rail"), ("CDG", "London", "2027-04-11", "air")]
     assert booked == {"2027-04-10"}
     assert stays.plan_legs(None) == ([], set())
+
+
+# --- the night from recorded fares (2026-12-13, second round) ---------------------------------------------------------
+# In 24 replayed overnight questions every host recorded its flight fares and sent only the ground leg to links, so the
+# night showed in neither alone; a recorded fare's claim names its leg, and the session's legs together show it.
+
+TODAY = date(2027, 3, 1)
+
+
+@pytest.mark.parametrize("claim, leg", [
+    ("VIE→CDG 2027-04-10 06:15 OS411, 1 adult one-way, personal item only", ("VIE", "CDG", "2027-04-10", "air")),
+    ("Austrian OS411 VIE→CDG, 14 May 2027, dep 19:50 arr 22:10", ("VIE", "CDG", "2027-05-14", "air")),
+    ("LHR→KEF(FI)→JFK(FI) 13 Apr 21:50 → 14 Apr 11:00, 1 adult", ("LHR", "JFK", "2027-04-13", "air")),
+    ("CDG→LGW / STN→VIE 7 Mar 2027 21:30 dep, arrives 8 Mar", ("CDG", "VIE", "2027-03-07", "air")),
+    ("JFK→LHR 04/22 22:10→04/23 10:55, 1 adult", ("JFK", "LHR", "2027-04-22", "air")),
+    ("JFK→LHR 2027年4月22日 22:10", ("JFK", "LHR", "2027-04-22", "air")),
+    ("One-way London Heathrow to Paris, 14 May 2027, 1 adult", ("One-way London Heathrow", "Paris", "2027-05-14", None)),
+])
+def test_a_fare_claim_names_its_leg_first_code_to_last_on_the_first_date(claim, leg):
+    assert stays.claim_leg(claim, TODAY) == leg
+
+
+@pytest.mark.parametrize("claim", [
+    "Hotel Example, Paris, 10–11 Apr, 1 adult, per night",  # a room names no route
+    "VIE→CDG, 1 adult",  # no date
+    "VIE→CDG 05/04, 1 adult",  # May or April: not read
+    "Climbing shoes at an example shop",
+])
+def test_a_claim_without_a_route_and_a_date_names_no_leg(claim):
+    assert stays.claim_leg(claim, TODAY) is None
+
+
+def test_a_station_is_the_town_it_names_and_a_night_by_air_is_named_by_the_airports_city():
+    assert [stays.resolved(name) for name in ("Paris Gare de Lyon", "Wien Hbf", "One-way London Heathrow")] == [
+        "PAR", "VIE", "LHR"]
+    assert stays.shown("BVA", "air") == "Paris" and stays.shown("Wien Hbf", "ground") == "Vienna"
+
+
+def fare(service, claim, quote="120 EUR"):
+    arguments = dict(fares.RECORD["en"]["arguments"], url=f"https://www.kiwi.com/u/{abs(hash(claim)) % 10 ** 8}",
+                     quote=quote, claim=claim)
+    return asyncio.run(service.query("alice", "web_evidence", arguments))
+
+
+def test_a_ground_leg_sent_to_links_and_a_flight_fare_recorded_the_next_day_put_the_night_in_the_record(make, monkeypatch):
+    """Vienna to Paris by train on 9 April (links), the flight from Paris to Lisbon on 10 April (a recorded fare):
+    the fare's answer tells the night in Paris, after `say`, and only once."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    plain = query(service, "links", legs=[{"from": "Wien", "to": "Paris", "date": "2027-04-09", "by": "train"}])
+    assert "stay" not in plain
+    first = fare(service, "CDG→LIS 2027-04-10 07:30 TP441, 1 adult")
+    assert list(first)[:5] == ["status", "kind", "cite", "say", "stay"]
+    assert [(night["place"], night["checkin"], night["checkout"]) for night in first["stay"]["nights"]] == [
+        ("Paris", "2027-04-09", "2027-04-10")]
+    assert first["stay"]["nights"][0]["trivago"]["arguments"]["arrival"] == "2027-04-09"
+    again = fare(service, "CDG→LIS 2027-04-10 10:45 AF1024, 1 adult", quote="140 EUR")
+    assert "stay" not in again  # told once
+    # links asked again still answers with the night: its stay links are what the call is for
+    assert "stay" in query(service, "links", legs=[{"from": "Wien", "to": "Paris", "date": "2027-04-09", "by": "train"}])
+
+
+def test_fares_recorded_first_and_the_ground_leg_sent_after_put_the_night_in_the_links_answer(make, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    assert "stay" not in fare(service, "VIE→CDG 2027-04-09 18:00 OS417, 1 adult")
+    assert "stay" not in fare(service, "LYS→LIS 2027-04-11 07:30 TP441, 1 adult")  # nothing joins Paris to Lyon yet
+    answer = query(service, "links", legs=[{"from": "Paris", "to": "Lyon", "date": "2027-04-10", "by": "train"}])
+    nights = [(night["place"], night["checkin"]) for night in answer["stay"]["nights"]]
+    assert nights == [("Paris", "2027-04-09"), ("Lyon", "2027-04-10")]
+
+
+def test_a_refused_links_call_still_counts_its_legs(make, monkeypatch):
+    """A ground city the service has no ID for is refused, and the user still goes there."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    with pytest.raises(ValueError, match="No bus and train search city"):
+        query(service, "links", legs=[{"from": "Lisboa Santa Apolónia", "to": "Porto Campanhã", "date": "2027-05-15",
+                                       "by": "train"}])
+    told = fare(service, "LHR→LIS, 14 May 2027, dep 19:50 arr 22:40, 1 adult")
+    assert [(night["place"], night["checkin"]) for night in told["stay"]["nights"]] == [("Lisbon", "2027-05-14")]
+
+
+def test_a_flight_fare_alone_and_a_round_trip_tell_no_night(make, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    assert "stay" not in fare(service, "LHR→JFK 2027-04-10 10:00, 1 adult")
+    assert "stay" not in fare(service, "JFK→LHR 2027-04-20 18:00, 1 adult")
+    assert "stay" not in query(service, "links", legs=[{"from": "LHR", "to": "JFK", "date": "2027-04-10"},
+                                                       {"from": "JFK", "to": "LHR", "date": "2027-04-20"}])
