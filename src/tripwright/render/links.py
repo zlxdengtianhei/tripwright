@@ -397,13 +397,31 @@ def ground_names() -> dict[str, str]:
     return {folded(name): key for key, city in ground_cities().items() for name in (key, *city["names"])}
 
 
+STATION_WORDS = {"hbf", "hauptbahnhof", "bahnhof", "hb", "sbb", "zob", "centrale", "central", "centraal", "termini",
+                 "tiburtina", "gare", "station", "stazione", "estacion", "estacao", "airport", "aeroporto", "aeroport",
+                 "aeropuerto", "flughafen", "porta", "santa", "sankt", "st", "nord", "sud", "est", "ost", "west",
+                 "ouest", "midi", "zuid", "bus", "busbahnhof", "coach", "autostazione", "terminal", "train",
+                 "partdieu", "perrache", "bercy", "austerlitz", "saintlazare", "cornavin", "smn"}
+
+
+def station_word(word: str) -> bool:
+    """A word that names a station after its city ("Hbf", "Centrale", "Gare", "Airport", "Ostbahnhof")."""
+    word = folded(word)
+    return word in STATION_WORDS or word.endswith("bahnhof")
+
+
 def ground_city(value: str) -> dict:
-    """The city a ground leg names, from ground_cities.yaml; a station of one names its city by its first words
-    ("Paris Gare de Lyon", "Wien Hbf", 2026-12-13: refused in replays, and the host retried with the city); any other place
-    is refused, with the cities it knows."""
+    """The city a ground leg names, from ground_cities.yaml; a station of one names its city by its first words and
+    a station word after them ("Paris Gare de Lyon", "Wien Hbf", 2026-12-13: refused in replays, and the host retried
+    with the city; "Frankfurt Oder" and "London Ontario" are other towns); any other place is refused, with the cities
+    it knows."""
     words = str(value or "").split()
-    key = next((found for size in range(len(words), 0, -1) if (found := ground_names().get(folded(" ".join(words[:size]))))),
-               None)
+    key = ground_names().get(folded(" ".join(words)))
+    for size in range(len(words) - 1, 0, -1):
+        if key is not None:
+            break
+        if station_word(words[size]):
+            key = ground_names().get(folded(" ".join(words[:size])))
     if key is None:
         raise ValueError(f"No bus and train search city for {value!r}: the service has IDs only for "
                          f"{', '.join(sorted(ground_cities()))}; for another place search the operator's site directly")
