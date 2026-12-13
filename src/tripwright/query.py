@@ -1646,10 +1646,8 @@ def fare_links(arguments: dict, language: str) -> dict:
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
     from tripwright import fares
-    words = "zh" if language == "zh" else "en"
-    record = fares.STAY[words]["record"] if place and not legs and not ground else fares.RECORD[words]
-    return dict(status="links", kind="links", links=rows, summary=summary, notice=FARE_NOTICE, record=record,
-                **({"codes": codes} if codes else {}))
+    return dict(status="links", kind="links", links=rows, summary=summary, notice=FARE_NOTICE,
+                record=fares.RECORD["zh" if language == "zh" else "en"], **({"codes": codes} if codes else {}))
 
 
 def fare_cite(evidence: dict, language: str, zone: str | None) -> dict:

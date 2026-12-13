@@ -12,7 +12,9 @@ from tripwright.render import links
 @pytest.mark.parametrize("given, expected", [
     ("London", "LON"), ("Paris", "PAR"), ("New York", "NYC"), ("Vienna", "VIE"), ("Rome", "ROM"), ("Oslo", "OSL"),
     ("Nice", "NCE"), ("Göteborg", "GOT"), ("Gothenburg", "GOT"), ("München", "MUC"), ("Zürich", "ZRH"),
-    ("伦敦", "LON"), ("巴黎", "PAR"), ("维也纳", "VIE"),
+    ("伦敦", "LON"), ("巴黎", "PAR"), ("维也纳", "VIE"), ("纽约", "NYC"), ("东京", "TYO"), ("台北", "TPE"), ("里斯本", "LIS"),
+    ("华沙", "WAW"), ("伊斯坦布尔", "IST"), ("佛罗伦萨", "FLR"), ("那不勒斯", "NAP"), ("Roma", "ROM"), ("Wien", "VIE"),
+    ("NEW YORK", "NYC"), ("SAN FRANCISCO", "SFO"),
 ])
 def test_a_city_name_gives_the_city_code(given, expected):
     assert links.code(given) == expected
@@ -27,27 +29,62 @@ def test_an_airport_name_or_its_own_word_gives_the_airport(given, expected):
     assert links.code(given) == expected
 
 
-def test_codes_pass_as_they_are_and_a_lowercase_skyscanner_code_too():
+def test_codes_pass_as_they_are_and_four_letters_are_a_name_first():
     assert [links.code(value) for value in ("LHR", "lon", "Lhr", "LOND", "lond")] == ["LHR", "LON", "LHR", "LOND", "LOND"]
+    # four letters in one case are looked up before they pass as a Skyscanner code (2026-12-13 review: ROME passed as is)
+    assert [links.code(value) for value in ("ROME", "rome", "OSLO", "oslo", "NICE")] == ["ROM", "ROM", "OSL", "OSL", "NCE"]
+
+
+def test_an_airport_has_its_chinese_names_and_a_wrong_alias_is_left_out_of_the_table():
+    """Chinese names come by a place's own name only: GeoNames lists "Niza" for Niiza in Japan and "Victoria" for
+    Limbe in Cameroon, which once put 新座 on Nice and 林贝 on Hong Kong."""
+    places = links.flight_places()
+    assert "香港国际机场" in places["spellings"][("airport", "HKG")]
+    assert "新座" not in places["spellings"][("city", "NCE")] and "林贝" not in places["spellings"][("city", "HKG")]
+    with pytest.raises(ValueError, match="no city or airport"):
+        links.code("新座")
+
+
+def test_a_code_written_in_a_name_is_taken_only_when_it_belongs_to_that_place():
+    """"Paris, FRA" is Paris, not Frankfurt; "London (LHR)" is Heathrow; "New York, USA" is New York."""
+    assert links.code("Paris, FRA") == "PAR" and links.code("New York, USA") == "NYC"
+    assert links.code("London (LHR)") == "LHR" and links.code("Newark EWR") == "EWR"
 
 
 def test_a_name_shared_by_two_cities_of_like_size_is_refused_with_both_and_a_country_settles_it():
     with pytest.raises(ValueError, match=r"'Birmingham' names more than one city: Birmingham, GB \(BHX\); Birmingham, US \(BHM\)"):
         links.code("Birmingham")
     assert links.code("Birmingham, GB") == "BHX" and links.code("Birmingham (US)") == "BHM"
+    assert links.code("Birmingham, gb") == "BHX"  # a country code in small letters too
     assert links.code("Paris") == "PAR"  # Paris, Texas is far smaller: the big one is meant
 
 
+def test_two_cities_of_one_country_are_refused_with_their_codes_not_a_country_to_add():
+    for name in ("Portland", "Portland, US", "Springfield"):
+        with pytest.raises(ValueError, match=r"names more than one city: .*\(\w{3}\); pass one of these codes;") as refusal:
+            links.code(name)
+        assert "with its country" not in str(refusal.value)
+
+
+def test_a_name_that_is_one_citys_own_and_a_bigger_citys_alias_is_not_taken_silently():
+    """"Victoria" is Victoria, Canada, and an old name of Hong Kong, five times bigger: refused with both. An alias
+    ten times bigger is taken: "Roma" is Rome, not Roma in Queensland."""
+    with pytest.raises(ValueError, match=r"'Victoria' is the name of Victoria, CA \(YYJ\).*another name of Hong Kong, HK \(HKG\)"):
+        links.code("Victoria")
+    assert links.code("Roma") == "ROM"
+
+
 def test_a_name_of_no_place_is_refused_with_the_nearest_it_knows():
-    with pytest.raises(ValueError, match=r"got 'Lodnon'.*no city or airport of that name.*London, GB \(LON\).*by=\"ground\""):
-        links.code("Lodnon")
+    with pytest.raises(ValueError, match=r"got 'Lodnon'.*the nearest it knows: London, GB \(LON\); London, CA \(YXU\).*by=\"ground\""):
+        links.code("Lodnon")  # the bigger London first
     with pytest.raises(ValueError, match=r"got 'York'.*no city or airport"):
         links.code("York")  # not New York: a word of a city's name is not that city's airport
 
 
 def test_the_table_says_where_it_comes_from_and_loads_fast():
-    head = (links.files(links.__package__) / "flight_places.tsv").read_text(encoding="utf-8").splitlines()[:6]
+    head = (links.files(links.__package__) / "flight_places.tsv").read_text(encoding="utf-8").splitlines()[:8]
     assert any("opentraveldata" in line and "CC BY 4.0" in line for line in head)
     assert any("ourairports" in line.casefold() for line in head)
+    assert any("GeoNames" in line and "place_aliases.yaml" in line for line in head)  # where the Chinese names came from
     table = links.flight_places()
     assert len(table["places"]) > 5000

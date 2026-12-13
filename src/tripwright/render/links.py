@@ -100,35 +100,66 @@ MAX_LEGS = 6  # Skyscanner's multicity page takes origin0 … origin5
 
 
 WRITTEN_CODE = re.compile(r"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])")  # "Newark EWR", "London (LHR)": a capital code in a name
-QUALIFIED = re.compile(r"^(?P<name>.+?)\s*(?:,\s*|\(\s*|\s+)(?P<country>[A-Z]{2})\s*\)?$")  # "Paris, FR", "Paris (FR)"
+QUALIFIED = re.compile(r"^(?P<name>.+?)\s*(?:,\s*|\(\s*|\s+)(?P<country>[A-Za-z]{2})\s*\)?$")  # "Paris, FR", "Paris (fr)"
 # Words that say "airport" and nothing about which one, in the languages of flight_places.tsv's names.
 AIRPORT_WORDS = {"airport", "airports", "international", "intl", "regional", "municipal", "airfield", "field", "air",
                  "aeroporto", "aeropuerto", "aeroport", "flughafen", "flygplats", "lufthavn", "lentoasema", "luchthaven",
                  "lotnisko", "letiste", "the", "of", "de", "di", "del", "du", "la", "le"}
+ALIAS_DOMINANT = 10  # a city's alias beats another city's own name only at 10 times the page rank
 DOMINANT = 5  # of cities sharing a name, a link takes the biggest only when its page rank is 5 times the next one's
 
 
 def code(value: str) -> str:
-    """An IATA airport or city code for a flight link. A code passes as it is; a name that carries exactly one capital
-    three-letter code ("Newark EWR") gives that code; any other name is looked up in flight_places.tsv (OpenTravelData
-    and OurAirports, 2026-12-12): a city's name gives its city code ("London": LON), an airport's name or its own
-    word gives the airport ("London Heathrow", "Stansted": LHR, STN). A name the table cannot place, or places in
-    two cities of like size, is refused with the names it knows that come closest. Strings and a table only: no
-    network, no model."""
+    """An IATA airport or city code for a flight link. A three-letter code passes as it is; four letters are looked up
+    as a name first ("Rome", "ROME", "oslo") and otherwise pass as Skyscanner's own city code when all one case
+    ("lond", "LOND"). A name that carries exactly one capital three-letter code ("Newark EWR", "London (LHR)") gives
+    that code, unless the rest of the name is a place the code does not belong to ("Paris, FRA" is Paris, not
+    Frankfurt). Any other name is looked up in flight_places.tsv (OpenTravelData and OurAirports, 2026-12-12): a
+    city's name gives its city code ("London": LON), an airport's name or its own word gives the airport ("London
+    Heathrow", "Stansted": LHR, STN); a name in capitals is a name too ("NEW YORK"). A name the table cannot place, or
+    places in two cities of like size, is refused with the names it knows that come closest. Strings and a table only:
+    no network, no model."""
     text = str(value or "").strip()
-    if CODE.fullmatch(text) and (len(text) == 3 or text.isupper() or (text.islower() and flight_place(text) is None)):
-        return text.upper()  # LHR, LON, or a Skyscanner city code (lond); "Rome", "Oslo" and "York" are names, below
+    if CODE.fullmatch(text):
+        if len(text) == 3:
+            return text.upper()  # LHR, LON, lhr
+        found = flight_place(text)
+        if found is not None and not isinstance(found, Unsure):
+            return found
+        if text.isupper() or text.islower():
+            return text.upper()  # a Skyscanner city code (lond); "York" in title case is a name, refused below
+    capitals = not any(char.islower() for char in text)
+    found = flight_place(text) if capitals else None  # "NEW YORK", "SAN FRANCISCO": a name, not the code NEW or SAN
+    if found is not None and not isinstance(found, Unsure):
+        return found
     written = sorted(set(WRITTEN_CODE.findall(text)))
     if len(written) == 1:
-        return written[0]
-    if len(written) > 1:
+        return within(written[0], text)
+    if len(written) > 1 and not capitals:
         raise ValueError(f"A flight link needs one IATA airport or city code a place, got {value!r}: it holds more than "
                          "one code; pass one code per leg")
-    found = flight_place(text)
+    found = found if capitals else flight_place(text)
     if found is not None and not isinstance(found, Unsure):
         return found
     raise ValueError(f"A flight link needs an IATA airport or city code (e.g. LHR, LON) or a city or airport name, got "
                      f"{value!r}: {found or refused(text)}; or for a bus or train search give the leg by=\"ground\"")
+
+
+def within(written: str, text: str) -> str:
+    """The code a name carries ("London (LHR)": LHR), or the place the rest of the name gives when the code is not
+    that place's or one of its airports ("Paris, FRA": PAR; "New York, USA": NYC)."""
+    rest = re.sub(r"^[\s,.;:()\-–—]+|[\s,.;:()\-–—]+$", "", WRITTEN_CODE.sub(" ", text, count=1))
+    other = flight_place(rest) if re.search(r"[A-Za-z\u4e00-\u9fff]{2}", rest) else None
+    if other is None or isinstance(other, Unsure) or related(written, other):
+        return written
+    return other
+
+
+def related(one: str, other: str) -> bool:
+    """Whether two codes are one place: the same code, an airport and its city, or two airports of one city."""
+    places = flight_places()["places"]
+    city = {code: places[("airport", code)][2] if ("airport", code) in places else code for code in (one, other)}
+    return one == other or city[one] == city[other]
 
 
 class Unsure(str):
@@ -171,7 +202,7 @@ def flight_place(text: str) -> str | None:
     known but not enough, or None when the table does not know it. "Paris, FR" or "Paris (FR)" keeps to one country."""
     qualified = QUALIFIED.match(text.strip())
     if qualified and folded(text) not in flight_places()["names"]:
-        for country in (qualified["country"], None):  # "Portland OR": OR is a state, not a country
+        for country in (qualified["country"].upper(), None):  # "Portland OR": OR is a state, not a country
             found = placed(qualified["name"], country)
             if found is not None:
                 return found
@@ -185,10 +216,17 @@ def placed(text: str, country: str | None) -> str | None:
             if country is None or places[place][0] == country}
     cities = sorted((place for place in hits if place[0] == "city"), key=lambda place: -places[place][1])
     if cities:
-        if len(cities) == 1 or places[cities[0]][1] >= DOMINANT * places[cities[1]][1]:
-            return cities[0][1]
-        return Unsure(f"{text!r} names more than one city: {listed(cities)}; pass the code, or the name with its "
-                      f"country (\"{places[cities[0]][3]}, {places[cities[0]][0]}\")")
+        # a city's own name before another's alias: "Victoria" is Victoria, Canada, and an old name of Hong Kong, five
+        # times bigger; a name that is one city's own and a bigger city's alias is not taken silently, unless the bigger
+        # one is ALIAS_DOMINANT times bigger ("Roma": Rome, not Roma in Queensland)
+        own = [place for place in cities if folded(table["spellings"][place][0]) in {folded(text), "".join(name_words(text))}]
+        if own and own[0] != cities[0] and places[cities[0]][1] < ALIAS_DOMINANT * places[own[0]][1]:
+            return Unsure(f"{text!r} is the name of {listed(own)} and another name of "
+                          f"{listed([place for place in cities if place not in own])}; pass one of these codes")
+        pool = own if own and own[0] == cities[0] else cities
+        if len(pool) == 1 or places[pool[0]][1] >= DOMINANT * places[pool[1]][1]:
+            return pool[0][1]
+        return Unsure(f"{text!r} names more than one city: {listed(pool)}; " + choose(pool))
     pool = hits or by_words(text, country)
     if not pool:
         return None
@@ -218,6 +256,21 @@ def by_words(text: str, country: str | None) -> set:
     return fits
 
 
+def choose(chosen: list[tuple[str, str]]) -> str:
+    """What to send instead: one of the codes, or the name with its country when that tells the places apart."""
+    places = flight_places()["places"]
+    countries = [places[place][0] for place in chosen]
+    if len(set(countries)) == len(countries):
+        return f"pass the code, or the name with its country (\"{places[chosen[0]][3]}, {countries[0]}\")"
+    return "pass one of these codes"  # two Portlands in the US: a country does not tell them apart
+
+
+def rank(place: tuple[str, str]) -> float:
+    """A place's page rank; an airport's is its city's."""
+    places = flight_places()["places"]
+    return places[place][1] or places.get(("city", places[place][2]), (None, 0.0))[1]
+
+
 def listed(chosen: list[tuple[str, str]], limit: int = 6) -> str:
     places = flight_places()["places"]
     return "; ".join(f"{places[place][3]}, {places[place][0]} ({place[1]})" for place in chosen[:limit])
@@ -229,7 +282,8 @@ def refused(text: str) -> str:
 
     names = flight_places()["names"]
     near = difflib.get_close_matches(folded(text), list(names), n=8, cutoff=0.75)
-    chosen = list(dict.fromkeys(place for key in near for place in sorted(names[key])[::-1]))  # cities before airports
+    chosen = sorted(dict.fromkeys(place for key in near for place in names[key]),  # the bigger places first
+                    key=lambda place: (-rank(place), place[0] != "city", place[1]))
     return "no city or airport of that name in the service's table" + \
         (f"; the nearest it knows: {listed(chosen, 4)}" if chosen else "")
 

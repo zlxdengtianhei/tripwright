@@ -53,7 +53,7 @@ MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源�
 
 Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口只给签约的商业伙伴，个人部署拿不到（2026-12-12 查）。所以服务端不查票价，只做两件事：
 
-- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码，或城市名、机场名：带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读；光写地名时服务查随代码签入的地名表 `render/flight_places.tsv`（OpenTravelData CC BY 4.0、OurAirports 公有领域，由 `scripts/build_flight_places.py` 生成），城市名给城市代码（`London` → `LON`），机场名或机场自己的词给机场（`London Heathrow`、`Stansted`），返回的 `codes` 写明每个名字用了哪个代码；同名的两城大小相近（`Birmingham`）或认不出时拒收，并列出候选或最接近的名字，加国家代码可选定（`Birmingham, GB`）；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），火车大巴给 `legs` 并在每程写 `by: "ground"`（`bus`、`train`、`coach` 也算）（城市写名字，如 `{from: "Paris", to: "Vienna", date: "2027-03-15", by: "ground"}`，每程各搜一次），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
+- **预填比价链接** `query(kind="links")`：机票给 `legs`（每程 `{from, to, date}`，IATA 机场或城市代码，或城市名、机场名：带一个大写代码的地名如 `Newark EWR` 按 `EWR` 读；光写地名时服务查随代码签入的地名表 `render/flight_places.tsv`（来源、改动与署名见下文“机票地名表”），城市名给城市代码（`London` → `LON`），机场名或机场自己的词给机场（`London Heathrow`、`Stansted`），返回的 `codes` 写明每个名字用了哪个代码；同名的两城大小相近（`Birmingham`）或认不出时拒收，并列出候选或最接近的名字，不同国家的加国家代码可选定（`Birmingham, GB`），同一国家的照列出的代码选；全大写的名字（`NEW YORK`）也按名字查，四个字母的先查表（`ROME` → `ROM`）；日期 `YYYY-MM-DD`，只定了月份时写 `YYYY-MM`），火车大巴给 `legs` 并在每程写 `by: "ground"`（`bus`、`train`、`coach` 也算）（城市写名字，如 `{from: "Paris", to: "Vienna", date: "2027-03-15", by: "ground"}`，每程各搜一次），住宿给 `place`、`checkin`、`checkout`；可加 `adults`、`rooms`、`currency`。返回的每条链接写明网站、填好了什么、格式出处：
 
   | 网站 | 给什么 | 格式出处 |
   | --- | --- | --- |
@@ -69,7 +69,7 @@ Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口�
   火车大巴、Hostelworld 与 Vio 要城市编号，服务随代码带一张小表 `src/tripwright/render/ground_cities.yaml`（欧洲 34 个城市，其中 10 个有 Vio 编号；每条写出处与读取日期 2026-12-12）；城市名、德法意写法、中文名都认，大小写与重音不论。表里没有的城市，火车大巴那一程拒收并列出表里有哪些，Hostelworld 与 Vio 不出链接。Omio、FlixBus、Airbnb、Hostelworld、Vio 的格式 2026-12-12 各用虚构行程打开过，页面上起讫地（或地名）与日期确实填好了；FlixBus 的往返写法、Omio 按编号搜的写法没核到，没用。
 
   链接由服务本地拼出：不联网，不占 Transitous 的 720 次，不存证据。这些链接都没在手机上打开过；Skyscanner 的链接按文档先 301 跳到结果页，我们的机房地址被它拒绝（403），落地页没看到。部署者自己有 Skyscanner 联盟编号时可设 `TRIPWRIGHT_SKYSCANNER_PARTNER_ID`，链接带上 `mediaPartnerId`；不设就不带。服务自己不读这些页面。能在用户自己的 Chrome 里开浏览器的 AI 应用（例：Claude Code 连着 Chrome、Claude 桌面开了 Claude in Chrome），查证员可以打开 Skyscanner、Booking.com 的结果页读价，读到的价记成 `fare`、`read_from="page"`；遇到验证码由用户自己点。Skyscanner 的条款不许未经授权的自动程序读取；这一路是用户在自己的浏览器里让 AI 代看，算不算授权由用户自己判断。从服务器上抓不行：2026-12-12 从我们的机房地址用一条虚构行程打开，Skyscanner 跳到验证码页，Booking.com 回的是人机验证页。
-- **票价证据** `query(kind="web_evidence", type="fare")`：宿主在页面上或从连接的查价工具读到的价格，原句连同币种记进仓，时刻由服务记。票价按小时变，12 小时后标“已过期，要重查”，不再当成现价；入场费、通票这类固定价格仍用 `type="price"`，30 天。服务不去抓票价页：结果页按每次搜索生成，原句在抓到的页面里找不到，服务也不替用户访问比价站。从连接的工具查到的，加 `read_from="connector"`，`url` 填它给的订票链接。记下的票价返回 `cite`：站点、查价时刻（行程时区）、链接连成一段，宿主写价时照抄在价后。问住宿的话（关键词判定），`turn` 返回的 `fares` 块先放 `stay`：先用 trivago 查房价，没连就照填 `stay.links` 给 Vio、Booking.com 链接，`stay.record` 的 claim 要写清入住退房日、人数、每晚价还是总价。
+- **票价证据** `query(kind="web_evidence", type="fare")`：宿主在页面上或从连接的查价工具读到的价格，原句连同币种记进仓，时刻由服务记。票价按小时变，12 小时后标“已过期，要重查”，不再当成现价；入场费、通票这类固定价格仍用 `type="price"`，30 天。服务不去抓票价页：结果页按每次搜索生成，原句在抓到的页面里找不到，服务也不替用户访问比价站。从连接的工具查到的，加 `read_from="connector"`，`url` 填它给的订票链接。记下的票价返回 `cite`：站点、查价时刻（行程时区）、链接连成一段，宿主写价时照抄在价后。
 
 ## 比价连接器：按运行环境推荐
 
@@ -88,7 +88,19 @@ Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口�
 | ALL Accor | `https://mcp.dams.aws.accor.com/green/v1/mcp/apps` | 只有雅高旗下酒店 | 调通：一家四星 1281 EUR（整个住期，含税） |
 | Super.com | `https://www.super.com/travel/mcp` | 酒店 | 调通，但没有人数参数，币种固定美元 |
 
-**官方、不用登录，但从服务器上连不上的：** Booking.com（`https://demandapi-mcp.booking.com/v1/mcp/8132308`，它的文档写不支持 Claude Code）、Expedia（`https://www.expedia.com/mcp`）、eDreams、Rome2Rio（火车、大巴、路线）、Turo（租车）、Wyndham、Uber。从我们的机房地址握手都被网站防火墙拦下（403 或 406）。它们在 Claude 网页、桌面里由 Anthropic 那边去连，大概能用，我们没核；在 Claude Code 或你自己服务器上的程序里，大概率连不上。Tripadvisor 能连上，但 3 次搜索都超时。
+**官方、不用登录，从服务器上连不上、在 Claude 网页里能用的：** Booking.com（`https://demandapi-mcp.booking.com/v1/mcp/8132308`，它的文档写不支持 Claude Code）、Expedia（`https://www.expedia.com/mcp`）、eDreams、Rome2Rio（火车、大巴、路线）、Turo（租车）、Wyndham、Uber。2026-12-12 从我们的机房地址握手都被网站防火墙拦下（403 或 406）；在 Claude Code 或你自己服务器上的程序里，大概率连不上。2026-12-13 在 Claude 网页（claude.ai）实测：7 家都在连接器目录里，都不用登录、一键加上，由 Anthropic 那边去连。各家用虚构行程调一次的结果：
+
+| 连接器 | 在 claude.ai 实测（2026-12-13） |
+| --- | --- |
+| Booking.com | 调通：维也纳 3 晚 1 人，正文给了三家的总价与每晚价 |
+| eDreams | 调通：伦敦—巴黎往返查到 15 个行程，但价格只在聊天里的卡片上，回答正文读不到数 |
+| Rome2Rio | 调通：巴黎到伦敦的四种走法；班次的票价在卡片上 |
+| Turo | 调通：纽约 3 天，三辆车各写每天价 |
+| Wyndham | 调通：纽约三家温德姆酒店，每晚价与 3 晚总价 |
+| Uber | 只限美国境内：维也纳的问法它不查；纽约 JFK 到时代广场调通，但价格只在卡片上，正文读不到数 |
+| Expedia | 两次调用都回 “Unknown error”；目录注明目前只给美国旅客用 |
+
+价格只在卡片上的（eDreams、Uber、Rome2Rio 的班次），AI 应用写不进回答、也记不成 `fare`，要用户自己看卡片。Tripadvisor 从服务器能连上，但 3 次搜索都超时。
 
 **要登录或要 key 的（只列出，不推荐自动接）：** Turkish Airlines（要 Miles&Smiles 账号，只有土航航班）、Hertz（要登录）、Mapbox（OAuth 登录）、Google Maps Grounding Lite（要 Google Cloud 的 key，可能收费）、Vio（要合作方 key；普通用户用上面的 Vio 预填链接）。
 
@@ -99,14 +111,14 @@ Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口�
 
 ## 各运行环境能做什么
 
-TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价；它不调模型、不开浏览器、不查价。下表说的是“连着 TripWright 的那个 AI 应用”能做什么。“实测”是 2026-12-12 我们在一台 Mac 上逐家试的；“没核”是查不到、也没试。
+TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价；它不调模型、不开浏览器、不查价。下表说的是“连着 TripWright 的那个 AI 应用”能做什么。“实测”是 2026-12-12、12-13 我们在一台 Mac 上逐家试的；“没核”是查不到、也没试。
 
 | 运行环境 | 连 TripWright | 加别的连接器 | 开浏览器读页 | 能读 Skyscanner、Booking 结果页吗 | 价格从哪来 |
 | --- | --- | --- | --- | --- | --- |
-| Claude 网页（claude.ai） | 能（实测）：Plugins → Add custom connector；地址要公网 HTTPS、443 端口；Free 只能加 1 个自定义连接器 | 能：目录里一键加（上面的 Kiwi、trivago、Booking.com、Expedia 等） | 有网页搜索和读页；装了 Claude in Chrome 扩展时，实测它在用户 Chrome 里开过 FlixBus 与 Booking.com 页 | 经 Claude in Chrome 能打开；读没读到价没核 | 连接器；开了 Claude in Chrome 的也可读页；再加预填链接 |
+| Claude 网页（claude.ai） | 能（实测）：Plugins → Add custom connector；地址要公网 HTTPS、443 端口；Free 只能加 1 个自定义连接器 | 能：目录里一键加，不用登录（2026-12-13 实测：Booking.com、eDreams、Rome2Rio、Turo、Wyndham 调通；Uber 只限美国；Expedia 报错、只限美国旅客；见上一节） | 有网页搜索和读页；装了 Claude in Chrome 扩展时，实测它在用户 Chrome 里开过 FlixBus 与 Booking.com 页 | 用户自己的 Chrome 能读到价：2026-12-13 在一台家用 Mac 的 Chrome 里打开预填链接给的 Skyscanner（2 个）、Booking.com（2 个）、Vio、Omio、Google Flights 结果页，7/7 打开、读到价、0 次验证码（用浏览器自动化工具开的，不是经 Claude in Chrome） | 连接器；开了 Claude in Chrome 的也可读页；再加预填链接 |
 | Claude 桌面应用 | 官方帮助写能加自定义连接器；没实测 | 能（同网页） | 设置里打开 Claude in Chrome 后能（官方帮助，要付费计划）；没实测 | 没核 | 连接器；开了 Claude in Chrome 的也可读页 |
 | Claude Code 命令行 | 能（实测）：`claude mcp add --transport http tripwright <地址>`；本机跑，内网和 localhost 也能连 | 能，任何远程 MCP；但 Booking.com 文档写不支持 Claude Code，claude.ai 里加的连接器不会自动出现在这里（实测） | 不连 Chrome 时只有网页抓取，读不了靠脚本渲染的页 | 不能：服务器端抓取被验证码拦下（实测） | 自己加的连接器（上面“调通”的 6 家）＋预填链接 |
-| Claude Code 连 Chrome（`claude --chrome`） | 能（同上） | 能（同上） | 能：用你自己的 Chrome 和登录状态，遇到登录或验证码会停下等你（官方文档；要付费计划、用 `/login` 登录） | 能打开；读价没实测 | 连接器＋自己读页（记成 `read_from="page"`）＋预填链接 |
+| Claude Code 连 Chrome（`claude --chrome`） | 能（同上） | 能（同上） | 能：用你自己的 Chrome 和登录状态，遇到登录或验证码会停下等你（官方文档；要付费计划、用 `/login` 登录） | 用户自己的 Chrome 里 7/7 结果页读到价、0 次验证码（2026-12-13，同上一行）；经 `--chrome` 读价没实测 | 连接器＋自己读页（记成 `read_from="page"`）＋预填链接 |
 | ChatGPT | 只在网页版加。官方帮助现写完整的自定义 MCP 给 Business、Enterprise、Edu；我们 2026-11-12 在 Free 上实测能加能用；Plus 没核（见 [deploy/CLIENTS.md](../deploy/CLIENTS.md#chatgpt)） | 能：Apps 里有 Booking.com、Expedia、Skyscanner、Omio、Trainline、FlixBus、trivago、Vio 等，按地区和计划有限制 | 付费计划有云端浏览器（在 OpenAI 的机器上跑，不用你的浏览器） | 没核；官方帮助写网站可能拦自动程序 | Apps；再加预填链接 |
 | Devin | 能（实测）：网页 Customize → MCPs → Import JSON；命令行 `devin mcp add`。个人加的连接器会同步进你所有 Devin 会话 | 能 | 会话机器里有浏览器，验证码可由你接手 | 没核；它在云端机器上，推断会像服务器一样碰到验证码 | 连接器、会话浏览器；实测里主要靠网页搜索 |
 | Gemini 网页 | 官方帮助写能加自定义应用，但限美国、英文界面、18 岁以上；实测中文界面里没有入口 | 目录应用（实测 8 个） | 没核 | 没核 | 没核 |
@@ -119,8 +131,8 @@ TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价�
 
 - **服务自己不查价、不开网页。** 你自己用 Docker 部署了 TripWright，它也只存计划、给预填链接、记下 AI 应用查到的价；查价要靠你用的 AI 应用（它的连接器或浏览器），或你自己点开链接。
 - **内网或 localhost 上的服务，网页版应用连不上。** Claude 网页、ChatGPT 从它们自己的机房来连，要公网 HTTPS 地址（Claude 还要 443 端口）；只有在你电脑上跑的命令行工具（Claude Code、Gemini CLI、Devin 命令行）能连内网地址。
-- **服务器上的程序读不了 Skyscanner、Booking.com 的结果页。** 从服务器打开会碰到验证码或人机验证。只有用你自己浏览器的 AI 应用（Claude Code 连 Chrome、Claude 桌面或扩展里的 Claude in Chrome）能打开；验证码要你自己点。
-- **不少官方连接器拦机房地址。** Booking.com、Expedia、eDreams、Rome2Rio 等，从我们的服务器握手就被拦。在 Claude 网页里加、由 Anthropic 去连，大概能用（没核）；放在你自己服务器上的程序代你调，大概率不通。
+- **服务器上的程序读不了 Skyscanner、Booking.com 的结果页。** 从服务器打开会碰到验证码或人机验证。用户自己电脑上的 Chrome 打开同样的页没有这个问题（2026-12-13 一台家用 Mac：7 个结果页 0 次验证码、都读到价），所以要用你自己浏览器的 AI 应用（Claude Code 连 Chrome、Claude 桌面或扩展里的 Claude in Chrome）去读；碰到验证码要你自己点。
+- **不少官方连接器拦机房地址。** Booking.com、Expedia、eDreams、Rome2Rio 等，从我们的服务器握手就被拦。在 Claude 网页里加、由 Anthropic 去连，2026-12-13 实测能用（Expedia、Uber 除外，见“比价连接器”一节）；放在你自己服务器上的程序代你调，大概率不通。
 - **有些应用不让所有人加自定义连接器。** ChatGPT 只能在网页版加，官方帮助写的计划与我们在 Free 上的实测不完全一致（见 [deploy/CLIENTS.md](../deploy/CLIENTS.md#chatgpt)）；Gemini 网页限美国、英文界面、18 岁以上。连不上 TripWright 的环境，只能用它们自带的应用查价。
 
 ## 天气与地名
@@ -130,6 +142,8 @@ TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价�
 **地名：** Nominatim 使用 OpenStreetMap 数据，保留 © OpenStreetMap contributors 与 [ODbL 署名](https://www.openstreetmap.org/copyright)。公共接口要求识别用的 User-Agent、缓存与不超过每秒一次请求；本实现单实例串行并至少间隔一秒。多实例部署还需控制合计用量。详见 [Nominatim 使用政策](https://operations.osmfoundation.org/policies/nominatim/)。它用于地名解析，不是自动补全或批量抓取入口。
 
 **地名别名表：** `src/tripwright/place_aliases.yaml` 由 [GeoNames](https://www.geonames.org/) 的 cities500 数据生成，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用；数据下载自 <https://download.geonames.org/export/dump/cities500.zip>，生成脚本是 `scripts/build_place_aliases.py`。改动：只保留全球人口 10 万以上、以及生成时指定地区（默认 `AT`）500 人以上且带中文别名的地点；每种拼法最多保留 8 条；去掉地区前缀与行政后缀、德文名的修饰语；剔除示例行程自己的地名（`example_trip.reserved_names()`）。生成结果随代码签入，运行时不联网、不建表。许可证全文见 <https://creativecommons.org/licenses/by/4.0/legalcode>。
+
+**机票地名表：** `src/tripwright/render/flight_places.tsv` 由 [OpenTravelData](https://github.com/opentraveldata/opentraveldata) 的 `opentraveldata/optd_por_public.csv` 按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用，加上 [OurAirports](https://ourairports.com/data/) 的 `airports.csv`（<https://davidmegginson.github.io/ourairports-data/airports.csv>，公有领域）判断哪些机场有定期航班；生成脚本是 `scripts/build_flight_places.py`，两份数据 2026-12-12 下载。改动：只保留有定期航班的大中型机场及它们所属的 IATA 城市代码；筛选并裁剪了代码、名字与 page rank（城市最多 12 个拉丁字母名、机场最多 6 个，另加中文名；page rank 保留 4 位小数）；中文名转出简体（OpenCC t2s），一个中文名只留给 page rank 最高的那座城市。表里的中文名还并入了本仓 GeoNames（CC BY 4.0）的 `place_aliases.yaml` 与 `render/ground_cities.yaml`、`recall.yaml` 里的城市名，只按条目的键名（地方本身的名字）对上，不按别名撞名。生成结果随代码签入，运行时不联网、不建表。
 
 ## 额外实时来源
 
@@ -148,6 +162,8 @@ Google 数据 API 和非官方 HAFAS 接口当前没有接入。回答中的 Goo
 - [Transitous 数据来源](https://transitous.org/sources/)。
 - [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，用于交通与地名数据。
 - [Open-Meteo](https://open-meteo.com/)，天气数据 CC BY 4.0。
-- [GeoNames](https://www.geonames.org/)，地名别名表，CC BY 4.0（见上文“地名别名表”）。
+- [GeoNames](https://www.geonames.org/)，地名别名表，CC BY 4.0（见上文“地名别名表”）；机票地名表的中文名也并入了它（见上文“机票地名表”）。
+- [OpenTravelData](https://github.com/opentraveldata/opentraveldata)，机票地名表的城市与机场代码、名字和 page rank，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)；筛选并裁剪了代码、名字与 page rank（见上文“机票地名表”）。
+- [OurAirports](https://ourairports.com/data/)，哪些机场有定期航班，公有领域（Public Domain）。
 
 额外来源接入后，再按其实际条款补充署名与使用边界。

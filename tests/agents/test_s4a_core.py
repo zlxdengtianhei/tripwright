@@ -87,9 +87,9 @@ def test_the_main_skill_did_not_grow(outputs):
     # been written only into fragments that no role includes)
     # 2026-12-12: 14,270 bytes, each price is looked up with a fare tool or page and recorded as a fare before it is
     # quoted (fare replays: about 50 fare-tool calls a build, no price recorded; the role saying it was never read)
-    # 2026-12-12: 14,321 bytes, trivago for rooms and copy the recording's `cite` after the price (second fare build:
-    # trivago called 0 times; about a third of the prices said where, when and with which link they were found)
-    assert len(outputs[MAIN].encode()) <= 14321
+    # 2026-12-12: 14,299 bytes, copy the recording's `cite` after the price (second fare build: about a third of the
+    # prices said where, when and with which link they were found)
+    assert len(outputs[MAIN].encode()) <= 14299
 
 
 def test_sources_load_the_core_from_the_checkout():
