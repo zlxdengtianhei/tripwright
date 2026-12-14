@@ -641,8 +641,9 @@ class Tripwright:
         """Remove adopted pending fares from memory only after the enclosing SQLite transaction commits."""
         drop: list[set[str]] = []
         yield drop
-        if drop:
-            self.query_router.drop_pending_fares(owner, set().union(*drop))
+        ids = set().union(*drop) if drop else set()
+        if ids:
+            self.query_router.drop_pending_fares(owner, ids)
 
     def _take_matching_fares(self, owner: str, trip_id: str) -> tuple[list[dict], set[str]]:
         """Insert matching in-memory pending fares into `trip_id` and return `(stored, matched_ids)` to drop after commit."""
@@ -777,7 +778,8 @@ class Tripwright:
             adopt_target = switch_to or (requested_trip if requested_trip and prior is None else None)
             if adopt_target:
                 adopted_records, matched_ids = self._take_matching_fares(owner, adopt_target)
-                drop_pending.append(matched_ids)
+                if matched_ids:
+                    drop_pending.append(matched_ids)
             else:
                 adopted_records = []
             adopted_fares = [record["id"] for record in adopted_records]

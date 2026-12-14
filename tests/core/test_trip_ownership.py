@@ -617,3 +617,40 @@ def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_determi
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
     assert imported <= {"__future__", "re", "datetime", "pathlib", "typing", "tripwright.repo"}
+
+
+def test_turn_does_not_call_drop_pending_fares_when_no_pending_fares_match(repo_service, monkeypatch):
+    """Switching or naming a trip with no matching pending fares must not invoke drop_pending_fares with an empty set."""
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    calls: list[set[str]] = []
+    real_drop = service.query_router.drop_pending_fares
+
+    def spy_drop(owner: str, record_ids: set[str]) -> None:
+        calls.append(set(record_ids))
+        return real_drop(owner, record_ids)
+
+    monkeypatch.setattr(service.query_router, "drop_pending_fares", spy_drop)
+
+    # Empty queue: switching to Vienna should not trigger drop_pending_fares.
+    res_empty = service.turn("local", "看看维也纳行程", trip="2027-04-vienna", scenario="status")
+    assert res_empty.get("adopted_fares") is None
+    assert calls == []
+
+    # Queue holds only a Paris fare; naming Vienna again matches nothing -> still 0 drop calls.
+    staged = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/paris-hotel",
+        quote="EUR 140/night", claim="Paris Hotel Marais 2027-03-14 EUR 140",
+    )))
+    assert staged["stored_in_trip"] is None
+    res_unmatched = service.turn("local", "继续看维也纳", trip="2027-04-vienna", scenario="status")
+    assert res_unmatched.get("adopted_fares") is None
+    assert calls == []
+
+    # Switching to Paris matches the staged Paris fare -> exactly 1 drop call with that fare's ID.
+    res_matched = service.turn("local", "切回巴黎接管", trip="2027-03-paris", scenario="status")
+    assert len(res_matched["adopted_fares"]) == 1
+    assert calls == [set(res_matched["adopted_fares"])]

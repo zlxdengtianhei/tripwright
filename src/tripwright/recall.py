@@ -582,7 +582,7 @@ def rank(entries: list[dict], query: set[str], *, plan: dict | None, at: datetim
                         if not term.startswith("§") and fold(term) in folded_haystacks[entry["id"]]}
         if not matched:
             continue
-        score = sum(weight[term] for term in matched)
+        score = sum(weight[term] for term in sorted(matched))
         # coverage counts words, not their weights: "half of what was asked" (a rare word must not outweigh the rest).
         # A travel-word topic the entry shares with the question is itself a match (民宿 车票: the place the question
         # names is spelled differently in the repository, or is not stored at all); a place name or a plan place alone
@@ -596,7 +596,17 @@ def rank(entries: list[dict], query: set[str], *, plan: dict | None, at: datetim
         # what was checked (a web page, a lookup) and is still valid answers before what the plan restates
         boost = CHECKED_BOOST if entry["found"] in ("web", "lookup") and entry["in_force"] else 1.0
         scored.append((score * boost * (1.0 if entry["in_force"] else 0.5), entry, matched))
-    scored.sort(key=lambda row: (-row[0], row[1]["found"], row[1]["id"]))
+    # Break score ties by stable entry fields rather than ephemeral random IDs so identical runs produce identical order.
+    scored.sort(key=lambda row: (
+        -row[0],
+        row[1]["found"],
+        str(row[1].get("day") or ""),
+        str(row[1].get("source") or ""),
+        str(row[1].get("text") or ""),
+        str(row[1].get("key") or ""),
+        str(row[1].get("url") or ""),
+        row[1]["id"],
+    ))
     if rule == "long" and scored:
         best = scored[0][0]
         scored = [row for row in scored if row[0] >= LONG_SHARE * best]
