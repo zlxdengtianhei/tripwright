@@ -445,9 +445,11 @@ def listing(night: dict, language: str) -> str:
 
 
 WAYS = {
-    "zh": "在车上的一晚带 ways：ride 是坐这一程，room_instead 是同一天白天的车加这一晚住宿，各有链接和记价位；两条都标价，让用户选。",
+    "zh": "在车上的一晚带 ways：ride 是坐这一程，room_instead 是同一天白天的车加这一晚住宿（这一晚的 trivago、links、claim 在 "
+          "room_instead.night 里），各有链接和记价位；两条都标价，让用户选。",
     "en": " A night on board has `ways`: `ride` (that ride) and `room_instead` (a ride the same day and a room for that "
-          "night), each with its links and record; price both, so the user can choose.",
+          "night, whose trivago call, links and claim are in room_instead.night), each with its links and record; price "
+          "both, so the user can choose.",
 }
 
 
