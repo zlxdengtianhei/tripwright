@@ -397,6 +397,10 @@ def ground_names() -> dict[str, str]:
     return {folded(name): key for key, city in ground_cities().items() for name in (key, *city["names"])}
 
 
+class NoGroundCity(ValueError):
+    """A ground leg names a place ground_cities.yaml has no bus and train search ID for."""
+
+
 def ground_city(value: str) -> dict:
     """The city a ground leg names, from ground_cities.yaml; a station of one names its city by its first words
     ("Paris Gare de Lyon", "Wien Hbf", 2026-12-13: refused in replays, and the host retried with the city); any other place
@@ -405,7 +409,7 @@ def ground_city(value: str) -> dict:
     key = next((found for size in range(len(words), 0, -1) if (found := ground_names().get(folded(" ".join(words[:size]))))),
                None)
     if key is None:
-        raise ValueError(f"No bus and train search city for {value!r}: the service has IDs only for "
+        raise NoGroundCity(f"No bus and train search city for {value!r}: the service has IDs only for "
                          f"{', '.join(sorted(ground_cities()))}; for another place search the operator's site directly")
     return dict(ground_cities()[key], key=key)
 

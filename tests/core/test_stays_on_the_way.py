@@ -300,3 +300,38 @@ def test_the_city_coordinates_name_their_source_and_licence():
     head = (links.files(links.__package__) / "city_coords.tsv").read_text(encoding="utf-8").splitlines()[:5]
     assert any("OpenTravelData" in line for line in head) and any("CC BY 4.0" in line for line in head)
     assert any("scripts/build_city_coords.py" in line for line in head) and any("Read 2026-12-12" in line for line in head)
+
+
+# --- a night ride, and a night a refused ground leg makes (2026-12-14) ----------------------------------------------
+
+def test_a_night_ride_is_priced_both_ways_and_only_a_next_day_arrival_is_skipped():
+    """The step once said both "a night on a bus is skipped" and "price it even for a night train"; it says one thing."""
+    paris = [night("Paris", "2027-04-10", "2027-04-11")]
+    zh, en = stays.say(paris), stays.say(paris, "en")
+    assert "在车上、机场过" not in zh and "on a bus or at an airport" not in en
+    assert "这一晚可能在夜车、夜巴上过的，也照样查：夜车和住一晚两条路都标价" in zh
+    assert "If the night may be spent on a night train or night bus, price it all the same: give both ways" in en
+    assert zh.count("才跳过") == 1 and "只有那一段不是夜车、夜巴，又确实第二天才到或凌晨才到，才跳过" in zh
+    assert en.count("Skip") == 1 and "not a night train or bus and in fact arrives the next day or after midnight" in en
+
+
+def test_a_links_call_with_a_ground_city_it_cannot_search_still_tells_the_night_its_legs_make(make, monkeypatch):
+    """Atlantis has no bus and train search ID. Alone, the leg is refused as before; with the flight out of Paris the
+    next day, in the same call or recorded before it, the answer gives the night, the flight links and what was left
+    out."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    with pytest.raises(ValueError, match="No bus and train search city for 'Atlantis'"):
+        query(service, "links", legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-04-10", "by": "bus"}])
+    both = query(make(None, router=offline), "links", legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-04-10", "by": "bus"},
+                                                           {"from": "CDG", "to": "LHR", "date": "2027-04-11"}])
+    assert [(each["place"], each["checkin"]) for each in both["stay"]["nights"]] == [("Paris", "2027-04-10")]
+    assert both["not_searched"]["legs"] == ["Atlantis → Paris 2027-04-10"]
+    assert both["not_searched"]["why"].startswith("No bus and train search city for 'Atlantis'")
+    assert {row["site"] for row in both["links"]} >= {"skyscanner"} and "not_searched" in both["summary"]
+    assert "Atlantis → Paris 2027-04-10" in both["summary"]
+    assert fare(service, "CDG→LHR 2027-04-11 08:00, 1 adult")["stay"]  # the refused leg above still counts
+    later = query(service, "links", legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-04-10", "by": "train"}])
+    assert later["links"] == [] and later["not_searched"]["legs"] == ["Atlantis → Paris 2027-04-10"]
+    assert [(each["place"], each["checkin"]) for each in later["stay"]["nights"]] == [("Paris", "2027-04-10")]
+    assert later["summary"].startswith("这几段的城市没有车票搜索编号，没给链接")

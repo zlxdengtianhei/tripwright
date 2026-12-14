@@ -1630,17 +1630,49 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
     """query(kind="links"): prefilled fare search links (render.links), built offline. The deployment's own Skyscanner
     partner ID, if it has one, comes from TRIPWRIGHT_SKYSCANNER_PARTNER_ID. Legs that put a night on the way
     (stays.nights: one leg reaches a place, the next leaves it a day or two later) add `stay`, right after `kind`: the
-    night, the step, the trivago call and stay links for it, and its recording call (2026-12-13)."""
+    night, the step, the trivago call and stay links for it, and its recording call (2026-12-13). A ground leg whose
+    city has no bus and train search ID refuses the call, unless the legs put a night on the way: then the answer gives
+    the links it can, the night, and `not_searched` (2026-12-14: in replays hosts sent the ground leg last, it was
+    refused, and the night those legs made never reached them)."""
+    from tripwright import fares, stays
     from tripwright.render import links
     legs = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg_by(leg.get("by", "air")) == "air"]
     ground = [(leg["from"], leg["to"], leg["date"]) for leg in arguments.get("legs") or [] if leg_by(leg.get("by")) == "ground"]
     place = arguments.get("place")
     if isinstance(place, dict):
         place = place.get("name")
-    try:
-        rows = links.search_links(legs=legs or None, ground=ground or None, place=place, checkin=arguments.get("checkin"), checkout=arguments.get("checkout"),
+    own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
+    every = list(dict.fromkeys(own + list(seen or [])))
+    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
+    # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
+    mine = {f"{origin} → {destination} {day}" for origin, destination, day, _ in own}
+    found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
+             or told is None or stays.night_key(night) not in told]
+
+    def search(ground):
+        return links.search_links(legs=legs or None, ground=ground or None, place=place, checkin=arguments.get("checkin"), checkout=arguments.get("checkout"),
                                   adults=arguments.get("adults", 1), rooms=arguments.get("rooms", 1), currency=arguments.get("currency"),
                                   partner=os.environ.get("TRIPWRIGHT_SKYSCANNER_PARTNER_ID") or None)
+
+    def searchable(leg):
+        try:
+            return bool(links.ground_city(leg[0]) and links.ground_city(leg[1]))
+        except ValueError:
+            return False
+
+    missed = {}
+    try:
+        rows = search(ground)
+    except links.NoGroundCity as error:
+        if not found:
+            raise ValueError(f"Invalid query arguments: {error}") from None
+        missed = dict(legs=list(dict.fromkeys(f"{origin} → {destination} {day}" for origin, destination, day in ground
+                                              if not searchable((origin, destination)))), why=str(error))
+        kept = [leg for leg in ground if searchable(leg)]
+        try:
+            rows = search(kept) if legs or kept or place else []
+        except ValueError:
+            raise ValueError(f"Invalid query arguments: {error}") from None
     except ValueError as error:
         raise ValueError(f"Invalid query arguments: {error}") from None
     names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com", "omio": "Omio",
@@ -1650,23 +1682,21 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
     summary = ("比价链接（已填好行程与日期；价格在页面上，服务没查价）：" if language == "zh" else
                "Fare search links (route and dates filled in; prices are on the pages, the service looked up none): ") + \
         ("；" if language == "zh" else "; ").join(f"{names[row['site']]} {views[row['view']]}" for row in rows)
+    if missed:
+        unsearched = ("；" if language == "zh" else "; ").join(missed["legs"])
+        summary = (summary + ("。" if language == "zh" else ". ") if rows else "") + (
+            f"这几段的城市没有车票搜索编号，没给链接（见 not_searched）：{unsearched}" if language == "zh" else
+            f"No links for these legs: the service has no bus and train search ID for their city (see not_searched): {unsearched}")
     # a name given for a flight leg, and the code the link used for it (2026-12-12), so the host can say which airport
     codes = {given: links.code(given) for origin, destination, _ in legs for given in (origin, destination)
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
-    from tripwright import fares, stays
-    own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
-    every = list(dict.fromkeys(own + list(seen or [])))
-    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
-    # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
-    mine = {f"{origin} → {destination} {day}" for origin, destination, day, _ in own}
-    found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
-             or told is None or stays.night_key(night) not in told]
     if told is not None:
         told.update(stays.night_key(night) for night in found)
     stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
         if found else {}
-    return dict(status="links", kind="links", **stay, links=rows, summary=summary, notice=FARE_NOTICE,
+    return dict(status="links", kind="links", **stay, links=rows, summary=summary,
+                **({"not_searched": missed} if missed else {}), notice=FARE_NOTICE,
                 record=fares.RECORD["zh" if language == "zh" else "en"], **({"codes": codes} if codes else {}))
 
 
