@@ -104,3 +104,31 @@ def test_recall_use_no_longer_calls_found_whole(language):
     use = module.RECALL_USE[language]
     assert "几条全文" not in use and "best, in full" not in use  # the old claim that found is whole
     assert str(module.RECALL_TEXT) in use.split("opening_material")[0]
+
+
+def test_over_the_length_hosts_read_the_lead_and_the_marks_stay_and_a_cut_entry_left_out_is_named(service, plan, monkeypatch):
+    """With fit.py (a result over the limit is shortened): recall.use and the texts are never shortened, so the lead
+    with the call and the marks stay; an entry fit leaves out of found is named, with the call that fetches it whole."""
+    from tripwright import fit
+
+    seeded(service, plan, monkeypatch)
+    for n in range(4):
+        web(service, f"第{n}家" + LONG, url=f"https://example.org/climb{n}")
+    turn = service.turn("alice", "去攀岩馆要多久？", "q1")
+    found = turn["recall"]["found"]
+    cut = [entry["id"] for entry in found if "（已截）" in entry["text"]]
+    assert len(cut) >= 2
+    rest = fit.size(dict(turn, recall=dict(turn["recall"], found=[])))
+    # over by a little (the copies go), and by enough that found is cut too: fit stops at the first that fits
+    for limit in (fit.size(turn) - 400, rest + fit.size(found) // 3):
+        out = fit.fit("turn", turn, limit)
+        assert fit.size(out) <= limit and out["recall"]["use"] == turn["recall"]["use"], limit
+        kept = out["recall"]["found"]
+        assert kept == found[:len(kept)]  # whole entries, marks and all, from the top
+        left = [entry["id"] for entry in found[len(kept):]]
+        notes = [part["how"] for part in out["trimmed"]["parts"] if part["part"] == "recall.found"]
+        if left:
+            assert len(notes) == 1 and "query(kind='saved', arguments={ids:[" in notes[0]
+            assert all(f"'{item}'" in notes[0] for item in left)
+        else:
+            assert not notes
