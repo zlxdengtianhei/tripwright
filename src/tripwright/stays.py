@@ -40,14 +40,11 @@ def resolved(text: str) -> str | None:
         found = links.flight_place(name)
         return found if found is not None and not isinstance(found, links.Unsure) else None
 
-    words = text.split()
-    while len(words) > 1 and links.station_word(words[-1]):
-        words = words[:-1]  # "Basel SBB" is Basel: a railway's short name is no airport code
-    text = " ".join(words)
     try:
         return links.code(text)
     except ValueError:
         pass
+    words = text.split()
     # the first words, longest first (a station: "Paris Gare de Lyon" is Paris, not Lyon), then the last words
     # ("One-way London Heathrow")
     for part in [words[:size] for size in range(len(words) - 1, 0, -1)] + \
@@ -154,21 +151,6 @@ def room_day(claim, today: Date) -> str | None:
 RETURN = re.compile(r"\breturn(?:ing)?\b|\binbound\b|\s\+\s|返程|回程", re.IGNORECASE)
 
 
-def unpriced(found: list[dict], rooms: list[tuple[str, str]]) -> list[dict]:
-    """The nights no recorded room fare prices: a room fare (check-in day, claim) prices the night of its day whose
-    place its claim names, or the only night of that day when it names none (2026-12-13 review: Munich's room took
-    away the reminder for Zürich, the other town the same night)."""
-    def priced(night: dict) -> bool:
-        same = [claim.casefold() for day, claim in rooms if day == night["checkin"]]
-        if not same:
-            return False
-        if any(name.casefold() in claim for claim in same for name in names(night["place"]) if len(name) >= 2):
-            return True
-        return not any(other["checkin"] == night["checkin"] and other is not night for other in found)
-
-    return [night for night in found if not priced(night)]
-
-
 def claim_leg(claim, today: Date) -> tuple | None:
     """The leg a fare's claim describes, (from, to, YYYY-MM-DD, "air" for codes), or None when it names no route or
     no date: codes first ("CDG→LGW / STN→VIE": CDG to VIE), else two names around an arrow or "to". A round trip
@@ -253,17 +235,6 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
         seen.add(key)
         found.append(night)
     return sorted(found, key=lambda night: night["checkin"])
-
-
-def names(place: str) -> list[str]:
-    """The names the table gives a place's city ("BVA" is Paris: Paris, Parigi, 巴黎, …), and the name as written."""
-    from tripwright.render import links
-
-    code = resolved(place)
-    places = links.flight_places()
-    if code and ("city", code) not in places["places"] and ("airport", code) in places["places"]:
-        code = places["places"][("airport", code)][2]
-    return [place] + list(places["spellings"].get(("city", code), [])) if code else [place]
 
 
 GROUND_MODES = {"ground", "bus", "coach", "train", "rail", "railway", "ferry", "boat", "car", "drive", "taxi", "walk",

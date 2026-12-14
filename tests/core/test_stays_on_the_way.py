@@ -1,9 +1,10 @@
 """A night on the way is priced too (2026-12-13).
 
 In nine replays of a question where the user stays an extra day on the way home and never says "hotel", hosts priced
-that night once. The night is in the dates: one leg reaches a place, the next leaves it a day later. The service reads
-it from the legs a host sends to `query(kind="links")` and from the stored plan's travel blocks at `turn`, and answers
-with the night, a trivago call and stay links for it, and the recording call. Dates and places only, no model.
+that night in one. The night is in the dates: one leg reaches a place, the next leaves it a day later. The service reads
+it from the legs a host sends to `query(kind="links")`, the leg each recorded fare's claim names, and the stored plan's
+travel blocks at `turn`, and answers with the night, a trivago call and stay links for it, and the recording call; a
+fare answer repeats it until a room price for that night is recorded. Dates and places only, no model.
 
 Offline; invented trips (Vienna, Paris, London, New York, 2027)."""
 from __future__ import annotations
@@ -291,15 +292,6 @@ def test_one_city_reached_at_two_airports_is_one_night():
     found = stays.nights([("VIE", "CDG", "2027-04-09", "air"), ("VIE", "ORY", "2027-04-09", "air"),
                           ("Vienna", "Paris", "2027-04-09", "train"), ("CDG", "MAD", "2027-04-10", "air")])
     assert [(each["place"], each["checkin"]) for each in found] == [("Paris", "2027-04-09")]
-
-
-def test_a_room_in_one_town_leaves_the_other_town_of_that_night_to_price():
-    both = [night("Paris", "2027-04-09", "2027-04-10"), night("Lyon", "2027-04-09", "2027-04-10")]
-    assert [each["place"] for each in stays.unpriced(both, [("2027-04-09", "Hotel Example, Paris, 2027-04-09 入住，每晚价")])] == ["Lyon"]
-    # a room claim that names no town prices the only night of its day
-    one = [night("Paris", "2027-04-09", "2027-04-10")]
-    assert stays.unpriced(one, [("2027-04-09", "Hotel Example, check-in 2027-04-09, per night")]) == []
-    assert len(stays.unpriced(both, [("2027-04-09", "Hotel Example, check-in 2027-04-09, per night")])) == 2
 
 
 def test_the_city_coordinates_name_their_source_and_licence():
