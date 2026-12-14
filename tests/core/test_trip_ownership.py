@@ -312,6 +312,8 @@ def test_propose_lists_all_matching_other_trips_when_multiple_cover_date(repo_se
     "Fetched 2027-03-14 10:00 CET; Austrian OS312 2027-04-02 14:30 CEST €129",
     "2027-03-14 10:00 CET 查：Railjet 2027-04-02 09:30 CET €49",
     "Danube Hotel 2027/04/03 €195",
+    "Danube Hotel 2027.04.02 €195",
+    "Belvedere Hotel 2027.04.02—05 €220",
 ])
 def test_full_date_fare_falling_in_another_trip_is_staged_and_adopted_on_switch(repo_service, claim):
     service, repo = repo_service
@@ -406,6 +408,15 @@ def test_extract_full_dates_only_returns_explicit_four_digit_year_dates():
     assert trips.extract_full_dates("Checked 2027-04-02 hotel €210") == [Date(2027, 4, 2)]
     assert trips.extract_full_dates("查 2027-04-02 维也纳酒店 €210") == [Date(2027, 4, 2)]
     assert trips.extract_full_dates("Hotel 2027-04-02, free cancellation until 2027-03-15") == [Date(2027, 4, 2)]
+    assert trips.extract_full_dates("Danube Hotel 2027.04.02 €195") == [Date(2027, 4, 2)]
+    assert trips.extract_full_dates("Stay on 2027.4.2.") == [Date(2027, 4, 2)]
+    assert trips.extract_full_dates("2027.04.02—05") == [Date(2027, 4, 2), Date(2027, 4, 5)]
+    assert trips.extract_full_dates("2027.04.02-04.05") == [Date(2027, 4, 2), Date(2027, 4, 5)]
+    assert trips.extract_full_dates("2027.04.02..2027.04.05") == [Date(2027, 4, 2), Date(2027, 4, 5)]
+    assert trips.extract_full_dates("Hotel 2027.04.02, free cancellation until 2027.03.15") == [Date(2027, 4, 2)]
+    assert trips.extract_full_dates("Fetched 2027.03.14 10:00 CET; Hotel 2027.04.02 €195") == [Date(2027, 4, 2)]
+    assert trips.extract_full_dates("Version 2027.04.02.1") == []
+    assert trips.extract_full_dates("2027-03-14 - 4.02 EUR") == [Date(2027, 3, 14)]
     assert trips.extract_full_dates("04-02—05 4月2日 Apr 2 2027-04") == []
 
 

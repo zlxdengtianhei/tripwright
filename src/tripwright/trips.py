@@ -24,7 +24,7 @@ from tripwright.repo import layout
 
 MONTH_PAT = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 _TZ = r"(?:Z|UTC|GMT|CET|CEST|BST|EST|PST|[+-]\d{2}:?\d{2})"
-_ISO_DAY = r"\d{4}(?:-\d{1,2}-\d{1,2}|/\d{1,2}/\d{1,2})"
+_ISO_DAY = r"(?<!\d)(?<!\d\.)\d{4}(?:-\d{1,2}-\d{1,2}|/\d{1,2}/\d{1,2}|\.\d{1,2}\.\d{1,2})(?!\d|\.\d)"
 _FULL_DATE = (
     rf"(?:{_ISO_DAY}"
     rf"|\d{{4}}\s*年\s*\d{{1,2}}\s*月\s*\d{{1,2}}\s*[日号]"
@@ -60,8 +60,8 @@ DEADLINE = re.compile(
     re.IGNORECASE,
 )
 ISO_DATE = re.compile(
-    r"(?<!\d)(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)"
-    r"(?:\s*(?:至|到|[-–—~]|\.{2}|\bto\b)\s*(?:(\d{4})[-/])?(?:(\d{1,2})[-/])?(\d{1,2})(?!\d))?",
+    r"(?<!\d)(?<!\d\.)(?P<y1>\d{4})(?P<sep>[-/.])(?P<m1>\d{1,2})(?P=sep)(?P<d1>\d{1,2})(?!\d|\.\d)"
+    r"(?:\s*(?:至|到|[-–—~]|\.{2}|\bto\b)\s*(?:(?P<y2>\d{4})(?P=sep))?(?:(?P<m2>\d{1,2})(?P=sep))?(?P<d2>\d{1,2})(?!\d|\.\d))?",
     re.IGNORECASE,
 )
 CN_DATE = re.compile(
@@ -210,14 +210,14 @@ def extract_full_dates(text: str | None) -> list[Date]:
     dates: set[Date] = set()
 
     for match in ISO_DATE.finditer(cleaned):
-        y1, m1, d1 = int(match[1]), int(match[2]), int(match[3])
+        y1, m1, d1 = int(match["y1"]), int(match["m1"]), int(match["d1"])
         first = _safe_date(y1, m1, d1)
         if first:
             dates.add(first)
-            if match[6]:
-                y2 = int(match[4]) if match[4] else y1
-                m2 = int(match[5]) if match[5] else m1
-                second = _safe_date(y2, m2, int(match[6]))
+            if match["d2"]:
+                y2 = int(match["y2"]) if match["y2"] else y1
+                m2 = int(match["m2"]) if match["m2"] else m1
+                second = _safe_date(y2, m2, int(match["d2"]))
                 if second:
                     dates.add(second)
 
