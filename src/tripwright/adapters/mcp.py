@@ -84,6 +84,21 @@ BookingsArgument = Annotated[Any, WithJsonSchema({
     ),
 })]
 ObjectList = Annotated[Any, WithJsonSchema({"type": "array", "items": {"type": "object"}})]
+TripArgument = Annotated[str | None, WithJsonSchema({
+    "type": ["string", "null"],
+    "description": (
+        "Folder-name trip ID (ASCII letters/digits/._-, e.g. '2027-03-paris') to switch to an existing trip listed in "
+        "turn's trips or state(view='trips'), or open a new trip. The server never switches trips from message text: "
+        "check trips when more than one exists and call turn(trip='<id>') when the user means another trip."
+    ),
+})]
+NewTripArgument = Annotated[str | None, WithJsonSchema({
+    "type": ["string", "null"],
+    "description": (
+        "Folder-name trip ID (ASCII letters/digits/._-, e.g. '2027-03-paris'; not a display title) to open a new trip "
+        "or switch to an existing trip in the repository."
+    ),
+})]
 # view="role" (G1, 2026-11-13): a role's steps for a host without the skill files; the tool description has no room for it
 RoleArgument = Annotated[str | None, WithJsonSchema({"type": ["string", "null"], "description": (
     "view='role' only: tripwright-main, tripwright-researcher or tripwright-verifier, "
@@ -302,10 +317,12 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
              channel: str = "conversation", subject: list[str] | None = None, scope: dict[str, Any] | None = None,
              scenario: Literal["quick", "status", "replan", "plan", "compare", "requirements", "system"] = "plan",
              focus_keys: list[str] | None = None, exclude_keys: list[str] | None = None, speaker: str | None = None,
-             record: RecordArguments | None = None, new_trip: str | None = None, points: ObjectList | None = None) -> dict[str, Any]:
+             record: RecordArguments | None = None, new_trip: NewTripArgument = None, trip: TripArgument = None,
+             points: ObjectList | None = None) -> dict[str, Any]:
         return ready().turn(identity(), text, request_id, nature=nature, native_ref=native_ref, channel=channel,
                             subject=subject, scope=scope, scenario=scenario, focus_keys=focus_keys,
-                            exclude_keys=exclude_keys, speaker=speaker, record=record or None, new_trip=new_trip, points=points)
+                            exclude_keys=exclude_keys, speaker=speaker, record=record or None, new_trip=new_trip,
+                            trip=trip, points=points)
 
     @server.tool(title="Look up travel data with provenance", annotations=lookup, structured_output=True)
     @expose_errors
@@ -344,9 +361,9 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
 
     @server.tool(title="Read committed trip, day, decisions or profile", annotations=read, structured_output=True)
     @expose_errors
-    def state(view: Literal["current", "plan", "day", "blank", "ledger", "decisions", "graph", "history", "profile", "memory", "pack", "sync", "export", "role"] = "current",
+    def state(view: Literal["current", "plan", "day", "blank", "trips", "ledger", "decisions", "graph", "history", "profile", "memory", "pack", "sync", "export", "role"] = "current",
               date: str | None = None, draft_id: str | None = None, role: RoleArgument = None) -> dict[str, Any]:
-        """Reads committed state. current/plan return the trip; day needs date=YYYY-MM-DD (returns text and json for propose(days=[json])); blank: minimal new-trip plan with example day and shapes. Other views: ledger, decisions, graph, history, profile, memory, pack (draft_id), sync (Git and public page), export, role. Read only."""
+        """Reads committed state. current/plan return the trip; trips lists all trips; day needs date=YYYY-MM-DD (returns text and json for propose(days=[json])); blank: minimal new-trip plan with example day and shapes. Other views: ledger, decisions, graph, history, profile, memory, pack (draft_id), sync (Git and public page), export, role. Read only."""
         return ready().state(identity(), view, date, draft_id, role)
 
     @server.tool(title="Explain decisions, sources and preference use", annotations=read, structured_output=True)
