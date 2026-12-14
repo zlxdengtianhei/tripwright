@@ -17,6 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import ValidationError, WithJsonSchema
 
+from tripwright import fit
 from tripwright.agents import server_instructions
 from tripwright.events import SourceNature
 from tripwright.trip import input_problems
@@ -45,8 +46,59 @@ CHANGES_SCHEMA = {"type": "object", "additionalProperties": True, "properties": 
 }}
 # JSON Schema guides the host; the service validates values so SDK/pydantic dumps never leak to the user.
 RecordArguments = Annotated[Any, WithJsonSchema(CHANGES_SCHEMA)]
-PlanArguments = Annotated[Any, WithJsonSchema({"type": "object"})]
+PlanArguments = Annotated[Any, WithJsonSchema({
+    "type": "object",
+    "description": (
+        "Complete Trip object (state(view='blank') returns a full example with shapes): "
+        "{id, title, start, end, timezone, areas, people:[{id,name}], "
+        "places?:[{id,name,name_local,area,price?:{...},notes?}], "
+        "bookings?:[{id,date,kind,what,subject,status,why_now?,where?:[str],fares?}], "
+        "days:[{date, title, area, notes?, plans:[{name, note?, tracks:[{subject, blocks:[{id, start, end?, kind, "
+        "text|place|options, note?}]}]}], anchors?}]}. Block place/origin/destination take plan.places[].id; "
+        "block fare takes bookings[].fares[].id (not a price string). Unbooked fares fit in days[].notes (plans may be [])."
+    ),
+})]
+DaysArgument = Annotated[Any, WithJsonSchema({
+    "type": "array", "items": {"type": "object"},
+    "description": (
+        "Whole Day objects patched by date (from state(view='day').json or .template): "
+        "{date, title, area, notes?, plans:[{name, note?, tracks:[{subject, blocks:[...]}]}], anchors?}. "
+        "Unbooked fares or day notes fit in notes; timed blocks live under plans[].tracks[].blocks[]."
+    ),
+})]
+PlacesArgument = Annotated[Any, WithJsonSchema({
+    "type": "array", "items": {"type": "object"},
+    "description": (
+        "Place objects patched by id: {id, name, name_local, area (in plan.areas), kind?, reason?, "
+        "price?: {amount?, currency?, note?, source?, ...} (object, not string), notes? (not 'note'), "
+        "aliases?, asks?, links?, opening_hours?, hours_source?: {url, evidence_id}}."
+    ),
+})]
+BookingsArgument = Annotated[Any, WithJsonSchema({
+    "type": "array", "items": {"type": "object"},
+    "description": (
+        "Booking objects patched by id: {id, date (YYYY-MM-DD), kind, what, subject: [person_id], "
+        "status: to_buy|to_book|to_contact|bought|booked|contacted|on_site|cancelled, "
+        "why_now (required if to_buy|to_book|to_contact), where?: [str], contact?: {name}, "
+        "fares?: [{id, segment, ticket, subject, amount_per_person?, currency?, date?, estimated?}]}."
+    ),
+})]
 ObjectList = Annotated[Any, WithJsonSchema({"type": "array", "items": {"type": "object"}})]
+TripArgument = Annotated[str | None, WithJsonSchema({
+    "type": ["string", "null"],
+    "description": (
+        "Folder-name trip ID (ASCII letters/digits/._-, e.g. '2027-03-paris') to switch to an existing trip listed in "
+        "turn's trips or state(view='trips'), or open a new trip. The server never switches trips from message text: "
+        "check trips when more than one exists and call turn(trip='<id>') when the user means another trip."
+    ),
+})]
+NewTripArgument = Annotated[str | None, WithJsonSchema({
+    "type": ["string", "null"],
+    "description": (
+        "Folder-name trip ID (ASCII letters/digits/._-, e.g. '2027-03-paris'; not a display title) to open a new trip "
+        "or switch to an existing trip in the repository."
+    ),
+})]
 # view="role" (G1, 2026-11-13): a role's steps for a host without the skill files; the tool description has no room for it
 RoleArgument = Annotated[str | None, WithJsonSchema({"type": ["string", "null"], "description": (
     "view='role' only: tripwright-main, tripwright-researcher or tripwright-verifier, "
@@ -113,12 +165,13 @@ def unexpected(name: str, error: BaseException) -> ToolError:
                      "tell the user the server operator must check its log")
 
 
-def compact(result):
+def compact(result, tool: str = ""):
     """A dict result as compact JSON text beside the same structured content. The library indents the text by two
-    spaces, about 29% of a `turn` result's bytes (2026-11-12); the text is what a model reads."""
+    spaces, about 29% of a `turn` result's bytes (2026-11-12); the text is what a model reads. A result longer than
+    hosts read whole is shortened first (fit.py); one that fits is left as it is."""
     if not isinstance(result, dict):
         return result
-    text = pydantic_core.to_json(result, fallback=str).decode()
+    text = pydantic_core.to_json(fit.fit(tool, result), fallback=str).decode()
     return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=pydantic_core.from_json(text))
 
 
@@ -135,7 +188,7 @@ def expose_errors(function):
         @wraps(function)
         async def asynchronous(*args, **kwargs):
             try:
-                return compact(await function(*args, **kwargs))
+                return compact(await function(*args, **kwargs), function.__name__)
             except (ValueError, KeyError, TypeError) as error:
                 raise ToolError(reason(error)) from None
             except ToolError:
@@ -147,7 +200,7 @@ def expose_errors(function):
     @wraps(function)
     def synchronous(*args, **kwargs):
         try:
-            return compact(function(*args, **kwargs))
+            return compact(function(*args, **kwargs), function.__name__)
         except (ValueError, KeyError, TypeError) as error:
             raise ToolError(reason(error)) from None
         except ToolError:
@@ -264,10 +317,12 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
              channel: str = "conversation", subject: list[str] | None = None, scope: dict[str, Any] | None = None,
              scenario: Literal["quick", "status", "replan", "plan", "compare", "requirements", "system"] = "plan",
              focus_keys: list[str] | None = None, exclude_keys: list[str] | None = None, speaker: str | None = None,
-             record: RecordArguments | None = None, new_trip: str | None = None, points: ObjectList | None = None) -> dict[str, Any]:
+             record: RecordArguments | None = None, new_trip: NewTripArgument = None, trip: TripArgument = None,
+             points: ObjectList | None = None) -> dict[str, Any]:
         return ready().turn(identity(), text, request_id, nature=nature, native_ref=native_ref, channel=channel,
                             subject=subject, scope=scope, scenario=scenario, focus_keys=focus_keys,
-                            exclude_keys=exclude_keys, speaker=speaker, record=record or None, new_trip=new_trip, points=points)
+                            exclude_keys=exclude_keys, speaker=speaker, record=record or None, new_trip=new_trip,
+                            trip=trip, points=points)
 
     @server.tool(title="Look up travel data with provenance", annotations=lookup, structured_output=True)
     @expose_errors
@@ -280,8 +335,8 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
     @server.tool(title="Propose plan or ledger changes against a context", annotations=write, structured_output=True)
     @expose_errors
     def propose(ctx_id: str, base_version: int | None = None, idempotency_key: str | None = None, plan: PlanArguments | None = None,
-                days: ObjectList | None = None, places: ObjectList | None = None,
-                bookings: ObjectList | None = None, changes: RecordArguments | None = None,
+                days: DaysArgument | None = None, places: PlacesArgument | None = None,
+                bookings: BookingsArgument | None = None, changes: RecordArguments | None = None,
                 usages: UsageArguments | None = None, restore_version: RestoreArgument = None,
                 blocks: BlocksArgument = None) -> dict[str, Any]:
         """Creates a draft from ctx_id; nothing is saved until commit. plan is a complete trip (shape state(view='plan').plan). days (whole days by date, as state(view='day').json returns one), places and bookings (by id) patch the plan; not with plan. Without them the draft changes only the ledger. Q20: a place may carry aliases and asks, a record names and asks (other names; ways the user may ask), stored and searched. The service validates changes/usages; records keep their IDs and cite this turn's event. With usages or revisions omitted, the service records which applicable conditions/decisions were touched (filled_by=service) and sets no precedence between preferences; so is a condition left out. Names in speaker/subject resolve to trip person IDs. A choice the user did not state goes in changes.items with source.basis='agent_inference'. Only a user decision with must=true locks. Refused: a changed user decision without changes.revisions; a changed must, booked item or hard node this message's words do not carry; competing preferences before the user chose. Returns draft_id, checks, refusals and the unverified facts it brings in (ask_user while they wait for an answer, else tell_user)."""
@@ -306,9 +361,9 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
 
     @server.tool(title="Read committed trip, day, decisions or profile", annotations=read, structured_output=True)
     @expose_errors
-    def state(view: Literal["current", "plan", "day", "blank", "ledger", "decisions", "graph", "history", "profile", "memory", "pack", "sync", "export", "role"] = "current",
+    def state(view: Literal["current", "plan", "day", "blank", "trips", "ledger", "decisions", "graph", "history", "profile", "memory", "pack", "sync", "export", "role"] = "current",
               date: str | None = None, draft_id: str | None = None, role: RoleArgument = None) -> dict[str, Any]:
-        """Reads committed state. current/plan return the trip; day needs date=YYYY-MM-DD and returns text plus json, the day object that propose(days=[json]) takes; blank: a minimal new-trip plan. Other views: ledger, decisions, graph, history, profile, memory, pack (draft_id required), sync (Git copy; public page address once a public GitHub repository is connected), export, role (see role). Read only."""
+        """Reads committed state. current/plan return the trip; trips lists all trips; day needs date=YYYY-MM-DD (returns text and json for propose(days=[json])); blank: minimal new-trip plan with example day and shapes. Other views: ledger, decisions, graph, history, profile, memory, pack (draft_id), sync (Git and public page), export, role. Read only."""
         return ready().state(identity(), view, date, draft_id, role)
 
     @server.tool(title="Explain decisions, sources and preference use", annotations=read, structured_output=True)

@@ -1,0 +1,474 @@
+"""Host-owned multi-trip switching and deterministic structured-date guards (D-35 Part B).
+
+Verifies the four contracts:
+1. Explicit `turn(trip=X)` / `turn(new_trip=X)` switches/opens X and stores into X; when >1 trips exist, every `turn`
+   lists all trips (id, title, start, end, areas, current) near the top of the response (and `fit` preserves `trips`).
+2. Without `trip=`, writes carrying structured full dates (`propose` `days[].date` / `bookings[].date`, or `fare`
+   claims with an explicit 4-digit year) outside the current trip and inside another stored trip Y are refused (plans)
+   or staged in memory (fares) naming Y and `turn(trip="<Y>")`; switching to Y adopts staged fares automatically.
+   Yearless or undated claims are never guessed and are stored in the current trip.
+3. Free-form message text NEVER switches the active trip: every non-switch and switch probe sentence from all three
+   PR #24 review rounds leaves `current_trip` unchanged and writes any `record` into the current trip.
+4. Server instructions (<= 2048 chars) and MCP tools JSON (<= 20,000 bytes) remain within caps, with zero model calls.
+
+All tests below use invented 2027 London, Paris, Vienna, Munich and Lisbon trips only.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import time
+from copy import deepcopy
+from datetime import date as Date
+from pathlib import Path
+
+import pytest
+
+from tripwright import fit, trips
+from tripwright.adapters.mcp import create_server
+from tripwright.agents import server_instructions
+from tripwright.repo.files import check as check_repo
+from tripwright.repo.workspace import init as init_repo
+from tripwright.service import Tripwright
+from tripwright.storage import Store
+
+
+def paris_plan() -> dict:
+    return dict(
+        id="2027-03-paris", title="London-Paris 2027-03-12 to 03-16",
+        start="2027-03-12", end="2027-03-16", timezone="Europe/Paris",
+        areas=["paris"], people=[dict(id="p1", name="Traveler")],
+        days=[
+            dict(date="2027-03-12", title="London -> Paris", area="paris", notes="Outbound fares"),
+            dict(date="2027-03-16", title="Paris -> London", area="paris", notes="Return fares"),
+        ],
+    )
+
+
+def vienna_plan(tid: str = "2027-04-vienna", title: str = "Vienna 2027-04-02 to 04-05",
+                people: list[dict] | None = None) -> dict:
+    return dict(
+        id=tid, title=title,
+        start="2027-04-02", end="2027-04-05", timezone="Europe/Vienna",
+        areas=["vienna"], people=people or [dict(id="p1", name="Traveler")],
+        days=[dict(date="2027-04-02", title="Arrive in Vienna", area="vienna", notes="Stay quotes")],
+    )
+
+
+@pytest.fixture
+def repo_service(tmp_path):
+    repo = init_repo(tmp_path / "repo", timezone="UTC")
+    store = Store(repo.state_path)
+    service = Tripwright(store, repository=repo)
+    yield service, repo
+    service.committer.flush(push=False)
+    service.jobs.stop()
+    store.close()
+
+
+def _seed_trip(service: Tripwright, plan: dict, *, switch: bool = True) -> None:
+    turn = service.turn("local", f"Open {plan['id']}", new_trip=plan["id"] if switch else None, scenario="plan")
+    draft = service.propose("local", ctx_id=turn["ctx_id"], base_version=turn["base_version"], plan=plan)
+    service.commit("local", draft["draft_id"], accept_unverified=True)
+    service.committer.flush(push=False)
+
+
+# --- Contract 1: Multi-trip listing & explicit trip= / new_trip= obedience ------------------------------------------
+
+def test_turn_lists_all_trips_only_when_more_than_one_exists_and_fit_keeps_it(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, paris_plan())
+
+    # Single-trip repository: turn does not bloat output with `trips`, while state(view="trips") lists it.
+    single_turn = service.turn("local", "看看 3 月 12 日的行程", scenario="status")
+    assert "trips" not in single_turn
+    assert [t["id"] for t in service.state("local", "trips")["trips"]] == ["2027-03-paris"]
+
+    # Add a second trip: every turn now lists all trips with id, title, start, end, areas, current.
+    _seed_trip(service, vienna_plan())
+    multi_turn = service.turn("local", "看看行程", scenario="status")
+    assert "trips" in multi_turn
+    by_id = {t["id"]: t for t in multi_turn["trips"]}
+    assert set(by_id) == {"2027-03-paris", "2027-04-vienna"}
+    assert by_id["2027-03-paris"]["current"] is False
+    assert by_id["2027-03-paris"]["start"] == "2027-03-12" and by_id["2027-03-paris"]["end"] == "2027-03-16"
+    assert by_id["2027-03-paris"]["areas"] == ["paris"] and by_id["2027-03-paris"]["title"]
+    assert by_id["2027-04-vienna"]["current"] is True
+    assert by_id["2027-04-vienna"]["start"] == "2027-04-02" and by_id["2027-04-vienna"]["end"] == "2027-04-05"
+    assert by_id["2027-04-vienna"]["areas"] == ["vienna"]
+    # `trips` sits near the top of the response and `fit` preserves it under tight budgets.
+    assert list(multi_turn).index("trips") <= 6
+    bloated = dict(multi_turn, noise=[f"item-{i}-" + "x" * 120 for i in range(400)])
+    trimmed = fit.fit("turn", bloated, budget=4_000)
+    assert len(trimmed["trips"]) == 2
+
+
+def test_explicit_trip_param_switches_and_stores_into_target_and_validates_target_people(repo_service):
+    service, repo = repo_service
+    _seed_trip(service, paris_plan())
+    _seed_trip(service, vienna_plan(people=[dict(id="bob", name="Bob"), dict(id="carol", name="Carol")]))
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    # Explicit trip=X switches to Paris and stores record + plan patch into Paris (0 in Vienna).
+    t_paris = service.turn(
+        "local", "把巴黎酒店要求记下来", trip="2027-03-paris", speaker="p1", scenario="plan",
+        record=dict(items=[dict(
+            kind="preference", key="paris_quiet", quote="巴黎酒店要求", text="Prefer quiet street",
+            subject=["p1"], strength="prefer", source=dict(event="this", basis="user_explicit"),
+        )]),
+    )
+    assert service.current_trip("local") == "2027-03-paris"
+    assert any(t["id"] == "2027-03-paris" and t["current"] for t in t_paris["trips"])
+    d = service.propose("local", ctx_id=t_paris["ctx_id"], base_version=t_paris["base_version"], days=[dict(
+        date="2027-03-14", title="Louvre day", area="paris", plans=[], notes="Museum €22",
+    )])
+    service.commit("local", d["draft_id"], accept_unverified=True)
+    service.committer.flush(push=False)
+    assert (repo.root / "trips/2027-03-paris/plan/days/2027-03-14.yaml").is_file()
+    assert not (repo.root / "trips/2027-04-vienna/plan/days/2027-03-14.yaml").exists()
+    assert check_repo(repo)["ok"] is True
+
+    # Switching back to Vienna validates speaker against Vienna's people (Bob passes; user/p1 rolls back cleanly).
+    with pytest.raises(ValueError, match=r"speaker: unknown person 'user'.*bob \(Bob\)"):
+        service.turn("local", "Check Vienna", trip="2027-04-vienna", speaker="user", scenario="status")
+    assert service.current_trip("local") == "2027-03-paris"  # transaction rolled back
+
+    t_vienna = service.turn("local", "Check Vienna", trip="2027-04-vienna", speaker="Bob", subject=["Bob"], scenario="status")
+    assert service.current_trip("local") == "2027-04-vienna"
+    assert service.store.get("events", "local", t_vienna["receipt"]["event_id"])["received"]["speaker"] == "bob"
+
+    # Passing current trip ID again is a clean no-op; passing conflicting trip & new_trip raises.
+    service.turn("local", "Stay on Vienna", trip="2027-04-vienna", scenario="status")
+    assert service.current_trip("local") == "2027-04-vienna"
+    with pytest.raises(ValueError, match="not two different trip IDs"):
+        service.turn("local", "Conflict", trip="2027-03-paris", new_trip="2027-04-vienna")
+
+
+def test_explicit_new_trip_is_obeyed_without_overlap_guessing(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, paris_plan())
+    # Host explicitly requests a separate overlapping trip: server obeys without regex/city overlap refusal.
+    t = service.turn("local", "Open side trip", new_trip="2027-03-side", scenario="plan")
+    assert service.current_trip("local") == "2027-03-side"
+    side = dict(
+        id="2027-03-side", title="Side trip", start="2027-03-12", end="2027-03-16",
+        timezone="Europe/Paris", areas=["paris"], people=[dict(id="p1", name="Traveler")],
+        days=[dict(date="2027-03-14", title="Side day", area="paris")],
+    )
+    d = service.propose("local", ctx_id=t["ctx_id"], base_version=t["base_version"], plan=side)
+    service.commit("local", d["draft_id"], accept_unverified=True)
+    assert len(service.state("local", "trips")["trips"]) == 2
+
+
+# --- Contract 2: Structured-date guard for plans and full-date fares (and no guessing on yearless/undated) ----------
+
+def test_propose_days_plan_and_bookings_refused_when_date_falls_in_another_trip(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    # 1. Partial days patch with a Vienna date while active trip is Paris (zh & en).
+    t_zh = service.turn("local", "保存维也纳日程", scenario="plan")
+    with pytest.raises(ValueError) as exc_days:
+        service.propose("local", ctx_id=t_zh["ctx_id"], base_version=t_zh["base_version"], days=[dict(
+            date="2027-04-02", title="Vienna Day 1", area="vienna", plans=[], notes="Hotel €210",
+        )])
+    assert "2027-04-vienna" in str(exc_days.value) and 'turn(trip="2027-04-vienna")' in str(exc_days.value)
+
+    t_en = service.turn("local", "Save Vienna day", scenario="plan")
+    with pytest.raises(ValueError) as exc_en:
+        service.propose("local", ctx_id=t_en["ctx_id"], base_version=t_en["base_version"], days=[dict(
+            date="2027-04-03", title="Vienna Day 2", area="vienna", plans=[],
+        )])
+    assert "2027-04-vienna" in str(exc_en.value) and 'turn(trip="2027-04-vienna")' in str(exc_en.value)
+
+    # 2. Full plan overwrite carrying Vienna dates even if plan.id matches current Paris.
+    overwrite = dict(
+        id="2027-03-paris", title="Vienna", start="2027-04-02", end="2027-04-05",
+        timezone="Europe/Vienna", areas=["vienna"], people=[dict(id="p1", name="Traveler")],
+        days=[dict(date="2027-04-02", title="Vienna", area="vienna")],
+    )
+    with pytest.raises(ValueError) as exc_plan:
+        service.propose("local", ctx_id=t_zh["ctx_id"], base_version=t_zh["base_version"], plan=overwrite)
+    assert "2027-04-vienna" in str(exc_plan.value) and 'turn(trip="2027-04-vienna")' in str(exc_plan.value)
+
+    # 3. Booking patch carrying a Vienna date.
+    with pytest.raises(ValueError) as exc_bk:
+        service.propose("local", ctx_id=t_zh["ctx_id"], base_version=t_zh["base_version"], bookings=[dict(
+            id="bk-v", date="2027-04-02", kind="hotel", what="Danube Hotel", subject=["p1"], status="on_site",
+        )])
+    assert "2027-04-vienna" in str(exc_bk.value) and 'turn(trip="2027-04-vienna")' in str(exc_bk.value)
+
+    # 4. Extending current Paris trip to 2027-03-17 (falls in NO other trip) is allowed.
+    extended = deepcopy(paris_plan())
+    extended["end"] = "2027-03-17"
+    extended["days"].append(dict(date="2027-03-17", title="Extra day", area="paris"))
+    draft = service.propose("local", ctx_id=t_zh["ctx_id"], base_version=t_zh["base_version"], plan=extended)
+    assert draft["status"] == "proposed"
+
+    # 5. Uncommitted new trip with explicit YYYY-MM (2027-05-lisbon) refuses a Paris date in propose(plan=...).
+    t_lis = service.turn("local", "Open Lisbon", new_trip="2027-05-lisbon", scenario="plan")
+    wrong_lis = dict(
+        id="2027-05-lisbon", title="Lisbon", start="2027-03-12", end="2027-03-16",
+        timezone="Europe/Lisbon", areas=["lisbon"], people=[dict(id="p1", name="Traveler")],
+        days=[dict(date="2027-03-14", title="Wrong date", area="lisbon")],
+    )
+    with pytest.raises(ValueError) as exc_lis:
+        service.propose("local", ctx_id=t_lis["ctx_id"], base_version=0, plan=wrong_lis)
+    assert "2027-03-paris" in str(exc_lis.value) and 'turn(trip="2027-03-paris")' in str(exc_lis.value)
+
+
+def test_propose_lists_all_matching_other_trips_when_multiple_cover_date(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan("2027-04-vienna-a", "Vienna A"))
+    _seed_trip(service, vienna_plan("2027-04-vienna-b", "Vienna B"))
+    _seed_trip(service, paris_plan())
+    t = service.turn("local", "Save Vienna", scenario="plan")
+    with pytest.raises(ValueError) as exc:
+        service.propose("local", ctx_id=t["ctx_id"], base_version=t["base_version"], days=[dict(
+            date="2027-04-03", title="Day 2", area="vienna", plans=[],
+        )])
+    msg = str(exc.value)
+    assert "2027-04-vienna-a" in msg and "2027-04-vienna-b" in msg and 'turn(trip="<ID>")' in msg
+
+
+@pytest.mark.parametrize("claim", [
+    "Danube Hotel（维也纳）2027-04-02—05 3 晚：€210",
+    "参考价：Danube Hotel（维也纳）2027-04-02—05 3 晚：€210",
+    "对比 Booking：Belvedere Hotel（维也纳）2027-04-02 至 04-05 €220",
+    "Ringstrasse Hotel 2027年4月2日至5日 3晚：€240",
+    "Hotel Sacher 2 Apr 2027 to 5 Apr 2027 EUR 320",
+    "Danube Hotel Apr 2, 2027 €210 (free cancellation until 2027-03-15)",
+    "Railjet 2027-04-02 09:30 €49",
+    "Danube Hotel 2027/04/03 €195",
+])
+def test_full_date_fare_falling_in_another_trip_is_staged_and_adopted_on_switch(repo_service, claim):
+    service, repo = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    res = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/vienna-hotel", quote="EUR 210", claim=claim,
+    )))
+    assert res["stored_in_trip"] is None
+    assert res["trip_mismatch"]["status"] == "other"
+    assert res["trip_mismatch"]["target"] == "2027-04-vienna"
+    assert 'turn(trip="2027-04-vienna")' in res["notice"]
+    assert len(service.store.all("evidence", "local")) == 0
+    service.committer.flush(push=False)
+    assert not list((repo.root / "trips/2027-03-paris/evidence").rglob("*.yaml")) if (repo.root / "trips/2027-03-paris/evidence").exists() else True
+
+    # Switching explicitly via turn(trip="2027-04-vienna") adopts the staged fare automatically.
+    switched = service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+    assert switched["adopted_fares"] == [res["evidence"]["id"]]
+    assert len(service.store.all("evidence", "local")) == 1
+    service.committer.flush(push=False)
+    vienna_ev = list((repo.root / "trips/2027-04-vienna/evidence").rglob("*.yaml"))
+    assert len(vienna_ev) == 1
+    assert check_repo(repo)["ok"] is True
+
+
+def test_empty_trip_stages_other_trips_full_date_fare_and_restart_or_expiry_drops_pending(repo_service):
+    service, repo = repo_service
+    _seed_trip(service, paris_plan())
+    service.turn("local", "Open Vienna", new_trip="2027-04-vienna", scenario="plan")
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    # Empty Vienna trip receives a full-date Paris fare -> staged (0 in Vienna), adopted on switch to Paris.
+    r1 = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/es1", quote="EUR 55",
+        claim="Eurostar 巴黎→伦敦 2027-03-16 09:31 火车：€55",
+    )))
+    assert r1["stored_in_trip"] is None and r1["trip_mismatch"]["target"] == "2027-03-paris"
+    assert len(service.store.all("evidence", "local")) == 0
+
+    # Backdate pending fare past 12 hours -> expires and is not adopted.
+    service.query_router.pending_fares["local"] = [
+        (time.time() - 12 * 3600 - 10, rec) for _, rec in service.query_router.pending_fares["local"]
+    ]
+    sw = service.turn("local", "Switch to Paris", trip="2027-03-paris", scenario="plan")
+    assert "adopted_fares" not in sw
+    assert len(service.store.all("evidence", "local")) == 0
+
+
+@pytest.mark.parametrize("claim", [
+    "Danube Hotel（维也纳）04-02—05 3 晚：€210",
+    "Belvedere Hotel（维也纳）4 月 2 日至 5 日 3 晚：€220",
+    "Hotel Example（维也纳）Single Room：€199/晚",
+    "Boutique Hotel near Montmartre €120 per night, Day ticket Zone 1-2 €8.00",
+    "RER C to Versailles €4.20",
+    "Lisbon Hotel 2027-05-10 €120",  # full date falls in NO other stored trip
+    "Hotel Marais 2027-03-14 €150",  # full date inside current Paris trip
+    "Flight Paris 2027-03-16 -> Vienna 2027-04-02 €99",  # touches current Paris trip
+])
+def test_yearless_undated_or_non_other_trip_fares_are_stored_without_guessing(repo_service, claim):
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    res = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/q", quote="EUR 120", claim=claim,
+    )))
+    assert "stored_in_trip" not in res
+    assert "trip_mismatch" not in res
+    assert len(service.store.all("evidence", "local")) == 1
+
+
+def test_extract_full_dates_only_returns_explicit_four_digit_year_dates():
+    assert trips.extract_full_dates("2027-04-02—05") == [Date(2027, 4, 2), Date(2027, 4, 5)]
+    assert trips.extract_full_dates("2027年3月14日—16日") == [Date(2027, 3, 14), Date(2027, 3, 16)]
+    assert trips.extract_full_dates("Eurostar 2027-03-16 09:30 €78") == [Date(2027, 3, 16)]
+    assert trips.extract_full_dates("Fetched 2027-03-14T10:00:00Z; stay 2027-04-02") == [Date(2027, 4, 2)]
+    assert trips.extract_full_dates("Hotel 2027-04-02, free cancellation until 2027-03-15") == [Date(2027, 4, 2)]
+    assert trips.extract_full_dates("04-02—05 4月2日 Apr 2 2027-04") == []
+
+
+# --- Contract 3: Text alone NEVER switches trips (all 3 review rounds' probes) --------------------------------------
+
+ALL_JUDGE_PROBES_FROM_VIENNA = [
+    # Round 1 K2(d) non-switch probes (9)
+    ("plan", "这家酒店 2027-03-15 前可免费取消，挺合适"),
+    ("plan", "This hotel has free cancellation until 2027-03-15, looks good."),
+    ("plan", "This hotel has free cancellation before 15 March 2027."),
+    ("plan", "我 2027-03-14 买了音乐会门票，记得提醒我打印"),
+    ("plan", "2027 年 3 月在巴黎那次的酒店挺好，这次找类似的"),
+    ("plan", "上次 2027-03-14 在巴黎住的酒店很安静，这次也找类似的"),
+    ("plan", "跟 2027-03-paris 那趟比，这次酒店预算可以多一点"),
+    ("plan", "维也纳回程想顺路去布拉迪斯拉发一天"),
+    ("plan", "3 月在巴黎那次的酒店挺好，这次找类似的"),
+    # Round 1 K2(c) switch probes (3) -> under D-35, text alone must NOT switch
+    ("plan", "巴黎→伦敦 03-16 火车"),
+    ("plan", "3月16日 巴黎→伦敦 火车"),
+    ("plan", "2027-03-16 巴黎→伦敦 火车"),
+    # Round 2 R2-2 positive & explicit switch probes (21) -> under D-35, text alone must NOT switch
+    ("plan", "2027 年 3 月 16 日巴黎去伦敦火车多少钱？"),
+    ("plan", "2027 年 3 月巴黎的行程帮我看一下"),
+    ("status", "看看 2027-03-paris 的日程"),
+    ("plan", "切到 2027-03-paris"),
+    ("plan", "切回巴黎那趟"),
+    ("plan", "切到巴黎行程"),
+    ("plan", "切换到巴黎"),
+    ("plan", "回到巴黎行程"),
+    ("plan", "把这条存进巴黎那趟"),
+    ("plan", "Switch to the Paris trip"),
+    ("plan", "Go back to Paris"),
+    ("plan", "切回巴黎 3 月 16 日那趟"),
+    ("plan", "存进 03-16 巴黎那趟"),
+    ("plan", "切到 2027-03-14 那趟"),
+    ("plan", "从维也纳切回巴黎"),
+    ("plan", "从维也纳切到 2027-03-paris"),
+    ("plan", "Switch from Vienna back to Paris"),
+    ("plan", "From Vienna, switch to Paris"),
+    ("plan", "把巴黎那趟切回来"),
+    ("plan", "切回另一趟"),
+    ("plan", "从维也纳切到里斯本"),
+    # Round 2 R2-3 retrospective & framing variants (7)
+    ("plan", "2027 年 3 月在巴黎住的那家酒店挺安静的，我们也找类似风格的"),
+    ("plan", "巴黎 2027-03-14 住的那家酒店早餐很好，希望酒店也含早"),
+    ("plan", "My Paris hotel on 2027-03-14 was great, I'd love a similar vibe."),
+    ("plan", "Like the hotel in Paris in March 2027, I want something quiet."),
+    ("plan", "Remember the 2027-03-paris hotel? Find a quiet one with breakfast."),
+    ("plan", "2027-03-14 在巴黎机场买的欧铁通票，现在还能用吗"),
+    ("quick", "Today is 2027-03-14 in Paris. Check Schönbrunn Palace hours."),
+    # Round 3 R3-1 daily travel verbs & negations (12)
+    ("plan", "这趟维也纳酒店想换到安静一点的，上次在巴黎住的很不错"),
+    ("plan", "2027-03-14 巴黎那次住得很好，这次想把酒店换到市中心"),
+    ("plan", "晚上早点回到酒店休息。对了，巴黎那次住的酒店挺好，这次找类似的"),
+    ("plan", "维也纳第一天想放进美泉宫，上次巴黎那趟节奏就太赶了"),
+    ("plan", "维也纳结束那天回到巴黎坐夜班机"),
+    ("plan", "After Vienna I'll go back to Paris to catch my flight home"),
+    ("plan", "I want to switch to a quieter hotel; last time in Paris it was too noisy"),
+    ("plan", "不想切回巴黎那趟，继续看维也纳"),
+    ("plan", "不用先切到巴黎那趟，继续看维也纳"),
+    ("plan", "不打算回到巴黎那趟，这次只看维也纳"),
+    ("plan", "I don't want to switch to Paris yet, keep working on Vienna"),
+    ("plan", "先把这次维也纳的酒店定下来，回头再切回巴黎那趟"),
+    # Round 3 R3-2 quick hotel/transit phrases (3) + R3 extra (1)
+    ("quick", "把酒店换到离地铁近一点的地方"),
+    ("quick", "从西站转到市中心坐地铁多久"),
+    ("quick", "Switch to a quieter hotel near the metro"),
+    ("quick", "2027-03-14 去巴黎圣母院要预约吗"),
+]
+
+ALL_JUDGE_PROBES_FROM_PARIS = [
+    # Round 2 R2-1 compare probes (6) + Round 3 word-order variants (2) + save probe (1)
+    ("compare", "帮我对比维也纳 2027-04-02 到 04-05 这三家酒店的性价比"),
+    ("compare", "维也纳 2027-04-02—05 的酒店，对比一下这两家哪个好"),
+    ("compare", "帮我对比一下 2027-04-vienna 的三家酒店"),
+    ("compare", "参考一下维也纳 2027-04-02—05 的酒店价格"),
+    ("compare", "这次维也纳 2027-04-02—05 的酒店，帮我对比一下三家"),
+    ("compare", "维也纳 2027-04-02 酒店价格，和 Booking 比一下"),
+    ("compare", "参考一下维也纳 2027-04-02 那家酒店的价格"),
+    ("compare", "2027-04-02 维也纳那趟，这次帮我比一下酒店"),
+    ("plan", "维也纳 2027-04-02—05 酒店帮我存一下"),
+]
+
+
+def test_text_alone_never_switches_trips_across_all_three_review_rounds_probes(repo_service):
+    service, repo = repo_service
+    _seed_trip(service, paris_plan())
+    _seed_trip(service, vienna_plan())
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    for idx, (scenario, text) in enumerate(ALL_JUDGE_PROBES_FROM_VIENNA):
+        res = service.turn("local", text, scenario=scenario)
+        assert service.current_trip("local") == "2027-04-vienna", f"Probe #{idx} switched: {text!r}"
+        assert "trip_match" not in res
+        assert len(res["trips"]) == 2
+
+    # Record attached to R1-5 and R3-1 probes always writes to the current trip (Vienna), 0 to Paris.
+    for key, text, quote in (
+        ("r1_5", "上次 2027-03-14 在巴黎住的酒店很安静，这次也找类似的", "酒店很安静"),
+        ("r3_1_hotel", "这趟维也纳酒店想换到安静一点的，上次在巴黎住的很不错", "换到安静一点的"),
+        ("r3_1_negate", "不想切回巴黎那趟，继续看维也纳", "继续看维也纳"),
+        ("r2_2_save", "把这条存进巴黎那趟", "把这条存进巴黎那趟"),
+    ):
+        service.turn("local", text, scenario="plan", record=dict(items=[dict(
+            kind="preference", key=key, quote=quote, text="Stay note",
+            subject=["p1"], strength="prefer", source=dict(event="this", basis="user_explicit"),
+        )]))
+    service.committer.flush(push=False)
+    paris_items = list((repo.root / "trips/2027-03-paris/ledger/items").glob("*.yaml")) if (repo.root / "trips/2027-03-paris/ledger/items").exists() else []
+    vienna_items = list((repo.root / "trips/2027-04-vienna/ledger/items").glob("*.yaml"))
+    assert len(paris_items) == 0 and len(vienna_items) == 4
+
+    # Switch explicitly to Paris, then verify all Paris->Vienna probes also stay on Paris.
+    service.turn("local", "Switch to Paris", trip="2027-03-paris", scenario="status")
+    assert service.current_trip("local") == "2027-03-paris"
+    for idx, (scenario, text) in enumerate(ALL_JUDGE_PROBES_FROM_PARIS):
+        res = service.turn("local", text, scenario=scenario)
+        assert service.current_trip("local") == "2027-03-paris", f"Paris probe #{idx} switched: {text!r}"
+        assert "trip_match" not in res
+        assert len(res["trips"]) == 2
+
+
+# --- Contract 4: MCP caps & zero model/heuristic dependencies in trips.py -------------------------------------------
+
+def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_deterministic(repo_service):
+    service, _ = repo_service
+    server = create_server(service, local_user="local", manage_jobs=False)
+    assert len(server.instructions) <= 2048 and server.instructions == server_instructions()
+    raw_tools = asyncio.run(server.list_tools())
+    doc = json.dumps({"tools": [t.model_dump(by_alias=True, exclude_none=True) for t in raw_tools]}, ensure_ascii=False).encode()
+    assert len(doc) <= 20_000
+    tools = {t.name: t.model_dump(by_alias=True, exclude_none=True) for t in raw_tools}
+    for name, tool in tools.items():
+        cap = 1200 if name in ("turn", "query", "propose") else 400
+        assert len(tool["description"]) <= cap
+    assert "trip" in tools["turn"]["inputSchema"]["properties"]
+    assert "trips" in tools["state"]["inputSchema"]["properties"]["view"]["enum"]
+
+    # AST check on trips.py: no model calls, no network, no recall/links city/intent heuristics.
+    source = Path(trips.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    assert imported <= {"__future__", "re", "datetime", "pathlib", "typing", "tripwright.repo"}
