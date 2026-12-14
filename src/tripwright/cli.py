@@ -59,7 +59,7 @@ def read_repository(arguments) -> int:
 QUERY_FLAGS = (("--origin", "--from", "origin", str), ("--destination", "--to", "destination", str), ("--when", None, "when", str),
                ("--anchor", None, "anchor_id", str), ("--by", None, "by", str), ("--deadline", None, "deadline", str),
                ("--external-deadline", None, "external_deadline", str), ("--after", None, "after", str),
-               ("--date", None, "date", str), ("--timezone", None, "timezone", str), ("--text", None, "text", str),
+               ("--date", None, "date", str), ("--place", None, "place", str), ("--timezone", None, "timezone", str), ("--text", None, "text", str),
                ("--limit", None, "limit", int), ("--url", None, "url", str), ("--quote", None, "quote", str),
                ("--claim", None, "claim", str), ("--type", None, "type", str), ("--read-from", None, "read_from", str),
                ("--detail", None, "detail", str),
