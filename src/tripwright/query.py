@@ -434,6 +434,7 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
             else:
                 from tripwright.render import links
                 resolved_ends: dict[str, str] = {}
+                resolved_codes: dict[str, str] = {}
                 for field_name, present, raw_val in (("from", has_web_from, fare_from_raw), ("to", has_web_to, fare_to_raw)):
                     if not present:
                         continue
@@ -445,7 +446,7 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                         )
                     elif parsed.type == "fare":
                         try:
-                            links.fare_place(raw_val, field=field_name)
+                            resolved_codes[field_name] = links.fare_place(raw_val, field=field_name)
                             resolved_ends[field_name] = raw_val.strip()
                         except ValueError as error:
                             problems.append(str(error))
@@ -455,6 +456,14 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                     problems.append(
                         f"arguments.{present_name} and arguments.{missing_name} must be given together for a leg fare "
                         f"(missing arguments.{missing_name}); pass both from and to, or omit from/to to record the fare anyway"
+                    )
+                elif ("from" in resolved_codes and "to" in resolved_codes
+                      and resolved_codes["from"] == resolved_codes["to"]):
+                    problems.append(
+                        f"arguments.from ({resolved_ends['from']!r}) and arguments.to ({resolved_ends['to']!r}) "
+                        f"resolve to the same place ({resolved_codes['from']}); pass two different city or airport "
+                        f"names or 3-letter IATA codes for a travel leg, use arguments.place for a stay, or omit "
+                        f"from/to to record the fare anyway"
                     )
                 if has_web_place:
                     problems.append(

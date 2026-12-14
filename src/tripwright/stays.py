@@ -237,7 +237,16 @@ def claim_leg(claim, today: Date, *, date: str | None = None,
         when = day(date) if date else first_date(RETURN.split(str(claim or ""), maxsplit=1)[0], today)
         if when is None:
             return None
-        base = (_structured_leg_end(origin), _structured_leg_end(destination), when.isoformat(), None)
+        start, end = _structured_leg_end(origin), _structured_leg_end(destination)
+        if start.casefold() == end.casefold():
+            return None
+        from tripwright.render import links
+        try:
+            if links.fare_place(origin) == links.fare_place(destination):
+                return None
+        except ValueError:
+            pass
+        base = (start, end, when.isoformat(), None)
         return base + ((arrive,) if arrive else ())
     text = RETURN.split(str(claim or ""), maxsplit=1)[0]
     when = day(date) if date else first_date(text, today)
@@ -391,8 +400,17 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
     sleeps somewhere. A leg's fifth item, the day it arrives as the host declared it (`arrive` on a links leg), later
     than its date makes the nights up to then ones on board (`on_board`): a night bus or train. Whether the user rides
     or sleeps there instead is the user's choice; `ways` in the step lists both (2026-12-14)."""
-    dated = [(leg[0], leg[1], when, keys(leg[0], mode(leg)), keys(leg[1], mode(leg)), mode(leg),
-              day(leg[4]) if len(leg) > 4 and leg[4] else None) for leg in legs if (when := day(leg[2])) is not None]
+    dated = []
+    for leg in legs:
+        when = day(leg[2])
+        if when is None:
+            continue
+        by = mode(leg)
+        start, there = keys(leg[0], by), keys(leg[1], by)
+        if start & there:
+            continue
+        reached = day(leg[4]) if len(leg) > 4 and leg[4] else None
+        dated.append((leg[0], leg[1], when, start, there, by, reached))
     if not dated:
         return []
     home = min(dated, key=lambda leg: leg[2])[3]
@@ -401,7 +419,7 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
     ordered = [leg for leg in dated if leg[6] and leg[6] > leg[2]] + [leg for leg in dated if not (leg[6] and leg[6] > leg[2])]
     found, seen = [], set()
     for origin, destination, arrived, start, there, by, reached in ordered:
-        if not there or there & home or there & start:
+        if not there or there & home:
             continue
         made: list[dict] = []
         if reached and reached > arrived:  # a declared night ride stands on its own regardless of onward legs or span

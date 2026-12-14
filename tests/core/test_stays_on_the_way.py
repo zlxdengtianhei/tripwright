@@ -1005,3 +1005,96 @@ def test_structured_from_to_handles_ground_cities_lowercase_codes_three_letter_c
     assert "reused" not in b_diff and b_diff["evidence"]["id"] != a["evidence"]["id"]
     c_plain = asyncio.run(svc_dedup.query("alice", "web_evidence", dict(base, claim="VIE-MUC")))
     assert "reused" not in c_plain and c_plain["evidence"]["id"] != a["evidence"]["id"]
+
+
+def test_same_place_from_to_is_refused_and_cannot_wipe_overnight_while_airport_transfer_works(make, monkeypatch):
+    """PR #36 review Probe 1: same-place `from`/`to` (any equivalent spelling) is refused at entry and ignored by
+    `stays.claim_leg`/`stays.nights`, so an earlier or same-day degenerate leg never wipes out a real overnight;
+    same-city airport transfers (`CDG`->`ORY`) remain valid and preserve the city's overnight stay."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+
+    # 1. `stays.claim_leg` safety net ignores same-place structured legs and keeps airport transfers.
+    for same_from, same_to in (
+        ("BER", "BER"),
+        ("Berlin", "BER"),
+        ("ber", "BER"),
+        ("Basel", "Bâle"),
+        ("Florence, US", "FLO"),
+        ("London Heathrow", "LHR"),
+    ):
+        assert stays.claim_leg("ignored", TODAY, date="2027-06-17", origin=same_from, destination=same_to) is None
+    assert stays.claim_leg("CDG-ORY", TODAY, date="2027-05-01", origin="CDG", destination="ORY") == (
+        "CDG", "ORY", "2027-05-01", None,
+    )
+
+    # 2. `stays.nights` safety net: earlier or same-day self-loop (or airport transfer) never hijacks `home`.
+    for degenerate in (
+        ("Berlin", "BER", "2027-06-16"),
+        ("Berlin", "BER", "2027-06-17"),
+    ):
+        legs = [degenerate, ("Brussels", "Berlin", "2027-06-17", "train"), ("BER", "HEL", "2027-06-18")]
+        assert [(n["place"], n["checkin"], n["checkout"]) for n in stays.nights(legs)] == [
+            ("Berlin", "2027-06-17", "2027-06-18"),
+        ]
+    for paris_legs in (
+        [("LHR", "CDG", "2027-05-01"), ("CDG", "ORY", "2027-05-01"), ("ORY", "MAD", "2027-05-02")],
+        [("CDG", "ORY", "2027-05-01"), ("LHR", "CDG", "2027-05-01"), ("ORY", "MAD", "2027-05-02")],
+    ):
+        assert [(n["place"], n["checkin"], n["checkout"]) for n in stays.nights(paris_legs)] == [
+            ("Paris", "2027-05-01", "2027-05-02"),
+        ]
+
+    # 3. End-to-end entry check: Brussels->Berlin + BER->HEL stays intact when same-place fares are attempted.
+    svc = make(None, router=offline)
+    query(svc, "links", legs=[{"from": "Brussels", "to": "Berlin", "date": "2027-06-17", "by": "train"}])
+    r1 = fare_with(svc, "BER-HEL 18.06.2027", quote="120 EUR", **{"date": "2027-06-18", "from": "BER", "to": "HEL"})
+    assert [(n["place"], n["checkin"], n["checkout"]) for n in r1["stay"]["nights"]] == [
+        ("Berlin", "2027-06-17", "2027-06-18"),
+    ]
+    for bad_from, bad_to, bad_date in (
+        ("Berlin", "BER", "2027-06-16"),
+        ("BER", "BER", "2027-06-17"),
+        ("ber", "BER", "2027-06-17"),
+        ("Basel", "Bâle", "2027-06-16"),
+        ("Florence, US", "FLO", "2027-06-16"),
+    ):
+        with pytest.raises(ValueError, match=r"same place.*omit from/to"):
+            fare_with(svc, "Self pass", quote="25 EUR", **{"date": bad_date, "from": bad_from, "to": bad_to})
+    # Berlin overnight reminder still fires on another unrelated fare until a room fare clears it.
+    r_still = fare_with(svc, "Snack ticket", quote="15 EUR", date="2027-06-16")
+    assert [(n["place"], n["checkin"]) for n in r_still["stay"]["nights"]] == [("Berlin", "2027-06-17")]
+
+    # 4. End-to-end same-city airport transfer (`CDG`->`ORY`) is accepted and keeps Paris overnight intact.
+    svc_par = make(None, router=offline)
+    fare_with(svc_par, "LHR-CDG", quote="90 EUR", **{"date": "2027-05-01", "from": "LHR", "to": "CDG"})
+    r_xfer = fare_with(svc_par, "CDG-ORY shuttle", quote="22 EUR", **{"date": "2027-05-01", "from": "CDG", "to": "ORY"})
+    assert r_xfer["evidence"]["from"] == "CDG" and r_xfer["evidence"]["to"] == "ORY"
+    r_mad = fare_with(svc_par, "ORY-MAD", quote="85 EUR", **{"date": "2027-05-02", "from": "ORY", "to": "MAD"})
+    assert [(n["place"], n["checkin"], n["checkout"]) for n in r_mad["stay"]["nights"]] == [
+        ("Paris", "2027-05-01", "2027-05-02"),
+    ]
+
+
+def test_structured_leg_end_preserves_airport_type_ground_town_name(make, monkeypatch):
+    """Regression for `_structured_leg_end`: a ground town whose flight_places code is only an airport of a bigger
+    city (Beauvais -> BVA, airport of PAR, made a ground city here as in the ground-vs-air test above) must keep its
+    town name instead of collapsing into BVA/PAR, otherwise the overnight stay in that town vanishes."""
+    from tripwright.render import links
+
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    original_ground_cities = links.ground_cities()
+    original_ground_names = links.ground_names()
+    monkeypatch.setattr(links, "ground_cities", lambda: {**original_ground_cities, "beauvais": {"names": ["Beauvais"]}})
+    monkeypatch.setattr(links, "ground_names", lambda: {**original_ground_names, "beauvais": "beauvais"})
+
+    assert stays._structured_leg_end("Beauvais") == "Beauvais"
+    assert stays.claim_leg("Beauvais to BVA", TODAY, date="2027-06-02", origin="Beauvais", destination="BVA") is None
+
+    svc = make(None, router=offline)
+    fare_with(svc, "LHR-PAR", quote="95 EUR", **{"date": "2027-06-01", "from": "London", "to": "Paris"})
+    fare_with(svc, "Paris-Beauvais bus", quote="18 EUR", **{"date": "2027-06-02", "from": "Paris", "to": "Beauvais"})
+    res = fare_with(svc, "Beauvais-Rome flight", quote="65 EUR", **{"date": "2027-06-03", "from": "Beauvais", "to": "Rome"})
+    assert [(n["place"], n["checkin"], n["checkout"]) for n in res["stay"]["nights"]] == [
+        ("Paris", "2027-06-01", "2027-06-02"),
+        ("Beauvais", "2027-06-02", "2027-06-03"),
+    ]
