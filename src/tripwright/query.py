@@ -170,6 +170,12 @@ class Arguments(BaseModel):
     date: str | None = Field(default=None, description=(
         "YYYY-MM-DD. web_evidence (type='fare'): the fare's date (departure date for a flight/train/bus, check-in date "
         "for a stay); also used by weather, opening and latest_departure."))
+    from_: str | None = Field(default=None, alias="from", description=(
+        "web_evidence (type='fare', flight/train/bus leg): the leg's departure city/airport name or 3-letter IATA code "
+        "(e.g. 'BER', 'Berlin', 'London Heathrow', 'Basel')."))
+    to: str | None = Field(default=None, description=(
+        "web_evidence (type='fare', flight/train/bus leg): the leg's arrival city/airport name or 3-letter IATA code "
+        "(e.g. 'HEL', 'Helsinki', 'Hamburg')."))
     lat: float | None = None
     lon: float | None = None
     km: float | None = None
@@ -308,8 +314,13 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
         stay, arguments = arguments["place"], {key: value for key, value in arguments.items() if key != "place"}
     has_web_place = kind == "web_evidence" and "place" in arguments and arguments["place"] is not None
     fare_place_raw = arguments["place"] if has_web_place else None
-    if has_web_place:
-        arguments = {key: value for key, value in arguments.items() if key != "place"}
+    has_web_from = kind == "web_evidence" and "from" in arguments and arguments["from"] is not None
+    fare_from_raw = arguments["from"] if has_web_from else None
+    has_web_to = kind == "web_evidence" and "to" in arguments and arguments["to"] is not None
+    fare_to_raw = arguments["to"] if has_web_to else None
+    if has_web_place or has_web_from or has_web_to:
+        drop = {name for name, flag in (("place", has_web_place), ("from", has_web_from), ("to", has_web_to)) if flag}
+        arguments = {key: value for key, value in arguments.items() if key not in drop}
     try:
         parsed = Arguments.model_validate(arguments)
     except ValidationError as error:
@@ -337,6 +348,8 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
         problems.append("arguments.until and arguments.arrive_by do not go together: until pages departures forward "
                         "from `when`")
     fare_place_val = None
+    fare_from_val = None
+    fare_to_val = None
     if kind == "web_evidence":
         problems += [f"arguments.{name}: the service records the time of a web check itself; do not send it"
                      for name in HOST_TIMES if name in arguments]
@@ -378,6 +391,45 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                     fare_place_val = fare_place_raw.strip()
                 except ValueError as error:
                     problems.append(str(error))
+        if has_web_from or has_web_to:
+            if parsed.type is not None and parsed.type != "fare":
+                named_fields = "from/to" if has_web_from and has_web_to else ("from" if has_web_from else "to")
+                problems.append(
+                    f"arguments.{named_fields} on web_evidence is only for type='fare' (flight/train/bus fares); "
+                    f"omit from/to or set type='fare'"
+                )
+            else:
+                from tripwright.render import links
+                resolved_ends: dict[str, str] = {}
+                for field_name, present, raw_val in (("from", has_web_from, fare_from_raw), ("to", has_web_to, fare_to_raw)):
+                    if not present:
+                        continue
+                    if not isinstance(raw_val, str):
+                        problems.append(
+                            f"arguments.{field_name} must be a city/airport name or 3-letter IATA code string "
+                            f"(e.g. 'Berlin' or 'BER'), got {json_type(raw_val)}; omit from/to to record the fare "
+                            f"anyway, or pass a city/airport name or 3-letter IATA code"
+                        )
+                    elif parsed.type == "fare":
+                        try:
+                            links.fare_place(raw_val, field=field_name)
+                            resolved_ends[field_name] = raw_val.strip()
+                        except ValueError as error:
+                            problems.append(str(error))
+                if has_web_from != has_web_to:
+                    present_name = "from" if has_web_from else "to"
+                    missing_name = "to" if has_web_from else "from"
+                    problems.append(
+                        f"arguments.{present_name} and arguments.{missing_name} must be given together for a leg fare "
+                        f"(missing arguments.{missing_name}); pass both from and to, or omit from/to to record the fare anyway"
+                    )
+                if has_web_place:
+                    problems.append(
+                        "arguments.place (for a room fare) and arguments.from/to (for a flight/train/bus leg) do not "
+                        "go together; pass place for a stay, or from and to for a travel leg (or omit them to record the fare anyway)"
+                    )
+                fare_from_val = resolved_ends.get("from")
+                fare_to_val = resolved_ends.get("to")
     if problems:
         raise ValueError("Invalid query arguments: " + "; ".join(problems))
     extra = {}
@@ -385,6 +437,10 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
         extra["place"] = stay
     elif fare_place_val is not None:
         extra["place"] = fare_place_val
+    if fare_from_val is not None:
+        extra["from"] = fare_from_val
+    if fare_to_val is not None:
+        extra["to"] = fare_to_val
     return dict(parsed.model_dump(exclude_none=True, by_alias=True), **extra)
 
 
@@ -1656,16 +1712,17 @@ def _same_web_record(record: dict, new: dict) -> bool:
         return False
     if record.get("date") != new.get("date"):
         return False
-    old_place, new_place = record.get("place"), new.get("place")
-    if old_place != new_place:
-        if not (old_place and new_place):
-            return False
-        from tripwright.render import links
-        try:
-            if links.fare_place(old_place) != links.fare_place(new_place):
+    for field in ("place", "from", "to"):
+        old_val, new_val = record.get(field), new.get(field)
+        if old_val != new_val:
+            if not (old_val and new_val):
                 return False
-        except ValueError:
-            return False
+            from tripwright.render import links
+            try:
+                if links.fare_place(old_val, field=field) != links.fare_place(new_val, field=field):
+                    return False
+            except ValueError:
+                return False
     return True
 
 
@@ -1844,7 +1901,10 @@ class QueryRouter:
         claims = []
         for record in self._fare_records(owner):
             today = aware(record["fetched_at"]).date() if record.get("fetched_at") else clock().date()
-            leg = None if record.get("place") else stays.claim_leg(record.get("claim"), today, date=record.get("date"))
+            leg = None if record.get("place") else stays.claim_leg(
+                record.get("claim"), today, date=record.get("date"),
+                origin=record.get("from"), destination=record.get("to"),
+            )
             claims.append((str(record.get("claim") or ""), leg))
         return claims
 
@@ -1866,6 +1926,8 @@ class QueryRouter:
                     found = stays.first_date(claim, now_day)
                     if found is not None:
                         priced.append((found.isoformat(), place))
+                continue
+            if record.get("from") and record.get("to"):
                 continue
             today = aware(record["fetched_at"]).date() if record.get("fetched_at") else now_day
             if stays.claim_leg(claim, today, date=fare_date):
