@@ -22,16 +22,30 @@ from typing import Any
 from tripwright.repo import layout
 
 MONTH_PAT = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_TZ = r"(?:Z|UTC|GMT|CET|CEST|BST|EST|PST|[+-]\d{2}:?\d{2})"
+_ISO_DAY = r"\d{4}(?:-\d{1,2}-\d{1,2}|/\d{1,2}/\d{1,2})"
 _FULL_DATE = (
-    rf"(?:\d{{4}}[-/]\d{{1,2}}[-/]\d{{1,2}}"
+    rf"(?:{_ISO_DAY}"
     rf"|\d{{4}}\s*年\s*\d{{1,2}}\s*月\s*\d{{1,2}}\s*[日号]"
-    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+{MONTH_PAT}\.?,?\s+\d{{4}}"
-    rf"|{MONTH_PAT}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}})"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+{MONTH_PAT}\.?,?\s+\d{{4}}(?!(?:\d|-\d{{2}}))"
+    rf"|{MONTH_PAT}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}(?!(?:\d|-\d{{2}})))"
 )
-# Fetch/log timestamps (with ISO 'T' or explicit timezone) and cancellation/payment deadlines are not stay/travel dates.
+_STAMP_TIME = rf"{_ISO_DAY}[T\s]\d{{1,2}}:\d{{2}}(?::\d{{2}}(?:\.\d+)?)?(?:\s*{_TZ})?"
+_END_CLAUSE = r"(?=$|[,;，；。.)）\]：:])"
+# Strip only genuine fetch/lookup timestamps (with seconds, UTC 'Z', or fetch/lookup context words) so departure times
+# with a timezone or ISO 'T' (e.g. '2027-04-02 14:30 CEST', '2027-04-02T14:30+02:00') keep their date.
 STAMP = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\s*(?:Z|UTC|GMT|CET|CEST|BST|EST|PST|[+-]\d{2}:?\d{2}))?"
-    r"|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s*(?:UTC|GMT|CET|CEST|BST|EST|PST|[+-]\d{2}:?\d{2})",
+    rf"{_ISO_DAY}[T\s]\d{{2}}:\d{{2}}:\d{{2}}(?:\.\d+)?(?:\s*{_TZ})?"
+    rf"|{_ISO_DAY}[T\s]\d{{2}}:\d{{2}}\s*Z\b"
+    rf"|\b(?:fetched(?:_at)?|checked(?:_at)?|looked\s+up)\s*(?:at|on|[:=])?\s*{_STAMP_TIME}"
+    rf"|\b(?:fetched(?:_at)?|checked_at)\s*(?:at|on|[:=])?\s*{_FULL_DATE}"
+    rf"|\b(?:checked|looked\s+up)\s*(?:(?:at|on|[:=])\s*{_FULL_DATE}|{_FULL_DATE}{_END_CLAUSE})"
+    rf"|{_STAMP_TIME}\s*(?:(?:fetched|looked\s+up)\b|checked{_END_CLAUSE})"
+    rf"|{_FULL_DATE}\s*(?:(?:fetched|looked\s+up)\b|checked{_END_CLAUSE})"
+    rf"|查(?:询|价|验|看)?(?:时间|于|於)\s*[:：]?\s*(?:{_STAMP_TIME}|{_FULL_DATE})"
+    rf"|查(?:询|价)\s*[:：]\s*{_STAMP_TIME}{_END_CLAUSE}"
+    rf"|{_STAMP_TIME}\s*查(?:价|询|到|得|过|看|的)?"
+    rf"|{_FULL_DATE}\s*查(?:价|询|到|得|过|看|的)?{_END_CLAUSE}",
     re.IGNORECASE,
 )
 DEADLINE = re.compile(
