@@ -669,9 +669,11 @@ def test_web_evidence_fare_place_probe1_out_of_table_towns_show_both_paths(repo_
     assert recorded["status"] == "sourced" and "place" not in recorded["evidence"]
 
 
-def test_web_evidence_fare_place_all_caps_multicode_qualified_ground_and_iso3_edges(repo_service):
-    """pr33-review non-blocking items 1 & 3: all-caps multi-code reports multi-code; qualified Basel works;
-    comma-appended ISO-3 country codes or unknown all-caps towns are not misread as airport codes."""
+def test_web_evidence_fare_place_all_caps_multicode_and_iso3_edges(repo_service):
+    """pr33-review multi-code & ISO-3 edges, plus country-qualified ground-only Basel refusal:
+    all-caps multi-code reports multi-code; comma-appended ISO-3 country codes or unknown all-caps towns are not
+    misread as airport codes; country-qualified 'Basel, US'/'Basel, CH' are refused with both paths rather than
+    silently accepted as Swiss Basel."""
     from tripwright.render import links
 
     service, _ = repo_service
@@ -696,13 +698,15 @@ def test_web_evidence_fare_place_all_caps_multicode_qualified_ground_and_iso3_ed
         with pytest.raises(ValueError, match=r"no city or airport.*omit place"):
             asyncio.run(service.query("local", "web_evidence", dict(base, place=unknown)))
 
-    # Ground-only city with country qualifier ("Basel, CH", "Basel (CH)", "Bâle, CH").
-    for qualified_basel in ("Basel, CH", "Basel (CH)", "Bâle, CH", "basel, ch"):
-        assert links.fare_place(qualified_basel) == "Basel"
-        res = asyncio.run(service.query("local", "web_evidence", dict(
-            base, url=f"https://example.com/{qualified_basel.replace(' ', '_')}", place=qualified_basel,
-        )))
-        assert res["evidence"]["place"] == qualified_basel
+    # Ground-only Basel with any country qualifier must NOT be silently resolved to Swiss Basel (refuse with both paths).
+    for qualified_basel in ("Basel, US", "Basel, JP", "Basel (US)", "Basel, CH", "Basel (CH)", "Bâle, CH", "basel, ch"):
+        with pytest.raises(ValueError, match=r"no city or airport.*omit place"):
+            asyncio.run(service.query("local", "web_evidence", dict(
+                base, url=f"https://example.com/{qualified_basel.replace(' ', '_')}", place=qualified_basel,
+            )))
+    # Plain ground-only Basel (and its aliases) still resolves cleanly.
+    for plain_basel in ("Basel", "BASEL", "Bâle", "巴塞尔"):
+        assert links.fare_place(plain_basel) == "Basel"
 
 
 

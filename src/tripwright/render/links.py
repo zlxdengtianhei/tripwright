@@ -101,7 +101,6 @@ MAX_LEGS = 6  # Skyscanner's multicity page takes origin0 … origin5
 
 WRITTEN_CODE = re.compile(r"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])")  # "Newark EWR", "London (LHR)": a capital code in a name
 QUALIFIED = re.compile(r"^(?P<name>.+?)\s*(?:,\s*|\(\s*|\s+)(?P<country>[A-Za-z]{2})\s*\)?$")  # "Paris, FR", "Paris (fr)"
-GROUND_QUALIFIED = re.compile(r"^(?P<name>.+?)\s*(?:,\s*[A-Za-z]{2}|\(\s*[A-Za-z]{2}\s*\))$")  # "Basel, CH", "Basel (CH)"
 # Words that say "airport" and nothing about which one, in the languages of flight_places.tsv's names.
 AIRPORT_WORDS = {"airport", "airports", "international", "intl", "regional", "municipal", "airfield", "field", "air",
                  "aeroporto", "aeropuerto", "aeroport", "flughafen", "flygplats", "lufthavn", "lentoasema", "luchthaven",
@@ -185,8 +184,6 @@ def fare_place(value: str) -> str:
 
     def _ground(name: str) -> str | None:
         key = ground_names().get(folded(name))
-        if not key and (qualified := GROUND_QUALIFIED.match(name)):
-            key = ground_names().get(folded(qualified["name"]))
         return ground_cities()[key]["names"][0] if key else None
 
     text = str(value or "").strip()
@@ -209,7 +206,7 @@ def fare_place(value: str) -> str:
             return result
         _refuse_fare_place(value, refused(text))
     capitals = not any(char.islower() for char in text)
-    if capitals and (result := (_from_table(text) or _ground(text))):
+    if capitals and (result := _from_table(text)):
         return result
     written = sorted(set(WRITTEN_CODE.findall(text)))
     if len(written) > 1 and (not capitals or sum(1 for item in written if _known_code(item)) > 1):

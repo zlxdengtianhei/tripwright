@@ -466,32 +466,50 @@ def test_fare_place_probe2_lowercase_iata_codes_match_links_code_and_keep_three_
     assert "stay" not in res
 
 
-def test_ground_leg_ambiguous_city_same_place_and_qualified_basel(make, monkeypatch):
-    """pr33-review non-blocking items 2 & 3: a ground-leg night in Florence (Italy) matches FLR/Florence, IT/Firenze
-    and must NOT match FLO/Florence, US; qualified 'Basel, CH' clears a ground-leg Basel night."""
+def test_air_leg_country_qualified_florence_us_and_basel_country_refusal(make, monkeypatch):
+    """pr33-review2 Probe 3 & Basel qualifier regression:
+    - An air-leg night in 'Florence, US' (FLO) must NOT be equated to Italian 'FLR': 'Florence, US' and 'FLO' clear the
+      night while 'Florence, IT' and 'FLR' leave it open.
+    - Country-qualified 'Basel, US' (and other qualified Basel strings) must NOT be accepted as Swiss Basel; plain
+      'Basel' still clears only the Basel ground night."""
+    from tripwright.render import links
+
     monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
 
-    n_fl_ground = stays.nights([
-        ("Rome", "Florence", "2027-04-09", "train"),
-        ("Florence", "Venice", "2027-04-10", "train"),
+    n_flo_air = stays.nights([
+        ("CLT", "Florence, US", "2027-04-09", "air"),
+        ("Florence, US", "ATL", "2027-04-10", "air"),
     ])[0]
-    for good in ("FLR", "flr", "Florence, IT", "Firenze", "Florenz", "佛罗伦萨"):
-        assert stays.same_place(n_fl_ground, good), good
-    for wrong in ("FLO", "flo", "Florence, US"):
-        assert not stays.same_place(n_fl_ground, wrong), wrong
+    for good in ("Florence, US", "FLO", "flo"):
+        assert stays.same_place(n_flo_air, good), good
+    for wrong in ("Florence, IT", "FLR", "flr"):
+        assert not stays.same_place(n_flo_air, wrong), wrong
 
-    # End-to-end: ground-leg Florence stays when US FLO is recorded, and clears when Italian FLR is recorded.
-    service = make(None, router=offline)
-    query(service, "links", legs=[
-        {"from": "Rome", "to": "Florence", "date": "2027-04-09", "by": "train"},
-        {"from": "Florence", "to": "Venice", "date": "2027-04-10", "by": "train"},
-    ])
-    wrong_res = fare_with(service, "Florence SC Motel 95 USD", quote="95 USD", date="2027-04-09", place="FLO")
-    assert [n["place"] for n in wrong_res["stay"]["nights"]] == ["Florence"]
-    right_res = fare_with(service, "Hotel Arno 150 EUR", quote="150 EUR", date="2027-04-09", place="Florence, IT")
-    assert "stay" not in right_res
+    # End-to-end: Florence, US / FLO clear the US overnight; Florence, IT / FLR keep it open.
+    for clearing in ("Florence, US", "FLO"):
+        svc = make(None, router=offline)
+        query(svc, "links", legs=[
+            {"from": "CLT", "to": "Florence, US", "date": "2027-04-09"},
+            {"from": "Florence, US", "to": "ATL", "date": "2027-04-10"},
+        ])
+        res = fare_with(svc, "Florence SC Motel 95 USD", quote="95 USD", date="2027-04-09", place=clearing)
+        assert "stay" not in res, clearing
 
-    # Ground-only Basel + Zürich: qualified "Basel, CH" clears only Basel.
+    for wrong in ("Florence, IT", "FLR"):
+        svc = make(None, router=offline)
+        query(svc, "links", legs=[
+            {"from": "CLT", "to": "Florence, US", "date": "2027-04-09"},
+            {"from": "Florence, US", "to": "ATL", "date": "2027-04-10"},
+        ])
+        res = fare_with(svc, "Hotel Arno 150 EUR", quote="150 EUR", date="2027-04-09", place=wrong)
+        assert [n["place"] for n in res["stay"]["nights"]] == ["Florence"], wrong
+
+    # Country-qualified Basel (including Basel, US / Basel, JP / Basel, CH) must be refused with both paths,
+    # while plain Basel still clears only the Swiss Basel ground night.
+    for qualified in ("Basel, US", "Basel, JP", "Basel (US)", "Basel, CH", "Basel (CH)"):
+        with pytest.raises(ValueError, match=r"no city or airport.*omit place"):
+            links.fare_place(qualified)
+
     service_ch = make(None, router=offline)
     query(service_ch, "links", legs=[
         {"from": "Paris", "to": "Basel", "date": "2027-04-09", "by": "train"},
@@ -499,6 +517,8 @@ def test_ground_leg_ambiguous_city_same_place_and_qualified_basel(make, monkeypa
         {"from": "Paris", "to": "Zürich", "date": "2027-04-09", "by": "train"},
         {"from": "Zürich", "to": "Munich", "date": "2027-04-10", "by": "train"},
     ])
-    after_basel = fare_with(service_ch, "Basel Hotel 140 CHF", quote="140 CHF", date="2027-04-09", place="Basel, CH")
+    with pytest.raises(ValueError, match=r"no city or airport.*omit place"):
+        fare_with(service_ch, "US Basel Inn 110 USD", quote="110 USD", date="2027-04-09", place="Basel, US")
+    after_basel = fare_with(service_ch, "Basel Hotel 140 CHF", quote="140 CHF", date="2027-04-09", place="Basel")
     assert [n["place"] for n in after_basel["stay"]["nights"]] == ["Zürich"]
 
