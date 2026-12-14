@@ -103,15 +103,30 @@ QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
     "type": "object",
     "additionalProperties": True,
     "description": (
-        "Arguments for the chosen kind. For web_evidence with type='fare', also pass date (YYYY-MM-DD: "
-        "departure date for a flight/train/bus, check-in date for a stay), plus from and to for a "
-        "flight/train/bus leg (city/airport name or 3-letter IATA code, e.g. 'BER'/'Berlin' to 'HEL'/'Helsinki'), "
-        "optional arrive (YYYY-MM-DD, on or after date) for a night leg arriving on a later day, "
-        "or place for a stay (city name or IATA city code, e.g. 'Munich' or 'MUC'), so the service checks "
-        "trip dates and overnight stays directly. "
-        "For links, a bus or train leg that arrives on a later day takes arrive (YYYY-MM-DD): its night is listed as "
-        "on board, with ways to ride or to take a room instead."
+        "Arguments for the chosen kind. For links, pass arrive (YYYY-MM-DD) on any overnight bus/train leg. "
+        "For web_evidence type='fare', pass date (YYYY-MM-DD) plus from/to (and arrive for a night leg) or place (for a stay)."
     ),
+    "properties": {
+        "legs": {
+            "type": "array",
+            "description": "links: travel legs.",
+            "items": {
+                "type": "object",
+                "additionalProperties": True,
+                "properties": {
+                    "from": {"type": "string", "description": "Origin city, station or IATA code."},
+                    "to": {"type": "string", "description": "Destination city, station or IATA code."},
+                    "date": {"type": "string", "description": "Departure date, YYYY-MM-DD (or YYYY-MM for flights)."},
+                    "by": {"type": "string", "description": "air (default) or ground (bus/train)."},
+                    "arrive": {"type": "string", "description": "YYYY-MM-DD arrival date for a bus/train leg arriving on a later day (night ride): lists its night(s) as on board with ways."},
+                },
+            },
+        },
+        "from": {"type": "string", "description": "web_evidence (type='fare'): leg departure city/airport or 3-letter IATA code."},
+        "to": {"type": "string", "description": "web_evidence (type='fare'): leg arrival city/airport or 3-letter IATA code."},
+        "date": {"type": "string", "description": "YYYY-MM-DD: departure date (leg fare), check-in (stay fare), or query date."},
+        "arrive": {"type": "string", "description": "web_evidence (type='fare'): YYYY-MM-DD arrival date (>= date) for a night leg arriving on a later day."},
+    },
 })]
 # view="role" (G1, 2026-11-13): a role's steps for a host without the skill files; the tool description has no room for it
 RoleArgument = Annotated[str | None, WithJsonSchema({"type": ["string", "null"], "description": (

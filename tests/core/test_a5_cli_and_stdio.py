@@ -270,7 +270,9 @@ def test_the_new_kinds_and_the_record_path_over_real_stdio(tmp_path):
     found = asyncio.run(probe(tmp_path))
     kinds, arguments = found["schema"]
     assert {"latest_departure", "web_evidence"} <= set(kinds)
-    assert arguments["type"] == "object" and "properties" not in arguments
+    assert arguments["type"] == "object" and arguments.get("additionalProperties") is True
+    assert {"legs", "from", "to", "date", "arrive"} <= set(arguments["properties"])
+    assert "arrive" in arguments["properties"]["legs"]["items"]["properties"]
     error, text, latest = found["latest"]
     assert not error, text
     assert latest["status"] == "unverified" and latest["evidence"]["synthetic"] is True  # demo data: never checked

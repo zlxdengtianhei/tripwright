@@ -997,7 +997,11 @@ def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_determi
     assert "trip" in tools["turn"]["inputSchema"]["properties"]
     assert "trips" in tools["state"]["inputSchema"]["properties"]["view"]["enum"]
     query_args = tools["query"]["inputSchema"]["properties"]["arguments"]
-    assert query_args["type"] == "object" and "properties" not in query_args
+    assert query_args["type"] == "object" and query_args.get("additionalProperties") is True
+    assert "required" not in query_args
+    assert {"legs", "from", "to", "date", "arrive"} <= set(query_args["properties"])
+    leg_props = query_args["properties"]["legs"]["items"]["properties"]
+    assert {"from", "to", "date", "by", "arrive"} <= set(leg_props)
     assert "date" in query_args["description"] and "place" in query_args["description"] and "YYYY-MM-DD" in query_args["description"]
     assert "from" in query_args["description"] and "to" in query_args["description"] and "arrive" in query_args["description"]
     assert "date?,place?,from?,to?" in tools["query"]["description"]
