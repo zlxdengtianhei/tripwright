@@ -12,7 +12,7 @@ from tripwright.providers.base import (
     GeocodeProvider, Itinerary, Leg, Place, ProviderUnavailable, Sourced,
     TransitProvider, WeatherProvider,
 )
-from tripwright.evidence import WEB_TYPES, locate, outdoor, request_for, snapshot, supports, web_record
+from tripwright.evidence import READ_FROM, WEB_TYPES, locate, outdoor, request_for, snapshot, supports, web_record
 from tripwright.providers import connections as views
 from tripwright.providers.common import request_scope
 from tripwright.providers.pages import PageReader, PageUnavailable, public_url, quote_on
@@ -318,8 +318,17 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
     fare_from_raw = arguments["from"] if has_web_from else None
     has_web_to = kind == "web_evidence" and "to" in arguments and arguments["to"] is not None
     fare_to_raw = arguments["to"] if has_web_to else None
-    if has_web_place or has_web_from or has_web_to:
-        drop = {name for name, flag in (("place", has_web_place), ("from", has_web_from), ("to", has_web_to)) if flag}
+    has_bad_fare_read_from = (
+        kind == "web_evidence" and arguments.get("type") == "fare"
+        and "read_from" in arguments and arguments["read_from"] is not None
+        and arguments["read_from"] not in READ_FROM
+    )
+    fare_read_from_raw = arguments["read_from"] if has_bad_fare_read_from else None
+    if has_web_place or has_web_from or has_web_to or has_bad_fare_read_from:
+        drop = {name for name, flag in (
+            ("place", has_web_place), ("from", has_web_from), ("to", has_web_to),
+            ("read_from", has_bad_fare_read_from),
+        ) if flag}
         arguments = {key: value for key, value in arguments.items() if key not in drop}
     try:
         parsed = Arguments.model_validate(arguments)
@@ -358,6 +367,14 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                 public_url(parsed.url)
             except ValueError as error:
                 problems.append(f"arguments.url {error}, got {parsed.url!r}")
+        if has_bad_fare_read_from:
+            got = repr(fare_read_from_raw) if isinstance(fare_read_from_raw, str) else json_type(fare_read_from_raw)
+            problems.append(
+                f"arguments.read_from must be 'page', 'search_snippet' or 'connector', got {got}: "
+                "web_evidence is only for fares from a web page (read_from='page', with url) or a connected tool "
+                "(read_from='connector', with url); a user-reported price without a URL is already kept by turn — "
+                "put it in the plan via propose (e.g. bookings[].fares[] or changes.facts) instead of web_evidence"
+            )
         if parsed.date is not None:
             date_text = parsed.date.strip()
             valid_date = False

@@ -103,11 +103,12 @@ QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
     "type": "object",
     "additionalProperties": True,
     "description": (
-        "Arguments for the chosen kind. For web_evidence with type='fare', also pass date (YYYY-MM-DD: "
-        "departure date for a flight/train/bus, check-in date for a stay), plus from and to for a "
-        "flight/train/bus leg (city/airport name or 3-letter IATA code, e.g. 'BER'/'Berlin' to 'HEL'/'Helsinki'), "
-        "or place for a stay (city name or IATA city code, e.g. 'Munich' or 'MUC'), so the service checks "
-        "trip dates and overnight stays directly."
+        "Arguments for the chosen kind. For web_evidence with type='fare' (web/connector prices with a url; "
+        "read_from is 'page', 'search_snippet' or 'connector' — put URL-less user-stated prices in propose, "
+        "not web_evidence), also pass date (YYYY-MM-DD: departure date for a flight/train/bus, check-in date "
+        "for a stay), plus from and to for a flight/train/bus leg (city/airport name or 3-letter IATA code, "
+        "e.g. 'BER'/'Berlin' to 'HEL'/'Helsinki'), or place for a stay (city name or IATA city code, e.g. "
+        "'Munich' or 'MUC'), so the service checks trip dates and overnight stays directly."
     ),
 })]
 # view="role" (G1, 2026-11-13): a role's steps for a host without the skill files; the tool description has no room for it
