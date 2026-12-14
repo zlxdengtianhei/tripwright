@@ -3,10 +3,10 @@
 Verifies the four contracts:
 1. Explicit `turn(trip=X)` / `turn(new_trip=X)` switches/opens X and stores into X; when >1 trips exist, every `turn`
    lists all trips (id, title, start, end, areas, current) near the top of the response (and `fit` preserves `trips`).
-2. Without `trip=`, writes carrying structured full dates (`propose` `days[].date` / `bookings[].date`, or `fare`
-   claims with an explicit 4-digit year) outside the current trip and inside another stored trip Y are refused (plans)
-   or staged in memory (fares) naming Y and `turn(trip="<Y>")`; switching to Y adopts staged fares automatically.
-   Yearless or undated claims are never guessed and are stored in the current trip.
+2. Without `trip=`, writes carrying structured full dates (`propose` `plan.start`/`plan.end` / `days[].date` /
+   `bookings[].date`, or `fare` claims with an explicit 4-digit year) outside the current trip and inside another stored
+   trip Y are refused (plans) or staged in memory (fares) naming Y and `turn(trip="<Y>")`; switching to Y adopts staged
+   fares automatically. Yearless or undated claims are never guessed and are stored in the current trip.
 3. Free-form message text NEVER switches the active trip: every non-switch and switch probe sentence from all three
    PR #24 review rounds leaves `current_trip` unchanged and writes any `record` into the current trip.
 4. Server instructions (<= 2048 chars) and MCP tools JSON (<= 20,000 bytes) remain within caps, with zero model calls.
@@ -220,6 +220,88 @@ def test_propose_days_plan_and_bookings_refused_when_date_falls_in_another_trip(
     assert "2027-03-paris" in str(exc_lis.value) and 'turn(trip="2027-03-paris")' in str(exc_lis.value)
 
 
+def test_propose_checks_plan_start_end_and_ignores_due_and_fare_dates(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    t_paris = service.turn("local", "更新行程与票价", scenario="plan")
+
+    # 1. Full plan with days=[] whose start/end falls in Vienna is refused.
+    empty_days_wrong_span = dict(
+        id="2027-03-paris", title="Vienna", start="2027-04-02", end="2027-04-05",
+        timezone="Europe/Paris", areas=["paris"], people=[dict(id="p1", name="Traveler")],
+        days=[],
+    )
+    with pytest.raises(ValueError) as exc_span:
+        service.propose("local", ctx_id=t_paris["ctx_id"], base_version=t_paris["base_version"], plan=empty_days_wrong_span)
+    assert "2027-04-vienna" in str(exc_span.value) and 'turn(trip="2027-04-vienna")' in str(exc_span.value)
+
+    # 2. Booking payment deadline (`due`) falling in another trip is NOT a travel date and remains allowed.
+    t_vienna = service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+    vienna_booking_with_paris_due = dict(
+        id="bk-v-due", date="2027-04-02", due="2027-03-15", kind="hotel", what="Danube Hotel",
+        subject=["p1"], status="to_book", why_now="Free cancellation closes 2027-03-15",
+    )
+    ok_due = service.propose("local", ctx_id=t_vienna["ctx_id"], base_version=t_vienna["base_version"],
+                             bookings=[vienna_booking_with_paris_due])
+    assert ok_due["status"] == "proposed"
+
+    # 3. bookings[].fares[].date is NOT extracted by structured_dates()/plan_dates(): a purchase date falling in
+    #    another trip must bypass the date guard and reach fare-holder validation instead of suggesting a trip switch.
+    vienna_booking_with_paris_fare_date = dict(
+        id="bk-v-concert", date="2027-04-03", kind="tickets", what="Concert", subject=["p1"], status="booked",
+        fares=[dict(
+            id="fare-v1", segment="Concert", ticket="Standard", subject=["p1"],
+            amount_per_person=65.0, currency="EUR", date="2027-03-14",
+        )],
+    )
+    assert trips.structured_dates([vienna_booking_with_paris_fare_date]) == [Date(2027, 4, 3)]
+    assert trips.plan_dates(bookings=[vienna_booking_with_paris_fare_date]) == [Date(2027, 4, 3)]
+
+    ok_fare_patch = service.propose("local", ctx_id=t_vienna["ctx_id"], base_version=t_vienna["base_version"],
+                                    bookings=[vienna_booking_with_paris_fare_date])
+    assert ok_fare_patch["status"] == "proposed"
+
+    plan_with_paris_fare_date = deepcopy(vienna_plan())
+    plan_with_paris_fare_date["days"].append(dict(
+        date="2027-04-03", title="Concert day", area="vienna",
+        plans=[dict(
+            id="cand-1", name="Main",
+            tracks=[dict(
+                subject=["p1"],
+                blocks=[dict(
+                    id="blk-concert", kind="visit", text="Evening concert",
+                    start="19:30", end="21:30", certainty="fixed",
+                    booking="bk-v-concert", fare="fare-v1",
+                )],
+            )],
+        )],
+    ))
+    plan_with_paris_fare_date["bookings"] = [vienna_booking_with_paris_fare_date]
+    rej_plan = service.propose("local", ctx_id=t_vienna["ctx_id"], base_version=t_vienna["base_version"],
+                               plan=plan_with_paris_fare_date)
+    assert rej_plan["status"] == "rejected"
+    assert any(c["id"] == "fare-holder:blk-concert" for c in rej_plan["checks"]["conflicts"])
+
+    # 4. Uncommitted new trip (2027-05-lisbon) with days=[] whose start/end falls in Vienna is refused,
+    #    while start/end in 2027-05 passes.
+    t_lis = service.turn("local", "Open Lisbon", new_trip="2027-05-lisbon", scenario="plan")
+    lis_wrong_span = dict(
+        id="2027-05-lisbon", title="Lisbon", start="2027-04-02", end="2027-04-05",
+        timezone="Europe/Lisbon", areas=["lisbon"], people=[dict(id="p1", name="Traveler")],
+        days=[],
+    )
+    with pytest.raises(ValueError) as exc_lis_span:
+        service.propose("local", ctx_id=t_lis["ctx_id"], base_version=0, plan=lis_wrong_span)
+    assert "2027-04-vienna" in str(exc_lis_span.value) and 'turn(trip="2027-04-vienna")' in str(exc_lis_span.value)
+
+    lis_ok_span = dict(lis_wrong_span, start="2027-05-01", end="2027-05-04")
+    ok_lis = service.propose("local", ctx_id=t_lis["ctx_id"], base_version=0, plan=lis_ok_span)
+    assert ok_lis["status"] == "proposed"
+
+
 def test_propose_lists_all_matching_other_trips_when_multiple_cover_date(repo_service):
     service, _ = repo_service
     _seed_trip(service, vienna_plan("2027-04-vienna-a", "Vienna A"))
@@ -292,6 +374,69 @@ def test_empty_trip_stages_other_trips_full_date_fare_and_restart_or_expiry_drop
     sw = service.turn("local", "Switch to Paris", trip="2027-03-paris", scenario="plan")
     assert "adopted_fares" not in sw
     assert len(service.store.all("evidence", "local")) == 0
+
+
+def test_pending_fares_survive_turn_transaction_rollback_and_adopt_on_retry(repo_service, monkeypatch):
+    service, repo = repo_service
+    lisbon = dict(
+        id="2027-05-lisbon", title="Lisbon 2027-05-10 to 05-12",
+        start="2027-05-10", end="2027-05-12", timezone="Europe/Lisbon",
+        areas=["lisbon"], people=[dict(id="p1", name="Traveler")],
+        days=[dict(date="2027-05-10", title="Arrive Lisbon", area="lisbon")],
+    )
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, lisbon)
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    # Stage one Vienna fare and one unrelated Lisbon fare while active trip is Paris.
+    r_vienna = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/vienna-stay", quote="EUR 210",
+        claim="Danube Hotel 2027-04-02 €210",
+    )))
+    r_lisbon = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/lisbon-stay", quote="EUR 160",
+        claim="Alfama Hotel 2027-05-10 €160",
+    )))
+    assert r_vienna["stored_in_trip"] is None and r_lisbon["stored_in_trip"] is None
+    before_pending = list(service.query_router.pending_fares["local"])
+    assert [rec["id"] for _, rec in before_pending] == [r_vienna["evidence"]["id"], r_lisbon["evidence"]["id"]]
+
+    # 1. Fail immediately after _take_matching_fares (inside events.receive): rollback must keep pending fares intact.
+    def boom_receive(*args, **kwargs):
+        raise RuntimeError("simulated events.receive failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(service.events, "receive", boom_receive)
+        with pytest.raises(RuntimeError, match="simulated events.receive failure"):
+            service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+
+    assert service.current_trip("local") == "2027-03-paris"
+    assert len(service.store.all("evidence", "local")) == 0
+    assert service.query_router.pending_fares["local"] == before_pending
+
+    # 2. Fail later in the transaction (inside present_pack after events.receive + outbox.add): still intact.
+    def boom_pack(*args, **kwargs):
+        raise RuntimeError("simulated present_pack failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(service, "present_pack", boom_pack)
+        with pytest.raises(RuntimeError, match="simulated present_pack failure"):
+            service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+
+    assert service.current_trip("local") == "2027-03-paris"
+    assert len(service.store.all("evidence", "local")) == 0
+    assert service.query_router.pending_fares["local"] == before_pending
+
+    # 3. Retry without fault: Vienna fare is adopted and dropped, while unrelated Lisbon fare stays pending.
+    switched = service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+    assert service.current_trip("local") == "2027-04-vienna"
+    assert switched["adopted_fares"] == [r_vienna["evidence"]["id"]]
+    assert [rec["id"] for rec in service.store.all("evidence", "local")] == [r_vienna["evidence"]["id"]]
+    assert [rec["id"] for _, rec in service.query_router.pending_fares["local"]] == [r_lisbon["evidence"]["id"]]
+    service.committer.flush(push=False)
+    assert len(list((repo.root / "trips/2027-04-vienna/evidence").rglob("*.yaml"))) == 1
+    assert check_repo(repo)["ok"] is True
 
 
 @pytest.mark.parametrize("claim", [

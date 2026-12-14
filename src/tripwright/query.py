@@ -1747,22 +1747,26 @@ class QueryRouter:
 
     def _pending_fares(self, owner: str) -> list[dict]:
         """Unexpired session fares held off the current trip because their full date fell in another trip."""
-        kept = [(stamp, record) for stamp, record in self.pending_fares.get(owner, []) if time.time() - stamp < 12 * 3600]
-        self.pending_fares[owner] = kept
-        return [record for _, record in kept]
+        now_ts = time.time()
+        with self.store.lock:
+            kept = [(stamp, record) for stamp, record in self.pending_fares.get(owner, []) if now_ts - stamp < 12 * 3600]
+            self.pending_fares[owner] = kept
+            return [record for _, record in kept]
 
-    def take_pending_fares(self, owner: str, predicate) -> list[dict]:
-        """Pop and return every unexpired pending fare for `owner` matching `predicate(record)`."""
-        kept, taken = [], []
-        for stamp, record in self.pending_fares.get(owner, []):
-            if time.time() - stamp >= 12 * 3600:
-                continue
-            if predicate(record):
-                taken.append(record)
-            else:
-                kept.append((stamp, record))
-        self.pending_fares[owner] = kept
-        return taken
+    def matching_pending_fares(self, owner: str, predicate) -> list[dict]:
+        """Return unexpired pending fares for `owner` matching `predicate(record)` without mutating the queue."""
+        now_ts = time.time()
+        with self.store.lock:
+            return [record for stamp, record in self.pending_fares.get(owner, [])
+                    if now_ts - stamp < 12 * 3600 and predicate(record)]
+
+    def drop_pending_fares(self, owner: str, record_ids: set[str]) -> None:
+        """Drop expired entries and any pending fares in `record_ids` after their adoption transaction commits."""
+        now_ts = time.time()
+        with self.store.lock:
+            kept = [(stamp, record) for stamp, record in self.pending_fares.get(owner, [])
+                    if now_ts - stamp < 12 * 3600 and record["id"] not in record_ids]
+            self.pending_fares[owner] = kept
 
     def _fare_claims(self, owner: str) -> list[tuple[str, tuple | None]]:
         """Each current fare record's claim with the leg it names (stays.claim_leg; None for a room)."""
@@ -2504,13 +2508,14 @@ class QueryRouter:
                 check = f"The page could not be checked: {error.reason}"
         evidence = web_record(arguments, quote_found=found, check=check)
         if defer_trip_mismatch is not None and evidence.get("type") == "fare":
-            earlier = next((record for record in self._pending_fares(owner) if _same_web_record(record, evidence)), None)
-            if earlier is not None:
-                evidence = earlier
-                reused = True
-            else:
-                self.pending_fares.setdefault(owner, []).append((time.time(), evidence))
-                reused = False
+            with self.store.lock:
+                earlier = next((record for record in self._pending_fares(owner) if _same_web_record(record, evidence)), None)
+                if earlier is not None:
+                    evidence = earlier
+                    reused = True
+                else:
+                    self.pending_fares.setdefault(owner, []).append((time.time(), evidence))
+                    reused = False
             counted = evidence["counts_as_checked"]
             summary = (f"暂存报价 {evidence['id']}（未挂进当前行程 {defer_trip_mismatch.get('current')}）：{evidence['claim']}"
                        if language == "zh" else

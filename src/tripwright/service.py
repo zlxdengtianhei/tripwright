@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+from contextlib import contextmanager
 from datetime import date as Date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -635,16 +636,24 @@ class Tripwright:
         return trips.catalog(self.repository, current_trip=self.current_trip(owner),
                              current_plan=self.versions.current(owner)["plan"])
 
-    def _take_matching_fares(self, owner: str, trip_id: str) -> list[dict]:
-        """Pop any in-memory pending fares whose full date(s) fit `trip_id` and store them once in `trip_id`."""
+    @contextmanager
+    def _commit_pending_fares(self, owner: str):
+        """Remove adopted pending fares from memory only after the enclosing SQLite transaction commits."""
+        drop: list[set[str]] = []
+        yield drop
+        if drop:
+            self.query_router.drop_pending_fares(owner, set().union(*drop))
+
+    def _take_matching_fares(self, owner: str, trip_id: str) -> tuple[list[dict], set[str]]:
+        """Insert matching in-memory pending fares into `trip_id` and return `(stored, matched_ids)` to drop after commit."""
         from tripwright.query import stored_web
 
         entry = next((item for item in self._trips(owner) if item["id"] == trip_id), None)
         if entry is None:
-            return []
-        matched = self.query_router.take_pending_fares(owner, lambda record: trips.fare_fits_trip(record.get("claim"), entry))
+            return [], set()
+        matched = self.query_router.matching_pending_fares(owner, lambda record: trips.fare_fits_trip(record.get("claim"), entry))
         if not matched:
-            return []
+            return [], set()
         present = {record["id"] for record in self.store.all("evidence", owner)}
         kept = []
         for record in matched:
@@ -653,7 +662,7 @@ class Tripwright:
             self.store.put("evidence", owner, record, insert=True)
             present.add(record["id"])
             kept.append(record)
-        return kept
+        return kept, {record["id"] for record in matched}
 
     def repository_files(self, tables, *, trip, upto, repo, at, notices):
         return repo_files.repository_files(self, tables, trip=trip, upto=upto, repo=repo, at=at, notices=notices)
@@ -760,13 +769,17 @@ class Tripwright:
                 request_id = identifier("REQ")
                 prior = None
         adopted_fares: list[str] = []
-        with self.store.transaction():
+        with self.store.lock, self._commit_pending_fares(owner) as drop_pending, self.store.transaction():
             opened = memory.switch(self, owner, switch_to) if switch_to and prior is None else None
             active_plan = self.versions.current(owner)["plan"]
             if switch_to is not None:
                 speaker, subject, record, record_input, refused_record = resolve_people_and_record(active_plan)
             adopt_target = switch_to or (requested_trip if requested_trip and prior is None else None)
-            adopted_records = self._take_matching_fares(owner, adopt_target) if adopt_target else []
+            if adopt_target:
+                adopted_records, matched_ids = self._take_matching_fares(owner, adopt_target)
+                drop_pending.append(matched_ids)
+            else:
+                adopted_records = []
             adopted_fares = [record["id"] for record in adopted_records]
             if points:
                 points, replaced_places = packs.placed_by_words(active_plan, points)
@@ -1865,38 +1878,27 @@ class Tripwright:
             if name not in partial:
                 arguments.pop(name, None)
         current_before = self.versions.current(owner)["plan"]
-        incoming_dates: list[Date] = []
+        patch = None
         if partial:
             if arguments.get("plan") is not None:
                 raise ValueError("Send either the complete plan or days/places/bookings/blocks patches, not both")
             patch = {name: arguments.pop(name) for name in partial}
-            incoming_dates = sorted(set(
-                trips.structured_dates(patch.get("days")) + trips.structured_dates(patch.get("bookings"))
-            ))
-            if self.repository is not None and restored is None and incoming_dates:
-                mismatch = trips.date_mismatch(
-                    self._trips(owner), self.current_trip(owner), incoming_dates,
-                    kind="plan", current_has_plan=bool(current_before),
-                    language="en" if self._reply_language(owner) == "en" else "zh",
-                )
-                if mismatch is not None:
-                    raise ValueError(mismatch["say"])
+            incoming_dates = trips.plan_dates(days=patch.get("days"), bookings=patch.get("bookings"))
+        else:
+            incoming_dates = trips.plan_dates(arguments.get("plan"))
+        if self.repository is not None and restored is None and incoming_dates:
+            mismatch = trips.date_mismatch(
+                self._trips(owner), self.current_trip(owner), incoming_dates,
+                kind="plan", current_has_plan=bool(current_before),
+                language="en" if self._reply_language(owner) == "en" else "zh",
+            )
+            if mismatch is not None:
+                raise ValueError(mismatch["say"])
+        if patch is not None:
             arguments["plan"] = merged_plan(current_before, days=patch.get("days") or [], places=patch.get("places") or [],
                                             bookings=patch.get("bookings") or [])
             if "blocks" in patch:  # after the whole days, so a block of a day sent whole can still be changed
                 arguments["plan"] = merged_blocks(arguments["plan"], patch["blocks"])
-        elif self.repository is not None and restored is None and isinstance(arguments.get("plan"), dict):
-            incoming_dates = sorted(set(
-                trips.structured_dates(arguments["plan"].get("days")) + trips.structured_dates(arguments["plan"].get("bookings"))
-            ))
-            if incoming_dates:
-                mismatch = trips.date_mismatch(
-                    self._trips(owner), self.current_trip(owner), incoming_dates,
-                    kind="plan", current_has_plan=bool(current_before),
-                    language="en" if self._reply_language(owner) == "en" else "zh",
-                )
-                if mismatch is not None:
-                    raise ValueError(mismatch["say"])
         problems = []
         if arguments.get("plan") is not None:
             try:
