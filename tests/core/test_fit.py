@@ -12,7 +12,7 @@ def entry(n, text="伦敦虚构博物馆周三开到 21:00，学生票 8 英镑�
     return dict(id=f"I-270611-{n:04d}", kind="preference", text=f"{text}（第 {n} 条）", must=False)
 
 
-def turn(entries=40, rows=150, pairs=300):
+def turn(entries=40, rows=150, pairs=300, found=1, contradictions=0, more=0):
     """A made-up turn result shaped like the service's, every block filled."""
     considered = [entry(n) for n in range(entries)]
     return dict(
@@ -27,10 +27,11 @@ def turn(entries=40, rows=150, pairs=300):
                                     for n in range(pairs)] + [dict(between=["I-u1", "I-u2"], status="user", order=["I-u2", "I-u1"],
                                                                    source_event="E-1")])),
         records=dict(items=[dict(e, strength="prefer", status="active") for e in considered], decisions=[], links=[]),
-        recall=dict(use="recall.found 是字面最像的几条。", found=[dict(id="ldn-museum", text="伦敦虚构博物馆")],
+        possible_contradictions=[dict(item_ids=[f"I-c{n}", f"I-d{n}"], say="巴黎虚构两条偏好可能冲突，问一句") for n in range(contradictions)],
+        recall=dict(use="recall.found 是字面最像的几条。", found=[dict(id=f"ldn-found-{n}", text="伦敦虚构博物馆") for n in range(found)],
                     catalog=dict(lines=[f"ldn-{n:03d}|place|伦敦虚构地点第 {n} 号，营业到 22:00，学生票 5 英镑，从酒店步行十分钟" for n in range(rows)],
                                  omitted=[dict(list="item 06-10", n=2)])),
-        consider=dict(entries=considered, more=0, more_how="state(view='memory')"))
+        consider=dict(entries=considered, more=more, more_how="state(view='memory')"))
 
 
 def test_a_result_that_fits_is_the_same_object_and_the_same_text():
@@ -54,7 +55,7 @@ def test_the_cheapest_cut_alone_when_it_is_enough_and_it_loses_nothing():
 def test_parts_go_in_order_and_every_catalog_id_and_requirement_stays_while_copies_can_go():
     result = turn()
     shortened = result
-    for step in fit.STEPS["turn"][:6]:  # the copies, the prose and the row texts; no row, no requirement
+    for step in fit.FIRST["turn"]:  # the copies, the prose and the row texts; no row, no requirement
         shortened = step(shortened)[0]
     budget = fit.size(shortened) + 1_500  # room for the `trimmed` head
     out = fit.fit("turn", result, budget)
@@ -66,16 +67,95 @@ def test_parts_go_in_order_and_every_catalog_id_and_requirement_stays_while_copi
         assert part["how"]  # each says what was done and how to get it
 
 
-def test_rows_go_before_requirements_and_the_hard_nodes_last():
-    result = turn()
-    out = fit.fit("turn", result, 9_000)
-    parts = [(part["part"], part["how"].split(" ")[1]) for part in out["trimmed"]["parts"]]
-    assert fit.size(out) <= 9_000
-    # rows leave the catalog ("the last … rows") before any requirement leaves consider
-    assert parts.index(("recall.catalog.lines", "last")) < parts.index(("consider.entries", "last"))
-    assert any(row.get("trimmed") for row in out["recall"]["catalog"]["omitted"])
-    assert out["consider"]["more"] > 0 and out["hard_nodes"] == result["hard_nodes"]
-    assert out["ask"] == result["ask"] and out["first_part"] == result["first_part"]
+def kept(out, result, *path):
+    return len(fit.at(out, *path) or []), len(fit.at(result, *path) or [])
+
+
+@pytest.mark.parametrize("budget", [9_000, 15_000])
+def test_requirements_go_only_after_every_other_list_and_each_one_cut_is_counted(budget):
+    """Principle 1: a requirement the host does not see is one it does not apply. Catalog rows, recall.found, possible
+    contradictions, the unset pairs and every other list go before consider.entries; consider.more counts each entry
+    cut, on top of what it counted already, and says where they all are."""
+    result = turn(entries=120, rows=80, pairs=10, found=6, contradictions=8, more=5)  # the reviewer's P3, with more
+    out = fit.fit("turn", result, budget)
+    assert fit.size(out) <= budget
+    shown, had = kept(out, result, "consider", "entries")
+    assert 0 < shown < had
+    assert out["consider"]["more"] == 5 + had - shown  # exactly the entries cut, nothing lost from the count
+    for path in (("recall", "catalog", "lines"), ("recall", "found"), ("possible_contradictions",), ("pack", "meta", "orders_unset")):
+        assert not fit.at(out, *path), path  # all gone before a requirement went
+    assert out["consider"]["entries"] == result["consider"]["entries"][:shown]  # the first, highest-ranked, stay
+    lines = [part for part in out["trimmed"]["parts"] if part["part"] == "consider.entries"]
+    assert len(lines) == 1 and "state(view='memory')" in lines[0]["how"] and f"last {had - shown} " in lines[0]["how"]
+    assert out["hard_nodes"] == result["hard_nodes"] and out["ask"] == result["ask"] and out["first_part"] == result["first_part"]
+
+
+def test_while_any_ordinary_list_is_left_the_requirements_stay_whole():
+    """The reviewer's P1 shape (many preferences, every pair of them unordered, a long catalog): the unset pairs and the
+    rows give way, the requirements do not."""
+    result = turn(entries=45, rows=130, pairs=0)
+    ids = [e["id"] for e in result["consider"]["entries"]]
+    result["pack"]["meta"]["orders"] = [dict(between=[a, b], status="none", order=None, source_event=None)
+                                        for n, a in enumerate(ids) for b in ids[n + 1:]]  # 990 pairs
+    for budget in (40_000, 20_000):
+        out = fit.fit("turn", result, budget)
+        assert fit.size(out) <= budget and out["consider"] == result["consider"], budget
+    out = fit.fit("turn", result, 40_000)
+    assert out["pack"]["meta"]["orders_unset"] == [dict(among=sorted(ids))]  # 990 pairs, said in one group
+
+
+def test_unset_pairs_are_written_as_groups_without_losing_a_pair():
+    ids = ["I-a", "I-b", "I-c", "I-d"]
+    every = [[a, b] for n, a in enumerate(ids) for b in ids[n + 1:]]
+    assert fit.groups(every) == [dict(among=ids)]
+    some = [pair for pair in every if pair != ["I-a", "I-d"]]  # the user ordered that one pair
+    assert sorted(map(sorted, fit.groups(some))) == sorted(map(sorted, some))
+    assert fit.groups([["I-x", "I-y"], ["I-p", "I-q"]]) == [["I-p", "I-q"], ["I-x", "I-y"]]
+
+
+def test_the_hard_nodes_the_questions_and_the_first_part_go_last_even_when_largest():
+    """Fails if LAST is emptied: these blocks are the largest lists here, and every other list goes first."""
+    result = dict(next="先写第一条消息。", hard_nodes=[dict(what="巴黎北站 20:01 末班欧洲之星（虚构）" * 6, node=f"n{n}") for n in range(60)],
+                  ask=[dict(id=f"q{n}", say="有没有必须要去的地方？" * 6) for n in range(40)],
+                  first_part=dict(lines=["伦敦今晚：先坐 24 路巴士。" * 4] * 30),
+                  opening_material=[dict(kind="recall", id=f"m{n}", text="仓里存的：伦敦虚构博物馆……" * 3) for n in range(30)],
+                  versions=[dict(number=n, note="巴黎虚构版本说明" * 5) for n in range(40)],
+                  consider=dict(entries=[entry(n) for n in range(10)], more=0))
+    budget = fit.size(result) - fit.size(result["versions"]) // 2
+    out = fit.fit("turn", result, budget)
+    assert fit.size(out) <= budget and len(out["versions"]) < len(result["versions"])
+    for name in fit.LAST:
+        assert out[name] == result[name], name
+    assert out["consider"] == result["consider"]
+    smaller = fit.fit("turn", result, 6_000)
+    assert not smaller["versions"] and not smaller["consider"]["entries"] and smaller["consider"]["more"] == 10
+    assert fit.size(smaller) <= 6_000
+
+
+def test_trimmed_says_each_part_once_however_many_cuts_it_took():
+    result = dict(values=[dict(id=f"ldn-{n}", text="伦敦虚构条目" * 10) for n in range(400)],
+                  extra=[dict(id=f"par-{n}", text="巴黎虚构条目" * 10) for n in range(300)], n=700)
+    out = fit.fit("query", result, 3_000)
+    assert fit.size(out) <= 3_000
+    lines = out["trimmed"]["parts"]
+    assert len(lines) == 1  # one line for many cuts of two lists
+    said = dict(item.rsplit(" (", 1) for item in lines[0]["part"].split(", "))
+    assert said == {name: f"{len(result[name]) - len(out[name])})" for name in ("values", "extra")}
+
+
+def test_a_catalog_row_whose_text_fits_is_not_lengthened_by_its_merged_count():
+    row, long = "x-1|place|abcdefghijklmnopqr +2", "x-2|place|" + "伦敦虚构地点很长的说明" * 4 + " +3"
+    out, note = fit.row_texts(20)(dict(recall=dict(catalog=dict(lines=[row, long]))))
+    short, cut = out["recall"]["catalog"]["lines"]
+    assert short == row and cut.endswith("… +3") and len(cut) < len(long) and cut.startswith("x-2|place|")
+    assert fit.row_texts(20)(dict(recall=dict(catalog=dict(lines=[row]))))[1] is None  # nothing to cut: no note
+
+
+def test_a_pack_keeps_the_checks_its_checker_reads():
+    result = dict(draft_id="D-1", candidate=dict(days=[dict(date="2027-06-11", blocks=["巴黎虚构散步"] * 200)]),
+                  checks=dict(activity_coverage={f"I-{n}": dict(status="passed") for n in range(200)}), meta=dict(items=[]))
+    out = fit.fit("state", result, fit.size(result) - 2_000)
+    assert out["checks"] is not None and all(part["part"] != "checks" for part in out["trimmed"]["parts"])
 
 
 def test_a_state_result_loses_its_checks_first_and_keeps_the_plan_whole():
@@ -90,7 +170,8 @@ def test_any_other_tool_loses_the_end_of_its_largest_list_and_says_where():
     result = dict(values=[dict(id=f"ldn-{n}", text="伦敦虚构条目" * 10) for n in range(400)], n=400)
     out = fit.fit("query", result, 10_000)
     assert fit.size(out) <= 10_000 and out["values"] == result["values"][:len(out["values"])]
-    assert out["trimmed"]["parts"][0]["part"] == "values"
+    gone = len(result["values"]) - len(out["values"])
+    assert out["trimmed"]["parts"][0]["part"] == f"values ({gone})" and "query with offset" in out["trimmed"]["parts"][0]["how"]
 
 
 def test_compact_shortens_the_text_and_the_structured_content_alike(monkeypatch):
@@ -101,7 +182,9 @@ def test_compact_shortens_the_text_and_the_structured_content_alike(monkeypatch)
     assert text.startswith('{"trimmed":')
 
 
-@pytest.mark.parametrize("value,expected", [("", 40_000), ("60000", 60_000), ("abc", 40_000), ("100", 40_000)])
+@pytest.mark.parametrize("value,expected", [("", 40_000), ("60000", 60_000), ("abc", 40_000), ("100", 40_000), ("1999", 40_000),
+                                            ("2000", 2_000), (" 25000 ", 25_000), ("²", 40_000), ("１２０００", 40_000),
+                                            ("40000.5", 40_000), ("-5000", 40_000)])
 def test_the_limit_can_be_set_for_a_deployment(monkeypatch, value, expected):
     monkeypatch.setenv("TRIPWRIGHT_TOOL_TEXT_LIMIT", value)
     assert fit.limit() == expected
@@ -152,3 +235,29 @@ def test_a_result_that_cannot_be_brought_under_comes_back_no_longer_than_it_was(
     result = dict(next="很长的说明" * 3_000, values=[1, 2])
     out = fit.fit("turn", result, 5_000)
     assert fit.size(out) <= fit.size(result)
+
+
+def test_a_real_turn_with_many_preferences_keeps_every_one_within_the_default_limit(service, plan, monkeypatch):
+    """The reviewer's P1 through the service: 45 preferences, each said in its own message (990 unordered pairs), and
+    30 looked-up places. Before, the default 40,000 cut 19 of the 45 while the unset pairs took half the result."""
+    import asyncio
+    import time
+
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2030-06-10T09:00:00+02:00")
+    monkeypatch.setenv("TRIPWRIGHT_NOW_SET_AT", str(time.time()))
+    first = service.turn("local", "创建示例行程。", "seed")
+    draft = service.propose("local", ctx_id=first["ctx_id"], base_version=0, plan=plan, idempotency_key="seed")
+    service.commit("local", draft["draft_id"], "seed", accept_unverified=True)
+    person = plan["people"][0]["id"]
+    for n in range(45):
+        said = f"里斯本虚构偏好第 {n} 条：每天下午留一段空。"
+        item = dict(kind="preference", key=f"lisbon:{n}", quote=said[:-1], text=said, subject=[person], strength="prefer",
+                    source=dict(event="this", basis="user_explicit"))
+        assert service.turn("local", said, f"p{n}", scenario="plan", record=dict(items=[item]))["recorded"]["changed"]
+    for n in range(30):
+        asyncio.run(service.query("local", "web_evidence", dict(url=f"https://example.org/lis-{n}", quote="Open 10-18", type="place",
+                                                                claim=f"里斯本虚构第 {n} 号画廊：周二至周日 10:00–18:00，学生票 6 欧元")))
+    raw = service.turn("local", "里斯本虚构画廊今天下午怎么排？", "q", scenario="plan")
+    assert fit.size(raw) > fit.TEXT_LIMIT and len(raw["consider"]["entries"]) >= 45
+    out = fit.fit("turn", raw)
+    assert fit.size(out) <= fit.TEXT_LIMIT and out["consider"] == raw["consider"]
