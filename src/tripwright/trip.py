@@ -7,7 +7,7 @@ from types import UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Model(BaseModel):
@@ -531,6 +531,13 @@ class Day(Model):
     candidates: dict[str, list[PlaceId]] = Field(default_factory=dict)
     rain_plan: str | None = None
     notes: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def non_blank_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Day title must not be blank")
+        return value
 
 
 class Trip(Model):

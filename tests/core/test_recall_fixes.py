@@ -111,3 +111,23 @@ def test_the_word_table_holds_no_place_or_operator_of_the_example_trip():
             continue
         assert not any(folded == form or folded in form for form in forms), \
             f"the word table holds {name!r}, a place or operator of the example trip"
+
+
+def test_recall_rank_tie_order_is_deterministic_regardless_of_random_ids():
+    """Tied recall entries must sort by stable entry fields, never by random 6-char IDs."""
+    at = recall.aware_utc("2027-03-12T15:00:00+01:00")
+    query = recall.query_terms("Paris Eurostar", None, at=at, zone="Europe/Paris")
+    common = dict(found="item", source="你原话 03-12 15:00", day="2027-03-12", in_force=True)
+    text_a = "British Airways 2027-03-12 LHR -> CDG £69"
+    text_b = "Eurostar 2027-03-12 London St Pancras -> Paris Gare du Nord €78"
+
+    def build_entries(id_a: str, id_b: str) -> list[dict]:
+        return [
+            dict(common, id=id_a, text=text_a, haystack=f"{id_a} {text_a}", terms=set(query)),
+            dict(common, id=id_b, text=text_b, haystack=f"{id_b} {text_b}", terms=set(query)),
+        ]
+
+    first = recall.rank(build_entries("I-270312-zzzzzz", "I-270312-aaaaaa"), query, plan=None, at=at, zone="Europe/Paris")
+    second = recall.rank(build_entries("I-270312-aaaaaa", "I-270312-zzzzzz"), query, plan=None, at=at, zone="Europe/Paris")
+    assert [hit["text"] for hit in first["found"]] == [text_a, text_b]
+    assert [hit["text"] for hit in second["found"]] == [text_a, text_b]
