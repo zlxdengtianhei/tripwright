@@ -55,51 +55,6 @@ def resolved(text: str) -> str | None:
     return None
 
 
-AIRPORT_DESIGNATORS = {
-    "airport", "airports", "airfield", "aeroporto", "aeropuerto", "aeroport", "aeroparque",
-    "flughafen", "flygplats", "lufthavn", "lentoasema", "luchthaven", "lotnisko", "letiste",
-}
-CJK_AIRPORT_MARKERS = ("机场", "機場")
-
-
-def _names_airport(text: str, code: str, city: str) -> bool:
-    """Whether `text` explicitly names an airport (3-letter IATA airport code, airport word, or parent city name
-    qualifying the airport such as 'Paris Charles de Gaulle') rather than a bare town."""
-    from tripwright.render import links
-
-    raw = str(text or "").strip()
-    if not raw:
-        return False
-    if re.fullmatch(r"[A-Za-z]{3}", raw) and raw.upper() == code:
-        return True
-    if code in links.WRITTEN_CODE.findall(raw):
-        return True
-    if any(marker in raw for marker in CJK_AIRPORT_MARKERS):
-        return True
-    parts = [part for part in re.split(r"[\s\-/,()'’.]+", raw) if part]
-    if any(links.folded(part) in AIRPORT_DESIGNATORS for part in parts):
-        return True
-    if len(parts) > 1 and any(links.flight_place(" ".join(parts[:size])) == city for size in range(1, len(parts))):
-        return True
-    return False
-
-
-def _is_town(name: str, code: str, by: str | None) -> bool:
-    """Whether an airport-only code on a ground/unknown-mode leg keeps its own town identity (e.g. a bus to
-    'Beauvais') rather than mapping to its parent city (e.g. a bus to 'Paris Charles de Gaulle Airport' or 'CDG')."""
-    from tripwright.render import links
-
-    places = links.flight_places()["places"]
-    if ("airport", code) not in places:
-        return False
-    ground = links.ground_names().get(links.folded(name))
-    if not (by == "ground" or (by is None and ground)):
-        return False
-    if ground:
-        return True
-    return not _names_airport(name, code, places[("airport", code)][2])
-
-
 def keys(name, by: str | None = None) -> frozenset[str]:
     """What a place name is known as: its folded name, its bus and train city, its flight code and that airport's
     city ("BVA" and "Paris" are one place for a night: BVA is a Paris airport). On a leg by air a town's name is its
@@ -227,8 +182,9 @@ def shown(name: str, by: str | None = None) -> str:
     places = links.flight_places()
     if not code or ("city", code) not in places["places"] and ("airport", code) not in places["places"]:
         return name
-    if ("city", code) not in places["places"]:  # an airport alone (BVA): its city, unless a bus or train went to the town
-        if _is_town(name, code, by):
+    town = by == "ground" or (by is None and links.ground_names().get(links.folded(name)))
+    if ("city", code) not in places["places"]:  # an airport alone (BVA): its city, unless a bus or train went there
+        if town:
             return name
         code = places["places"][("airport", code)][2]
     spellings = places["spellings"].get(("city", code))

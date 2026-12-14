@@ -522,39 +522,3 @@ def test_air_leg_country_qualified_florence_us_and_basel_country_refusal(make, m
     after_basel = fare_with(service_ch, "Basel Hotel 140 CHF", quote="140 CHF", date="2027-04-09", place="Basel")
     assert [n["place"] for n in after_basel["stay"]["nights"]] == ["Zürich"]
 
-
-def test_ground_bus_to_named_airport_deduplicates_with_same_city_other_airport():
-    """PR #28 review edge: a bus arriving at an explicit airport name ('Paris Charles de Gaulle Airport') plus a
-    flight to another airport of the same city ('ORY') must deduplicate into one night in Paris, while a bus to a
-    bare town name ('Beauvais') still keeps its own town night."""
-    found = stays.nights([
-        ("Lyon", "Paris Charles de Gaulle Airport", "2027-04-09", "bus"),
-        ("VIE", "ORY", "2027-04-09", "air"),
-        ("CDG", "LIS", "2027-04-10", "air"),
-    ])
-    assert [(each["place"], each["checkin"]) for each in found] == [("Paris", "2027-04-09")]
-
-    # Reversed leg order also deduplicates to one night in Paris.
-    found_rev = stays.nights([
-        ("VIE", "ORY", "2027-04-09", "air"),
-        ("Lyon", "Paris Charles de Gaulle Airport", "2027-04-09", "bus"),
-        ("CDG", "LIS", "2027-04-10", "air"),
-    ])
-    assert [(each["place"], each["checkin"]) for each in found_rev] == [("Paris", "2027-04-09")]
-
-    # A ground leg leaving a city for its distant airport the next day must still count as leaving that city
-    # (before the onward flight fare is recorded).
-    city_to_airport = stays.nights([
-        ("Lyon", "Paris", "2027-04-09", "bus"),
-        ("Paris", "Beauvais Airport", "2027-04-10", "bus"),
-    ])
-    assert [(each["place"], each["checkin"]) for each in city_to_airport] == [("Paris", "2027-04-09")]
-
-    # Bare town name on a ground leg (Beauvais) still keeps its own town identity.
-    town = stays.nights([
-        ("London", "Paris", "2027-06-01", "air"),
-        ("Paris", "Beauvais", "2027-06-02", "bus"),
-        ("Beauvais", "LHR", "2027-06-03", "air"),
-    ])
-    assert [(each["place"], each["checkin"]) for each in town] == [("Paris", "2027-06-01"), ("Beauvais", "2027-06-02")]
-
