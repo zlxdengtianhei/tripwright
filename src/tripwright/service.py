@@ -417,10 +417,8 @@ def placeholder_sources(record: dict, event_id: str) -> dict:
 
 
 def person_id(value, plan: dict | None, field: str):
-    """Resolve a trip person by ID or display name, without guessing partial matches.
-    For a solo trip, a host's generic turn speaker='user'/'用户' resolves to the sole traveler because turn runs
-    before state() can reveal the trip's person IDs; multi-person trips and non-user roles (agent/stranger/outsider)
-    remain strictly rejected."""
+    """Resolve a trip person by ID or display name, without guessing partial matches or mapping generic placeholders
+    like 'user'/'用户' (D-49 speaker admission and raw log immutability)."""
     if value is None or plan is None:
         return value
     if not isinstance(value, str):
@@ -432,10 +430,14 @@ def person_id(value, plan: dict | None, field: str):
     matches = [person for person in people if folded in (person["id"].casefold(), person["name"].casefold())]
     if len(matches) == 1:
         return matches[0]["id"]
-    if field == "speaker" and len(people) == 1 and folded in ("user", "用户"):
-        return people[0]["id"]
     choices = ", ".join(f"{person['id']} ({person['name']})" for person in people) or "no people in this trip"
-    raise ValueError(f"{field}: unknown person {value!r}; this trip's people are {choices}")
+    if field == "speaker" and len(people) == 1:
+        hint = f" — pass speaker={people[0]['id']!r} (or omit speaker when not changing locks or settings)"
+    elif field == "speaker" and people:
+        hint = " — pass one of those person IDs (or omit speaker when not changing locks or settings)"
+    else:
+        hint = ""
+    raise ValueError(f"{field}: unknown person {value!r}; this trip's people are {choices}{hint}")
 
 
 def person_list(value, plan: dict | None, field: str):
@@ -1574,7 +1576,7 @@ class Tripwright:
             listed = self._trips(owner)
             current_id = self.current_trip(owner)
             fare_match = trips.match(listed, current_id, arguments.get("claim") or "",
-                                     scenario="quick", language=language, strict_place=True)
+                                     scenario="quick", language=language, is_fare=True)
             if (
                 fare_match["status"] in ("none", "other")
                 or (fare_match["status"] == "ambiguous" and fare_match.get("matched") and current_id not in fare_match["matched"])

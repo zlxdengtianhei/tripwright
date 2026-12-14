@@ -7,8 +7,9 @@ message (leading to fares recorded under the wrong trip or duplicate trips creat
 1. Reads the compact catalog of every trip in a repository (`trips/*/trip.yaml` plus committed day filenames, overlaid
    with the active trip's in-memory plan so uncommitted changes are visible immediately).
 2. Extracts dates and canonical city/place keys from a message or fare claim using the checked-in city/airport table
-   (`render.links.flight_places`) and `recall.names_in`, ignoring clock-framing prefixes ("现在是 2027-01-10，伦敦时间"),
-   fetch timestamps, booking cancellation deadlines, and past ticket-purchase dates.
+   (`render.links.flight_places`) and curated place names (`recall.table()["names"]`), ignoring clock-framing prefixes
+   ("现在是 2027-01-10，伦敦时间", "Today is 2027-03-14 in Paris."), fetch timestamps, cancellation deadlines, and past
+   ticket-purchase dates.
 3. Classifies which trip a message refers to (`current`, `other`, `none`, `ambiguous`) and checks whether a proposed
    new trip ID overlaps an existing trip so the service can switch cleanly on unambiguous matches, warn or hold
    mismatched fares without polluting the wrong trip, and ask the user instead of creating a duplicate trip.
@@ -34,12 +35,14 @@ _ANY_DATE = (
 )
 
 # Clock/timezone prefixes ("现在是 2027-01-10，伦敦时间。", "现在是 2027-01-10 16:00（星期日，伦敦时间，UTC+01:00）。",
-# "As of 2027-01-10, London time.") and fetch timestamps are about "now", never about the trip's dates or destination.
+# "As of 2027-01-10, London time.", "Today is 2027-03-14 in Paris.") and fetch timestamps are about "now", never about
+# the trip's dates or destination.
 CLOCK_PREFIX = re.compile(
-    r"(?:现在是|当前(?:时间)?是?|as of|now is)\s*[^。\n;；]*?"
-    r"(?:\d{4}[-/年]\s*\d{1,2}[-/月]\s*\d{1,2}\s*日?|\d{1,2}:\d{2})"
+    r"(?:现在是|当前(?:时间)?是?|今天是|目前是|as of|now is|today is)\s*[^。\n;；,，.]*?"
+    r"(?:\d{4}[-/年]\s*\d{1,2}[-/月]\s*\d{1,2}(?:\s*日)?|\d{1,2}:\d{2})"
     r"(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?"
     r"(?:\s*[（(][^）)\n]{0,80}[）)])?"
+    r"(?:\s+(?:in|at)\s+[A-Za-zÀ-Þ][A-Za-zÀ-Þ'’-]*(?:\s+[A-Za-zÀ-Þ][A-Za-zÀ-Þ'’-]*){0,2})?"
     r"(?:\s*[,，]?\s*[^。\n;；,，]{0,24}?(?:时间|time|UTC|GMT|CET|CEST|BST|EST|PST)(?:[+-]\d{1,2}:?\d{2})?)*"
     r"[。.,，;；]?\s*",
     re.IGNORECASE,
@@ -58,10 +61,12 @@ DEADLINE = re.compile(
     rf"|(?:before|until|by)\s+{_ANY_DATE}\s+(?:for\s+)?(?:free cancellation|full refund|cancellation|payment)",
     re.IGNORECASE,
 )
-# Past action dates on which a ticket/item was purchased ("我 2027-03-14 买了音乐会门票", "bought tickets on 2027-03-14")
-# describe when the user paid, not when the trip takes place.
+# Past action dates on which a ticket/pass was purchased ("我 2027-03-14 买了音乐会门票",
+# "2027-03-14 在巴黎机场买的欧铁通票，现在还能用吗", "bought tickets on 2027-03-14") describe when the user paid,
+# not when the trip takes place.
 PURCHASE_DATE = re.compile(
-    rf"(?:在|于)?\s*{_ANY_DATE}\s*(?:买了|买过|订了|预订了|购了|购买了|下单了?|付了款?|付款了?|支付了?)"
+    rf"(?:在|于)?\s*{_ANY_DATE}\s*(?:在[^，。,.\n]{{1,12}})?\s*(?:买了|买过|买的|购买了|购买的|下单了?|付了款?|付款了?|支付了?)"
+    rf"|(?:在|于)?\s*{_ANY_DATE}\s*(?:订了|预订了|购了)"
     rf"|\b(?:bought|purchased|ordered|paid(?:\s+for)?)\b[^.,;\n]{{0,40}}\bon\s+{_ANY_DATE}",
     re.IGNORECASE,
 )
@@ -95,8 +100,8 @@ CN_MD = re.compile(
     r")"
 )
 ISO_MD = re.compile(
-    r"(?<![\d-])(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])(?![\d-])"
-    r"(?:\s*(?:至|到|[-–—~]|\.{2}|/|\bto\b)\s*(?:(0?[1-9]|1[0-2])-)?(0?[1-9]|[12]\d|3[01])(?![\d-]))?",
+    r"(?<![\d-])(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\d-])"
+    r"(?:\s*(?:至|到|[-–—~]|\.{2}|/|\bto\b)\s*(?:(0[1-9]|1[0-2])-)?(0[1-9]|[12]\d|3[01])(?![\d-]))?",
     re.IGNORECASE,
 )
 MONTHS = {
@@ -128,28 +133,47 @@ EXPLICIT_NEW = re.compile(
     r"|\b(?:new trip|separate trip|another trip|create a new|start a new|open a new)\b",
     re.IGNORECASE,
 )
-EXPLICIT_SWITCH = re.compile(
-    r"切到|切回|切换(?:到|回)?|转到|回到|存进|存到|写进"
-    r"|\b(?:switch to|go back to|save (?:into|to))\b",
+SWITCH_VERB = re.compile(
+    r"切到|切回|切换(?:到|回)?|换到|转到"
+    r"|\bswitch(?:\s+from\s+[^,.\n]{1,30}?)?\s+(?:back\s+)?to\b",
     re.IGNORECASE,
 )
+RETURN_VERB = re.compile(r"回到|\bgo\s+back\s+to\b", re.IGNORECASE)
+SAVE_INTO_VERB = re.compile(
+    r"存进|存到|写进|放进"
+    r"|\bsave(?:\s+(?:this|it|these|them|the\s+(?:price|prices|quote|quotes|fare|fares|note|notes|hotel|hotels)))?\s+(?:into|to)\b",
+    re.IGNORECASE,
+)
+NEGATE_BEFORE = re.compile(r"(?:不要|别|不用|不必|无须|无需|不是|不|\b(?:don't|do not|not to|never))\s*$", re.IGNORECASE)
+CLAUSE_BREAK = re.compile(r"[，。,.\n;；!?！？]")
 CURRENT_ANCHOR = re.compile(
     r"这次|这趟|这一趟|本趟|本次|当前这趟|现在这趟|\b(?:this time|this trip|for this one|this stay)\b",
     re.IGNORECASE,
 )
-PAST_OR_COMPARE = re.compile(
-    r"上次|上趟|那次|那趟|之前那?次|以前那?次|往期|相比|对比|参考|类似|像[^，。,.\n]{1,30}?那样|比起"
-    r"|\b(?:last time|previous|earlier|past trip|compared (?:to|with)|compare with|unlike|similar|same as)\b",
+# Past-trip / anaphoric cues (never bare "对比" or "参考", which routinely appear in compare/price-check turns).
+PAST_REF = re.compile(
+    r"上次|上趟|那次|那趟|之前那?[次趟家]|以前那?[次趟家]|往期|像[^，。,.\n]{1,30}?那样"
+    r"|\b(?:last time|previous|earlier|past trip|same as)\b",
     re.IGNORECASE,
 )
-COMPARE_PHRASE = re.compile(
-    r"(?:跟|和|与)\s*[^，。,.\n]{1,40}?\s*(?:比|相比|对比)(?!价)"
-    r"|(?:对比|相比|参考)\s*[^，。,.\n]{1,40}"
-    r"|\b(?:compared (?:to|with)|unlike|similar to)\s+[^,.\n]{1,40}",
+CROSS_TRIP_COMPARE = re.compile(
+    r"(?:跟|和|与)\s*[^，。,.\n]{1,40}?(?:那趟|那次|上次|上趟|之前|以前|\d{4}-\d{2}-[0-9A-Za-z])\s*[^，。,.\n]{0,12}?(?:相比|对比|比(?!价))"
+    r"|(?:参考|照着)\s*[^，。,.\n]{0,30}?(?:上次|上趟|那次|那趟|之前|以前|住过?的|那家)"
+    r"|\b(?:compared\s+(?:to|with)|unlike)\s+(?:our|my|the)\s+[^,.\n]{0,30}?\b(?:last|previous|earlier|past|trip|hotel|stay|\d{4})\b"
+    r"|\b(?:compared\s+(?:to|with)|unlike)\s+(?:last|previous|earlier|past|\d{4})\b"
+    r"|\blike\s+the\s+(?:hotel|place|stay|trip|one)\b"
+    r"|\bremember\s+the\b",
     re.IGNORECASE,
 )
+PAST_STAY_ZH = re.compile(r"(?:住过?的|去过?的)\s*(?:那家|那个|酒店|民宿|旅馆)|那次的(?:酒店|民宿|旅馆|餐厅|行程)")
+TRANSFER_CUE_ZH = re.compile(r"类似|风格|一样|同款|也(?:找|要|含|选|订|看|带|有)|希望|想找")
+PAST_EVAL_EN = re.compile(
+    r"\b(?:was|were)\s+(?:great|good|nice|quiet|lovely|amazing|awesome|convenient|comfortable|cozy|clean|cheap|expensive|noisy)\b",
+    re.IGNORECASE,
+)
+TRANSFER_CUE_EN = re.compile(r"\b(?:similar|same|like\s+that|also\s+want|vibe|style)\b", re.IGNORECASE)
 PAST_MENTION = re.compile(
-    r"上次|上趟|之前|以前|往期|\b(?:last time|previous|earlier)\b",
+    r"上次|上趟|之前那?[次趟家]|以前那?[次趟家]|往期|\b(?:last time|previous trip|earlier trip|past trip)\b",
     re.IGNORECASE,
 )
 
@@ -248,8 +272,51 @@ def _place_tables() -> dict[str, Any]:
 
     cjk = {key: code for key, (_, code) in cjk_ranks.items()}
     latin = {key: code for key, (_, code) in latin_ranks.items()}
-    longest_cjk = max((len(key) for key in cjk), default=0)
-    return dict(cjk=cjk, latin=latin, iata=iata, labels=labels, city_ranks=city_ranks, longest_cjk=longest_cjk)
+
+    # Curated place/region names from recall.yaml (no raw 3-letter IATA aliases that collide with "per", "day", "bus").
+    curated_cjk: dict[str, str] = {}
+    curated_latin: dict[str, str] = {}
+    curated_cities: set[str] = set()
+    for name_key, forms in (recall.table().get("names") or {}).items():
+        city_code = latin.get(links.folded(name_key))
+        if not city_code:
+            for form in forms or []:
+                f = str(form).strip()
+                if f in cjk:
+                    city_code = cjk[f]
+                    break
+                norm = " ".join(links.folded(p) for p in LATIN_WORD.findall(f) if links.folded(p))
+                if norm in latin:
+                    city_code = latin[norm]
+                    break
+        if city_code:
+            curated_cities.add(city_code)
+        for form in [name_key, *(forms or [])]:
+            f = str(form).strip()
+            if not f:
+                continue
+            if CJK_RUN.search(f):
+                if len(f) >= 2 and f not in cjk:
+                    curated_cjk.setdefault(f, name_key)
+            else:
+                norm = " ".join(links.folded(p) for p in LATIN_WORD.findall(f) if links.folded(p))
+                if not norm or (" " not in norm and (len(norm) < 4 or norm in LATIN_STOP)):
+                    continue
+                if norm not in latin:
+                    curated_latin.setdefault(norm, name_key)
+
+    longest_cjk = max((len(key) for key in (*cjk, *curated_cjk)), default=0)
+    return dict(
+        cjk=cjk,
+        latin=latin,
+        curated_cjk=curated_cjk,
+        curated_latin=curated_latin,
+        curated_cities=frozenset(curated_cities),
+        iata=iata,
+        labels=labels,
+        city_ranks=city_ranks,
+        longest_cjk=longest_cjk,
+    )
 
 
 def _safe_date(year: int, month: int, day: int) -> Date | None:
@@ -393,11 +460,15 @@ def extract_places(text: str) -> dict[str, str]:
                 piece = run[pos:pos + length]
                 code = tables["cjk"].get(piece)
                 if code:
-                    hit = (length, piece, code)
+                    hit = (length, f"city:{code}", piece)
+                    break
+                curated = tables["curated_cjk"].get(piece)
+                if curated:
+                    hit = (length, f"name:{curated}", piece)
                     break
             if hit:
-                length, piece, code = hit
-                found.setdefault(f"city:{code}", piece)
+                length, key, label = hit
+                found.setdefault(key, label)
                 pos += length
             else:
                 pos += 1
@@ -410,7 +481,7 @@ def extract_places(text: str) -> dict[str, str]:
         if city:
             found.setdefault(f"city:{city}", tables["labels"].get(city, city))
 
-    # Latin single and two-word city names (Paris, London, Vienna, Wien, New York, Lisbon, ...)
+    # Latin single and multi-word city/curated place names (Paris, London, Vienna, New York, Interlaken, ...)
     raw_words = LATIN_WORD.findall(text)
     folded_words = [links.folded(word) for word in raw_words]
     i = 0
@@ -425,23 +496,23 @@ def extract_places(text: str) -> dict[str, str]:
                     i += span
                     matched_multi = True
                     break
+                curated = tables["curated_latin"].get(phrase)
+                if curated:
+                    found.setdefault(f"name:{curated}", " ".join(raw_words[i:i + span]))
+                    i += span
+                    matched_multi = True
+                    break
         if matched_multi:
             continue
         word = folded_words[i]
         code = tables["latin"].get(word)
         if code:
             found.setdefault(f"city:{code}", raw_words[i])
+        else:
+            curated = tables["curated_latin"].get(word)
+            if curated:
+                found.setdefault(f"name:{curated}", raw_words[i])
         i += 1
-
-    # Country/region aliases from recall.yaml & place_aliases.yaml not already captured as a city code
-    for token in recall.names_in(text):
-        key = token.removeprefix("§name:")
-        # Skip if recall's alias already maps to a city we found (e.g. paris -> city:PAR)
-        city = tables["latin"].get(key)
-        if city:
-            found.setdefault(f"city:{city}", tables["labels"].get(city, key))
-        elif key not in LATIN_STOP:
-            found.setdefault(f"name:{key}", key)
 
     return found
 
@@ -595,7 +666,8 @@ def _score(msg: dict[str, Any], entry: dict[str, Any], trip_sig: dict[str, Any])
                 date_conflict = True
         elif not trip_sig["md_days"] and trip_sig["months"]:
             trip_month_nums = {int(ym.split("-")[1]) for ym in trip_sig["months"]}
-            if not any(month in trip_month_nums for month, _ in msg["md"]):
+            md_hit = sum(1 for month, _ in msg["md"] if month in trip_month_nums)
+            if not md_hit:
                 date_conflict = True
 
     month_hit = len(set(msg["months"]) & trip_sig["months"])
@@ -626,15 +698,44 @@ def _score(msg: dict[str, Any], entry: dict[str, Any], trip_sig: dict[str, Any])
     )
 
 
-def _reference_flags(text: str) -> tuple[bool, bool]:
-    """Detect whether `text` mentions another trip only as a past/comparative reference while talking about the
-    current trip (`is_current_comparison`), or carries a retrospective cue (`is_past_mention`) that should never
-    trigger silent auto-switching."""
-    if not text or EXPLICIT_SWITCH.search(text):
+def _has_signal(sig: dict[str, Any]) -> bool:
+    return bool(sig["slugs"] or sig["dates"] or sig["md"] or sig["months"] or sig["places"])
+
+
+def _explicit_switch_target(raw_text: str, cleaned: str) -> tuple[bool, str | None, str | None]:
+    """Detect explicit trip-switch or save-into-trip phrasing and isolate the target clause after the verb so source
+    cities in '从维也纳切回巴黎' / 'Switch from Vienna back to Paris' do not tie with or block the destination."""
+    if not cleaned or EXPLICIT_NEW.search(raw_text):
+        return False, None, None
+    for kind, pattern in (("switch", SWITCH_VERB), ("return", RETURN_VERB), ("save", SAVE_INTO_VERB)):
+        for match in pattern.finditer(cleaned):
+            if NEGATE_BEFORE.search(cleaned[:match.start()]):
+                continue
+            after = cleaned[match.end():]
+            first_clause = CLAUSE_BREAK.split(after, maxsplit=1)[0]
+            if _has_signal(signals(first_clause)):
+                return True, first_clause, after
+            if _has_signal(signals(after)):
+                return True, after, after
+            if kind == "switch":
+                before = cleaned[:match.start()]
+                if _has_signal(signals(before)):
+                    return True, before, before
+                return True, None, None
+    return False, None, None
+
+
+def _reference_flags(text: str, *, is_fare: bool = False, explicit_switch: bool = False) -> tuple[bool, bool]:
+    """Detect whether a conversational message mentions another trip only as a past/comparative reference while
+    talking about the current trip (`is_current_comparison`), or carries a retrospective cue (`is_past_mention`) that
+    should never trigger silent auto-switching. Never applied to fare claims or explicit switch requests."""
+    if not text or is_fare or explicit_switch:
         return False, False
     is_current_comparison = bool(
-        (CURRENT_ANCHOR.search(text) and PAST_OR_COMPARE.search(text))
-        or COMPARE_PHRASE.search(text)
+        (CURRENT_ANCHOR.search(text) and PAST_REF.search(text))
+        or CROSS_TRIP_COMPARE.search(text)
+        or (PAST_STAY_ZH.search(text) and TRANSFER_CUE_ZH.search(text))
+        or (PAST_EVAL_EN.search(text) and TRANSFER_CUE_EN.search(text))
     )
     is_past_mention = bool(PAST_MENTION.search(text))
     return is_current_comparison, is_past_mention
@@ -652,6 +753,15 @@ def format_list(trips: list[dict[str, Any]], language: str = "zh") -> str:
     return ("、".join(parts) if language != "en" else "; ".join(parts))
 
 
+def _mentioned(sig: dict[str, Any]) -> dict[str, Any]:
+    return dict(
+        dates=[d.isoformat() for d in sig["dates"]],
+        months=sig["months"],
+        md=[f"{m:02d}-{d:02d}" for m, d in sig["md"]],
+        places=sorted(set(sig["places"].values())),
+    )
+
+
 def match(
     trips: list[dict[str, Any]],
     current_trip: str | None,
@@ -662,40 +772,48 @@ def match(
     recent_matched_current: bool = False,
     language: str = "zh",
     strict_place: bool = False,
+    is_fare: bool = False,
 ) -> dict[str, Any]:
-    """Determine which trip in `trips` a message refers to.
+    """Determine which trip in `trips` a message (or fare claim when `is_fare=True`) refers to.
 
     Returns `{status, current, target?, matched, mentioned, auto_switch, say}` where `status` is one of:
     - `current`: fits the current trip (or no conflicting signal).
-    - `other`: uniquely matches another existing trip (`auto_switch=True` only on unambiguous switch signals: exact
-      trip ID or date/month + place, never bare dates or comparative/retrospective references).
+    - `other`: uniquely matches another existing trip (`auto_switch=True` on explicit switch phrasing, exact trip ID,
+      or non-retrospective date/month + place, never bare dates or retrospective references).
     - `none`: message names explicit dates/places that fit no stored trip (e.g. a Vienna stay while only Paris exists).
-    - `ambiguous`: multiple trips match equally, or a planning/saving message names no trip/date/place while multiple
-      trips exist and the current trip was not recently matched.
+    - `ambiguous`: multiple trips match equally, an explicit switch has no target/ties, or a planning/saving message
+      names no trip/date/place while multiple trips exist and the current trip was not recently matched.
     """
     if not trips:
         return dict(status="current", current=current_trip, matched=[], mentioned={}, auto_switch=False, say=None)
 
     raw_text = str(text or "")
     msg = signals(text, points)
-    mentioned = dict(
-        dates=[d.isoformat() for d in msg["dates"]],
-        months=msg["months"],
-        md=[f"{m:02d}-{d:02d}" for m, d in msg["md"]],
-        places=sorted(set(msg["places"].values())),
-    )
+    explicit_switch, switch_target, switch_after = (False, None, None) if is_fare else _explicit_switch_target(raw_text, msg["cleaned"])
+    score_msg = signals(switch_target) if (explicit_switch and switch_target) else msg
+
     trip_sigs = {entry["id"]: _trip_signals(entry) for entry in trips}
-    scores = {entry["id"]: _score(msg, entry, trip_sigs[entry["id"]]) for entry in trips}
+    scores = {entry["id"]: _score(score_msg, entry, trip_sigs[entry["id"]]) for entry in trips}
+    matched_ids = [tid for tid, s in scores.items() if s["matched"]]
+    if explicit_switch and switch_after and switch_after != switch_target and len(matched_ids) > 1:
+        best_rank = max(scores[tid]["rank"] for tid in matched_ids)
+        if sum(1 for tid in matched_ids if scores[tid]["rank"] == best_rank) > 1:
+            wider_msg = signals(switch_after)
+            wider_scores = {entry["id"]: _score(wider_msg, entry, trip_sigs[entry["id"]]) for entry in trips}
+            wider_matched = [tid for tid, s in wider_scores.items() if s["matched"]]
+            if wider_matched:
+                score_msg, scores, matched_ids = wider_msg, wider_scores, wider_matched
+
+    mentioned = _mentioned(score_msg)
     cur_score = scores.get(current_trip) if current_trip else None
     cur_ts = trip_sigs.get(current_trip) if current_trip else None
     cur_has_identity = bool(cur_ts and (cur_ts["start"] or cur_ts["months"] or cur_ts["places"]))
-    has_signal = bool(msg["slugs"] or msg["dates"] or msg["md"] or msg["months"] or msg["places"])
-    is_current_comparison, is_past_mention = _reference_flags(raw_text)
+    has_signal = _has_signal(score_msg)
+    is_current_comparison, is_past_mention = _reference_flags(raw_text, is_fare=is_fare, explicit_switch=explicit_switch)
     listed = format_list(trips, language)
     en = language == "en"
 
     # 1. Any explicit match against stored trips?
-    matched_ids = [tid for tid, s in scores.items() if s["matched"]]
     if matched_ids:
         best_rank = max(scores[tid]["rank"] for tid in matched_ids)
         winners = [tid for tid in matched_ids if scores[tid]["rank"] == best_rank]
@@ -710,8 +828,8 @@ def match(
             if current_trip and is_current_comparison:
                 return dict(status="current", current=current_trip, target=current_trip, matched=[current_trip],
                             mentioned=mentioned, auto_switch=False, say=None)
-            # Another single trip strictly won. Auto-switch ONLY on clear non-retrospective signals:
-            # exact trip ID, or (full date / YYYY-MM) + matching place, with zero hits on the current trip.
+            # Another single trip strictly won. Auto-switch on explicit switch phrasing, or clear non-retrospective
+            # signals (exact trip ID, or full date/YYYY-MM + matching place) with zero hits on the current trip.
             cur_zero = (cur_score is None) or (
                 cur_score["date_in_range"] == 0
                 and cur_score["md_hit"] == 0
@@ -726,7 +844,7 @@ def match(
                     or (ws["month_hit"] > 0 and ws["place_hits"] > 0)
                 )
             )
-            auto = bool(cur_zero and strong)
+            auto = bool(explicit_switch or (cur_zero and strong))
             say = (
                 f"This message mentions existing trip {winner} (current is {current_trip}). Stored trips: {listed}. "
                 f"If you mean to look up or save into {winner}, switch with turn(trip='{winner}') first; "
@@ -742,7 +860,7 @@ def match(
         if current_trip and is_current_comparison:
             return dict(status="current", current=current_trip, target=current_trip, matched=[current_trip],
                         mentioned=mentioned, auto_switch=False, say=None)
-        if current_trip in winners and recent_matched_current and not msg["dates"]:
+        if current_trip in winners and recent_matched_current and not score_msg["dates"] and not explicit_switch:
             return dict(status="current", current=current_trip, target=current_trip, matched=winners,
                         mentioned=mentioned, auto_switch=False, say=None)
         tied = format_list([item for item in trips if item["id"] in winners], language)
@@ -760,20 +878,24 @@ def match(
         tables = _place_tables()
         any_conflict = any(s["date_conflict"] for s in scores.values())
         has_foreign_major_city = bool(
-            strict_place
+            (strict_place or is_fare)
             and cur_ts
             and cur_ts["places"]
             and any(
-                key.startswith("city:") and tables["city_ranks"].get(key.removeprefix("city:"), 0.0) >= 0.04
-                for key in msg["places"]
+                key.startswith("city:") and (
+                    tables["city_ranks"].get(key.removeprefix("city:"), 0.0) >= 0.04
+                    or key.removeprefix("city:") in tables["curated_cities"]
+                )
+                for key in score_msg["places"]
             )
         )
         if (
             any_conflict
-            or (msg["dates"] and msg["places"])
-            or (msg["md"] and msg["places"])
-            or (msg["months"] and msg["places"])
+            or (score_msg["dates"] and score_msg["places"])
+            or (score_msg["md"] and score_msg["places"])
+            or (score_msg["months"] and score_msg["places"])
             or has_foreign_major_city
+            or (explicit_switch and bool(score_msg["places"] or score_msg["slugs"]))
         ):
             when_parts = mentioned["dates"] or mentioned["months"] or mentioned["md"]
             about = "、".join(filter(None, [
@@ -793,8 +915,9 @@ def match(
             )
             return dict(status="none", current=current_trip, matched=[], mentioned=mentioned, auto_switch=False, say=say)
 
-    # 3. No date/place/id signal in the message: if saving/planning with 2+ trips and no recent match on current -> ask!
-    if len(trips) >= 2 and scenario in ("plan", "replan") and not recent_matched_current:
+    # 3. No date/place/id signal in the message: ask when explicitly switching with no target, or saving/planning with
+    # 2+ trips and no recent match on current.
+    if len(trips) >= 2 and ((explicit_switch and not switch_target) or (scenario in ("plan", "replan") and not recent_matched_current)):
         say = (
             f"This repository holds {len(trips)} trips: {listed}. This message does not say which trip to save into: "
             f"if the conversation makes it clear, switch with turn(trip='<id>') first (or keep {current_trip} if it fits); "
@@ -853,4 +976,4 @@ def switched_say(old_trip: str | None, new_trip: str, trips: list[dict[str, Any]
     listed = format_list(trips, language)
     if language == "en":
         return f"Switched active trip from {old_trip} to {new_trip} because this message matches {new_trip}. Stored trips: {listed}."
-    return f"已按这条消息的日期与地点自动从 {old_trip} 切到已有行程 {new_trip}。仓库里的行程：{listed}。"
+    return f"已按这条消息自动从 {old_trip} 切到已有行程 {new_trip}。仓库里的行程：{listed}。"

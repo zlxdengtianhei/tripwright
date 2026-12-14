@@ -16,7 +16,7 @@ from copy import deepcopy
 
 import pytest
 
-from tripwright import trips
+from tripwright import locks, trips
 from tripwright.adapters.mcp import create_server
 from tripwright.agents import server_instructions
 from tripwright.repo.files import check as check_repo
@@ -551,7 +551,7 @@ def test_e4_state_day_handles_in_range_uncreated_day_and_refuses_out_of_range(re
         service.state("local", "day", "2027-04-01")
 
 
-def test_e4_solo_speaker_user_and_cross_trip_speaker_validation(repo_service):
+def test_e4_solo_speaker_user_refused_with_hint_and_cross_trip_speaker_validation(repo_service):
     service, _ = repo_service
     solo_paris = paris_plan()
     vienna_bob = deepcopy(vienna_plan())
@@ -560,19 +560,25 @@ def test_e4_solo_speaker_user_and_cross_trip_speaker_validation(repo_service):
     _seed_trip(service, vienna_bob)
     assert service.current_trip("local") == "2027-04-vienna"
 
-    # Multi-person trip still rejects generic speaker='user'.
+    # Multi-person trip rejects generic speaker='user' and lists all people.
     with pytest.raises(ValueError, match=r"speaker: unknown person 'user'.*bob \(Bob\).*carol \(Carol\)"):
         service.turn("local", "看看维也纳日程", scenario="status", speaker="user")
 
-    # Switching from 2-person Vienna to solo Paris with speaker='user' validates against target Paris and resolves to p1.
-    switched = service.turn("local", "2027 年 3 月 16 日巴黎去伦敦火车多少钱？", scenario="quick", speaker="user")
+    # Switching from 2-person Vienna to solo Paris with speaker='user' validates against target Paris, rejects
+    # generic 'user' with an actionable hint naming p1, and rolls back cleanly without switching.
+    with pytest.raises(ValueError, match=r"speaker: unknown person 'user'.*p1 \(Traveler\).*pass speaker='p1'"):
+        service.turn("local", "2027 年 3 月 16 日巴黎去伦敦火车多少钱？", scenario="quick", speaker="user")
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    # Following the hint (speaker='p1') succeeds in one retry and records exact speaker='p1'.
+    switched = service.turn("local", "2027 年 3 月 16 日巴黎去伦敦火车多少钱？", scenario="quick", speaker="p1")
     assert service.current_trip("local") == "2027-03-paris"
     ev_paris = service.store.get("events", "local", switched["receipt"]["event_id"])
     assert ev_paris["received"]["speaker"] == "p1"
 
-    # Solo trip still strictly rejects non-user speakers (agent, stranger).
-    for bad_speaker in ("agent", "stranger"):
-        with pytest.raises(ValueError, match="speaker: unknown person"):
+    # Solo trip strictly rejects generic 'user'/'用户' and non-user roles ('agent', 'stranger').
+    for bad_speaker in ("user", "用户", "agent", "stranger"):
+        with pytest.raises(ValueError, match=r"speaker: unknown person.*p1 \(Traveler\).*pass speaker='p1'"):
             service.turn("local", "改一下计划", scenario="plan", speaker=bad_speaker)
 
     # Explicit switch back to Vienna with speaker='Bob' validates against target Vienna (not old Paris).
@@ -585,3 +591,275 @@ def test_e4_solo_speaker_user_and_cross_trip_speaker_validation(repo_service):
     with pytest.raises(ValueError, match="speaker: unknown person 'Stranger'"):
         service.turn("local", "切巴黎", trip="2027-03-paris", speaker="Stranger", scenario="status")
     assert service.current_trip("local") == "2027-04-vienna"
+
+
+# --- 5. Regressions from PR #24 round-2 review (COMPARE_PHRASE/K6, EXPLICIT_SWITCH, R2-3 variants, D-49 speaker) ----
+
+@pytest.mark.parametrize("two_trips", [True, False])
+@pytest.mark.parametrize("claim", [
+    "参考价：Danube Hotel（维也纳）2027-04-02—05 3 晚：€210",
+    "Danube Hotel（维也纳）04-02—05 参考价 €210",
+    "对比 Booking：Belvedere Hotel（维也纳）2027-04-02—05 3 晚：€220",
+    "Compared to direct: Danube Hotel (Vienna) 2027-04-02 to 04-05 €210",
+    "Similar to Hotel A: Danube Hotel (Vienna) 2027-04-02..05 €210",
+    "Hotel in Ljubljana €120",
+    "Hotel in Bratislava €95",
+])
+def test_r2_1_compare_and_reference_fares_still_deferred_under_k6(repo_service, two_trips, claim):
+    service, _ = repo_service
+    if two_trips:
+        _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    fare = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/vienna-ref", quote="EUR 210", claim=claim,
+    )))
+    assert fare["status"] == "sourced" and fare["stored_in_trip"] is None
+    assert service.store.all("evidence", "local") == []
+
+
+def test_r2_1_local_fare_with_per_night_and_zone_1_2_is_not_falsely_deferred(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, paris_plan())
+    fare = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/local", quote="EUR 120",
+        claim="Boutique Hotel near Montmartre €120 per night, Day ticket Zone 1-2 €8.00",
+    )))
+    assert fare["status"] == "sourced" and "stored_in_trip" not in fare
+    assert len(service.store.all("evidence", "local")) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "帮我对比维也纳 2027-04-02 到 04-05 这三家酒店的性价比",
+    "维也纳 2027-04-02—05 的酒店，对比一下这两家哪个好",
+    "帮我对比一下 2027-04-vienna 的三家酒店",
+    "参考一下维也纳 2027-04-02—05 的酒店价格",
+    "这次维也纳 2027-04-02—05 的酒店，帮我对比一下三家",
+    "维也纳 2027-04-02 酒店价格，和 Booking 比一下",
+    "Compare these three Vienna hotels for 2027-04-02 to 04-05",
+])
+def test_r2_1_compare_turns_auto_switch_and_followup_save_stays_on_target(repo_service, text):
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    t1 = service.turn("local", text, scenario="compare")
+    assert service.current_trip("local") == "2027-04-vienna"
+    assert t1["trip_match"]["status"] == "switched" and t1["trip_match"]["auto_switch"] is True
+
+    # Follow-up save stays on Vienna without asking or flipping back to Paris.
+    t2 = service.turn("local", "把你刚才报的价都存进行程里。", scenario="plan")
+    assert service.current_trip("local") == "2027-04-vienna" and "trip_match" not in t2
+
+
+@pytest.mark.parametrize("text", [
+    "维也纳酒店参考价大概多少？",
+    "参考一下这趟酒店的大概预算",
+    "参考上次巴黎 2027-03-14 那家酒店的标准，这次也找含早的",
+])
+def test_r2_1_current_trip_reference_queries_stay_in_current_trip(repo_service, text):
+    service, _ = repo_service
+    _seed_trip(service, paris_plan())
+    _seed_trip(service, vienna_plan())
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    res = service.turn("local", text, scenario="plan")
+    assert service.current_trip("local") == "2027-04-vienna"
+    assert "trip_match" not in res
+
+
+@pytest.mark.parametrize("text", [
+    "切回巴黎那趟",
+    "切到巴黎行程",
+    "切换到巴黎",
+    "回到巴黎行程",
+    "把这条存进巴黎那趟",
+    "Switch to the Paris trip",
+    "Go back to Paris",
+    "切回巴黎 3 月 16 日那趟",
+    "存进 03-16 巴黎那趟",
+    "切到 2027-03-14 那趟",
+    "从维也纳切回巴黎",
+    "从维也纳切到 2027-03-paris",
+    "Switch from Vienna back to Paris",
+    "From Vienna, switch to Paris",
+    "把巴黎那趟切回来",
+])
+def test_r2_2_explicit_switch_auto_switches_including_city_only_and_from_to(repo_service, text):
+    service, _ = repo_service
+    _seed_trip(service, paris_plan())
+    _seed_trip(service, vienna_plan())
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    res = service.turn("local", text, scenario="plan")
+    assert service.current_trip("local") == "2027-03-paris"
+    assert res["trip_match"]["status"] == "switched" and res["trip_match"]["auto_switch"] is True
+
+
+def test_r2_2_explicit_switch_with_record_writes_into_target_trip(repo_service):
+    service, repo = repo_service
+    _seed_trip(service, paris_plan())
+    _seed_trip(service, vienna_plan())
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    res = service.turn(
+        "local",
+        "把这条存进巴黎那趟",
+        scenario="plan",
+        record=dict(items=[dict(
+            kind="preference", key="train_window", quote="把这条存进巴黎那趟",
+            text="巴黎火车靠窗座", subject=["p1"], strength="prefer",
+            source=dict(event="this", basis="user_explicit"),
+        )]),
+    )
+    assert service.current_trip("local") == "2027-03-paris"
+    assert len(res["recorded"]["changed"]) == 1
+    service.committer.flush(push=False)
+    paris_items = list((repo.root / "trips/2027-03-paris/ledger/items").glob("*.yaml"))
+    vienna_items = list((repo.root / "trips/2027-04-vienna/ledger/items").glob("*.yaml")) if (repo.root / "trips/2027-04-vienna/ledger/items").exists() else []
+    assert len(paris_items) == 1 and vienna_items == []
+
+
+def test_r2_2_explicit_switch_tie_no_target_unknown_and_negated(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, paris_plan())
+    sep_paris = deepcopy(paris_plan())
+    sep_paris.update(
+        id="2027-09-paris", title="Paris Sep", start="2027-09-10", end="2027-09-14",
+        days=[dict(date="2027-09-10", title="Arrive", area="paris")],
+    )
+    _seed_trip(service, sep_paris)
+    _seed_trip(service, vienna_plan())
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    # Two Paris trips tie -> ambiguous listing both, never silently swallowed.
+    tie = service.turn("local", "从维也纳切回巴黎", scenario="plan")
+    assert service.current_trip("local") == "2027-04-vienna"
+    assert tie["trip_match"]["status"] == "ambiguous"
+    assert set(tie["trip_match"]["matched"]) == {"2027-03-paris", "2027-09-paris"}
+
+    # Tie including current trip with recent_matched_current=True is NOT silently swallowed on explicit switch.
+    service.turn("local", "切三月巴黎", trip="2027-03-paris", scenario="status")
+    tie_cur = service.turn("local", "切到巴黎行程", scenario="plan")
+    assert tie_cur["trip_match"]["status"] == "ambiguous"
+
+    # Explicit switch with no target in multi-trip repo lists all trips instead of staying silent.
+    no_target = service.turn("local", "切回另一趟", scenario="status")
+    assert no_target["trip_match"]["status"] == "ambiguous"
+
+    # Explicit switch naming a city with no stored trip returns status='none'.
+    missing = service.turn("local", "从维也纳切到里斯本", scenario="plan")
+    assert missing["trip_match"]["status"] == "none"
+
+    # Negated switch verb stays in current trip.
+    negated = service.turn("local", "不要切回维也纳那趟，留在巴黎", scenario="plan")
+    assert service.current_trip("local") == "2027-03-paris"
+
+
+@pytest.mark.parametrize("text", [
+    "2027 年 3 月在巴黎住的那家酒店挺安静的，我们也找类似风格的",
+    "巴黎 2027-03-14 住的那家酒店早餐很好，希望酒店也含早",
+    "My Paris hotel on 2027-03-14 was great, I'd love a similar vibe.",
+    "Like the hotel in Paris in March 2027, I want something quiet.",
+    "Remember the 2027-03-paris hotel? Find a quiet one with breakfast.",
+    "Compared to our March 2027 Paris hotel, I'd like something closer to the station.",
+    "像 2027 年 3 月在巴黎住的那家一样，帮我找一家安静的酒店",
+    "2027-03-14 在巴黎机场买的欧铁通票，现在还能用吗",
+    "Today is 2027-03-14 in Paris. Check Schönbrunn Palace hours.",
+])
+def test_r2_3_non_author_retrospective_and_framing_variants_stay_in_current(repo_service, text):
+    service, _ = repo_service
+    _seed_trip(service, paris_plan())
+    _seed_trip(service, vienna_plan())
+    assert service.current_trip("local") == "2027-04-vienna"
+
+    res = service.turn("local", text, scenario="plan")
+    assert service.current_trip("local") == "2027-04-vienna"
+    assert "trip_match" not in res
+
+
+def test_r2_4_d49_solo_speaker_user_cannot_impersonate_locks_settings_or_rewrite_raw_log(repo_service):
+    service, repo = repo_service
+    solo = dict(
+        id="2027-03-paris", title="Paris", start="2027-03-12", end="2027-03-16", timezone="Europe/Paris",
+        areas=["paris"], people=[dict(id="alice", name="Alice")],
+        bookings=[dict(id="bk-1", date="2027-03-12", kind="ticket", what="Louvre", subject=["alice"], status="on_site")],
+        days=[dict(date="2027-03-12", title="Day 1", area="paris",
+                   plans=[dict(name="A", tracks=[dict(subject=["alice"], blocks=[dict(
+                       id="d1-b1", start="09:00", end="11:00", kind="visit", text="Louvre", booking="bk-1")])])])],
+    )
+    _seed_trip(service, solo)
+    t_lock = service.turn("local", "09:00 卢浮宫门票定了：现场买。", nature="user_verbatim", native_ref="m:1", speaker="alice", scenario="plan")
+    d_lock = service.propose("local", ctx_id=t_lock["ctx_id"], base_version=t_lock["base_version"], changes=dict(
+        decisions=[dict(question="卢浮宫门票", options=["09:00"], choice="09:00", decided_by="user", must=True, subject=["alice"],
+                        source=dict(event=t_lock["receipt"]["event_id"], basis="user_explicit"),
+                        locked_paths={"/blocks/d1-b1": locks.pointer(service.state("local")["plan"], "/blocks/d1-b1")})]))
+    service.commit("local", d_lock["draft_id"], accept_unverified=True)
+    events_before = len(service.store.all("events", "local"))
+
+    # 1. Committed solo trip: 'user' and '用户' cannot replace lock, withdraw lock, submit booking reports, or change save_mode.
+    for bad_speaker in ("user", "用户"):
+        with pytest.raises(ValueError, match=r"speaker: unknown person.*alice \(Alice\).*pass speaker='alice'"):
+            service.turn("local", "09:00 卢浮宫门票改成已经买好，定了。", speaker=bad_speaker, scenario="plan")
+        with pytest.raises(ValueError, match=r"speaker: unknown person.*alice \(Alice\).*pass speaker='alice'"):
+            service.turn("local", "取消 09:00 卢浮宫的安排。", speaker=bad_speaker, scenario="plan")
+        with pytest.raises(ValueError, match=r"speaker: unknown person.*alice \(Alice\).*pass speaker='alice'"):
+            service.turn("local", "改成谨慎模式", speaker=bad_speaker, scenario="plan", record=dict(items=[dict(
+                kind="setting", key="save_mode", value="cautious", quote="改成谨慎模式", text="谨慎模式",
+                subject=["*"], strength="must", source=dict(event="this", basis="user_explicit"),
+            )]))
+    assert len(service.store.all("events", "local")) == events_before
+    assert service.state("local")["plan"]["bookings"][0]["status"] == "on_site"
+    active_decs = [d for d in service.store.all("decisions", "local") if d.get("status") == "active"]
+    assert len(active_decs) == 1
+
+    # 2. Omitting speaker allows non-locking reads, while Ledger still blocks lock replacement & withdrawal.
+    t_anon = service.turn("local", "09:00 卢浮宫门票改成已经买好，定了。", scenario="plan")
+    cand = deepcopy(service.state("local")["plan"])
+    cand["bookings"][0]["status"] = "bought"
+    with pytest.raises(ValueError, match=r"not admitted \(speaker\)"):
+        service.propose("local", ctx_id=t_anon["ctx_id"], base_version=t_anon["base_version"], plan=cand, changes=dict(
+            decisions=[dict(question="卢浮宫门票", options=["09:00"], choice="09:00", decided_by="user", must=True, subject=["alice"],
+                            source=dict(event=t_anon["receipt"]["event_id"], basis="user_explicit"),
+                            locked_paths={"/blocks/d1-b1": locks.pointer(cand, "/blocks/d1-b1")})]))
+    t_anon_wd = service.turn("local", "取消 09:00 卢浮宫的安排。", scenario="plan")
+    with pytest.raises(ValueError, match="only the user's own message"):
+        service.propose("local", ctx_id=t_anon_wd["ctx_id"], base_version=t_anon_wd["base_version"], changes=dict(
+            withdraw=[dict(id=active_decs[0]["id"], reason="cancelled")]))
+
+    # 3. Uncommitted brand-new trip (plan is None): speaker='user' is logged verbatim in raw/*.md (never rewritten to
+    #    'alice'), save_mode stays not_in_effect, and Ledger.admit refuses lock admission on the first plan proposal.
+    t_new = service.turn("local", "09:00 卢浮宫定了，改成谨慎模式。", new_trip="2027-05-lisbon", speaker="user", scenario="plan", record=dict(items=[dict(
+        kind="setting", key="save_mode", value="cautious", quote="改成谨慎模式", text="谨慎模式",
+        subject=["*"], strength="must", source=dict(event="this", basis="user_explicit"),
+    )]))
+    ev_new = service.store.get("events", "local", t_new["receipt"]["event_id"])
+    assert ev_new["received"]["speaker"] == "user"
+    assert t_new["recorded"].get("not_in_effect")
+    service.committer.flush(push=False)
+    raw_text = "\n".join(p.read_text(encoding="utf-8") for p in (repo.root / "trips/2027-05-lisbon/raw").rglob("*.md"))
+    assert "user" in raw_text and "alice" not in raw_text
+
+    lisbon = deepcopy(solo)
+    lisbon.update(id="2027-05-lisbon", title="Lisbon", areas=["lisbon"])
+    lisbon["days"][0]["area"] = "lisbon"
+    with pytest.raises(ValueError, match=r"not admitted \(speaker\)"):
+        service.propose("local", ctx_id=t_new["ctx_id"], base_version=0, plan=lisbon, changes=dict(
+            decisions=[dict(question="卢浮宫门票", options=["09:00"], choice="09:00", decided_by="user", must=True, subject=["alice"],
+                            source=dict(event=t_new["receipt"]["event_id"], basis="user_explicit"),
+                            locked_paths={"/blocks/d1-b1": locks.pointer(lisbon, "/blocks/d1-b1")})]))
+
+
+def test_k6_unplanned_trip_adopts_month_day_only_fare(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, paris_plan())
+    fare = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/april-stay", quote="EUR 210",
+        claim="Danube Hotel 04-02—05 3 晚：€210",
+    )))
+    assert fare["status"] == "sourced" and fare["stored_in_trip"] is None
+    opened = service.turn("local", "开四月维也纳行程", new_trip="2027-04-vienna", scenario="plan")
+    assert opened["adopted_fares"] == [fare["evidence"]["id"]]
+    assert len(service.store.all("evidence", "local")) == 1
