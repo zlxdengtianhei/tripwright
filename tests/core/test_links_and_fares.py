@@ -153,10 +153,12 @@ def test_ground_legs_and_a_stay_give_omio_flixbus_airbnb_and_hostelworld_offline
     assert service.store.all("evidence", "alice") == before
 
 
-def test_a_ground_city_without_an_id_is_refused_and_says_which_cities_it_knows(make):
+def test_a_ground_city_without_an_id_reports_unlinked_instead_of_failing_whole_call(make):
     service = make(anchored_plan(), router=offline)
-    with pytest.raises(ValueError, match="No bus and train search city for 'Atlantis'.*vienna"):
-        query(service, "links", legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-03-15", "by": "ground"}])
+    unlisted = query(service, "links", legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-03-15", "by": "ground"}])
+    assert unlisted["status"] == "links" and unlisted["links"] == []
+    assert len(unlisted["unlinked"]) == 1
+    assert unlisted["unlinked"][0]["missing"] == ["Atlantis"] and "Atlantis" in unlisted["unlinked"][0]["note"]
     with pytest.raises(ValueError, match="full date"):
         query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03", "by": "ground"}])
     with pytest.raises(ValueError, match="by"):

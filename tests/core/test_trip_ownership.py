@@ -719,9 +719,8 @@ def test_web_evidence_fare_from_to_refusals_show_both_paths_and_keep_pending_ado
     base = dict(type="fare", read_from="connector", url="https://www.kiwi.com/u/fromto", quote="89 EUR",
                 claim="BER-HEL 2027-03-15", date="2027-03-15")
 
-    # Out-of-table small towns, typos, unknown codes, empty, country-qualified Basel, unknown ISO-3 / all-caps:
-    for bad in ("", "   ", "Mittenwald", "Hallstatt", "Colmar", "Bellagio", "Lodnon", "ZZZ", "LOND",
-                "Basel, US", "Basel, CH", "Atlantis, USA", "SAN GIMIGNANO", "Basel SBB"):
+    # Empty/whitespace `from`/`to` remain refused as malformed input:
+    for bad in ("", "   "):
         for kwargs, field in (
             ({"from": bad, "to": "HEL"}, "from"),
             ({"from": "BER", "to": bad}, "to"),
@@ -731,14 +730,47 @@ def test_web_evidence_fare_from_to_refusals_show_both_paths_and_keep_pending_ado
             msg = str(exc_info.value)
             assert f"arguments.{field}" in msg, (bad, field, msg)
             assert "omit from/to" in msg and "3-letter IATA" in msg, (bad, field, msg)
-            if bad == "Lodnon":
-                assert "London, GB (LON)" in msg
 
-    # Ambiguous city names and multi-code route strings (e.g. putting "VIE-MUC" into `from`)
-    for ambig, expected in (("Birmingham", r"Birmingham, GB \(BHX\)"), ("Florence", r"Florence, IT \(FLR\)")):
-        with pytest.raises(ValueError, match=expected) as exc_info:
-            asyncio.run(service.query("local", "web_evidence", dict(base, **{"from": ambig, "to": "HEL"})))
-        assert "arguments.from" in str(exc_info.value) and "omit from/to" in str(exc_info.value)
+    # Known ground stations (e.g. Basel SBB, Prague hl.n., Frankfurt Hbf, Amsterdam Centraal) resolve cleanly:
+    for idx, station in enumerate(("Basel SBB", "Prague hl.n.", "Frankfurt Hbf", "Amsterdam Centraal")):
+        ok_station = asyncio.run(service.query("local", "web_evidence", dict(
+            base, url=f"https://www.kiwi.com/u/fromto-stn-{idx}", **{"from": station, "to": "HEL"},
+        )))
+        assert ok_station["status"] == "sourced" and "unmatched" not in ok_station
+        assert ok_station["evidence"]["from"] == station
+
+    # Out-of-table small towns, typos, unknown codes, country-qualified Basel, unknown ISO-3 / all-caps, and
+    # ambiguous bare city names record the fare instead of dropping it, and report the unmatched end(s):
+    for idx, unmatched_val in enumerate((
+        "Mittenwald", "Hallstatt", "Colmar", "Bellagio", "Lodnon", "ZZZ", "LOND",
+        "Basel, US", "Basel, CH", "Atlantis, USA", "SAN GIMIGNANO",
+    )):
+        for suffix, kwargs, field in (
+            ("f", {"from": unmatched_val, "to": "HEL"}, "from"),
+            ("t", {"from": "BER", "to": unmatched_val}, "to"),
+        ):
+            res = asyncio.run(service.query("local", "web_evidence", dict(
+                base, url=f"https://www.kiwi.com/u/unmatched-{idx}-{suffix}", **kwargs,
+            )))
+            assert res["status"] == "sourced", (unmatched_val, field, res)
+            assert [u["field"] for u in res["unmatched"]] == [field], (unmatched_val, field, res)
+            assert res["unmatched"][0]["value"] == unmatched_val
+            if unmatched_val == "Lodnon":
+                assert "London, GB (LON)" in res["unmatched"][0]["reason"]
+
+    for idx, (ambig, expected) in enumerate((("Birmingham", "Birmingham, GB (BHX)"), ("Florence", "Florence, IT (FLR)"))):
+        res = asyncio.run(service.query("local", "web_evidence", dict(
+            base, url=f"https://www.kiwi.com/u/ambig-{idx}", **{"from": ambig, "to": "HEL"},
+        )))
+        assert res["status"] == "sourced"
+        assert [u["field"] for u in res["unmatched"]] == ["from"]
+        assert expected in res["unmatched"][0]["reason"]
+
+    # Same unmatched place on both ends is still refused as a degenerate self-loop:
+    with pytest.raises(ValueError, match=r"same place.*omit from/to"):
+        asyncio.run(service.query("local", "web_evidence", dict(
+            base, url="https://www.kiwi.com/u/same-unmatched", **{"from": "Mittenwald", "to": "mittenwald"},
+        )))
 
     for multi in ("VIE-MUC", "BER→HEL", "MUC / FCO", "New York EWR JFK"):
         with pytest.raises(ValueError, match=r"it holds more than one code") as exc_info:

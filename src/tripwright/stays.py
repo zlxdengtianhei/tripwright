@@ -155,12 +155,13 @@ def _structured_leg_end(value: str) -> str:
     """Resolve a structured fare `from`/`to` value for overnight leg matching.
     Ground-city names whose code is only an airport of a nearby bigger city keep their town name so `stays.keys` does
     not collapse a bus town into that bigger city; every other validated place uses `links.fare_place` (e.g. 'BER',
-    'KGS', 'YXU', 'FLO', 'Basel') so 3-letter city names and country-qualified secondary cities never collide."""
+    'KGS', 'YXU', 'FLO', 'PRG', 'FRA', 'AMS', 'Basel', 'Galway') so stations, 3-letter city names and country-qualified
+    secondary cities never collide."""
     from tripwright.render import links
 
     text = str(value or "").strip()
     try:
-        resolved_code = links.fare_place(text)
+        resolved_code = links.fare_place(text, field="from")
     except ValueError:
         return text
     places = links.flight_places()["places"]
@@ -187,7 +188,7 @@ def claim_leg(claim, today: Date, *, date: str | None = None,
             return None
         from tripwright.render import links
         try:
-            if links.fare_place(origin) == links.fare_place(destination):
+            if links.fare_place(origin, field="from") == links.fare_place(destination, field="to"):
                 return None
         except ValueError:
             pass
