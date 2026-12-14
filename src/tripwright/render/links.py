@@ -163,23 +163,37 @@ def _known_code(text: str) -> str | None:
     return None
 
 
-def _refuse_fare_place(value: str, why: str | None = None) -> None:
+def _refuse_fare_place(value: str, why: str | None = None, *, field: str = "place") -> None:
     detail = f": {why}" if why else ""
+    if field == "place":
+        raise ValueError(
+            f"arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
+            f"(e.g. 'MUC', 'PAR'), got {value!r}{detail}; omit place to record the fare anyway "
+            f"(reminders then clear by date), or pass a city name or 3-letter IATA city code in the table"
+        )
     raise ValueError(
-        f"arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
-        f"(e.g. 'MUC', 'PAR'), got {value!r}{detail}; omit place to record the fare anyway "
-        f"(reminders then clear by date), or pass a city name or 3-letter IATA city code in the table"
+        f"arguments.{field} needs a city or airport name (e.g. 'Berlin', 'London Heathrow') or a 3-letter IATA code "
+        f"(e.g. 'BER', 'LHR'), got {value!r}{detail}; omit from/to to record the fare anyway, "
+        f"or pass a city or airport name or 3-letter IATA code in the table"
     )
 
 
-def fare_place(value: str) -> str:
-    """Resolve a room fare's `place` to a known IATA city/airport code (or a ground_cities.yaml city name when the
-    city only appears there, e.g. Basel), following `links`'s own place lookup. Unknown or ambiguous names are refused
-    with how to fix them (including omitting `place` for out-of-table towns)."""
+def fare_place(value: str, *, field: str = "place") -> str:
+    """Resolve a fare's `place`, `from`, or `to` to a known IATA city/airport code (or a ground_cities.yaml city name
+    when the city only appears there, e.g. Basel), following `links`'s own place lookup. Unknown or ambiguous names
+    are refused with how to fix them (including omitting `place` or `from`/`to` for out-of-table towns)."""
+    def _refuse_unsure(why: str) -> None:
+        if field == "place":
+            raise ValueError(f"arguments.place needs a city name or IATA city code, got {value!r}: {why}")
+        raise ValueError(
+            f"arguments.{field} needs a city or airport name or 3-letter IATA code, got {value!r}: {why}; "
+            f"or omit from/to to record the fare anyway"
+        )
+
     def _from_table(name: str) -> str | None:
         found = flight_place(name)
         if isinstance(found, Unsure):
-            raise ValueError(f"arguments.place needs a city name or IATA city code, got {value!r}: {found}")
+            _refuse_unsure(found)
         return found
 
     def _ground(name: str) -> str | None:
@@ -188,7 +202,7 @@ def fare_place(value: str) -> str:
 
     text = str(value or "").strip()
     if not text:
-        _refuse_fare_place("")
+        _refuse_fare_place("", field=field)
     if re.fullmatch(r"[A-Za-z]{3}", text):
         if text.isupper() or text.islower():
             result = _known_code(text) or _from_table(text)
@@ -204,14 +218,19 @@ def fare_place(value: str) -> str:
             result = (_from_table(text) if exact_cities else None) or _known_code(text) or _from_table(text)
         if result or (result := _ground(text)):
             return result
-        _refuse_fare_place(value, refused(text))
+        _refuse_fare_place(value, refused(text), field=field)
     capitals = not any(char.islower() for char in text)
     if capitals and (result := _from_table(text)):
         return result
     written = sorted(set(WRITTEN_CODE.findall(text)))
     if len(written) > 1 and (not capitals or sum(1 for item in written if _known_code(item)) > 1):
-        raise ValueError(f"arguments.place takes one city name or IATA code, got {value!r}: it holds more than one "
-                         "code; pass one city name or IATA city code")
+        if field == "place":
+            raise ValueError(f"arguments.place takes one city name or IATA code, got {value!r}: it holds more than one "
+                             "code; pass one city name or IATA city code")
+        raise ValueError(
+            f"arguments.{field} takes one city or airport name or 3-letter IATA code, got {value!r}: it holds more "
+            f"than one code; pass one city or airport name or 3-letter IATA code, or omit from/to to record the fare anyway"
+        )
     if len(written) == 1:
         item = written[0]
         rest = re.sub(r"^[\s,.;:()\-–—]+|[\s,.;:()\-–—]+$", "", WRITTEN_CODE.sub(" ", text, count=1))
@@ -229,7 +248,7 @@ def fare_place(value: str) -> str:
                 rest_hits = table["names"].get(folded(rest), set()) | table["names"].get("".join(name_words(rest)), set())
                 if _known_code(item) and any(related(item, place[1]) for place in rest_hits):
                     return item
-                raise ValueError(f"arguments.place needs a city name or IATA city code, got {value!r}: {other}")
+                _refuse_unsure(other)
             # `rest` is unknown in flight_places.tsv: ignore an all-caps word ("SAN GIMIGNANO") or a trailing
             # comma-separated 3-letter country code ("Atlantis, USA", "Colmar, FRA").
             if not capitals and not re.search(rf",\s*{item}\s*$", text) and (result := _known_code(item)):
@@ -238,7 +257,7 @@ def fare_place(value: str) -> str:
         return result
     if result := _ground(text):
         return result
-    _refuse_fare_place(value, refused(text))
+    _refuse_fare_place(value, refused(text), field=field)
 
 
 def within(written: str, text: str) -> str:

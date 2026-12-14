@@ -709,6 +709,140 @@ def test_web_evidence_fare_place_all_caps_multicode_and_iso3_edges(repo_service)
         assert links.fare_place(plain_basel) == "Basel"
 
 
+def test_web_evidence_fare_from_to_refusals_show_both_paths_and_keep_pending_adoption(repo_service):
+    """Invalid, unknown, ambiguous, multi-code, half-specified, non-string, or conflicting `from`/`to` on
+    `web_evidence` refuse with actionable two-path guidance; omitting `from`/`to` records cleanly; staged fares
+    preserve `from`/`to`/`date` across trip adoption."""
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    base = dict(type="fare", read_from="connector", url="https://www.kiwi.com/u/fromto", quote="89 EUR",
+                claim="BER-HEL 2027-03-15", date="2027-03-15")
+
+    # Out-of-table small towns, typos, unknown codes, empty, country-qualified Basel, unknown ISO-3 / all-caps:
+    for bad in ("", "   ", "Mittenwald", "Hallstatt", "Colmar", "Bellagio", "Lodnon", "ZZZ", "LOND",
+                "Basel, US", "Basel, CH", "Atlantis, USA", "SAN GIMIGNANO", "Basel SBB"):
+        for kwargs, field in (
+            ({"from": bad, "to": "HEL"}, "from"),
+            ({"from": "BER", "to": bad}, "to"),
+        ):
+            with pytest.raises(ValueError) as exc_info:
+                asyncio.run(service.query("local", "web_evidence", dict(base, **kwargs)))
+            msg = str(exc_info.value)
+            assert f"arguments.{field}" in msg, (bad, field, msg)
+            assert "omit from/to" in msg and "3-letter IATA" in msg, (bad, field, msg)
+            if bad == "Lodnon":
+                assert "London, GB (LON)" in msg
+
+    # Ambiguous city names and multi-code route strings (e.g. putting "VIE-MUC" into `from`)
+    for ambig, expected in (("Birmingham", r"Birmingham, GB \(BHX\)"), ("Florence", r"Florence, IT \(FLR\)")):
+        with pytest.raises(ValueError, match=expected) as exc_info:
+            asyncio.run(service.query("local", "web_evidence", dict(base, **{"from": ambig, "to": "HEL"})))
+        assert "arguments.from" in str(exc_info.value) and "omit from/to" in str(exc_info.value)
+
+    for multi in ("VIE-MUC", "BER→HEL", "MUC / FCO", "New York EWR JFK"):
+        with pytest.raises(ValueError, match=r"it holds more than one code") as exc_info:
+            asyncio.run(service.query("local", "web_evidence", dict(base, **{"from": multi, "to": "HEL"})))
+        assert "arguments.from" in str(exc_info.value) and "omit from/to" in str(exc_info.value)
+
+    # Non-string `from`/`to`
+    for bad_type in (123, ["BER"], {"name": "Berlin"}):
+        with pytest.raises(ValueError) as exc_info:
+            asyncio.run(service.query("local", "web_evidence", dict(base, **{"from": bad_type, "to": "HEL"})))
+        msg = str(exc_info.value)
+        assert "arguments.from" in msg and "omit from/to" in msg
+
+    # Only one of `from` or `to` supplied
+    for partial, missing in (({"from": "BER"}, "to"), ({"to": "HEL"}, "from")):
+        with pytest.raises(ValueError) as exc_info:
+            asyncio.run(service.query("local", "web_evidence", dict(base, **partial)))
+        msg = str(exc_info.value)
+        assert f"missing arguments.{missing}" in msg and "omit from/to" in msg
+
+    # `place` combined with `from`/`to`
+    with pytest.raises(ValueError, match=r"do not go together"):
+        asyncio.run(service.query("local", "web_evidence", dict(base, **{"from": "BER", "to": "HEL", "place": "Berlin"})))
+
+    # Non-fare `web_evidence` with `from`/`to`
+    with pytest.raises(ValueError, match=r"only for type='fare'"):
+        asyncio.run(service.query("local", "web_evidence", dict(
+            type="rule", read_from="page", url="https://example.com/rule", quote="Rule text",
+            claim="Some rule", check_quote=False, **{"from": "BER", "to": "HEL"},
+        )))
+
+    # Invalid `read_from` (e.g. `read_from="user"` for user-stated fares, with or without URL):
+    # `type='fare'` refusal tells the host to use `page`/`connector` with a URL, or `propose` (since `turn` keeps
+    # user words) for URL-less user-stated prices; non-fare keeps the standard enum refusal.
+    with pytest.raises(ValueError) as exc_info:
+        asyncio.run(service.query("local", "web_evidence", {
+            "type": "fare", "read_from": "user", "quote": "Eurostar €78",
+            "claim": "Eurostar London to Paris 2027-03-12 €78 (user-reported)",
+            "date": "2027-03-12", "from": "London", "to": "Paris",
+        }))
+    msg_no_url = str(exc_info.value)
+    assert "arguments.url is required" in msg_no_url
+    assert "arguments.read_from must be 'page', 'search_snippet' or 'connector', got 'user'" in msg_no_url
+    assert "turn" in msg_no_url and "propose" in msg_no_url and "read_from='page'" in msg_no_url
+
+    with pytest.raises(ValueError) as exc_info:
+        asyncio.run(service.query("local", "web_evidence", dict(
+            base, read_from="user", **{"from": "BER", "to": "HEL"},
+        )))
+    msg_with_url = str(exc_info.value)
+    assert "arguments.url is required" not in msg_with_url
+    assert "arguments.read_from must be 'page', 'search_snippet' or 'connector', got 'user'" in msg_with_url
+    assert "read_from='page'" in msg_with_url and "read_from='connector'" in msg_with_url and "propose" in msg_with_url
+
+    with pytest.raises(ValueError, match=r"arguments\.read_from must be 'page', 'search_snippet' or 'connector', got string"):
+        asyncio.run(service.query("local", "web_evidence", dict(
+            type="rule", read_from="user", url="https://example.com/rule", quote="Rule text",
+            claim="Some rule", check_quote=False,
+        )))
+
+    # Following the first path (omitting `from`/`to`) succeeds cleanly with neither key stored.
+    omitted = asyncio.run(service.query("local", "web_evidence", base))
+    assert omitted["status"] == "sourced"
+    assert "from" not in omitted["evidence"] and "to" not in omitted["evidence"]
+
+    # Same-place `from` and `to` (same code, city+code, case variant, ground alias, secondary city+code, airport+code)
+    # must be refused with actionable paths; same-city airport transfers (CDG->ORY) remain valid.
+    for same_from, same_to, expected_code in (
+        ("BER", "BER", "BER"),
+        ("Berlin", "BER", "BER"),
+        ("ber", "BER", "BER"),
+        ("Basel", "Bâle", "Basel"),
+        ("Florence, US", "FLO", "FLO"),
+        ("London Heathrow", "LHR", "LHR"),
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            asyncio.run(service.query("local", "web_evidence", dict(
+                base, url=f"https://www.kiwi.com/u/same-{same_from}-{same_to}",
+                claim=f"{same_from}-{same_to} 2027-03-15", **{"from": same_from, "to": same_to},
+            )))
+        msg = str(exc_info.value)
+        assert f"same place ({expected_code})" in msg, (same_from, same_to, msg)
+        assert "omit from/to" in msg and "3-letter IATA" in msg and "arguments.place" in msg, (same_from, same_to, msg)
+
+    transfer = asyncio.run(service.query("local", "web_evidence", dict(
+        base, url="https://www.kiwi.com/u/cdg-ory", claim="CDG-ORY shuttle 2027-03-15",
+        **{"from": "CDG", "to": "ORY"},
+    )))
+    assert transfer["status"] == "sourced"
+    assert transfer["evidence"]["from"] == "CDG" and transfer["evidence"]["to"] == "ORY"
+
+    # Valid `from`/`to`/`date` falling in Vienna while on Paris stages and preserves fields on adoption.
+    staged = asyncio.run(service.query("local", "web_evidence", dict(
+        base, url="https://www.kiwi.com/u/vienna-leg", claim="VIE-MUC 2027-04-02",
+        **{"date": "2027-04-02", "from": "VIE", "to": "MUC"},
+    )))
+    assert staged["stored_in_trip"] is None and staged["trip_mismatch"]["target"] == "2027-04-vienna"
+    assert staged["evidence"]["from"] == "VIE" and staged["evidence"]["to"] == "MUC"
+    service.turn("local", "Switch to Vienna", trip="2027-04-vienna", scenario="status")
+    adopted = [e for e in service.store.all("evidence", "local") if e.get("url") == "https://www.kiwi.com/u/vienna-leg"]
+    assert len(adopted) == 1 and adopted[0]["from"] == "VIE" and adopted[0]["to"] == "MUC" and adopted[0]["date"] == "2027-04-02"
+
+
+
 
 # --- Contract 3: Text alone NEVER switches trips (all 3 review rounds' probes) --------------------------------------
 
@@ -847,7 +981,9 @@ def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_determi
     query_args = tools["query"]["inputSchema"]["properties"]["arguments"]
     assert query_args["type"] == "object" and "properties" not in query_args
     assert "date" in query_args["description"] and "place" in query_args["description"] and "YYYY-MM-DD" in query_args["description"]
-    assert "date?,place?" in tools["query"]["description"]
+    assert "from" in query_args["description"] and "to" in query_args["description"]
+    assert "read_from" in query_args["description"] and "propose" in query_args["description"]
+    assert "date?,place?,from?,to?" in tools["query"]["description"]
 
     # AST check on trips.py: no model calls, no network, no recall/links city/intent heuristics.
     source = Path(trips.__file__).read_text(encoding="utf-8")

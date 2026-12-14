@@ -151,12 +151,47 @@ def room_day(claim, today: Date) -> str | None:
 RETURN = re.compile(r"\breturn(?:ing)?\b|\binbound\b|\s\+\s|返程|回程", re.IGNORECASE)
 
 
-def claim_leg(claim, today: Date, *, date: str | None = None) -> tuple | None:
-    """The leg a fare's claim describes, (from, to, YYYY-MM-DD, "air" for codes), or None when it names no route or
-    no date: codes first ("CDG→LGW / STN→VIE": CDG to VIE), else two names around an arrow or "to". When structured
-    `date` is provided, use it directly instead of parsing dates from `claim`. A round trip counts its way out only
-    ("LHR→VIE 14 Jun, return VIE→LHR 22 Jun": in replays the return's codes with the way out's date put a night where
-    there was none)."""
+def _structured_leg_end(value: str) -> str:
+    """Resolve a structured fare `from`/`to` value for overnight leg matching.
+    Ground-city names whose code is only an airport of a nearby bigger city keep their town name so `stays.keys` does
+    not collapse a bus town into that bigger city; every other validated place uses `links.fare_place` (e.g. 'BER',
+    'KGS', 'YXU', 'FLO', 'Basel') so 3-letter city names and country-qualified secondary cities never collide."""
+    from tripwright.render import links
+
+    text = str(value or "").strip()
+    try:
+        resolved_code = links.fare_place(text)
+    except ValueError:
+        return text
+    places = links.flight_places()["places"]
+    if (links.ground_names().get(links.folded(text))
+            and ("airport", resolved_code) in places
+            and ("city", resolved_code) not in places):
+        return text
+    return resolved_code
+
+
+def claim_leg(claim, today: Date, *, date: str | None = None,
+              origin: str | None = None, destination: str | None = None) -> tuple | None:
+    """The leg a fare describes, (from, to, YYYY-MM-DD, mode), or None when it names no route or no date. When
+    structured `origin` and `destination` are given (from `web_evidence`'s `from`/`to`), use them directly instead of
+    parsing routes from `claim`; when structured `date` is also given, `claim` is not read at all. Without structured
+    `origin`/`destination`, fall back to `claim`: codes first ("CDG→LGW / STN→VIE": CDG to VIE), else two names around
+    an arrow or "to", taking the way out only for a round trip."""
+    if origin and destination:
+        when = day(date) if date else first_date(RETURN.split(str(claim or ""), maxsplit=1)[0], today)
+        if when is None:
+            return None
+        start, end = _structured_leg_end(origin), _structured_leg_end(destination)
+        if start.casefold() == end.casefold():
+            return None
+        from tripwright.render import links
+        try:
+            if links.fare_place(origin) == links.fare_place(destination):
+                return None
+        except ValueError:
+            pass
+        return start, end, when.isoformat(), None
     text = RETURN.split(str(claim or ""), maxsplit=1)[0]
     when = day(date) if date else first_date(text, today)
     if when is None:
@@ -307,14 +342,22 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
     check-in is given once. A leg within one place (Newark to JFK, both New York) neither arrives nor leaves: a
     same-day change of airport does not take the night away. `booked` holds the check-in dates the plan already
     sleeps somewhere."""
-    dated = [(leg[0], leg[1], when, keys(leg[0], mode(leg)), keys(leg[1], mode(leg)), mode(leg)) for leg in legs
-             if (when := day(leg[2])) is not None]
+    dated = []
+    for leg in legs:
+        when = day(leg[2])
+        if when is None:
+            continue
+        by = mode(leg)
+        start, there = keys(leg[0], by), keys(leg[1], by)
+        if start & there:
+            continue
+        dated.append((leg[0], leg[1], when, start, there, by))
     if not dated:
         return []
     home = min(dated, key=lambda leg: leg[2])[3]
     found, seen = [], set()
     for origin, destination, arrived, start, there, by in dated:
-        if not there or there & home or there & start:
+        if not there or there & home:
             continue
         onward = sorted((leg for leg in dated if leg[3] & there and not leg[4] & there and leg[2] >= arrived),
                         key=lambda leg: leg[2])

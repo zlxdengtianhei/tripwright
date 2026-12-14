@@ -183,6 +183,33 @@ def test_web_evidence_fare_cli_date_and_place_flags(tmp_path, capsys, monkeypatc
     assert refused.out == ""
     assert "omit place" in refused.err and "3-letter IATA city code" in refused.err
 
+    # CLI `--from` and `--to` on `query web_evidence` store structured leg fields and refuse out-of-table places with both paths.
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.kiwi.com/ber-hel-cli",
+        "--quote", "120 EUR", "--claim", "BER-HEL 18 Jun 2027",
+        "--date", "2027-06-18", "--from", "BER", "--to", "HEL",
+        "--providers", "synthetic",
+    ]) == 0
+    payload_leg = json.loads(capsys.readouterr().out)
+    assert payload_leg["status"] == "sourced"
+    assert payload_leg["evidence"]["from"] == "BER"
+    assert payload_leg["evidence"]["to"] == "HEL"
+    assert payload_leg["evidence"]["date"] == "2027-06-18"
+
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.kiwi.com/bad-leg-cli",
+        "--quote", "99 EUR", "--claim", "Mittenwald-Hallstatt 2027-06-18",
+        "--date", "2027-06-18", "--from", "Mittenwald", "--to", "Hallstatt",
+        "--providers", "synthetic",
+    ]) == 1
+    refused_leg = capsys.readouterr()
+    assert refused_leg.out == ""
+    assert "omit from/to" in refused_leg.err and "3-letter IATA" in refused_leg.err
+
 
 
 # --- real stdio ----------------------------------------------------------------------------------------------------------
