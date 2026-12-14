@@ -230,7 +230,8 @@ class Arguments(BaseModel):
         "London Heathrow; the service turns them into codes and says which), and YYYY-MM-DD, or YYYY-MM for a month of "
         "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
         "an open jaw (up to 6 legs). by=\"ground\" makes a leg a bus and train search (Omio, FlixBus) between two cities "
-        "named in words, e.g. Paris to Vienna, each leg its own search; a city the service has no ID for is refused."))
+        "named in words, e.g. Paris to Vienna, each leg its own search; a city the service has no ID for is refused, "
+        "unless the legs put a night on the way: then the answer carries `stay` and names the leg in `not_searched`."))
     checkin: str | None = Field(default=None, description="links: a stay's first night, YYYY-MM-DD.")
     checkout: str | None = Field(default=None, description="links: the day a stay ends, YYYY-MM-DD.")
     adults: int | None = Field(default=None, ge=1, le=9, description="links: adults travelling; default 1.")
@@ -1649,30 +1650,26 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
     found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
              or told is None or stays.night_key(night) not in told]
 
-    def search(ground):
+    def search(unsearched=None):
         return links.search_links(legs=legs or None, ground=ground or None, place=place, checkin=arguments.get("checkin"), checkout=arguments.get("checkout"),
                                   adults=arguments.get("adults", 1), rooms=arguments.get("rooms", 1), currency=arguments.get("currency"),
-                                  partner=os.environ.get("TRIPWRIGHT_SKYSCANNER_PARTNER_ID") or None)
-
-    def searchable(leg):
-        try:
-            return bool(links.ground_city(leg[0]) and links.ground_city(leg[1]))
-        except ValueError:
-            return False
+                                  partner=os.environ.get("TRIPWRIGHT_SKYSCANNER_PARTNER_ID") or None, unsearched=unsearched)
 
     missed = {}
     try:
-        rows = search(ground)
+        rows = search()
     except links.NoGroundCity as error:
+        refused = ValueError(f"Invalid query arguments: {error}")
         if not found:
-            raise ValueError(f"Invalid query arguments: {error}") from None
-        missed = dict(legs=list(dict.fromkeys(f"{origin} → {destination} {day}" for origin, destination, day in ground
-                                              if not searchable((origin, destination)))), why=str(error))
-        kept = [leg for leg in ground if searchable(leg)]
-        try:
-            rows = search(kept) if legs or kept or place else []
+            raise refused from None
+        unsearched = []
+        try:  # the same checks, the cities without an ID left out; any other problem refuses as before, word for word
+            rows = search(unsearched)
         except ValueError:
-            raise ValueError(f"Invalid query arguments: {error}") from None
+            raise refused from None
+        names = list(dict.fromkeys(name for *_, each in unsearched for name in each))
+        missed = dict(legs=list(dict.fromkeys(f"{origin} → {destination} {day}" for origin, destination, day, _ in unsearched)),
+                      why=str(links.NoGroundCity(*names)))
     except ValueError as error:
         raise ValueError(f"Invalid query arguments: {error}") from None
     names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com", "omio": "Omio",

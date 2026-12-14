@@ -335,3 +335,58 @@ def test_a_links_call_with_a_ground_city_it_cannot_search_still_tells_the_night_
     assert later["links"] == [] and later["not_searched"]["legs"] == ["Atlantis → Paris 2027-04-10"]
     assert [(each["place"], each["checkin"]) for each in later["stay"]["nights"]] == [("Paris", "2027-04-10")]
     assert later["summary"].startswith("这几段的城市没有车票搜索编号，没给链接")
+
+
+# --- the night a refused ground leg makes: only when the missing ID is the one problem (2026-12-14 review) ---------
+
+FLY_ON = {"from": "CDG", "to": "LIS", "date": "2027-05-11"}
+BUS_IN = {"from": "Mittenwald", "to": "Paris", "date": "2027-05-10", "by": "bus"}
+
+
+@pytest.mark.parametrize("before, arguments", [
+    (None, dict(legs=[BUS_IN, {"from": "Paris", "to": "Lyon", "date": "2027-02-30", "by": "train"}, FLY_ON])),
+    (None, dict(legs=[BUS_IN, {"from": "Paris", "to": "Lyon", "date": "2027-05", "by": "train"}, FLY_ON])),
+    (None, dict(legs=[BUS_IN, FLY_ON], place="Paris", checkin="2027-05-11", checkout="2027-05-10")),
+    (dict(legs=[FLY_ON]), dict(legs=[BUS_IN], checkin="2027-05-10")),
+    (dict(legs=[FLY_ON]), dict(legs=[BUS_IN], place="", checkin="2027-05-10", checkout="2027-05-11")),
+    (None, dict(legs=[{"from": "VIE", "to": "CDG", "date": "2027-05-09"}, {"from": "CDG", "to": "LIS", "date": "2027-05-10"},
+                      dict(BUS_IN, date="2027-05-32")])),
+    (None, dict(legs=[BUS_IN, {"from": "Kufstein", "to": "Lyon", "date": "2027-05", "by": "train"}, FLY_ON])),
+], ids=["kept-leg-bad-day", "kept-leg-month", "checkout-first", "checkin-alone", "empty-place", "unsearched-bad-day",
+        "unsearched-month"])
+def test_a_ground_city_without_an_id_and_any_other_wrong_argument_is_refused_as_before(make, monkeypatch, before, arguments):
+    """The legs put a night in Paris, and one more argument is wrong: the call is refused with the same words as
+    when no night is in the legs, never answered."""
+    from tripwright.render import links
+
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    if before:
+        query(service, "links", **before)
+    with pytest.raises(ValueError) as refused:
+        query(service, "links", **arguments)
+    assert str(refused.value) == f"Invalid query arguments: {links.NoGroundCity('Mittenwald')}"
+
+
+def test_a_searchable_ground_leg_keeps_its_links_beside_one_without_an_id(make, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    answer = query(make(None, router=offline), "links", legs=[
+        {"from": "Vienna", "to": "Munich", "date": "2027-04-09", "by": "train"},
+        {"from": "Atlantis", "to": "Paris", "date": "2027-04-10", "by": "bus"}, {"from": "CDG", "to": "LHR", "date": "2027-04-11"}])
+    assert [(each["place"], each["checkin"]) for each in answer["stay"]["nights"]] == [("Paris", "2027-04-10")]
+    ground = [row for row in answer["links"] if row["site"] in ("omio", "flixbus")]
+    assert {row["site"] for row in ground} == {"omio", "flixbus"} and all("2027" in row["url"] for row in ground)
+    assert "Munich" in next(row["url"] for row in ground if row["site"] == "omio")
+    assert "skyscanner" in {row["site"] for row in answer["links"]}
+    assert answer["not_searched"]["legs"] == ["Atlantis → Paris 2027-04-10"]
+
+
+def test_not_searched_names_every_city_without_an_id():
+    from tripwright.render import links
+
+    answer = fare_links(dict(legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-04-10", "by": "bus"},
+                                   {"from": "Paris", "to": "Lemuria", "date": "2027-04-11", "by": "train"}]), "en")
+    assert [(each["place"], each["checkin"]) for each in answer["stay"]["nights"]] == [("Paris", "2027-04-10")]
+    assert answer["not_searched"]["legs"] == ["Atlantis → Paris 2027-04-10", "Paris → Lemuria 2027-04-11"]
+    assert answer["not_searched"]["why"] == str(links.NoGroundCity("Atlantis", "Lemuria"))
+    assert "'Atlantis', 'Lemuria'" in answer["not_searched"]["why"] and answer["links"] == []
