@@ -201,46 +201,61 @@ def _place_tokens(name: str, by: str | None = None) -> frozenset[str]:
     room fare's `place` against a night without guessing from free-form claim text."""
     from tripwright.render import links
 
-    tokens = set(keys(name, by))
+    text = str(name or "").strip()
+    if not text:
+        return frozenset()
     try:
-        code = links.fare_place(name)
+        code = links.fare_place(text)
     except ValueError:
-        code = None
-    if code:
-        places = links.flight_places()["places"]
-        spellings = links.flight_places()["spellings"]
-        if ("city", code) in places:
-            tokens.add("code:" + code)
-            primary = spellings.get(("city", code), [None])[0]
+        return keys(text, by)
+    tokens = {"name:" + links.folded(text)}
+    ground = links.ground_names().get(links.folded(text))
+    if ground:
+        tokens.add("ground:" + ground)
+    places = links.flight_places()["places"]
+    spellings = links.flight_places()["spellings"]
+    if ("city", code) in places:
+        tokens.add("code:" + code)
+        primary = spellings.get(("city", code), [None])[0]
+        if primary:
+            tokens.add("city_name:" + links.folded(primary))
+    elif ("airport", code) in places:
+        tokens.add("code:" + code)
+        city = places[("airport", code)][2]
+        town = by == "ground" or (by is None and ground)
+        if not town:
+            tokens.add("code:" + city)
+            primary = spellings.get(("city", city), [None])[0]
             if primary:
                 tokens.add("city_name:" + links.folded(primary))
-        elif ("airport", code) in places:
-            tokens.add("code:" + code)
-            city = places[("airport", code)][2]
-            town = by == "ground" or (by is None and links.ground_names().get(links.folded(name)))
-            if not town:
-                tokens.add("code:" + city)
-                primary = spellings.get(("city", city), [None])[0]
-                if primary:
-                    tokens.add("city_name:" + links.folded(primary))
-        else:
-            ground = links.ground_names().get(links.folded(code))
-            if ground:
-                tokens.add("ground:" + ground)
+    else:
+        ground_code = links.ground_names().get(links.folded(code))
+        if ground_code:
+            tokens.add("ground:" + ground_code)
     return frozenset(tokens)
 
 
 def _night_tokens(night: dict) -> frozenset[str]:
-    """Place identifiers for a night, consulting its arrive/leave leg endpoint when `shown()` turned an ambiguous
-    city's code into a shared name (e.g. FLR/FLO -> 'Florence')."""
+    """Place identifiers for a night, preferring an explicit 3-letter IATA code in its arrive/leave leg (which
+    distinguishes shared names such as FLR/FLO or BCN/BLA) before falling back to `night['place']`."""
+    leg_parts = []
+    for field, index in (("arrive", 1), ("leave", 0)):
+        leg_text = str(night.get(field) or "")
+        if " → " in leg_text:
+            part = leg_text.rsplit(" ", 1)[0].split(" → ", 1)[index].strip()
+            if part:
+                leg_parts.append(part)
+    # Explicit 3-letter uppercase IATA code on the leg (e.g. "VIE → BLA", "VIE → FLR", "VIE → CDG") is unambiguous.
+    code_tokens: set[str] = set()
+    for part in leg_parts:
+        if re.fullmatch(r"[A-Z]{3}", part):
+            code_tokens.update(_place_tokens(part))
+    if any(token.startswith("code:") for token in code_tokens):
+        return frozenset(code_tokens)
     tokens = set(_place_tokens(night["place"]))
     if not any(token.startswith("code:") for token in tokens):
-        for field, index in (("arrive", 1), ("leave", 0)):
-            leg_text = str(night.get(field) or "")
-            if " → " in leg_text:
-                part = leg_text.rsplit(" ", 1)[0].split(" → ", 1)[index].strip()
-                if part:
-                    tokens.update(keys(part))
+        for part in leg_parts:
+            tokens.update(_place_tokens(part))
     return frozenset(tokens)
 
 

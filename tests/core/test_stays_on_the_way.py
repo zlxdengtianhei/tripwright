@@ -407,11 +407,13 @@ def test_structured_place_handles_codes_chinese_accents_ground_cities_and_single
     after_basel = fare_with(service_grd, "Basel Hotel 140 CHF", quote="140 CHF", date="2027-04-09", place="Bâle")
     assert [n["place"] for n in after_basel["stay"]["nights"]] == ["Zürich"]
 
-    # 4. Ambiguous city code disambiguation: Florence IT (FLR) vs Florence US (FLO).
+    # 4. Ambiguous city code disambiguation: Florence IT (FLR) vs Florence US (FLO), and 3-letter city Kos (KGS) vs KOS.
     n_flr = stays.nights([("VIE", "FLR", "2027-04-09", "air"), ("FLR", "MAD", "2027-04-10", "air")])[0]
     n_flo = stays.nights([("ATL", "FLO", "2027-04-09", "air"), ("FLO", "CLT", "2027-04-10", "air")])[0]
     assert [n["arrive"] for n in stays.unpriced([n_flr, n_flo], [("2027-04-09", "Florence, IT")])] == [n_flo["arrive"]]
     assert stays.same_place(n_flr, "FLR") and not stays.same_place(n_flo, "FLR")
+    n_kos = stays.nights([("ATH", "KGS", "2027-04-09", "air"), ("KGS", "VIE", "2027-04-10", "air")])[0]
+    assert stays.same_place(n_kos, "Kos") and stays.same_place(n_kos, "KGS") and not stays.same_place(n_kos, "KOS")
 
 
 def test_structured_date_on_flight_fare_and_same_url_dedup_distinguishes_date_and_place(make, monkeypatch):
