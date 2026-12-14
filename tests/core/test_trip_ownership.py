@@ -220,6 +220,70 @@ def test_propose_days_plan_and_bookings_refused_when_date_falls_in_another_trip(
     assert "2027-03-paris" in str(exc_lis.value) and 'turn(trip="2027-03-paris")' in str(exc_lis.value)
 
 
+def test_propose_checks_plan_start_end_and_booking_fare_dates(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    t_paris = service.turn("local", "更新行程与票价", scenario="plan")
+
+    # 1. Full plan with days=[] whose start/end falls in Vienna is refused.
+    empty_days_wrong_span = dict(
+        id="2027-03-paris", title="Vienna", start="2027-04-02", end="2027-04-05",
+        timezone="Europe/Paris", areas=["paris"], people=[dict(id="p1", name="Traveler")],
+        days=[],
+    )
+    with pytest.raises(ValueError) as exc_span:
+        service.propose("local", ctx_id=t_paris["ctx_id"], base_version=t_paris["base_version"], plan=empty_days_wrong_span)
+    assert "2027-04-vienna" in str(exc_span.value) and 'turn(trip="2027-04-vienna")' in str(exc_span.value)
+
+    # 2. Booking patch whose booking.date is in Paris but bookings[].fares[].date falls in Vienna is refused.
+    booking_with_vienna_fare = dict(
+        id="bk-p1", date="2027-03-14", kind="train", what="Rail pass", subject=["p1"], status="on_site",
+        fares=[dict(
+            id="fare-v1", segment="Vienna -> Salzburg", ticket="Standard", subject=["p1"],
+            amount_per_person=49.0, currency="EUR", date="2027-04-03",
+        )],
+    )
+    with pytest.raises(ValueError) as exc_bf_patch:
+        service.propose("local", ctx_id=t_paris["ctx_id"], base_version=t_paris["base_version"], bookings=[booking_with_vienna_fare])
+    assert "2027-04-vienna" in str(exc_bf_patch.value) and 'turn(trip="2027-04-vienna")' in str(exc_bf_patch.value)
+
+    # 3. Full plan whose days/booking.date are in Paris but bookings[].fares[].date falls in Vienna is refused.
+    plan_with_vienna_fare = deepcopy(paris_plan())
+    plan_with_vienna_fare["bookings"] = [booking_with_vienna_fare]
+    with pytest.raises(ValueError) as exc_bf_plan:
+        service.propose("local", ctx_id=t_paris["ctx_id"], base_version=t_paris["base_version"], plan=plan_with_vienna_fare)
+    assert "2027-04-vienna" in str(exc_bf_plan.value) and 'turn(trip="2027-04-vienna")' in str(exc_bf_plan.value)
+
+    # 4. Booking payment deadline (`due`) falling in another trip is NOT a travel date and remains allowed.
+    t_vienna = service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+    vienna_booking_with_paris_due = dict(
+        id="bk-v-due", date="2027-04-02", due="2027-03-15", kind="hotel", what="Danube Hotel",
+        subject=["p1"], status="to_book", why_now="Free cancellation closes 2027-03-15",
+    )
+    ok_due = service.propose("local", ctx_id=t_vienna["ctx_id"], base_version=t_vienna["base_version"],
+                             bookings=[vienna_booking_with_paris_due])
+    assert ok_due["status"] == "proposed"
+
+    # 5. Uncommitted new trip (2027-05-lisbon) with days=[] whose start/end falls in Vienna is refused,
+    #    while start/end in 2027-05 passes.
+    t_lis = service.turn("local", "Open Lisbon", new_trip="2027-05-lisbon", scenario="plan")
+    lis_wrong_span = dict(
+        id="2027-05-lisbon", title="Lisbon", start="2027-04-02", end="2027-04-05",
+        timezone="Europe/Lisbon", areas=["lisbon"], people=[dict(id="p1", name="Traveler")],
+        days=[],
+    )
+    with pytest.raises(ValueError) as exc_lis_span:
+        service.propose("local", ctx_id=t_lis["ctx_id"], base_version=0, plan=lis_wrong_span)
+    assert "2027-04-vienna" in str(exc_lis_span.value) and 'turn(trip="2027-04-vienna")' in str(exc_lis_span.value)
+
+    lis_ok_span = dict(lis_wrong_span, start="2027-05-01", end="2027-05-04")
+    ok_lis = service.propose("local", ctx_id=t_lis["ctx_id"], base_version=0, plan=lis_ok_span)
+    assert ok_lis["status"] == "proposed"
+
+
 def test_propose_lists_all_matching_other_trips_when_multiple_cover_date(repo_service):
     service, _ = repo_service
     _seed_trip(service, vienna_plan("2027-04-vienna-a", "Vienna A"))

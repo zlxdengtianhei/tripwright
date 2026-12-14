@@ -1865,38 +1865,27 @@ class Tripwright:
             if name not in partial:
                 arguments.pop(name, None)
         current_before = self.versions.current(owner)["plan"]
-        incoming_dates: list[Date] = []
+        patch = None
         if partial:
             if arguments.get("plan") is not None:
                 raise ValueError("Send either the complete plan or days/places/bookings/blocks patches, not both")
             patch = {name: arguments.pop(name) for name in partial}
-            incoming_dates = sorted(set(
-                trips.structured_dates(patch.get("days")) + trips.structured_dates(patch.get("bookings"))
-            ))
-            if self.repository is not None and restored is None and incoming_dates:
-                mismatch = trips.date_mismatch(
-                    self._trips(owner), self.current_trip(owner), incoming_dates,
-                    kind="plan", current_has_plan=bool(current_before),
-                    language="en" if self._reply_language(owner) == "en" else "zh",
-                )
-                if mismatch is not None:
-                    raise ValueError(mismatch["say"])
+            incoming_dates = trips.plan_dates(days=patch.get("days"), bookings=patch.get("bookings"))
+        else:
+            incoming_dates = trips.plan_dates(arguments.get("plan"))
+        if self.repository is not None and restored is None and incoming_dates:
+            mismatch = trips.date_mismatch(
+                self._trips(owner), self.current_trip(owner), incoming_dates,
+                kind="plan", current_has_plan=bool(current_before),
+                language="en" if self._reply_language(owner) == "en" else "zh",
+            )
+            if mismatch is not None:
+                raise ValueError(mismatch["say"])
+        if patch is not None:
             arguments["plan"] = merged_plan(current_before, days=patch.get("days") or [], places=patch.get("places") or [],
                                             bookings=patch.get("bookings") or [])
             if "blocks" in patch:  # after the whole days, so a block of a day sent whole can still be changed
                 arguments["plan"] = merged_blocks(arguments["plan"], patch["blocks"])
-        elif self.repository is not None and restored is None and isinstance(arguments.get("plan"), dict):
-            incoming_dates = sorted(set(
-                trips.structured_dates(arguments["plan"].get("days")) + trips.structured_dates(arguments["plan"].get("bookings"))
-            ))
-            if incoming_dates:
-                mismatch = trips.date_mismatch(
-                    self._trips(owner), self.current_trip(owner), incoming_dates,
-                    kind="plan", current_has_plan=bool(current_before),
-                    language="en" if self._reply_language(owner) == "en" else "zh",
-                )
-                if mismatch is not None:
-                    raise ValueError(mismatch["say"])
         problems = []
         if arguments.get("plan") is not None:
             try:
