@@ -315,6 +315,16 @@ def claim(night: dict, adults: int = 1, language: str = "zh") -> str:
     return f"<哪家>，{night['place']}，{night['checkin']} 入住、{night['checkout']} 退房，{adults} 人，<每晚价还是总价>"
 
 
+# Said every time a night is (2026-12-14): in 9 replays of questions where the user might ride through the night on a
+# night train or bus instead, hosts given the night decided it would be spent on board and priced no room; the user
+# needs both prices to choose. Whether the user asked about a night ride is not read: the service guesses no intent.
+NIGHT_RIDE = {
+    "zh": "打算坐夜车或夜巴过这一晚的，也照样查住一晚的房价、写进回答，让用户比夜车和住一晚这两条路。",
+    "en": " If the plan may be a night train or night bus for this night, still price a room for it and put both in "
+          "the answer, so the user can compare the two ways.",
+}
+
+
 def listing(night: dict, language: str) -> str:
     """One night as the step lists it."""
     if language == "en":
@@ -325,7 +335,8 @@ def listing(night: dict, language: str) -> str:
 def say(found: list[dict], language: str = "zh") -> str:
     """The step, as one to do before answering (2026-12-13: told "if the plan sleeps there, price that night too",
     hosts in 10 replays wrote "I haven't priced a hotel, I can if you like" and priced none). It says the trivago call
-    is filled in only when it is: a place without coordinates leaves them to the host (2026-12-13 review)."""
+    is filled in only when it is: a place without coordinates leaves them to the host (2026-12-13 review). It ends with
+    NIGHT_RIDE."""
     filled = all(isinstance(trivago(night)["arguments"]["latitude"], float) for night in found)
     if language == "en":
         listed = "; ".join(listing(night, language) for night in found)
@@ -337,14 +348,14 @@ def say(found: list[dict], language: str = "zh") -> str:
                 "arguments=stay.record.arguments), with the night's `claim`. 3. In the answer give two or three rooms, "
                 "per night or for the stay, and add the night to the total. Skip a night only when the leg in fact "
                 "arrives the next day or after midnight, or the night is spent on a bus or at an airport, and say why "
-                "(dates are each leg's departure date).")
+                "(dates are each leg's departure date)." + NIGHT_RIDE["en"])
     listed = "；".join(listing(night, language) for night in found)
     call = "照那一晚的 trivago 原样调（参数已填好）" if filled else "照那一晚的 trivago 调，尖括号里的经纬度先填上那座城中心的"
     return (f"写回答前先查途中这一晚的房价，不要改成问用户要不要查：{listed}。总价要把这一晚算进去。"
             f"① 连着 trivago：{call}；没连就给那一晚的 links，写明价在页面上。"
             "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
             "③ 回答里给两三家，写每晚价还是总价，总价算进这一晚。只有那一段其实第二天才到、凌晨才到，或这一晚在车上、机场过，"
-            "才跳过并说一句为什么（日期按各段的出发日算）。")
+            "才跳过并说一句为什么（日期按各段的出发日算）。" + NIGHT_RIDE["zh"])
 
 
 def reminder(found: list[dict], language: str = "zh") -> str:
