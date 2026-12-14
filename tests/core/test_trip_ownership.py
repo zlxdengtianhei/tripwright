@@ -770,6 +770,35 @@ def test_web_evidence_fare_from_to_refusals_show_both_paths_and_keep_pending_ado
             claim="Some rule", check_quote=False, **{"from": "BER", "to": "HEL"},
         )))
 
+    # Invalid `read_from` (e.g. `read_from="user"` for user-stated fares, with or without URL):
+    # `type='fare'` refusal tells the host to use `page`/`connector` with a URL, or `propose` (since `turn` keeps
+    # user words) for URL-less user-stated prices; non-fare keeps the standard enum refusal.
+    with pytest.raises(ValueError) as exc_info:
+        asyncio.run(service.query("local", "web_evidence", {
+            "type": "fare", "read_from": "user", "quote": "Eurostar €78",
+            "claim": "Eurostar London to Paris 2027-03-12 €78 (user-reported)",
+            "date": "2027-03-12", "from": "London", "to": "Paris",
+        }))
+    msg_no_url = str(exc_info.value)
+    assert "arguments.url is required" in msg_no_url
+    assert "arguments.read_from must be 'page', 'search_snippet' or 'connector', got 'user'" in msg_no_url
+    assert "turn" in msg_no_url and "propose" in msg_no_url and "read_from='page'" in msg_no_url
+
+    with pytest.raises(ValueError) as exc_info:
+        asyncio.run(service.query("local", "web_evidence", dict(
+            base, read_from="user", **{"from": "BER", "to": "HEL"},
+        )))
+    msg_with_url = str(exc_info.value)
+    assert "arguments.url is required" not in msg_with_url
+    assert "arguments.read_from must be 'page', 'search_snippet' or 'connector', got 'user'" in msg_with_url
+    assert "read_from='page'" in msg_with_url and "read_from='connector'" in msg_with_url and "propose" in msg_with_url
+
+    with pytest.raises(ValueError, match=r"arguments\.read_from must be 'page', 'search_snippet' or 'connector', got string"):
+        asyncio.run(service.query("local", "web_evidence", dict(
+            type="rule", read_from="user", url="https://example.com/rule", quote="Rule text",
+            claim="Some rule", check_quote=False,
+        )))
+
     # Following the first path (omitting `from`/`to`) succeeds cleanly with neither key stored.
     omitted = asyncio.run(service.query("local", "web_evidence", base))
     assert omitted["status"] == "sourced"
@@ -1004,6 +1033,7 @@ def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_determi
     assert {"from", "to", "date", "by", "arrive"} <= set(leg_props)
     assert "date" in query_args["description"] and "place" in query_args["description"] and "YYYY-MM-DD" in query_args["description"]
     assert "from" in query_args["description"] and "to" in query_args["description"] and "arrive" in query_args["description"]
+    assert "read_from" in query_args["description"] and "propose" in query_args["description"]
     assert "date?,place?,from?,to?,arrive?" in tools["query"]["description"]
     assert "legs:[{from,to,date,by?,arrive?}]" in tools["query"]["description"]
 

@@ -104,7 +104,9 @@ QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
     "additionalProperties": True,
     "description": (
         "Arguments for the chosen kind. For links, pass arrive (YYYY-MM-DD) on any overnight bus/train leg. "
-        "For web_evidence type='fare', pass date (YYYY-MM-DD) plus from/to (and arrive for a night leg) or place (for a stay)."
+        "For web_evidence type='fare' (web/connector prices with url; read_from is 'page', 'search_snippet' or "
+        "'connector' — put URL-less user-stated prices in propose, not web_evidence), pass date (YYYY-MM-DD) plus "
+        "from/to (and arrive for a night leg) or place (for a stay)."
     ),
     "properties": {
         "legs": {
