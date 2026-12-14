@@ -75,7 +75,8 @@ def query_arguments(arguments) -> dict:
         raise ValueError("--arguments must be a JSON object")
     for _, _, key, _ in QUERY_FLAGS:
         if getattr(arguments, key) is not None:
-            given[key] = getattr(arguments, key)
+            target = {"origin": "from", "destination": "to"}.get(key, key) if getattr(arguments, "kind", None) == "web_evidence" else key
+            given[target] = getattr(arguments, key)
     if arguments.arrive_by:
         given["arrive_by"] = True
     if arguments.action:

@@ -104,8 +104,10 @@ QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
     "additionalProperties": True,
     "description": (
         "Arguments for the chosen kind. For web_evidence with type='fare', also pass date (YYYY-MM-DD: "
-        "departure date for a flight/train/bus, check-in date for a stay) and, for a stay, place (city name "
-        "or IATA city code, e.g. 'Munich' or 'MUC') so the service checks trip dates and overnight reminders directly. "
+        "departure date for a flight/train/bus, check-in date for a stay), plus from and to for a "
+        "flight/train/bus leg (city/airport name or 3-letter IATA code, e.g. 'BER'/'Berlin' to 'HEL'/'Helsinki'), "
+        "or place for a stay (city name or IATA city code, e.g. 'Munich' or 'MUC'), so the service checks "
+        "trip dates and overnight stays directly. "
         "For links, a bus or train leg that arrives on a later day takes arrive (YYYY-MM-DD): its night is listed as "
         "on board, with ways to ride or to take a room instead."
     ),
@@ -340,7 +342,7 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
     async def query(kind: Literal["transit", "latest_departure", "web_evidence", "open_places", "nearby", "weather", "opening",
                                   "saved", "geocode", "conflict", "links"],
                     arguments: QueryArguments) -> dict[str, Any]:
-        """Looks up travel facts; changes no plan. Returns quotable sentences, window searched, where data stops. transit: {origin,destination,when,arrive_by?,until?,offset?}; latest_departure: {origin,destination} for tonight's latest, anchor_id?/by?/board_at? for a deadline; open_places: {near,at?,km?,text?}; web_evidence: {url,quote,claim,type,read_from,date?,place?,names?,asks?}, each price (fare); links: {legs:[{from,to,date,by?}]}|{place,checkin,checkout}: fare search links; weather (if asked): {place,date}; origin/destination/near/place also accept {name,lat,lon}; nearby: {lat,lon,km?}; saved: {text} ranks what the repository holds (hit: source, path, line, commit, snippet, cited_as); {ids:[…]} (≤16) fetches catalog entries whole (+n rows with members), +unknown; {list,offset?} pages a catalog.omitted group; give the user's words and local spelling; geocode: {text}; opening: {place,date?}; conflict (a finding contradicts the plan): {against:{date,block_id|anchor_id|booking_id|decision_id},found,options,recommended,why} stores one question, returns say; one at a time (more queue). Places: IDs or stored names. Facts keep fetch time, validity and source; unchecked ones are unverified."""
+        """Looks up travel facts; changes no plan. Returns quotable sentences, window searched, where data stops. transit: {origin,destination,when,arrive_by?,until?,offset?}; latest_departure: {origin,destination} for tonight's latest, anchor_id?/by?/board_at? for a deadline; open_places: {near,at?,km?,text?}; web_evidence: {url,quote,claim,type,read_from,date?,place?,from?,to?,names?,asks?}, each price (fare); links: {legs:[{from,to,date,by?}]}|{place,checkin,checkout}: fare search links; weather (if asked): {place,date}; origin/destination/near/place also accept {name,lat,lon}; nearby: {lat,lon,km?}; saved: {text} ranks what the repository holds (hit: source, path, line, commit, snippet, cited_as); {ids:[…]} (≤16) fetches catalog entries whole (+n rows with members), +unknown; {list,offset?} pages a catalog.omitted group; give the user's words and local spelling; geocode: {text}; opening: {place,date?}; conflict (contradicts plan): {against:{date,block_id|anchor_id|booking_id|decision_id},found,options,recommended,why} stores one question, returns say; one at a time (more queue). Places: IDs or stored names. Facts keep fetch time, validity and source; unchecked ones are unverified."""
         return await (await opening.get_async()).query(identity(), kind, arguments, from_host=True)
 
     @server.tool(title="Propose plan or ledger changes against a context", annotations=write, structured_output=True)
