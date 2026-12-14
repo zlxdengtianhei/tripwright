@@ -397,6 +397,24 @@ def ground_names() -> dict[str, str]:
     return {folded(name): key for key, city in ground_cities().items() for name in (key, *city["names"])}
 
 
+class NoGroundCity(ValueError):
+    """A ground leg names a place, or places, ground_cities.yaml has no bus and train search ID for."""
+
+    def __init__(self, *names):
+        self.names = names
+        super().__init__(f"No bus and train search city for {', '.join(repr(name) for name in names)}: the service has "
+                         f"IDs only for {', '.join(sorted(ground_cities()))}; for another place search the operator's site "
+                         "directly")
+
+
+def has_ground_city(value: str) -> bool:
+    try:
+        ground_city(value)
+    except NoGroundCity:
+        return False
+    return True
+
+
 def ground_city(value: str) -> dict:
     """The city a ground leg names, from ground_cities.yaml; a station of one names its city by its first words
     ("Paris Gare de Lyon", "Wien Hbf", 2026-12-13: refused in replays, and the host retried with the city); any other place
@@ -405,8 +423,7 @@ def ground_city(value: str) -> dict:
     key = next((found for size in range(len(words), 0, -1) if (found := ground_names().get(folded(" ".join(words[:size]))))),
                None)
     if key is None:
-        raise ValueError(f"No bus and train search city for {value!r}: the service has IDs only for "
-                         f"{', '.join(sorted(ground_cities()))}; for another place search the operator's site directly")
+        raise NoGroundCity(value)
     return dict(ground_cities()[key], key=key)
 
 
@@ -493,10 +510,13 @@ KINDS = {"booking": "stay", "airbnb": "stay", "hostelworld": "stay", "vio": "sta
 
 def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list[tuple[str, str, str]] | None = None,
                  place: str | None = None, checkin: str | None = None, checkout: str | None = None, adults: int = 1,
-                 rooms: int = 1, currency: str | None = None, partner: str | None = None) -> list[dict]:
+                 rooms: int = 1, currency: str | None = None, partner: str | None = None,
+                 unsearched: list | None = None) -> list[dict]:
     """The fare search links for flights (`legs`, each (from, to, date)), buses and trains (`ground`, each (from, to,
     date), one search per leg) and a stay (`place`, `checkin`, `checkout`): one row per link with its site, what it
-    fills in and whether its format is documented. No network call."""
+    fills in and whether its format is documented. No network call. Given a list as `unsearched`, a ground leg whose
+    city has no search ID is checked like the others (a full, real date) and left out instead of refused: it is
+    appended as (from, to, date, the names without an ID); every other refusal stays as it is."""
     if currency is not None and not CURRENCY.fullmatch(currency):
         raise ValueError(f"currency is a three-letter ISO code such as SEK or EUR, got {currency!r}")
     rows = []
@@ -530,6 +550,12 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
     for origin, destination, day in ground or []:
         if MONTH.fullmatch(day):
             raise ValueError(f"A bus or train leg needs a full date (YYYY-MM-DD), got {day!r}")
+        if unsearched is not None:
+            names = [name for name in (origin, destination) if not has_ground_city(name)]
+            if names:
+                date.fromisoformat(day)
+                unsearched.append((origin, destination, day, names))
+                continue
         row("omio", "day", omio_trip(origin, destination, day, currency=currency), ["route", "date"] + (["currency"] if currency else []),
             DOCUMENTED)
         row("flixbus", "day", flixbus_trip(origin, destination, day, adults=adults), ["route", "date", "adults"], OBSERVED)
@@ -545,6 +571,6 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
         hotels = vio_stays(place, checkin, checkout, adults=adults, rooms=rooms, currency=currency) if rooms <= adults else None
         if hotels:
             row("vio", "search", hotels, ["place", "dates", "adults", "rooms"] + (["currency"] if currency else []), DOCUMENTED)
-    if not rows:
+    if not rows and not unsearched:
         raise ValueError("Give legs (flights or, with by=\"ground\", buses and trains) or place, checkin and checkout (a stay)")
     return rows

@@ -13,8 +13,10 @@ tells a night until a room price for it is recorded; links tells the nights its 
 The links legs are kept in the service's memory for 12 hours, like a fare, and never stored.
 
 Only dates and places: no clock times (a links leg has none), no model (principle 8). So a night here is a night the
-dates put somewhere; whether the user sleeps there (an arrival after midnight, a night on a bus or at an airport needs no
-room) is the host's call, and the step says so. A stay of more than MAX_NIGHTS nights is a trip's destination, not a
+dates put somewhere; whether the user sleeps there (an arrival after midnight needs no room) is the host's call, and
+the step says so. A night the user may spend on a night train or bus is priced both ways, the ride and a room, so the
+user can choose (2026-12-14: told "a night on a bus is skipped" and "price it even for a night train" side by side,
+hosts in replays followed the first and priced no room). A stay of more than MAX_NIGHTS nights is a trip's destination, not a
 stop on the way: whether the user needs a room there is a question of its own, and pricing one in every flight answer
 would be noise. A night at the trip's start (the earliest leg's origin), or one the plan already gives a base or a stay
 booking, gets nothing.
@@ -325,7 +327,8 @@ def listing(night: dict, language: str) -> str:
 def say(found: list[dict], language: str = "zh") -> str:
     """The step, as one to do before answering (2026-12-13: told "if the plan sleeps there, price that night too",
     hosts in 10 replays wrote "I haven't priced a hotel, I can if you like" and priced none). It says the trivago call
-    is filled in only when it is: a place without coordinates leaves them to the host (2026-12-13 review)."""
+    is filled in only when it is: a place without coordinates leaves them to the host (2026-12-13 review). A night
+    train or bus is no reason to skip: both ways are priced; only a leg that in fact arrives the next day is."""
     filled = all(isinstance(trivago(night)["arguments"]["latitude"], float) for night in found)
     if language == "en":
         listed = "; ".join(listing(night, language) for night in found)
@@ -335,16 +338,17 @@ def say(found: list[dict], language: str = "zh") -> str:
                 f"includes this night. 1. With trivago connected, {call}; without it, give the night's `links` and say "
                 "the price is on the page. 2. Record each room price you quote first: query(kind='web_evidence', "
                 "arguments=stay.record.arguments), with the night's `claim`. 3. In the answer give two or three rooms, "
-                "per night or for the stay, and add the night to the total. Skip a night only when the leg in fact "
-                "arrives the next day or after midnight, or the night is spent on a bus or at an airport, and say why "
-                "(dates are each leg's departure date).")
+                "per night or for the stay, and add the night to the total. If the night may be spent on a night train "
+                "or night bus, price it all the same: give both ways, the ride and a room, so the user can compare. Skip "
+                "a night only when the leg there is not a night train or bus and in fact arrives the next day or after "
+                "midnight, and say why (dates are each leg's departure date).")
     listed = "；".join(listing(night, language) for night in found)
     call = "照那一晚的 trivago 原样调（参数已填好）" if filled else "照那一晚的 trivago 调，尖括号里的经纬度先填上那座城中心的"
     return (f"写回答前先查途中这一晚的房价，不要改成问用户要不要查：{listed}。总价要把这一晚算进去。"
             f"① 连着 trivago：{call}；没连就给那一晚的 links，写明价在页面上。"
             "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
-            "③ 回答里给两三家，写每晚价还是总价，总价算进这一晚。只有那一段其实第二天才到、凌晨才到，或这一晚在车上、机场过，"
-            "才跳过并说一句为什么（日期按各段的出发日算）。")
+            "③ 回答里给两三家，写每晚价还是总价，总价算进这一晚。这一晚可能在夜车、夜巴上过的，也照样查：夜车和住一晚两条路都标价，"
+            "让用户比。只有那一段不是夜车、夜巴，又确实第二天才到或凌晨才到，才跳过并说一句为什么（日期按各段的出发日算）。")
 
 
 def reminder(found: list[dict], language: str = "zh") -> str:
