@@ -1,9 +1,10 @@
 """A night on the way is priced too (2026-12-13).
 
 In nine replays of a question where the user stays an extra day on the way home and never says "hotel", hosts priced
-that night once. The night is in the dates: one leg reaches a place, the next leaves it a day later. The service reads
-it from the legs a host sends to `query(kind="links")` and from the stored plan's travel blocks at `turn`, and answers
-with the night, a trivago call and stay links for it, and the recording call. Dates and places only, no model.
+that night in one. The night is in the dates: one leg reaches a place, the next leaves it a day later. The service reads
+it from the legs a host sends to `query(kind="links")`, the leg each recorded fare's claim names, and the stored plan's
+travel blocks at `turn`, and answers with the night, a trivago call and stay links for it, and the recording call; a
+fare answer repeats it until a room price for that night is recorded. Dates and places only, no model.
 
 Offline; invented trips (Vienna, Paris, London, New York, 2027)."""
 from __future__ import annotations
@@ -203,7 +204,7 @@ def fare(service, claim, quote="120 EUR"):
 
 def test_a_ground_leg_sent_to_links_and_a_flight_fare_recorded_the_next_day_put_the_night_in_the_record(make, monkeypatch):
     """Vienna to Paris by train on 9 April (links), the flight from Paris to Madrid on 10 April (a recorded fare):
-    the fare's answer tells the night in Paris, after `say`, and only once."""
+    the fare's answer tells the night in Paris, after `say`, until a room price for it is recorded."""
     monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
     service = make(None, router=offline)
     plain = query(service, "links", legs=[{"from": "Wien", "to": "Paris", "date": "2027-04-09", "by": "train"}])
@@ -271,6 +272,34 @@ def test_a_room_search_for_a_place_the_table_does_not_know_leaves_its_coordinate
 ])
 def test_a_room_fare_is_a_claim_with_a_room_a_date_and_no_route(claim, day):
     assert stays.room_day(claim, TODAY) == day
+
+
+# --- after the review of the night on the way (2026-12-13, fourth round) ----------------------------------------------
+
+def night(place, checkin, checkout, **more):
+    return dict(place=place, checkin=checkin, checkout=checkout, nights=1, arrive=f"X → {place} {checkin}",
+                leave=f"{place} → Y {checkout}", **more)
+
+
+def test_the_step_says_the_room_search_is_filled_in_only_when_it_is():
+    unknown = [night("Example Village", "2027-04-10", "2027-04-11")]
+    assert "参数已填好" not in stays.say(unknown) and "尖括号里的经纬度先填上那座城中心的" in stays.say(unknown)
+    assert "angle brackets" in stays.say(unknown, "en") and "filled in" not in stays.say(unknown, "en")
+    assert "参数已填好" in stays.say([night("Paris", "2027-04-10", "2027-04-11")])
+
+
+def test_one_city_reached_at_two_airports_is_one_night():
+    found = stays.nights([("VIE", "CDG", "2027-04-09", "air"), ("VIE", "ORY", "2027-04-09", "air"),
+                          ("Vienna", "Paris", "2027-04-09", "train"), ("CDG", "MAD", "2027-04-10", "air")])
+    assert [(each["place"], each["checkin"]) for each in found] == [("Paris", "2027-04-09")]
+
+
+def test_the_city_coordinates_name_their_source_and_licence():
+    from tripwright.render import links
+
+    head = (links.files(links.__package__) / "city_coords.tsv").read_text(encoding="utf-8").splitlines()[:5]
+    assert any("OpenTravelData" in line for line in head) and any("CC BY 4.0" in line for line in head)
+    assert any("scripts/build_city_coords.py" in line for line in head) and any("Read 2026-12-12" in line for line in head)
 
 
 # --- a night ride priced against a room (2026-12-14) ------------------------------------------------------------------

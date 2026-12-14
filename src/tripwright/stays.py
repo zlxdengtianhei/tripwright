@@ -9,8 +9,8 @@ Where the service sees dated legs before a host answers: the stored plan's trave
 sends to `query(kind="links")`, and the leg each recorded fare's claim names ("VIE→CDG 2027-06-18 …"). In 24 replayed
 overnight questions (second round) no host stored a plan, every host recorded its flight fares and sent only the
 ground leg to links, so neither alone showed the night; the session's legs together do. A recorded fare's answer
-tells a night once; links tells every night its legs and the session's put on the way. The links legs are kept in the
-service's memory for 12 hours, like a fare, and never stored.
+tells a night until a room price for it is recorded; links tells the nights its legs make or that were not told yet.
+The links legs are kept in the service's memory for 12 hours, like a fare, and never stored.
 
 Only dates and places: no clock times (a links leg has none), no model (principle 8). So a night here is a night the
 dates put somewhere; whether the user sleeps there (an arrival after midnight, a night on a bus or at an airport needs no
@@ -226,13 +226,14 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
         count = (leaves[2] - arrived).days
         if count > MAX_NIGHTS or arrived.isoformat() in (booked or set()):
             continue
-        key = (min(there), arrived)
+        night = dict(place=shown(destination, by), checkin=arrived.isoformat(), checkout=leaves[2].isoformat(), nights=count,
+                     arrive=f"{origin} → {destination} {arrived.isoformat()}",
+                     leave=f"{leaves[0]} → {leaves[1]} {leaves[2].isoformat()}")
+        key = night_key(night)  # CDG, ORY and Paris are one place: one night (2026-12-13 review)
         if key in seen:
             continue
         seen.add(key)
-        found.append(dict(place=shown(destination, by), checkin=arrived.isoformat(), checkout=leaves[2].isoformat(), nights=count,
-                          arrive=f"{origin} → {destination} {arrived.isoformat()}",
-                          leave=f"{leaves[0]} → {leaves[1]} {leaves[2].isoformat()}"))
+        found.append(night)
     return sorted(found, key=lambda night: night["checkin"])
 
 
@@ -324,24 +325,34 @@ NIGHT_RIDE = {
 }
 
 
+def listing(night: dict, language: str) -> str:
+    """One night as the step lists it."""
+    if language == "en":
+        return f"{night['place']}, {night['checkin']} to {night['checkout']} (arrive {night['arrive']}, leave {night['leave']})"
+    return f"{night['place']} {night['checkin']} 入住、{night['checkout']} 退房（{night['arrive']} 到，{night['leave']} 走）"
+
+
 def say(found: list[dict], language: str = "zh") -> str:
     """The step, as one to do before answering (2026-12-13: told "if the plan sleeps there, price that night too",
-    hosts in 10 replays wrote "I haven't priced a hotel, I can if you like" and priced none), and NIGHT_RIDE."""
+    hosts in 10 replays wrote "I haven't priced a hotel, I can if you like" and priced none). It says the trivago call
+    is filled in only when it is: a place without coordinates leaves them to the host (2026-12-13 review). It ends with
+    NIGHT_RIDE."""
+    filled = all(isinstance(trivago(night)["arguments"]["latitude"], float) for night in found)
     if language == "en":
-        listed = "; ".join(f"{night['place']}, {night['checkin']} to {night['checkout']} (arrive {night['arrive']}, "
-                           f"leave {night['leave']})" for night in found)
+        listed = "; ".join(listing(night, language) for night in found)
+        call = ("make the night's `trivago` call as given (its arguments are filled in)" if filled else
+                "make the night's `trivago` call, first putting the city centre's coordinates where it has angle brackets")
         return (f"Before you answer, price the night on the way; do not offer to look it up later: {listed}. The total "
-                "includes this night. 1. With trivago connected, make the night's `trivago` call as given (its "
-                "arguments are filled in); without it, give the night's `links` and say the price is on the page. "
-                "2. Record each room price you quote first: query(kind='web_evidence', arguments=stay.record.arguments), "
-                "with the night's `claim`. 3. In the answer give two or three rooms, per night or for the stay, and add "
-                "the night to the total. Skip a night only when the leg in fact arrives the next day or after midnight, "
-                "or the night is spent on a bus or at an airport, and say why (dates are each leg's departure date)."
-                + NIGHT_RIDE["en"])
-    listed = "；".join(f"{night['place']} {night['checkin']} 入住、{night['checkout']} 退房（{night['arrive']} 到，"
-                       f"{night['leave']} 走）" for night in found)
+                f"includes this night. 1. With trivago connected, {call}; without it, give the night's `links` and say "
+                "the price is on the page. 2. Record each room price you quote first: query(kind='web_evidence', "
+                "arguments=stay.record.arguments), with the night's `claim`. 3. In the answer give two or three rooms, "
+                "per night or for the stay, and add the night to the total. Skip a night only when the leg in fact "
+                "arrives the next day or after midnight, or the night is spent on a bus or at an airport, and say why "
+                "(dates are each leg's departure date)." + NIGHT_RIDE["en"])
+    listed = "；".join(listing(night, language) for night in found)
+    call = "照那一晚的 trivago 原样调（参数已填好）" if filled else "照那一晚的 trivago 调，尖括号里的经纬度先填上那座城中心的"
     return (f"写回答前先查途中这一晚的房价，不要改成问用户要不要查：{listed}。总价要把这一晚算进去。"
-            "① 连着 trivago：照那一晚的 trivago 原样调（参数已填好）；没连就给那一晚的 links，写明价在页面上。"
+            f"① 连着 trivago：{call}；没连就给那一晚的 links，写明价在页面上。"
             "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
             "③ 回答里给两三家，写每晚价还是总价，总价算进这一晚。只有那一段其实第二天才到、凌晨才到，或这一晚在车上、机场过，"
             "才跳过并说一句为什么（日期按各段的出发日算）。" + NIGHT_RIDE["zh"])
