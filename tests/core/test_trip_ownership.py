@@ -775,6 +775,32 @@ def test_web_evidence_fare_from_to_refusals_show_both_paths_and_keep_pending_ado
     assert omitted["status"] == "sourced"
     assert "from" not in omitted["evidence"] and "to" not in omitted["evidence"]
 
+    # Same-place `from` and `to` (same code, city+code, case variant, ground alias, secondary city+code, airport+code)
+    # must be refused with actionable paths; same-city airport transfers (CDG->ORY) remain valid.
+    for same_from, same_to, expected_code in (
+        ("BER", "BER", "BER"),
+        ("Berlin", "BER", "BER"),
+        ("ber", "BER", "BER"),
+        ("Basel", "Bâle", "Basel"),
+        ("Florence, US", "FLO", "FLO"),
+        ("London Heathrow", "LHR", "LHR"),
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            asyncio.run(service.query("local", "web_evidence", dict(
+                base, url=f"https://www.kiwi.com/u/same-{same_from}-{same_to}",
+                claim=f"{same_from}-{same_to} 2027-03-15", **{"from": same_from, "to": same_to},
+            )))
+        msg = str(exc_info.value)
+        assert f"same place ({expected_code})" in msg, (same_from, same_to, msg)
+        assert "omit from/to" in msg and "3-letter IATA" in msg and "arguments.place" in msg, (same_from, same_to, msg)
+
+    transfer = asyncio.run(service.query("local", "web_evidence", dict(
+        base, url="https://www.kiwi.com/u/cdg-ory", claim="CDG-ORY shuttle 2027-03-15",
+        **{"from": "CDG", "to": "ORY"},
+    )))
+    assert transfer["status"] == "sourced"
+    assert transfer["evidence"]["from"] == "CDG" and transfer["evidence"]["to"] == "ORY"
+
     # Valid `from`/`to`/`date` falling in Vienna while on Paris stages and preserves fields on adoption.
     staged = asyncio.run(service.query("local", "web_evidence", dict(
         base, url="https://www.kiwi.com/u/vienna-leg", claim="VIE-MUC 2027-04-02",

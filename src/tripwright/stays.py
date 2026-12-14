@@ -182,7 +182,16 @@ def claim_leg(claim, today: Date, *, date: str | None = None,
         when = day(date) if date else first_date(RETURN.split(str(claim or ""), maxsplit=1)[0], today)
         if when is None:
             return None
-        return _structured_leg_end(origin), _structured_leg_end(destination), when.isoformat(), None
+        start, end = _structured_leg_end(origin), _structured_leg_end(destination)
+        if start.casefold() == end.casefold():
+            return None
+        from tripwright.render import links
+        try:
+            if links.fare_place(origin) == links.fare_place(destination):
+                return None
+        except ValueError:
+            pass
+        return start, end, when.isoformat(), None
     text = RETURN.split(str(claim or ""), maxsplit=1)[0]
     when = day(date) if date else first_date(text, today)
     if when is None:
@@ -333,14 +342,22 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
     check-in is given once. A leg within one place (Newark to JFK, both New York) neither arrives nor leaves: a
     same-day change of airport does not take the night away. `booked` holds the check-in dates the plan already
     sleeps somewhere."""
-    dated = [(leg[0], leg[1], when, keys(leg[0], mode(leg)), keys(leg[1], mode(leg)), mode(leg)) for leg in legs
-             if (when := day(leg[2])) is not None]
+    dated = []
+    for leg in legs:
+        when = day(leg[2])
+        if when is None:
+            continue
+        by = mode(leg)
+        start, there = keys(leg[0], by), keys(leg[1], by)
+        if start & there:
+            continue
+        dated.append((leg[0], leg[1], when, start, there, by))
     if not dated:
         return []
     home = min(dated, key=lambda leg: leg[2])[3]
     found, seen = [], set()
     for origin, destination, arrived, start, there, by in dated:
-        if not there or there & home or there & start:
+        if not there or there & home:
             continue
         onward = sorted((leg for leg in dated if leg[3] & there and not leg[4] & there and leg[2] >= arrived),
                         key=lambda leg: leg[2])
