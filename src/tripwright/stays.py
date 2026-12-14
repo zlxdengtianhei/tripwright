@@ -600,24 +600,44 @@ def say(found: list[dict], language: str = "zh") -> str:
     longer judges whether a leg arrives the next day: an `arrive` it declares does (2026-12-14: told to skip a night on
     a bus, hosts in replays skipped nights the user could have slept in)."""
     filled = all(isinstance(trivago(night)["arguments"]["latitude"], float) for night in found)
+    has_on_board = any(night.get("on_board") for night in found)
+    all_on_board = bool(found) and all(night.get("on_board") for night in found)
     if language == "en":
         listed = "; ".join(listing(night, language) for night in found)
         call = ("make the night's `trivago` call as given (its arguments are filled in)" if filled else
                 "make the night's `trivago` call, first putting the city centre's coordinates where it has angle brackets")
+        if all_on_board:
+            step2 = ("2. Record each price you quote first: query(kind='web_evidence', "
+                     "arguments=ways.*.record.arguments) (use each way's own `record.arguments` under `ways`, with its "
+                     "structured fields and `claim`). ")
+        elif has_on_board:
+            step2 = ("2. Record each price you quote first: query(kind='web_evidence', "
+                     "arguments=stay.record.arguments) with the night's `claim` for ordinary nights, and each "
+                     "`ways.*.record.arguments` for nights on board. ")
+        else:
+            step2 = ("2. Record each room price you quote first: query(kind='web_evidence', "
+                     "arguments=stay.record.arguments), with the night's `claim`. ")
         return (f"Before you answer, price the night on the way; do not offer to look it up later: {listed}. The total "
                 f"includes this night. 1. With trivago connected, {call}; without it, give the night's `links` and say "
-                "the price is on the page. 2. Record each room price you quote first: query(kind='web_evidence', "
-                "arguments=stay.record.arguments), with the night's `claim`. 3. In the answer give two or three rooms, "
+                f"the price is on the page. {step2}3. In the answer give two or three rooms, "
                 "per night or for the stay, and add the night to the total. Dates are each leg's departure date: a bus "
                 "or train that arrives the next day gets `arrive` (its arrival date) in links, and its night is listed "
-                "as one on board." + (WAYS["en"] if any(night.get("on_board") for night in found) else ""))
+                "as one on board." + (WAYS["en"] if has_on_board else ""))
     listed = "；".join(listing(night, language) for night in found)
     call = "照那一晚的 trivago 原样调（参数已填好）" if filled else "照那一晚的 trivago 调，尖括号里的经纬度先填上那座城中心的"
+    if all_on_board:
+        step2 = ("② 写进回答的每个价先记一条：query(kind='web_evidence', arguments=ways.*.record.arguments)"
+                 "（车票和房价各自照 ways 下对应的 record.arguments 填，含结构化字段与 claim）。")
+    elif has_on_board:
+        step2 = ("② 写进回答的每个价先记一条：普通夜照 query(kind='web_evidence', arguments=stay.record.arguments) "
+                 "与那一晚的 claim 填；在车上的一晚照各自 ways.*.record.arguments 填。")
+    else:
+        step2 = "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
     return (f"写回答前先查途中这一晚的房价，不要改成问用户要不要查：{listed}。总价要把这一晚算进去。"
             f"① 连着 trivago：{call}；没连就给那一晚的 links，写明价在页面上。"
-            "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
+            f"{step2}"
             "③ 回答里给两三家，写每晚价还是总价，总价算进这一晚。日期按各段的出发日算：第二天才到的大巴、火车，在 links 那一段写上 "
-            "arrive（到达日），那一晚就列成在车上。" + (WAYS["zh"] if any(night.get("on_board") for night in found) else ""))
+            "arrive（到达日），那一晚就列成在车上。" + (WAYS["zh"] if has_on_board else ""))
 
 
 MISSING_FIELDS = {

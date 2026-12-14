@@ -798,7 +798,8 @@ def test_missing_uses_structured_fields_across_scripts_stations_basel_florence_a
     r_room = recorded(svc_b, "Hotel Example, Paris, 2027-04-10", date="2027-04-10", place="PAR")
     assert r_room["stay"]["nights"][0]["missing"] == ["ride"]
 
-    # P3c: same-day flight (unstructured or structured VIE->CDG) clears none of the night-train ways
+    # P3c: same-day flight (unstructured or structured VIE->CDG) clears none of the night-train ways;
+    # M9: a different-origin fare to the same destination on the same day (with or without arrive) also clears nothing.
     svc_c = make(None, router=offline)
     query(svc_c, "links", legs=NIGHT_TRAIN)
     r_f1 = recorded(svc_c, "Austrian OS411 VIE→CDG 2027-04-10, 1 adult", date="2027-04-10")
@@ -806,6 +807,62 @@ def test_missing_uses_structured_fields_across_scripts_stations_basel_florence_a
     r_f2 = recorded(svc_c, "Austrian OS411 VIE→CDG 2027-04-10, 1 adult",
                     **{"date": "2027-04-10", "from": "VIE", "to": "CDG"})
     assert r_f2["stay"]["nights"][0]["missing"] == ["ride", "room_instead.ride", "room_instead.night"]
+    r_other_origin_day = recorded(svc_c, "ICE Munich→Paris 2027-04-10, 1 adult",
+                                  **{"date": "2027-04-10", "from": "MUC", "to": "PAR"})
+    assert r_other_origin_day["stay"]["nights"][0]["missing"] == ["ride", "room_instead.ride", "room_instead.night"]
+    r_other_origin_night = recorded(svc_c, "Nightjet Munich→Paris 2027-04-10→2027-04-11, 1 adult",
+                                    **{"date": "2027-04-10", "from": "MUC", "to": "PAR", "arrive": "2027-04-11"})
+    assert r_other_origin_night["stay"]["nights"][0]["missing"] == ["ride", "room_instead.ride", "room_instead.night"]
+
+
+def test_same_route_air_links_do_not_replace_night_train_and_step2_aligns_with_ways(make, monkeypatch):
+    """N1a-N1c regressions (review-2): comparing an air leg on the same route and date (city names, IATA codes, or in
+    the same links call) must NOT overwrite a remembered ground night ride in session memory; and step 2 of `stay.say`
+    for an on-board night points to `ways.*.record.arguments` consistently with `WAYS`."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+
+    # N1a: ground night ride Zurich->Milan, then air links Zurich->Milan (city names), then room fare.
+    svc_a = make(None, router=offline)
+    c1_a = query(svc_a, "links", legs=[
+        {"from": "Zurich", "to": "Milan", "date": "2027-04-10", "by": "train", "arrive": "2027-04-11"},
+    ])
+    assert c1_a["stay"]["nights"][0]["on_board"]["arrive"] == "2027-04-11"
+    assert "ways.*.record.arguments" in c1_a["stay"]["say"]
+    assert "stay.record.arguments" not in c1_a["stay"]["say"]
+    query(svc_a, "links", legs=[{"from": "Zurich", "to": "Milan", "date": "2027-04-10"}])
+    c3_a = recorded(svc_a, "Hotel Example, Milan, 2027-04-10 to 2027-04-11", date="2027-04-10", place="MIL")
+    assert c3_a["stay"]["nights"][0]["on_board"]["arrive"] == "2027-04-11"
+    assert c3_a["stay"]["nights"][0]["missing"] == ["ride", "room_instead.ride"]
+
+    # N1b: ground night ride Vienna->Munich, then air links VIE->MUC (single-airport IATA codes), then room fare.
+    svc_b = make(None, router=offline)
+    c1_b = query(svc_b, "links", legs=[
+        {"from": "Vienna", "to": "Munich", "date": "2027-04-10", "by": "train", "arrive": "2027-04-11"},
+    ])
+    assert c1_b["stay"]["nights"][0]["on_board"]["arrive"] == "2027-04-11"
+    query(svc_b, "links", legs=[{"from": "VIE", "to": "MUC", "date": "2027-04-10"}])
+    c3_b = recorded(svc_b, "Hotel Example, Munich, 2027-04-10 to 2027-04-11", date="2027-04-10", place="MUC")
+    assert c3_b["stay"]["nights"][0]["on_board"]["arrive"] == "2027-04-11"
+    assert c3_b["stay"]["nights"][0]["missing"] == ["ride", "room_instead.ride"]
+
+    # N1c: single links call with both night train and same-route air alternative, then room fare.
+    svc_c = make(None, router=offline)
+    c1_c = query(svc_c, "links", legs=[
+        {"from": "Vienna", "to": "Munich", "date": "2027-04-10", "by": "train", "arrive": "2027-04-11"},
+        {"from": "VIE", "to": "MUC", "date": "2027-04-10", "by": "air"},
+    ])
+    assert c1_c["stay"]["nights"][0]["on_board"]["arrive"] == "2027-04-11"
+    c2_c = recorded(svc_c, "Hotel Example, Munich, 2027-04-10 to 2027-04-11", date="2027-04-10", place="MUC")
+    assert c2_c["stay"]["nights"][0]["on_board"]["arrive"] == "2027-04-11"
+    assert c2_c["stay"]["nights"][0]["missing"] == ["ride", "room_instead.ride"]
+
+    # Mixed (on-board night + post-arrival ordinary room night): step 2 mentions both stay.record.arguments and ways.*.record.arguments.
+    svc_m = make(None, router=offline)
+    lr_m = query(svc_m, "links", legs=[
+        {"from": "Vienna", "to": "Paris", "date": "2027-04-10", "by": "train", "arrive": "2027-04-12"},
+        {"from": "CDG", "to": "LHR", "date": "2027-04-13"},
+    ])
+    assert "ways.*.record.arguments" in lr_m["stay"]["say"] and "stay.record.arguments" in lr_m["stay"]["say"]
 
 
 def test_english_ways_templates_and_reminders(make, monkeypatch):
@@ -824,6 +881,7 @@ def test_english_ways_templates_and_reminders(make, monkeypatch):
     assert "2027-04-10 by day, 2 adults" in w["room_instead"]["ride"]["record"]["arguments"]["claim"]
     assert "<which property>" in w["room_instead"]["night"]["record"]["arguments"]["claim"]
     assert "2 nights on board" in lr["stay"]["say"] and stays.WAYS["en"] in lr["stay"]["say"]
+    assert "ways.*.record.arguments" in lr["stay"]["say"] and "stay.record.arguments" not in lr["stay"]["say"]
     rem = recorded(svc, "Hotel Example, Paris, 2027-04-10 to 2027-04-12", date="2027-04-10", place="PAR")
     assert rem["stay"]["nights"][0]["missing"] == ["ride", "room_instead.ride"]
     assert "with from, to, date, arrive as in ways.ride.record" in rem["say"]

@@ -1862,14 +1862,15 @@ def _leg_end_key(place: str, by: str | None) -> str:
     return "name:" + links.folded(text)
 
 
-def _leg_identity(leg: tuple) -> tuple[str, str, str]:
-    """Same leg (origin, destination, departure date): a newer links entry replaces an older one."""
-    by = leg[3] if len(leg) > 3 else None
-    return _leg_end_key(leg[0], by), _leg_end_key(leg[1], by), str(leg[2])
+def _leg_identity(leg: tuple) -> tuple[str, str, str, str | None]:
+    """Same leg (origin, destination, departure date, transport mode): a newer links entry replaces an older one."""
+    raw_by = leg[3] if len(leg) > 3 else None
+    by = leg_by(raw_by) if raw_by is not None else None
+    return _leg_end_key(leg[0], by), _leg_end_key(leg[1], by), str(leg[2]), by
 
 
 def _replaces_leg(existing: tuple, incoming: tuple) -> bool:
-    """Whether `incoming` supersedes `existing` in session memory: same (origin, destination, date), and either its
+    """Whether `incoming` supersedes `existing` in session memory: same (origin, destination, date, by), and either its
     `arrive` changed (e.g. adding/updating/dropping `arrive` on retry) or the spelling itself is identical."""
     if _leg_identity(existing) != _leg_identity(incoming):
         return False
@@ -1984,7 +1985,8 @@ class QueryRouter:
 
     def _remember_legs(self, owner: str, arguments: dict):
         """Keep a links call's legs for this session (before they are checked: a refused ground city is still where the
-        user goes). A newer leg with the same origin, destination and departure date replaces the earlier one in place."""
+        user goes). A newer leg with the same origin, destination, departure date and mode (`by`) replaces the earlier
+        one in place."""
         legs = [leg for leg in arguments.get("legs") or [] if isinstance(leg, dict)]
         kept = [(stamp, leg) for stamp, leg in self.links_legs.get(owner, []) if time.time() - stamp < 12 * 3600]
         now_ts = time.time()
