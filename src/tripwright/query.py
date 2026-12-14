@@ -1778,11 +1778,11 @@ class QueryRouter:
             claims.append((str(record.get("claim") or ""), stays.claim_leg(record.get("claim"), today)))
         return claims
 
-    def _priced(self, owner: str) -> set[str]:
-        """The check-in days a room fare is recorded for (stays.room_day)."""
+    def _rooms(self, owner: str) -> list[tuple[str, str]]:
+        """The room fares recorded: (check-in day, claim) (stays.room_day)."""
         from tripwright import stays
 
-        return {day for claim, leg in self._fare_claims(owner) if not leg and (day := stays.room_day(claim, clock().date()))}
+        return [(day, claim) for claim, leg in self._fare_claims(owner) if not leg and (day := stays.room_day(claim, clock().date()))]
 
     def _told(self, owner: str) -> set:
         return self.told.setdefault(owner, set())
@@ -2554,14 +2554,13 @@ class QueryRouter:
         """A recorded fare's answer with `stay` after `say`, and one sentence at the end of `say`, while this session's
         legs (fare claims and links legs) put a night on the way whose room price is not recorded yet. In 24 replayed
         overnight questions every host recorded its flight fares and sent only the ground leg to links, so neither
-        alone showed the night (2026-12-13); told once, as a step it may skip, hosts in 10 replays offered to look the
+        alone showed the night (2026-12-13); told only once, as a step it may skip, hosts in 10 replays offered to look the
         room up later and priced none, while they recorded two or three more fares after it: so every fare answer
         repeats it until a room fare for that night is recorded."""
         from tripwright import stays
 
         found = stays.nights(self._session_legs(owner), booked=stays.plan_legs(plan)[1])
-        priced = self._priced(owner)
-        new = [night for night in found if night["checkin"] not in priced]
+        new = stays.unpriced(found, self._rooms(owner))
         if not new:
             return response
         self._told(owner).update(stays.night_key(night) for night in new)
