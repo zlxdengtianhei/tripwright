@@ -277,3 +277,123 @@ def test_recall_found_entries_left_out_are_named_with_the_call_that_fetches_them
     left = [entry["id"] for entry in result["recall"]["found"][len(kept):]]
     assert f"the last {len(left)} entries" in how
     assert "query(kind='saved', arguments={ids:[" + ", ".join(f"'{item}'" for item in left) + "]})" in how
+
+
+def test_row_texts_note_renders_single_braces_and_width_20_replaces_width_32():
+    result = turn(entries=5, rows=120, pairs=0, found=0)
+    result["pack"]["markdown"], result["records"] = None, None
+    # Force both row_texts(32) and row_texts(20) to run, while staying in stage 1 (no rows dropped).
+    step32, _ = fit.row_texts(32)(result)
+    step20, _ = fit.row_texts(20)(step32)
+    budget = fit.size(step20) + 600
+    assert fit.size(step32) > budget
+    out = fit.fit("turn", result, budget)
+    assert fit.size(out) <= budget
+    row_notes = [part["how"] for part in out["trimmed"]["parts"] if part["part"] == "recall.catalog.lines"]
+    assert len(row_notes) == 1
+    assert "cut to 20 characters" in row_notes[0]
+    assert "arguments={ids:[…]}" in row_notes[0]
+    assert "{{" not in row_notes[0] and "}}" not in row_notes[0]
+
+
+def _expand_groups(grouped: list) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for item in grouped:
+        if isinstance(item, dict) and "among" in item:
+            ids = item["among"]
+            for i, a in enumerate(ids):
+                for b in ids[i + 1:]:
+                    pairs.append(tuple(sorted((a, b))))
+        else:
+            pairs.append(tuple(sorted(item)))
+    return pairs
+
+
+def test_groups_compresses_near_complete_components_without_losing_adding_or_duplicating_pairs():
+    import random
+
+    # P1b: K_45 - 1 edge (one pair ordered by user) -> 1 clique of 44 + 43 single pairs instead of 989 pairs.
+    ids45 = [f"I-{n:02d}" for n in range(45)]
+    k45_minus_e = [[a, b] for i, a in enumerate(ids45) for b in ids45[i + 1:] if not (a == ids45[0] and b == ids45[-1])]
+    grouped45 = fit.groups(k45_minus_e)
+    expanded45 = _expand_groups(grouped45)
+    assert len(expanded45) == len(set(expanded45)) == len(k45_minus_e)
+    assert set(expanded45) == {tuple(p) for p in k45_minus_e}
+    assert any(isinstance(item, dict) and len(item["among"]) == 44 for item in grouped45)
+    assert len(grouped45) == 44  # 1 among-group + 43 remaining pairs
+
+    # Hub (degree 8) bridged to a K_5 clique: hub must not hide the K_5 clique.
+    hub_edges = [[f"H-0", f"L-{n}"] for n in range(1, 9)]
+    k5_ids = [f"K-{n}" for n in range(5)]
+    k5_edges = [[a, b] for i, a in enumerate(k5_ids) for b in k5_ids[i + 1:]]
+    mixed = hub_edges + k5_edges + [["H-0", "K-0"]]
+    grouped_mixed = fit.groups(mixed)
+    expanded_mixed = _expand_groups(grouped_mixed)
+    assert len(expanded_mixed) == len(set(expanded_mixed)) == len(mixed)
+    assert set(expanded_mixed) == {tuple(sorted(p)) for p in mixed}
+    assert dict(among=k5_ids) in grouped_mixed
+
+    # Random graphs: strictly lossless, no false merges, no duplicate edges.
+    rng = random.Random(2027)
+    for trial in range(40):
+        n = rng.randint(5, 16)
+        nodes = [f"N-{i:02d}" for i in range(n)]
+        prob = rng.choice([0.3, 0.6, 0.85, 0.95])
+        edges = [[a, b] for i, a in enumerate(nodes) for b in nodes[i + 1:] if rng.random() < prob]
+        grouped = fit.groups(edges)
+        expanded = _expand_groups(grouped)
+        assert len(expanded) == len(set(expanded)) == len(edges), trial
+        assert set(expanded) == {tuple(p) for p in edges}, trial
+
+
+def test_catalog_rows_merges_trimmed_omitted_entries_by_kind():
+    result = turn(entries=5, rows=160, pairs=0, found=0)
+    result["pack"]["markdown"], result["records"] = None, None
+    # Mix two kinds in catalog lines; force multiple stage-2 quarter cuts of catalog.lines.
+    result["recall"]["catalog"]["lines"] = [
+        f"ldn-{n:03d}|{'place' if n % 2 == 0 else 'web'}|伦敦虚构地点第 {n} 号说明文本" * 2 for n in range(160)
+    ]
+    out = fit.fit("turn", result, 4_000)
+    assert fit.size(out) <= 4_000
+    omitted = out["recall"]["catalog"]["omitted"]
+    # Original non-trimmed entry preserved intact.
+    assert dict(list="item 06-10", n=2) in omitted
+    trimmed_entries = [item for item in omitted if item.get("trimmed")]
+    kinds = [item["list"] for item in trimmed_entries]
+    assert len(kinds) == len(set(kinds))  # each trimmed kind appears at most once
+    dropped_total = 160 - len(out["recall"]["catalog"]["lines"])
+    assert dropped_total > 40  # multiple cuts happened
+    assert sum(item["n"] for item in trimmed_entries) == dropped_total
+
+
+def test_cutting_an_among_group_in_orders_unset_counts_its_pairs_in_trimmed():
+    ids = [f"I-{n:02d}" for n in range(45)]
+    result = dict(
+        next="先写第一条消息。",
+        pack=dict(meta=dict(orders=[dict(between=[a, b], status="none", order=None, source_event=None)
+                                    for i, a in enumerate(ids) for b in ids[i + 1:]])),
+        filler="x" * 2_200,
+    )
+    # Budget small enough to drop the single 45-id among group in stage 2 (990 pairs).
+    out = fit.fit("turn", result, 2_500)
+    assert out["pack"]["meta"]["orders_unset"] == []
+    list_parts = [part["part"] for part in out["trimmed"]["parts"] if "pack.meta.orders_unset" in part["part"]]
+    assert list_parts == ["pack.meta.orders_unset (990)"]
+
+
+def test_fit_defends_synthetic_inputs_with_existing_trimmed_or_malformed_orders():
+    # (a) Existing top-level 'trimmed' must not be clobbered when no step can trim anything.
+    synthetic = dict(trimmed="keep-original-" + "z" * 6_000, body="y" * 2_000)
+    out = fit.fit("turn", synthetic, 3_000)
+    assert out is synthetic and out["trimmed"] == synthetic["trimmed"]
+
+    # (b) Malformed status='none' order missing 'between' must not raise KeyError and stays in orders.
+    bad_orders = [dict(status="none"), dict(between=["I-a", "I-b"], status="none"), dict(between=["I-c"], status="none")]
+    res = dict(pack=dict(meta=dict(orders=bad_orders)))
+    updated, note = fit.unordered_pairs(res)
+    assert note is not None and note["n"] == 1
+    assert updated["pack"]["meta"]["orders_unset"] == [["I-a", "I-b"]]
+    assert updated["pack"]["meta"]["orders"] == [dict(status="none"), dict(between=["I-c"], status="none")]
+    # When only malformed status='none' entries exist, unordered_pairs is a clean no-op.
+    only_bad = dict(pack=dict(meta=dict(orders=[dict(status="none")])))
+    assert fit.unordered_pairs(only_bad) == (only_bad, None)

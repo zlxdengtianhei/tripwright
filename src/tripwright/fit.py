@@ -72,6 +72,8 @@ def fit(tool: str, result: Any, budget: int | None = None) -> Any:
                     return shown
                 if not repeat:
                     break
+    if not notes:
+        return result
     shown = headed(out, notes, budget)
     return shown if size(shown) < size(result) else result
 
@@ -84,6 +86,9 @@ def merge(notes: dict, note: Note) -> None:
         for path, n in note["lists"].items():
             lists[path] = lists.get(path, 0) + n
         notes["lists"] = dict(note, lists=lists)
+        return
+    if note.get("slot"):
+        notes[(note["part"], note["slot"])] = note
         return
     key = (note["part"], note["how"])
     if key in notes and note.get("n") is not None:
@@ -114,9 +119,47 @@ def put(result: dict, path: tuple[str, ...], value: Any) -> dict:
     return dict(result, **{head: put(result.get(head) or {}, tuple(rest), value) if rest else value})
 
 
+def _peel_cliques(component: set[str], edges: set[frozenset[str]]) -> list:
+    """Decompose a non-complete component into edge-disjoint cliques of size >= 4 plus remaining pairs, losslessly."""
+    adj: dict[str, set[str]] = {node: set() for node in component}
+    remaining: set[frozenset[str]] = set()
+    for edge in edges:
+        if edge <= component:
+            first, second = tuple(edge)
+            adj[first].add(second)
+            adj[second].add(first)
+            remaining.add(edge)
+
+    def grow(seed: str) -> list[str]:
+        clique = [seed]
+        pool = set(adj[seed])
+        while pool:
+            nxt = min(pool, key=lambda node: (-len(adj[node] & pool), -len(adj[node]), node))
+            clique.append(nxt)
+            pool &= adj[nxt]
+        return clique
+
+    out: list = []
+    while len(remaining) >= 6:  # a clique of 4+ nodes needs at least 6 edges
+        candidates = sorted((node for node, nbrs in adj.items() if len(nbrs) >= 3),
+                            key=lambda node: (-len(adj[node]), node))
+        clique = next((found for seed in candidates if len(found := grow(seed)) >= 4), None)
+        if clique is None:
+            break
+        clique.sort()
+        out.append(dict(among=clique))
+        for idx, first in enumerate(clique):
+            for second in clique[idx + 1:]:
+                adj[first].discard(second)
+                adj[second].discard(first)
+                remaining.discard(frozenset((first, second)))
+    out.extend(sorted(sorted(edge) for edge in remaining))
+    return out
+
+
 def groups(pairs: list) -> list:
-    """The unordered pairs, losslessly: three or more linked ids whose pairs are all unordered as {"among": ids}, the
-    pairs of any other set of linked ids as [id, id]."""
+    """The unordered pairs, losslessly: complete components of 3+ ids or edge-disjoint cliques of 4+ ids inside larger
+    components as {"among": ids}, and every remaining pair as [id, id]."""
     edges = {frozenset(pair) for pair in pairs if isinstance(pair, (list, tuple)) and len(set(pair)) == 2}
     linked: dict[str, set[str]] = {}
     for edge in edges:
@@ -136,16 +179,28 @@ def groups(pairs: list) -> list:
         seen |= component
         ids = sorted(component)
         inner = sorted((sorted(edge) for edge in edges if edge <= component))
-        out += [dict(among=ids)] if len(ids) > 2 and len(inner) == len(ids) * (len(ids) - 1) // 2 else inner
+        if len(ids) > 2 and len(inner) == len(ids) * (len(ids) - 1) // 2:
+            out.append(dict(among=ids))
+        elif len(ids) >= 4 and len(inner) >= 6:
+            out.extend(_peel_cliques(component, edges))
+        else:
+            out.extend(inner)
     return out
+
+
+def _is_unset_order(order: Any) -> bool:
+    if not isinstance(order, dict) or order.get("status") != "none":
+        return False
+    between = order.get("between")
+    return isinstance(between, (list, tuple)) and len(set(between)) == 2
 
 
 def unordered_pairs(result: dict) -> tuple[dict, Note | None]:
     orders = at(result, "pack", "meta", "orders")
-    if not isinstance(orders, list) or not any(isinstance(order, dict) and order.get("status") == "none" for order in orders):
+    if not isinstance(orders, list) or not any(_is_unset_order(order) for order in orders):
         return result, None
-    unset = [order["between"] for order in orders if isinstance(order, dict) and order.get("status") == "none"]
-    kept = [order for order in orders if not (isinstance(order, dict) and order.get("status") == "none")]
+    unset = [order["between"] for order in orders if _is_unset_order(order)]
+    kept = [order for order in orders if not _is_unset_order(order)]
     meta = dict(at(result, "pack", "meta"), orders=kept, orders_unset=groups(unset))
     return put(result, ("pack", "meta"), meta), dict(
         part="pack.meta.orders", n=len(unset),
@@ -195,8 +250,9 @@ def row_texts(width: int) -> Step:
         if shorter == lines:
             return result, None
         return put(result, ("recall", "catalog", "lines"), shorter), dict(
-            part="recall.catalog.lines", how=f"each row's text cut to {width} characters; every row is still listed, "
-                                             "query(kind='saved', arguments={{{{ids:[…]}}}}) fetches an entry whole")
+            part="recall.catalog.lines", slot="row_texts",
+            how=f"each row's text cut to {width} characters; every row is still listed, "
+                "query(kind='saved', arguments={{ids:[…]}}) fetches an entry whole")
     return step
 
 
@@ -240,11 +296,24 @@ def largest(result: dict, roots: set[str] | None) -> tuple[str, ...] | None:
     return best[1] if best else None
 
 
+def _unset_pair_count(entries: list) -> int:
+    total = 0
+    for item in entries:
+        if isinstance(item, dict) and isinstance(item.get("among"), list):
+            size_n = len(item["among"])
+            total += size_n * (size_n - 1) // 2
+        else:
+            total += 1
+    return total
+
+
 def cut_list(result: dict, path: tuple[str, ...]) -> tuple[dict, Note]:
     items = at(result, *path)
     cut = max(1, len(items) // 2)
+    gone = items[-cut:]
+    count = _unset_pair_count(gone) if path == ("pack", "meta", "orders_unset") else cut
     return put(result, path, items[:-cut]), dict(
-        part=".".join(path), lists={".".join(path): cut},
+        part=".".join(path), lists={".".join(path): count},
         how="the last items of each list named (how many in brackets) were left out; ask for that part on its own "
             "(state(view='day', date=…) for a day, query with offset for a list)")
 
@@ -257,8 +326,15 @@ def catalog_rows(result: dict) -> tuple[dict, Note | None]:
     cut = max(1, len(lines) // 4)
     kept, gone = lines[:-cut], lines[-cut:]
     kinds = Counter(str(line).split("|")[1] if str(line).count("|") >= 2 else "entry" for line in gone)
-    omitted = list(at(result, "recall", "catalog", "omitted") or [])
-    omitted += [dict(list=kind, n=n, trimmed=True) for kind, n in kinds.items()]
+    omitted = [dict(item) if isinstance(item, dict) else item for item in (at(result, "recall", "catalog", "omitted") or [])]
+    by_kind = {item["list"]: item for item in omitted if isinstance(item, dict) and item.get("trimmed") and "list" in item}
+    for kind, n in sorted(kinds.items()):
+        if kind in by_kind:
+            by_kind[kind]["n"] = int(by_kind[kind].get("n") or 0) + n
+        else:
+            entry = dict(list=kind, n=n, trimmed=True)
+            omitted.append(entry)
+            by_kind[kind] = entry
     catalog = dict(at(result, "recall", "catalog"), lines=kept, omitted=omitted)
     return put(result, ("recall", "catalog"), catalog), dict(
         part="recall.catalog.lines", n=len(gone), how="the last {n} rows are counted in recall.catalog.omitted (marked trimmed); "

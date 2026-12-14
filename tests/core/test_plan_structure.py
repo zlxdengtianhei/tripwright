@@ -151,7 +151,9 @@ def test_partial_days_patch_structural_error_also_includes_expected_shape(repo_s
     with pytest.raises(ValueError) as exc_info:
         service.propose("local", ctx_id=turn["ctx_id"], base_version=turn["base_version"], days=[bad_day])
     message = str(exc_info.value)
-    assert "Expected shape for plan.days.*" in message and "days[].notes" not in message or "plan.days.*.notes" in message
+    assert "Expected shape for plan.days.*" in message
+    assert "days[].notes" not in message
+    assert "plan.days.*.notes" in message
 
 
 def test_cross_references_report_places_fares_and_bookings_distinctly(repo_service):
@@ -229,9 +231,16 @@ def test_state_day_handles_in_range_uncreated_day_and_refuses_out_of_range(repo_
     assert missing["template"]["date"] == "2027-03-14" and missing["template"]["area"] == "paris"
     assert missing["areas"] == ["paris"] and "plans" in missing["shape"]
 
+    # Unfilled template (blank title) and whitespace-only title must be refused rather than saving a blank-title day.
+    turn = service.turn("local", "加上 3 月 14 日安排", scenario="plan")
+    with pytest.raises(ValueError, match=r"title"):
+        service.propose("local", ctx_id=turn["ctx_id"], base_version=turn["base_version"], days=[missing["template"]])
+    with pytest.raises(ValueError, match=r"title"):
+        service.propose("local", ctx_id=turn["ctx_id"], base_version=turn["base_version"],
+                        days=[dict(missing["template"], title="   ")])
+
     # Filling template and proposing creates the day cleanly in one step.
     day = dict(missing["template"], title="Louvre & Seine", notes="Museum tickets €22")
-    turn = service.turn("local", "加上 3 月 14 日安排", scenario="plan")
     draft = service.propose("local", ctx_id=turn["ctx_id"], base_version=turn["base_version"], days=[day])
     service.commit("local", draft["draft_id"], accept_unverified=True)
     created = service.state("local", "day", date="2027-03-14")
