@@ -12,9 +12,10 @@ ground leg to links, so neither alone showed the night; the session's legs toget
 tells a night until a room price for it is recorded; links tells the nights its legs make or that were not told yet.
 The links legs are kept in the service's memory for 12 hours, like a fare, and never stored.
 
-Only dates and places: no clock times (a links leg has none), no model (principle 8). So a night here is a night the
-dates put somewhere; whether the user sleeps there (an arrival after midnight, a night on a bus or at an airport needs no
-room) is the host's call, and the step says so. A stay of more than MAX_NIGHTS nights is a trip's destination, not a
+Only dates and places: no clock times (a links leg has none), no model (principle 8). A night ride the host declares
+with `arrive` (later than `date`) on a bus or train leg stands on its own as `on_board` with `ways` (`ride` and
+`room_instead`), and later fare answers check structured fields (`from`/`to`/`date`/`arrive` and `date`/`place`) to
+report what is still missing. For ordinary legs, a stay of more than MAX_NIGHTS nights is a trip's destination, not a
 stop on the way: whether the user needs a room there is a question of its own, and pricing one in every flight answer
 would be noise. A night at the trip's start (the earliest leg's origin), or one the plan already gives a base or a stay
 booking, gets nothing.
@@ -171,18 +172,73 @@ def _structured_leg_end(value: str) -> str:
     return resolved_code
 
 
+def _ground_fare_place(value: str | None) -> str | None:
+    """Resolve a ground leg endpoint (city, alias, or station name such as 'Wien Hbf', 'Basel SBB', 'Florence') to a
+    canonical value accepted by `links.fare_place`. Ground towns whose airport belongs to a nearby bigger city keep their
+    canonical town name so `same_place` does not merge them into that bigger city."""
+    from tripwright.render import links
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    candidates = [text]
+    try:
+        gc = links.ground_city(text)
+    except ValueError:
+        gc = None
+    if gc:
+        for alias in gc["names"]:
+            if alias not in candidates:
+                candidates.append(alias)
+    places = links.flight_places()["places"]
+    for candidate in candidates:
+        try:
+            code = links.fare_place(candidate)
+        except ValueError:
+            continue
+        ground_key = links.ground_names().get(links.folded(candidate))
+        if ground_key and ("airport", code) in places and ("city", code) not in places:
+            return links.ground_cities()[ground_key]["names"][0]
+        return code
+    return None
+
+
+def _fare_end_code(value: str | None, *, ground_fallback: bool = False) -> str | None:
+    """Normalize a fare's `from`/`to` (or a night ride's endpoint when `ground_fallback=True`) via PR #36's
+    `links.fare_place` lookup so aliases, cases, scripts and ground cities compare on one canonical key."""
+    from tripwright.render import links
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return links.fare_place(text)
+    except ValueError:
+        if not ground_fallback:
+            return None
+    resolved_ground = _ground_fare_place(text)
+    if not resolved_ground:
+        return None
+    try:
+        return links.fare_place(resolved_ground)
+    except ValueError:
+        return None
+
+
 def claim_leg(claim, today: Date, *, date: str | None = None,
-              origin: str | None = None, destination: str | None = None) -> tuple | None:
-    """The leg a fare describes, (from, to, YYYY-MM-DD, mode), or None when it names no route or no date. When
-    structured `origin` and `destination` are given (from `web_evidence`'s `from`/`to`), use them directly instead of
-    parsing routes from `claim`; when structured `date` is also given, `claim` is not read at all. Without structured
-    `origin`/`destination`, fall back to `claim`: codes first ("CDG→LGW / STN→VIE": CDG to VIE), else two names around
-    an arrow or "to", taking the way out only for a round trip."""
+              origin: str | None = None, destination: str | None = None,
+              arrive: str | None = None) -> tuple | None:
+    """The leg a fare describes, (from, to, YYYY-MM-DD, mode[, arrive]), or None when it names no route or no date.
+    When structured `origin` and `destination` are given (from `web_evidence`'s `from`/`to`), use them directly instead
+    of parsing routes from `claim`; when structured `date` is also given, `claim` is not read at all. Without
+    structured `origin`/`destination`, fall back to `claim`: codes first ("CDG→LGW / STN→VIE": CDG to VIE), else two
+    names around an arrow or "to", taking the way out only for a round trip."""
     if origin and destination:
         when = day(date) if date else first_date(RETURN.split(str(claim or ""), maxsplit=1)[0], today)
         if when is None:
             return None
-        return _structured_leg_end(origin), _structured_leg_end(destination), when.isoformat(), None
+        base = (_structured_leg_end(origin), _structured_leg_end(destination), when.isoformat(), None)
+        return base + ((arrive,) if arrive else ())
     text = RETURN.split(str(claim or ""), maxsplit=1)[0]
     when = day(date) if date else first_date(text, today)
     if when is None:
@@ -340,28 +396,55 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
     if not dated:
         return []
     home = min(dated, key=lambda leg: leg[2])[3]
+    booked_days = booked or set()
+    # Declared night rides (`arrive > date`) run first so an earlier plain leg to the same city never shadows `on_board`.
+    ordered = [leg for leg in dated if leg[6] and leg[6] > leg[2]] + [leg for leg in dated if not (leg[6] and leg[6] > leg[2])]
     found, seen = [], set()
-    for origin, destination, arrived, start, there, by, reached in dated:
+    for origin, destination, arrived, start, there, by, reached in ordered:
         if not there or there & home or there & start:
             continue
-        onward = sorted((leg for leg in dated if leg[3] & there and not leg[4] & there and leg[2] >= arrived),
-                        key=lambda leg: leg[2])
-        if not onward or onward[0][2] == arrived:
-            continue
-        leaves = onward[0]
-        count = (leaves[2] - arrived).days
-        if count > MAX_NIGHTS or arrived.isoformat() in (booked or set()):
-            continue
-        night = dict(place=shown(destination, by), checkin=arrived.isoformat(), checkout=leaves[2].isoformat(), nights=count,
-                     arrive=f"{origin} → {destination} {arrived.isoformat()}",
-                     leave=f"{leaves[0]} → {leaves[1]} {leaves[2].isoformat()}")
-        made = [night]
-        if reached and reached > arrived:  # a night ride: on board up to the day it arrives, a room after that
-            ends = min(reached, leaves[2])
+        made: list[dict] = []
+        if reached and reached > arrived:  # a declared night ride stands on its own regardless of onward legs or span
+            onward = sorted((leg for leg in dated if leg[3] & there and not leg[4] & there and leg[2] >= reached),
+                            key=lambda leg: leg[2])
+            leaves = onward[0] if onward else None
             ride = dict(origin=origin, destination=destination, date=arrived.isoformat(), arrive=reached.isoformat())
-            made = [dict(night, checkout=ends.isoformat(), nights=(ends - arrived).days, on_board=ride)]
-            if ends < leaves[2]:
-                made.append(dict(night, checkin=ends.isoformat(), nights=(leaves[2] - ends).days, reached=ends.isoformat()))
+            if arrived.isoformat() not in booked_days:
+                made.append(dict(
+                    place=shown(destination, by),
+                    checkin=arrived.isoformat(),
+                    checkout=reached.isoformat(),
+                    nights=(reached - arrived).days,
+                    arrive=f"{origin} → {destination} {arrived.isoformat()}",
+                    on_board=ride,
+                    **({"leave": f"{leaves[0]} → {leaves[1]} {leaves[2].isoformat()}"} if leaves else {}),
+                ))
+            if leaves is not None and leaves[2] > reached:
+                after = (leaves[2] - reached).days
+                if after <= MAX_NIGHTS and reached.isoformat() not in booked_days:
+                    made.append(dict(
+                        place=shown(destination, by),
+                        checkin=reached.isoformat(),
+                        checkout=leaves[2].isoformat(),
+                        nights=after,
+                        arrive=f"{origin} → {destination} {arrived.isoformat()}",
+                        leave=f"{leaves[0]} → {leaves[1]} {leaves[2].isoformat()}",
+                        reached=reached.isoformat(),
+                    ))
+        else:
+            onward = sorted((leg for leg in dated if leg[3] & there and not leg[4] & there and leg[2] >= arrived),
+                            key=lambda leg: leg[2])
+            if not onward or onward[0][2] == arrived:
+                continue
+            leaves = onward[0]
+            count = (leaves[2] - arrived).days
+            if count > MAX_NIGHTS or arrived.isoformat() in booked_days:
+                continue
+            made.append(dict(
+                place=shown(destination, by), checkin=arrived.isoformat(), checkout=leaves[2].isoformat(), nights=count,
+                arrive=f"{origin} → {destination} {arrived.isoformat()}",
+                leave=f"{leaves[0]} → {leaves[1]} {leaves[2].isoformat()}",
+            ))
         for each in made:
             key = night_key(each)  # CDG, ORY and Paris are one place: one night (2026-12-13 review)
             if key in seen:
@@ -450,15 +533,24 @@ def claim(night: dict, adults: int = 1, language: str = "zh") -> str:
 
 
 def listing(night: dict, language: str) -> str:
-    """One night as the step lists it. A night on board says so; a room after a night ride is checked into on the day
-    the ride arrives."""
+    """One night as the step lists it. A night on board says so (plural when spanning multiple nights); a room after a
+    night ride is checked into on the day the ride arrives."""
     ride = night.get("on_board")
     if ride:
         leg = f"{ride['origin']} → {ride['destination']}"
+        leave = night.get("leave")
         if language == "en":
+            tail = f"; leave {leave}" if leave else ""
+            if night["nights"] > 1:
+                return (f"{night['place']}, {night['nights']} nights on board ({night['checkin']} to {night['checkout']}; "
+                        f"{leg}, leaves {ride['date']}, arrives {ride['arrive']}{tail})")
             return (f"{night['place']}, the night of {night['checkin']} on board ({leg}, leaves {ride['date']}, arrives "
-                    f"{ride['arrive']}; leave {night['leave']})")
-        return f"{night['place']} {night['checkin']} 晚在车上（{leg} {ride['date']} 出发、{ride['arrive']} 到；{night['leave']} 走）"
+                    f"{ride['arrive']}{tail})")
+        tail = f"；{leave} 走" if leave else ""
+        if night["nights"] > 1:
+            return (f"{night['place']} {night['checkin']} 至 {night['checkout']} 共 {night['nights']} 晚在车上"
+                    f"（{leg} {ride['date']} 出发、{ride['arrive']} 到{tail}）")
+        return f"{night['place']} {night['checkin']} 晚在车上（{leg} {ride['date']} 出发、{ride['arrive']} 到{tail}）"
     if night.get("reached"):
         if language == "en":
             return (f"{night['place']}, {night['checkin']} to {night['checkout']} (arrive {night['arrive']} overnight, "
@@ -471,11 +563,15 @@ def listing(night: dict, language: str) -> str:
 
 
 WAYS = {
-    "zh": "在车上的一晚带 ways：ride 是坐这一程，room_instead 是同一天白天的车加这一晚住宿（这一晚的 trivago、links、claim 在 "
-          "room_instead.night 里），各有链接和记价位；两条都标价，让用户选。",
-    "en": " A night on board has `ways`: `ride` (that ride) and `room_instead` (a ride the same day and a room for that "
-          "night, whose trivago call, links and claim are in room_instead.night), each with its links and record; price "
-          "both, so the user can choose.",
+    "zh": "在车上的一晚带 ways：ride 是坐这一程，room_instead 是同一天白天的车（room_instead.ride）加这一晚住宿"
+          "（room_instead.night，含 trivago、links 和带 date、place 的 record）；记价照各自的 record.arguments 填"
+          "（ride 带 from、to、date、arrive；room_instead.ride 带 from、to、date；room_instead.night 带 date、place），"
+          "两条都标价，让用户选。",
+    "en": " A night on board has `ways`: `ride` (that ride) and `room_instead` (`room_instead.ride` for a daytime ride "
+          "the same day plus `room_instead.night` for that night's room, with its `trivago`, `links`, and `record` "
+          "carrying `date` and `place`). Record each price with its `record.arguments` (`ride`: `from`, `to`, `date`, "
+          "`arrive`; `room_instead.ride`: `from`, `to`, `date`; `room_instead.night`: `date`, `place`); price both so "
+          "the user can choose.",
 }
 
 
@@ -506,42 +602,90 @@ def say(found: list[dict], language: str = "zh") -> str:
             "arrive（到达日），那一晚就列成在车上。" + (WAYS["zh"] if any(night.get("on_board") for night in found) else ""))
 
 
+MISSING_FIELDS = {
+    "zh": {
+        "ride": "ride（照 ways.ride.record 带 from、to、date、arrive）",
+        "room_instead.ride": "room_instead.ride（照 ways.room_instead.ride.record 带 from、to、date）",
+        "room_instead.night": "room_instead.night（照 ways.room_instead.night.record 带 date、place）",
+    },
+    "en": {
+        "ride": "ride (with from, to, date, arrive as in ways.ride.record)",
+        "room_instead.ride": "room_instead.ride (with from, to, date as in ways.room_instead.ride.record)",
+        "room_instead.night": "room_instead.night (with date, place as in ways.room_instead.night.record)",
+    },
+}
+
+
 def reminder(found: list[dict], language: str = "zh") -> str:
     """What a fare's `say` adds when its recording tells a night: the line hosts follow points to the step. A night on
-    board names the way whose price is still missing (`missing`)."""
-    def item(night):
-        missing = night.get("missing")
-        if not missing:
-            return f"{night['place']} {night['checkin']}"
-        if language == "en":
-            return f"{night['place']} {night['checkin']}, {' and '.join(missing)} not priced yet"
-        return f"{night['place']} {night['checkin']} 还缺 {'、'.join(missing)} 的价"
+    board names each unpriced item in `missing` together with the structured fields its template requires."""
+    words = "en" if language == "en" else "zh"
 
-    listed = ("; " if language == "en" else "；").join(item(night) for night in found)
+    def item(night):
+        unpriced_ways = night.get("missing")
+        if not unpriced_ways:
+            return f"{night['place']} {night['checkin']}"
+        described = [MISSING_FIELDS[words].get(name, name) for name in unpriced_ways]
+        if words == "en":
+            return f"{night['place']} {night['checkin']}, {' and '.join(described)} not priced yet"
+        return f"{night['place']} {night['checkin']} 还缺 {'、'.join(described)}的价"
+
+    listed = ("; " if words == "en" else "；").join(item(night) for night in found)
     if any(night.get("missing") for night in found):
-        if language == "en":
+        if words == "en":
             return f" Before answering, one more step: price what `stay` still misses ({listed}), and record it."
         return f"写回答前还有一步：照 stay 把还缺的价查了、记了（{listed}）。"
-    if language == "en":
+    if words == "en":
         return f" Before answering, one more step: price the night on the way ({listed}) as `stay` says, and add it to the total."
     return f"写回答前还有一步：照 stay 查途中那一晚（{listed}）的房价、记价，总价算进去。"
 
 
-def missing(night: dict, priced: list[tuple[str, str | None]], legs: list[tuple]) -> list[str]:
-    """Which of a night on board's two ways has no price recorded yet: `ride`, a fare whose leg reaches the night's
-    town on the ride's date (its structured `date` when given), and `room_instead`, a room fare for that town and night
-    (unpriced, by its structured `date` and `place` when given)."""
+def missing(night: dict, fares: list[dict]) -> list[str]:
+    """Which parts of a night on board's two ways have no structured fare recorded yet (never reads `claim` text):
+    - `ride`: fare with `from`/`to` matching the night ride, `date == ride.date`, and `arrive == ride.arrive`;
+    - `room_instead.ride`: fare with `from`/`to` matching the night ride, `date == ride.date`, and no `arrive` (or
+      `arrive == date`);
+    - `room_instead.night`: room fare with structured `date == night.checkin` and `place` matching the night's town."""
     ride = night["on_board"]
-    there = keys(ride["destination"], "ground")
-    rode = any(leg[2] == ride["date"] and keys(leg[1], mode(leg)) & there for leg in legs)
-    return [name for name, done in (("ride", rode), ("room_instead", not unpriced([night], priced))) if not done]
+    want_origin = _fare_end_code(ride["origin"], ground_fallback=True)
+    want_dest = _fare_end_code(ride["destination"], ground_fallback=True)
+    target_place = _ground_fare_place(ride["destination"])
+    room_night = (dict(night, place=target_place, arrive=f"{ride['origin']} → {target_place} {ride['date']}")
+                  if target_place else night)
+    rode = day_rode = roomed = False
+    for record in fares:
+        fare_date = record.get("date")
+        if not fare_date:
+            continue
+        fare_place = record.get("place")
+        if fare_place:
+            if fare_date == night["checkin"] and same_place(room_night, fare_place):
+                roomed = True
+            continue
+        fare_from, fare_to = record.get("from"), record.get("to")
+        if not (fare_from and fare_to and want_origin and want_dest):
+            continue
+        if fare_date != ride["date"]:
+            continue
+        if _fare_end_code(fare_from) != want_origin or _fare_end_code(fare_to) != want_dest:
+            continue
+        fare_arrive = record.get("arrive")
+        if fare_arrive == ride["arrive"]:
+            rode = True
+        elif fare_arrive is None or fare_arrive == ride["date"]:
+            day_rode = True
+    return [name for name, done in (
+        ("ride", rode),
+        ("room_instead.ride", day_rode),
+        ("room_instead.night", roomed),
+    ) if not done]
 
 
 def ways(night: dict, adults: int, language: str, currency: str | None) -> dict:
     """A night on board's two ways, as data (principle 8: the service lists them, the user chooses): `ride`, that
     ride's same-day bus and train search and its record; `room_instead`, a ride the same day from the same search and
-    a room in the town for that night, with its trivago call, stay links and record. A record carries the structured
-    `date`, and a room's the `place` when links can place it, so the fare answers can tell which way is priced."""
+    a room in the town for that night, with its trivago call, stay links and record. Record slots carry structured
+    `from`/`to`/`date`/`arrive` (night ride), `from`/`to`/`date` (daytime ride), and `date`/`place` (room)."""
     from tripwright import fares
     from tripwright.render import links
 
@@ -550,16 +694,22 @@ def ways(night: dict, adults: int, language: str, currency: str | None) -> dict:
     try:
         rows = links.search_links(ground=[(ride["origin"], ride["destination"], ride["date"])], adults=adults, currency=currency)
     except ValueError:
-        rows = []
+        try:
+            rows = links.search_links(
+                ground=[(shown(ride["origin"], "ground"), shown(ride["destination"], "ground"), ride["date"])],
+                adults=adults, currency=currency,
+            )
+        except ValueError:
+            rows = []
     try:
         stays_rows = links.search_links(place=night["place"], checkin=night["checkin"], checkout=night["checkout"],
                                         adults=adults, currency=currency)
     except ValueError:
         stays_rows = []
-    try:
-        place = {"place": links.fare_place(night["place"])}
-    except ValueError:
-        place = {}
+    from_val = _ground_fare_place(ride["origin"])
+    to_val = _ground_fare_place(ride["destination"])
+    leg_ends = {"from": from_val, "to": to_val} if from_val and to_val else {}
+    place = {"place": to_val} if to_val else {}
 
     def record(claim_text, **more):
         return dict(fares.RECORD[language], arguments=dict(fares.RECORD[language]["arguments"], **more, claim=claim_text))
@@ -568,11 +718,13 @@ def ways(night: dict, adults: int, language: str, currency: str | None) -> dict:
     return dict(
         ride=dict(leg=leg, date=ride["date"], arrive=ride["arrive"], links=searched, record=record(
             f"<which departure>, {leg}, leaves {ride['date']}, arrives {ride['arrive']}, {people}" if en else
-            f"<哪一班>，{leg}，{ride['date']} 出发、{ride['arrive']} 到，{people}", date=ride["date"])),
+            f"<哪一班>，{leg}，{ride['date']} 出发、{ride['arrive']} 到，{people}",
+            **leg_ends, date=ride["date"], arrive=ride["arrive"])),
         room_instead=dict(
             ride=dict(leg=leg, date=ride["date"], links=searched, record=record(
                 f"<which departure>, {leg}, {ride['date']} by day, {people}" if en else
-                f"<哪一班>，{leg}，{ride['date']} 白天，{people}", date=ride["date"])),
+                f"<哪一班>，{leg}，{ride['date']} 白天，{people}",
+                **leg_ends, date=ride["date"])),
             night=dict(place=night["place"], checkin=night["checkin"], checkout=night["checkout"],
                        trivago=trivago(night, adults, language), links=[dict(site=row["site"], url=row["url"]) for row in stays_rows],
                        record=record(claim(night, adults, language), date=night["checkin"], **place))))

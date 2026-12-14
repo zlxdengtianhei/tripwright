@@ -106,6 +106,7 @@ QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
         "Arguments for the chosen kind. For web_evidence with type='fare', also pass date (YYYY-MM-DD: "
         "departure date for a flight/train/bus, check-in date for a stay), plus from and to for a "
         "flight/train/bus leg (city/airport name or 3-letter IATA code, e.g. 'BER'/'Berlin' to 'HEL'/'Helsinki'), "
+        "optional arrive (YYYY-MM-DD, on or after date) for a night leg arriving on a later day, "
         "or place for a stay (city name or IATA city code, e.g. 'Munich' or 'MUC'), so the service checks "
         "trip dates and overnight stays directly. "
         "For links, a bus or train leg that arrives on a later day takes arrive (YYYY-MM-DD): its night is listed as "

@@ -210,6 +210,31 @@ def test_web_evidence_fare_cli_date_and_place_flags(tmp_path, capsys, monkeypatc
     assert refused_leg.out == ""
     assert "omit from/to" in refused_leg.err and "3-letter IATA" in refused_leg.err
 
+    # CLI `--arrive` on `query web_evidence` stores arrival date and refuses arrive before date with two paths.
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.omio.com/vie-par-night-cli",
+        "--quote", "89 EUR", "--claim", "NJ 468 Vienna to Paris 2027-06-18",
+        "--date", "2027-06-18", "--from", "Vienna", "--to", "Paris", "--arrive", "2027-06-19",
+        "--providers", "synthetic",
+    ]) == 0
+    payload_night = json.loads(capsys.readouterr().out)
+    assert payload_night["status"] == "sourced"
+    assert payload_night["evidence"]["arrive"] == "2027-06-19"
+
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.omio.com/bad-arrive-cli",
+        "--quote", "89 EUR", "--claim", "NJ 468 Vienna to Paris 2027-06-18",
+        "--date", "2027-06-18", "--from", "Vienna", "--to", "Paris", "--arrive", "2027-06-17",
+        "--providers", "synthetic",
+    ]) == 1
+    refused_arr = capsys.readouterr()
+    assert refused_arr.out == ""
+    assert "omit arrive" in refused_arr.err
+
 
 
 # --- real stdio ----------------------------------------------------------------------------------------------------------
