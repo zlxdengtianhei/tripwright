@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import re
-from datetime import timedelta
+from datetime import date as Date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -24,7 +24,7 @@ from tripwright.render.opening import material as opening_material
 from tripwright.repo import files as repo_files, memory, notices, replay
 from tripwright.repo.outbox import Outbox
 from tripwright.storage import Store, clock, encode, identifier, now
-from tripwright.trip import Trip, aware, input_problems, json_type, local_instant
+from tripwright.trip import Trip, aware, blank_plan, input_problems, json_type, local_instant, plan_problems, plan_shapes
 from tripwright.usage import checked_usages
 from tripwright.versions import Versions, commit_key, ledger_only, proposal_key
 
@@ -416,7 +416,8 @@ def placeholder_sources(record: dict, event_id: str) -> dict:
 
 
 def person_id(value, plan: dict | None, field: str):
-    """Resolve a trip person by ID or display name, without guessing partial matches."""
+    """Resolve a trip person by ID or display name, without guessing partial matches or mapping generic placeholders
+    like 'user'/'用户' (D-49 speaker admission and raw log immutability)."""
     if value is None or plan is None:
         return value
     if not isinstance(value, str):
@@ -429,7 +430,13 @@ def person_id(value, plan: dict | None, field: str):
     if len(matches) == 1:
         return matches[0]["id"]
     choices = ", ".join(f"{person['id']} ({person['name']})" for person in people) or "no people in this trip"
-    raise ValueError(f"{field}: unknown person {value!r}; this trip's people are {choices}")
+    if field == "speaker" and len(people) == 1:
+        hint = f" — pass speaker={people[0]['id']!r} (or omit speaker when not changing locks or settings)"
+    elif field == "speaker" and people:
+        hint = " — pass one of those person IDs (or omit speaker when not changing locks or settings)"
+    else:
+        hint = ""
+    raise ValueError(f"{field}: unknown person {value!r}; this trip's people are {choices}{hint}")
 
 
 def person_list(value, plan: dict | None, field: str):
@@ -522,11 +529,11 @@ def merged_blocks(plan: dict, blocks) -> dict:
 
 def checked_plan(plan) -> None:
     """A plan of the wrong shape is refused with one line per field path, what it needs and what was sent (B3f X1a),
-    e.g. `plan.days.0.anchors.1.deadline must be 'external' or 'plan', got string`."""
+    plus deduplicated expected object shapes for structural errors so a host can fix the shape in one retry."""
     try:
         Trip.model_validate(plan)
     except ValidationError as error:
-        raise ValueError("Invalid plan: " + "; ".join(input_problems(error, "plan"))) from None
+        raise ValueError("Invalid plan: " + "; ".join(plan_problems(error))) from None
 
 
 def encode_copy(value):
@@ -832,7 +839,7 @@ class Tripwright:
                                       latest=first_part.asks_latest(text),
                                       unknown=self._unknown_places(plan, told, language=language), language=language,
                                       scenario=scenario, options=bool(possible or recorded.get("crowding")), road=road,
-                                      opens=opens)
+                                      opens=opens, has_plan=bool(plan))
             # Claude reads the first fields first: the immediate action and both service-written headings lead.
             if opens:
                 lead = OPEN_FIRST["en" if language == "en" else "zh"]
@@ -1218,7 +1225,8 @@ class Tripwright:
 
     def _next(self, considered: dict, asked: list[dict], recorded: dict, *, first: dict | None,
               second_title: str | None, latest: bool = False, unknown: list[str] = (), language: str | None = None,
-              scenario: str | None = None, options: bool = False, road: bool = False, opens: bool = False) -> str:
+              scenario: str | None = None, options: bool = False, road: bool = False, opens: bool = False,
+              has_plan: bool = True) -> str:
         """Only this message's next actions, bounded for a chat tool result. With `opens` the first message's
         instruction is turn's `next` (OPEN_FIRST), and this is what follows it."""
         en = (language or self.language) == "en"
@@ -1257,9 +1265,14 @@ class Tripwright:
         elif options and scenario in ("plan", "compare"):
             parts.append("Do not change the plan until the user chooses an option." if en else "等用户选了一套再改计划。")
         elif scenario in ("plan", "replan"):
-            parts.append("For an actual plan edit: state(view='day',date=...), edit its json, propose(days=[json]), commit; "
-                         "do not resend the whole trip." if en else
-                         "真要改计划：state(view='day',date=...)，改返回的 json，propose(days=[json])，再 commit；不重发整份行程。")
+            if has_plan:
+                parts.append("For an actual plan edit: state(view='day',date=...), edit its json, propose(days=[json]), commit; "
+                             "do not resend the whole trip." if en else
+                             "真要改计划：state(view='day',date=...)，改返回的 json，propose(days=[json])，再 commit；不重发整份行程。")
+            else:
+                parts.append("New plan: call state(view='blank') for the full Trip/Day/notes/tracks/blocks shape, then "
+                             "propose(plan=...) and commit." if en else
+                             "新建计划：先调 state(view='blank') 看完整字段结构（含 days[].notes 与 plans[].tracks[].blocks[] 示例），再 propose(plan=...)、commit。")
         refused = [line["fix"] for line in recorded.get("not_recorded", []) if line.get("part") == "record"]
         if refused:
             parts.append(("record: " if en else "record 没记：") + refused[0])
@@ -2146,15 +2159,46 @@ class Tripwright:
         if view in ("current", "plan"):
             return current
         if view == "blank":
-            blank = Trip(id="new-trip", title="New trip", start="2030-01-01", end="2030-01-01", timezone="UTC",
-                         areas=["area"], people=[dict(id="p1", name="Traveler")])
-            return dict(plan=blank.model_dump(mode="json"))
+            return dict(plan=blank_plan(), shapes=plan_shapes(),
+                        note="Put unbooked fares or day notes in days[].notes (plans may be []); timed blocks go in days[].plans[].tracks[].blocks[].")
         if view == "day":
             # The text view remains; json is the same day object that propose(days=[...]) accepts.
-            text = repo_files.day_text(self, owner, date or "")
-            day = next((day for day in (current["plan"] or {}).get("days", []) if str(day["date"]) == date), None)
+            plan = current.get("plan")
+            if not plan:
+                raise ValueError("No committed trip")
+            day = next((entry for entry in plan.get("days", []) if str(entry["date"]) == (date or "")), None)
             if day is None:
-                raise ValueError(f"Unknown plan day: {date!r}")
+                start_str, end_str = str(plan.get("start") or ""), str(plan.get("end") or "")
+                existing = [str(entry["date"]) for entry in plan.get("days", [])]
+                in_range = False
+                if date and start_str and end_str:
+                    try:
+                        in_range = Date.fromisoformat(start_str) <= Date.fromisoformat(date) <= Date.fromisoformat(end_str)
+                    except ValueError:
+                        in_range = False
+                if in_range:
+                    areas = list(plan.get("areas") or [])
+                    template = dict(date=date, title="", area=areas[0] if areas else "", plans=[], notes="")
+                    return dict(
+                        version=current["number"],
+                        needs_replan=current.get("needs_replan", False),
+                        warnings=current.get("warnings", []),
+                        exists=False,
+                        text=(
+                            f"{date} is within this trip ({start_str}..{end_str}) but has no day entry yet "
+                            f"(existing days: {', '.join(existing) or 'none'}). "
+                            f"To create it, fill in `template` (title and area from {areas}) and call propose(days=[day])."
+                        ),
+                        json=None,
+                        template=template,
+                        areas=areas,
+                        shape=plan_shapes()["plan.days.*"],
+                    )
+                raise ValueError(
+                    f"Unknown trip date: {date!r} is outside this trip's dates ({start_str}..{end_str}); "
+                    f"existing days: {', '.join(existing) or 'none'}"
+                )
+            text = repo_files.day_text(self, owner, date or "")
             return dict(version=current["number"], needs_replan=current.get("needs_replan", False),
                         warnings=current.get("warnings", []), text=text, json=day)
         if view == "ledger":

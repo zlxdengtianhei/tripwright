@@ -236,7 +236,21 @@ def day_text(service, owner: str, day: str) -> str:
     if not version.get("plan"):
         raise ValueError("No committed trip")
     if day not in {entry["date"] for entry in version["plan"]["days"]}:
-        raise ValueError("Unknown trip date")
+        plan = version["plan"]
+        start_str, end_str = str(plan.get("start") or ""), str(plan.get("end") or "")
+        in_range = False
+        if day and start_str and end_str:
+            try:
+                from datetime import date as Date
+                in_range = Date.fromisoformat(start_str) <= Date.fromisoformat(day) <= Date.fromisoformat(end_str)
+            except ValueError:
+                in_range = False
+        if in_range:
+            raise ValueError(
+                f"Day {day!r} is within trip dates ({start_str}..{end_str}) but has no day entry yet; "
+                f"create it with propose(days=[{{date: {day!r}, title: '...', area: one of {plan.get('areas', [])}, plans: [], notes: '...'}}])"
+            )
+        raise ValueError(f"Unknown trip date: {day!r} is outside {start_str}..{end_str}")
     snapshot = take(service.store, owner)
     folder = service.trip_folder(owner) or ""
     state = dict(path=folder, trip=version["plan"], records=packs.view_records(service.store, owner, at=snapshot["taken_at"]),

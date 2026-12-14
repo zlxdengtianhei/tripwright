@@ -115,6 +115,164 @@ def input_problems(error, root: str, shapes: dict[str, str] | None = None) -> li
     return problems
 
 
+def _model_shape(model: type[Model], notes: dict[str, str] | None = None) -> str:
+    """One-line description of a Model's required and optional fields, derived from its Pydantic definition so it
+    stays in sync with the schema."""
+    required, optional = [], []
+    for name, field in model.model_fields.items():
+        label = f"{name} ({notes[name]})" if notes and name in notes else name
+        (required if field.is_required() else optional).append(label)
+    parts = list(required)
+    if optional:
+        parts.append("optional " + ", ".join(optional))
+    return "{" + ", ".join(parts) + "}"
+
+
+def plan_shapes() -> dict[str, str]:
+    """Compact field guides for every object inside a Trip plan, derived from the models in this module."""
+    block_brief = (
+        "{id, start: 'HH:MM', end?: 'HH:MM', kind: 'visit'|'travel'|'meal'|'flex'|'anchor'|'reserve', "
+        "text|place|options, fare?: fare_id, booking?: booking_id, note?}"
+    )
+    track_brief = f"{{subject: [person_id], blocks: [{block_brief}]}}"
+    plan_brief = f"{{name, id?, note?, tracks: [{track_brief}]}}"
+    fare_brief = "{id, segment, ticket, subject: [person_id], amount_per_person?, currency?, date?, estimated?}"
+    price_shape = "{amount?, currency?, note?, source?, ...}"
+    return {
+        "plan": _model_shape(Trip, {
+            "start": "YYYY-MM-DD", "end": "YYYY-MM-DD", "areas": "list of area names",
+            "people": "[{id, name}]", "places": "[Place]", "bookings": "[Booking]", "days": "[Day]",
+        }),
+        "plan.days.*": _model_shape(Day, {
+            "date": "YYYY-MM-DD", "area": "must be in plan.areas",
+            "base": "place id in plan.places",
+            "plans": f"[{plan_brief}] or []",
+            "candidates": "{label: [place_id]}",
+            "notes": "unbooked fares or day notes (not 'note')",
+        }),
+        "plan.days.*.plans.*": _model_shape(Plan, {"tracks": f"[{track_brief}]"}),
+        "plan.days.*.plans.*.tracks.*": _model_shape(Track, {"subject": "[person_id]", "blocks": f"[{block_brief}]"}),
+        "plan.days.*.plans.*.tracks.*.blocks.*": _model_shape(Block, {
+            "start": "HH:MM", "end": "HH:MM; required unless kind='anchor'",
+            "kind": "'visit'|'travel'|'meal'|'flex'|'anchor'|'reserve'",
+            "place": "place id in plan.places",
+            "options": "[place_id]",
+            "text": "required if no place or options",
+            "fare": "fare id in plan.bookings[].fares[] (not a price string)",
+            "booking": "booking id in plan.bookings[]",
+            "origin": "place id in plan.places",
+            "destination": "place id in plan.places",
+        }),
+        "plan.days.*.anchors.*": _model_shape(Anchor, {
+            "time": "HH:MM", "subject": "[person_id]",
+            "place": "place id in plan.places", "destination": "place id in plan.places",
+            "booking": "booking id in plan.bookings[]",
+            "deadline": "'external'|'plan'", "where": "'on_site'|'online'",
+        }),
+        "plan.places.*": _model_shape(Place, {
+            "area": "must be in plan.areas",
+            "price": f"{price_shape} (object, not string)",
+            "notes": "free text (not 'note')",
+            "opening_hours": "['Mo-Fr 09:00-18:00']",
+            "hours_source": "{url, evidence_id}",
+        }),
+        "plan.places.*.price": price_shape,
+        "plan.places.*.hours_source": "{url, evidence_id}",
+        "plan.bookings.*": _model_shape(Booking, {
+            "date": "YYYY-MM-DD", "subject": "[person_id]",
+            "status": "'to_buy'|'to_book'|'to_contact'|'bought'|'booked'|'contacted'|'on_site'|'cancelled'",
+            "place": "place id in plan.places",
+            "why_now": "required when status is to_buy|to_book|to_contact",
+            "where": "[str] (array of websites/channels)",
+            "contact": "{name, ...} (required when kind is reservation|contact)",
+            "fares": f"[{fare_brief}]",
+        }),
+        "plan.bookings.*.contact": "{name, ...}",
+        "plan.bookings.*.fares.*": _model_shape(Fare, {
+            "subject": "[person_id]", "date": "YYYY-MM-DD", "included_in": "booking id",
+        }),
+    }
+
+
+SHAPE_TIPS = {
+    "plan.days.*": "Timed blocks live under plan.days.*.plans[].tracks[].blocks[]; unbooked fares or day notes go in plan.days.*.notes (plans may be []).",
+    "plan.days.*.plans.*": "Blocks live inside tracks[] ({subject: [person_id], blocks: [...]}), not directly on a plan; for unbooked fares or notes use plan.days.*.notes or plan.days.*.plans.*.note.",
+    "plan.places.*": "Place uses 'notes' (not 'note') and price must be an object such as {amount: 120, currency: 'EUR', note: '...'}; area must be in plan.areas.",
+    "plan.bookings.*": "Booking.where is an array of strings (e.g. ['Operator website']); status in ('to_buy', 'to_book', 'to_contact') requires why_now; kind in ('reservation', 'contact') requires contact={'name': '...'}.",
+}
+
+
+def plan_problems(error) -> list[str]:
+    """Validation problems for a Trip plan: each field error plus, for structural errors (unknown field, missing
+    required field, or wrong array/object container), one deduplicated expected shape per affected model so a host
+    can fix the structure in a single retry without guessing."""
+    shapes = plan_shapes()
+    problems = input_problems(error, "plan", shapes)
+    guides: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add_shape(target: str) -> None:
+        if target in shapes and target not in seen:
+            seen.add(target)
+            tip = f" {SHAPE_TIPS[target]}" if target in SHAPE_TIPS else ""
+            guides.append((target, f"Expected shape for {target}: {shapes[target]}.{tip}".rstrip()))
+
+    for detail in error.errors():
+        kind = detail["type"]
+        if kind not in ("extra_forbidden", "missing", "list_type", "dict_type", "model_type"):
+            continue
+        pattern = ".".join(["plan", *("*" if isinstance(part, int) else str(part) for part in detail["loc"])])
+        if kind in ("extra_forbidden", "missing"):
+            add_shape(pattern.rsplit(".", 1)[0])
+        elif kind == "list_type":
+            item = f"{pattern}.*"
+            if item in shapes and pattern not in seen:
+                seen.add(pattern)
+                tip = f" {SHAPE_TIPS[item]}" if item in SHAPE_TIPS else ""
+                guides.append((pattern, f"Expected shape for {pattern}: [{shapes[item]}] (or []).{tip}".rstrip()))
+            else:
+                add_shape(pattern.rsplit(".", 1)[0])
+        elif kind in ("dict_type", "model_type"):
+            add_shape(pattern.rsplit(".", 1)[0])
+    problems.extend(guide for _, guide in guides)
+    return problems
+
+
+def blank_plan() -> dict[str, Any]:
+    """Minimal valid Trip for state(view='blank'), including example Place, Booking (with why_now, where and Fare)
+    and Day so callers see exact nested shapes and cross-references directly instead of empty arrays."""
+    blank = Trip(
+        id="new-trip", title="New trip", start="2030-01-01", end="2030-01-01", timezone="UTC",
+        areas=["area"], people=[Person(id="p1", name="Traveler")],
+        places=[Place(
+            id="example-hotel", name="Example Hotel", name_local="Example Hotel", area="area", kind="lodging",
+            price={"amount": 120, "currency": "EUR", "note": "per night, unbooked"},
+            notes="Optional place notes (field is 'notes', not 'note')",
+        )],
+        bookings=[Booking(
+            id="bk-1", date="2030-01-01", kind="train", what="Example ticket", subject=["p1"], status="to_buy",
+            why_now="Required when status is to_buy, to_book or to_contact",
+            where=["Operator website"],
+            fares=[Fare(
+                id="fare-1", segment="Station A -> Station B", ticket="Standard", subject=["p1"],
+                amount_per_person=50.0, currency="EUR", date="2030-01-01", estimated=True,
+            )],
+        )],
+        days=[Day(
+            date="2030-01-01", title="Day 1", area="area",
+            plans=[Plan(name="A", tracks=[Track(
+                subject=["p1"],
+                blocks=[Block(
+                    id="d1-b1", start="09:00", end="10:00", kind="visit",
+                    place="example-hotel", fare="fare-1", text="Example activity",
+                )],
+            )])],
+            notes="Optional day notes or unbooked fare quotes (plans may be [] when saving notes only)",
+        )],
+    )
+    return blank.model_dump(mode="json")
+
+
 def zone(name: str) -> ZoneInfo:
     try:
         return ZoneInfo(name)
@@ -392,88 +550,145 @@ class Trip(Model):
     @model_validator(mode="after")
     @readable
     def references(self):
-        zone(self.timezone)
+        errors: list[str] = []
+        try:
+            zone(self.timezone)
+        except ValueError as error:
+            errors.append(str(error))
         if self.end < self.start:
-            raise ValueError("Trip end precedes start")
+            errors.append("Trip end precedes start")
         people = {person.id for person in self.people}
         places = {place.id for place in self.places}
         if len(people) != len(self.people) or len(places) != len(self.places):
-            raise ValueError("Duplicate person or place id")
+            errors.append("Duplicate person or place id")
         if len({day.date for day in self.days}) != len(self.days):
-            raise ValueError("Duplicate day")
+            errors.append("Duplicate day")
         booking_ids = {booking.id for booking in self.bookings}
         fares = [fare for booking in self.bookings for fare in booking.fares]
         fare_ids = {fare.id for fare in fares}
         if len(booking_ids) != len(self.bookings) or len(fare_ids) != len(fares):
-            raise ValueError("Duplicate booking or fare id")
+            errors.append("Duplicate booking or fare id")
         block_ids = set()
         anchor_ids = set()
+        unknown_places: list[str] = []
+        unknown_fares: list[str] = []
+        unknown_block_bookings: list[str] = []
+        unknown_anchor_bookings: list[str] = []
+        unknown_fare_bookings: list[str] = []
+        missing_why_now: list[tuple[str, str]] = []
+        missing_contact: list[str] = []
+        bad_subjects = False
 
         def subjects(subject):
+            nonlocal bad_subjects
             if not subject or not set(subject) <= people or len(set(subject)) != len(subject):
-                raise ValueError("Unknown, empty, or repeated subject")
+                bad_subjects = True
 
         def place_reference(place):
-            if place is not None and place not in places:
-                raise ValueError(f"Unknown place: {place}")
+            if place is not None and place not in places and place not in unknown_places:
+                unknown_places.append(place)
 
         for place in self.places:
             if place.area not in self.areas:
-                raise ValueError("Place area is outside trip areas")
+                errors.append(f"Place area is outside trip areas: place {place.id!r} has area {place.area!r}; valid areas: {', '.join(self.areas)}")
             if place.subject:
                 subjects(place.subject)
             if place.coords and not (-90 <= place.coords[0] <= 90 and -180 <= place.coords[1] <= 180):
-                raise ValueError("Invalid coordinates")
+                errors.append("Invalid coordinates")
         for booking in self.bookings:
             subjects(booking.subject)
             place_reference(booking.place)
             if not self.start <= booking.date <= self.end:
-                raise ValueError("Booking outside trip dates")
+                errors.append(f"Booking outside trip dates: booking {booking.id!r} date {booking.date} is outside {self.start}..{self.end}")
             if booking.kind in ("reservation", "contact") and not (booking.contact or {}).get("name"):
-                raise ValueError("Contact or reservation requires a contact name")
+                missing_contact.append(booking.id)
             if booking.status in ("to_buy", "to_book", "to_contact") and not booking.why_now:
-                raise ValueError("Unfinished booking requires why_now")
+                missing_why_now.append((booking.id, booking.status))
             for fare in booking.fares:
                 subjects(fare.subject)
                 if not set(fare.subject) <= set(booking.subject):
-                    raise ValueError("Fare holder is outside booking holders")
-                if fare.included_in and fare.included_in not in booking_ids:
-                    raise ValueError("Unknown included fare booking")
+                    errors.append("Fare holder is outside booking holders")
+                if fare.included_in and fare.included_in not in booking_ids and fare.included_in not in unknown_fare_bookings:
+                    unknown_fare_bookings.append(fare.included_in)
         for day in self.days:
             if not self.start <= day.date <= self.end or day.area not in self.areas:
-                raise ValueError("Day outside configured dates or areas")
+                errors.append(
+                    f"Day outside configured dates or areas: day {day.date} (area={day.area!r}) must be within {self.start}..{self.end} and areas {self.areas}"
+                )
             place_reference(day.base)
             for candidates in day.candidates.values():
                 for candidate in candidates:
                     place_reference(candidate)
             for anchor in day.anchors:
                 if anchor.id in anchor_ids:
-                    raise ValueError("Duplicate hard-node id")
+                    errors.append("Duplicate hard-node id")
                 anchor_ids.add(anchor.id)
                 subjects(anchor.subject)
                 place_reference(anchor.place)
                 place_reference(anchor.destination)
-                if anchor.booking and anchor.booking not in booking_ids:
-                    raise ValueError("Unknown hard-node booking")
+                if anchor.booking and anchor.booking not in booking_ids and anchor.booking not in unknown_anchor_bookings:
+                    unknown_anchor_bookings.append(anchor.booking)
             plan_ids = [plan.id for plan in day.plans if plan.id is not None]
             if len(set(plan_ids)) != len(plan_ids):
-                raise ValueError(f"Duplicate plan id on {day.date}")
+                errors.append(f"Duplicate plan id on {day.date}")
             for plan in day.plans:
                 for track in plan.tracks:
                     subjects(track.subject)
                     for block in track.blocks:
                         if block.id in block_ids:
-                            raise ValueError("Block ids must be unique across all plans")
+                            errors.append("Block ids must be unique across all plans")
                         block_ids.add(block.id)
                         place_reference(block.place)
                         place_reference(block.origin)
                         place_reference(block.destination)
                         for option in block.options:
                             place_reference(option)
-                        if block.fare and block.fare not in fare_ids:
-                            raise ValueError("Unknown fare reference")
-                        if block.booking and block.booking not in booking_ids:
-                            raise ValueError("Unknown block booking")
+                        if block.fare and block.fare not in fare_ids and block.fare not in unknown_fares:
+                            unknown_fares.append(block.fare)
+                        if block.booking and block.booking not in booking_ids and block.booking not in unknown_block_bookings:
+                            unknown_block_bookings.append(block.booking)
                         if block.baggage_holder and block.baggage_holder not in people:
-                            raise ValueError("Unknown baggage holder")
+                            errors.append(f"Unknown baggage holder: {block.baggage_holder!r}; valid people: {', '.join(sorted(people))}")
+
+        known_bookings = ", ".join(sorted(booking_ids)) if booking_ids else "none"
+        if bad_subjects:
+            errors.append(f"Unknown, empty, or repeated subject; valid people: {', '.join(sorted(people))}")
+        if unknown_places:
+            known_places = ", ".join(sorted(places)) if places else "none"
+            extra = f" (also: {', '.join(unknown_places[1:5])})" if len(unknown_places) > 1 else ""
+            errors.append(
+                f"Unknown place: {unknown_places[0]}{extra}; place/origin/destination/base/options take IDs from plan.places[] "
+                f"(registered places: {known_places}; add them to plan.places or omit and put the name in text)"
+            )
+        if unknown_fares:
+            known_fares = ", ".join(sorted(fare_ids)) if fare_ids else "none"
+            extra = f" (also: {', '.join(repr(f) for f in unknown_fares[1:5])})" if len(unknown_fares) > 1 else ""
+            errors.append(
+                f"Unknown fare reference: {unknown_fares[0]!r}{extra}; block.fare must be a fare id from plan.bookings[].fares[] "
+                f"(not a price string; available fares: {known_fares}; omit fare and put unbooked prices in text/note or define bookings[].fares[])"
+            )
+        if unknown_fare_bookings:
+            errors.append(
+                f"Unknown included fare booking: {', '.join(repr(b) for b in unknown_fare_bookings[:5])}; available bookings: {known_bookings}"
+            )
+        if unknown_anchor_bookings:
+            errors.append(
+                f"Unknown hard-node booking: {', '.join(repr(b) for b in unknown_anchor_bookings[:5])}; available bookings: {known_bookings}"
+            )
+        if unknown_block_bookings:
+            errors.append(
+                f"Unknown block booking: {', '.join(repr(b) for b in unknown_block_bookings[:5])}; available bookings: {known_bookings}"
+            )
+        if missing_contact:
+            errors.append(
+                f"Contact or reservation requires a contact name: bookings {', '.join(repr(b) for b in missing_contact[:5])} need contact={{'name': '...'}}"
+            )
+        if missing_why_now:
+            who = ", ".join(f"{bid!r} (status={st!r})" for bid, st in missing_why_now[:5])
+            errors.append(
+                f"Unfinished booking requires why_now: {who}; set why_now to a short reason why it needs action now "
+                f"(e.g. 'prices rise closer to travel'), or use status='on_site'"
+            )
+        if errors:
+            raise ValueError("; ".join(dict.fromkeys(errors)))
         return self
