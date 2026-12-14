@@ -22,7 +22,7 @@ from datetime import date as Date
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
 from tripwright.storage import Store, clock, identifier, now
 from tripwright.trip import Model, aware, input_problems, json_type, local_instant, minutes, opening_at, zone
@@ -62,6 +62,29 @@ class LinkLeg(Model):
     destination: str = Field(alias="to")
     date: str
     by: Annotated[Literal["air", "ground"], BeforeValidator(leg_by)] = "air"
+    arrive: str | None = Field(default=None, description=(
+        "A bus or train leg's arrival date, YYYY-MM-DD, when it is a later day than `date` (a night ride): its night "
+        "is then listed as on board, with `ways`."))
+
+    @model_validator(mode="after")
+    def _arrive(self):
+        if self.arrive is None:
+            return self
+        if self.by != "ground":
+            raise ValueError("arrive goes with a bus or train leg (by=\"ground\"): a flight's arrival is not asked")
+        try:
+            reached = Date.fromisoformat(self.arrive) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", self.arrive) else None
+        except ValueError:
+            reached = None
+        if reached is None:
+            raise ValueError(f"arrive is a date, YYYY-MM-DD, got {self.arrive!r}")
+        try:
+            left = Date.fromisoformat(self.date)
+        except ValueError:
+            return self  # the leg's own date is refused where links reads it
+        if reached < left:
+            raise ValueError(f"arrive {self.arrive} is before the leg's date {self.date}")
+        return self
 
 
 def solver_clock(value: str) -> str:
@@ -170,6 +193,9 @@ class Arguments(BaseModel):
     date: str | None = Field(default=None, description=(
         "YYYY-MM-DD. web_evidence (type='fare'): the fare's date (departure date for a flight/train/bus, check-in date "
         "for a stay); also used by weather, opening and latest_departure."))
+    arrive: str | None = Field(default=None, description=(
+        "YYYY-MM-DD. web_evidence (type='fare', leg arriving on a later day): the leg's arrival date; must be on or "
+        "after `date`."))
     from_: str | None = Field(default=None, alias="from", description=(
         "web_evidence (type='fare', flight/train/bus leg): the leg's departure city/airport name or 3-letter IATA code "
         "(e.g. 'BER', 'Berlin', 'London Heathrow', 'Basel')."))
@@ -239,7 +265,9 @@ class Arguments(BaseModel):
         "London Heathrow; the service turns them into codes and says which), and YYYY-MM-DD, or YYYY-MM for a month of "
         "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
         "an open jaw (up to 6 legs). by=\"ground\" makes a leg a bus and train search (Omio, FlixBus) between two cities "
-        "named in words, e.g. Paris to Vienna, each leg its own search; a city the service has no ID for is refused."))
+        "named in words, e.g. Paris to Vienna, each leg its own search; a city the service has no ID for is refused. "
+        "Add arrive (YYYY-MM-DD, later than date) on a bus or train leg that arrives on a later day to list its "
+        "night(s) as on board with ways."))
     checkin: str | None = Field(default=None, description="links: a stay's first night, YYYY-MM-DD.")
     checkout: str | None = Field(default=None, description="links: the day a stay ends, YYYY-MM-DD.")
     adults: int | None = Field(default=None, ge=1, le=9, description="links: adults travelling; default 1.")
@@ -318,16 +346,18 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
     fare_from_raw = arguments["from"] if has_web_from else None
     has_web_to = kind == "web_evidence" and "to" in arguments and arguments["to"] is not None
     fare_to_raw = arguments["to"] if has_web_to else None
+    has_web_arrive = kind == "web_evidence" and "arrive" in arguments and arguments["arrive"] is not None
+    fare_arrive_raw = arguments["arrive"] if has_web_arrive else None
     has_bad_fare_read_from = (
         kind == "web_evidence" and arguments.get("type") == "fare"
         and "read_from" in arguments and arguments["read_from"] is not None
         and arguments["read_from"] not in READ_FROM
     )
     fare_read_from_raw = arguments["read_from"] if has_bad_fare_read_from else None
-    if has_web_place or has_web_from or has_web_to or has_bad_fare_read_from:
+    if has_web_place or has_web_from or has_web_to or has_web_arrive or has_bad_fare_read_from:
         drop = {name for name, flag in (
             ("place", has_web_place), ("from", has_web_from), ("to", has_web_to),
-            ("read_from", has_bad_fare_read_from),
+            ("arrive", has_web_arrive), ("read_from", has_bad_fare_read_from),
         ) if flag}
         arguments = {key: value for key, value in arguments.items() if key not in drop}
     try:
@@ -359,6 +389,8 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
     fare_place_val = None
     fare_from_val = None
     fare_to_val = None
+    fare_arrive_val = None
+    valid_date = False
     if kind == "web_evidence":
         problems += [f"arguments.{name}: the service records the time of a web check itself; do not send it"
                      for name in HOST_TIMES if name in arguments]
@@ -456,6 +488,49 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                     )
                 fare_from_val = resolved_ends.get("from")
                 fare_to_val = resolved_ends.get("to")
+        if has_web_arrive:
+            if parsed.type is not None and parsed.type != "fare":
+                problems.append(
+                    "arguments.arrive on web_evidence is only for type='fare' (flight/train/bus leg fares); "
+                    "omit arrive or set type='fare'"
+                )
+            else:
+                if not isinstance(fare_arrive_raw, str):
+                    problems.append(
+                        f"arguments.arrive must be a YYYY-MM-DD date string (e.g. '2027-04-11'), got "
+                        f"{json_type(fare_arrive_raw)}; omit arrive to record the fare anyway, or pass YYYY-MM-DD"
+                    )
+                else:
+                    reached = None
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", fare_arrive_raw):
+                        try:
+                            reached = Date.fromisoformat(fare_arrive_raw)
+                        except ValueError:
+                            reached = None
+                    if reached is None:
+                        problems.append(
+                            f"arguments.arrive must be YYYY-MM-DD (e.g. '2027-04-11'), got {fare_arrive_raw!r}; "
+                            f"omit arrive to record the fare anyway, or pass a valid YYYY-MM-DD date"
+                        )
+                    elif parsed.date is None:
+                        problems.append(
+                            "arguments.arrive requires arguments.date (departure date, YYYY-MM-DD); "
+                            "pass both date and arrive, or omit arrive to record the fare anyway"
+                        )
+                    elif valid_date:
+                        left = Date.fromisoformat(parsed.date)
+                        if reached < left:
+                            problems.append(
+                                f"arguments.arrive {fare_arrive_raw} is before arguments.date {parsed.date}; "
+                                f"omit arrive to record the fare anyway, or pass an arrival date on or after {parsed.date}"
+                            )
+                        else:
+                            fare_arrive_val = fare_arrive_raw
+                if has_web_place:
+                    problems.append(
+                        "arguments.place (for a room fare) and arguments.arrive (for a travel leg) do not go together; "
+                        "pass place for a stay, or from, to, date and arrive for a night leg (or omit arrive to record the fare anyway)"
+                    )
     if problems:
         raise ValueError("Invalid query arguments: " + "; ".join(problems))
     extra = {}
@@ -467,6 +542,8 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
         extra["from"] = fare_from_val
     if fare_to_val is not None:
         extra["to"] = fare_to_val
+    if fare_arrive_val is not None:
+        extra["arrive"] = fare_arrive_val
     return dict(parsed.model_dump(exclude_none=True, by_alias=True), **extra)
 
 
@@ -1738,6 +1815,8 @@ def _same_web_record(record: dict, new: dict) -> bool:
         return False
     if record.get("date") != new.get("date"):
         return False
+    if record.get("arrive") != new.get("arrive"):
+        return False
     for field in ("place", "from", "to"):
         old_val, new_val = record.get(field), new.get(field)
         if old_val != new_val:
@@ -1764,6 +1843,40 @@ def stored_web(store: Store, owner: str, new: dict) -> dict | None:
 FARE_NOTICE = ("Links only: the service fetched no page and no price. Give the user the links; a price read on one of "
                "these pages or from a connected fare tool is recorded with query(kind=\"web_evidence\", "
                "type=\"fare\"), once per price, with its currency in the quote; it is current for 12 hours.")
+
+
+def _leg_end_key(place: str, by: str | None) -> str:
+    from tripwright import stays
+    from tripwright.render import links
+
+    text = str(place or "").strip()
+    if not text:
+        return ""
+    if by == "ground":
+        resolved_ground = stays._fare_end_code(text, ground_fallback=True)
+        if resolved_ground:
+            return "code:" + resolved_ground
+    code = stays.resolved(text)
+    if code:
+        return "code:" + code
+    return "name:" + links.folded(text)
+
+
+def _leg_identity(leg: tuple) -> tuple[str, str, str, str | None]:
+    """Same leg (origin, destination, departure date, transport mode): a newer links entry replaces an older one."""
+    raw_by = leg[3] if len(leg) > 3 else None
+    by = leg_by(raw_by) if raw_by is not None else None
+    return _leg_end_key(leg[0], by), _leg_end_key(leg[1], by), str(leg[2]), by
+
+
+def _replaces_leg(existing: tuple, incoming: tuple) -> bool:
+    """Whether `incoming` supersedes `existing` in session memory: same (origin, destination, date, by), and either its
+    `arrive` changed (e.g. adding/updating/dropping `arrive` on retry) or the spelling itself is identical."""
+    if _leg_identity(existing) != _leg_identity(incoming):
+        return False
+    old_arrive = existing[4] if len(existing) > 4 else None
+    new_arrive = incoming[4] if len(incoming) > 4 else None
+    return old_arrive != new_arrive or existing[:3] == incoming[:3]
 
 
 def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen: list[tuple] | None = None,
@@ -1796,12 +1909,14 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
     from tripwright import fares, stays
-    own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
-    every = list(dict.fromkeys(own + list(seen or [])))
-    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
+    own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) + ((leg["arrive"],) if leg.get("arrive") else ())
+           for leg in arguments.get("legs") or []]
+    rest = [leg for leg in (seen or []) if not any(_replaces_leg(leg, incoming) for incoming in own)]
+    every = list(dict.fromkeys(own + rest))
+    found = stays.nights(every, booked=stays.plan_legs(plan)[1])
     # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
-    mine = {f"{origin} → {destination} {day}" for origin, destination, day, _ in own}
-    found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
+    mine = {f"{origin} → {destination} {day}" for origin, destination, day, *_ in own}
+    found = [night for night in found if night["arrive"] in mine or night.get("leave") in mine
              or told is None or stays.night_key(night) not in told]
     if told is not None:
         told.update(stays.night_key(night) for night in found)
@@ -1870,11 +1985,26 @@ class QueryRouter:
 
     def _remember_legs(self, owner: str, arguments: dict):
         """Keep a links call's legs for this session (before they are checked: a refused ground city is still where the
-        user goes)."""
+        user goes). A newer leg with the same origin, destination, departure date and mode (`by`) replaces the earlier
+        one in place."""
         legs = [leg for leg in arguments.get("legs") or [] if isinstance(leg, dict)]
         kept = [(stamp, leg) for stamp, leg in self.links_legs.get(owner, []) if time.time() - stamp < 12 * 3600]
-        kept += [(time.time(), (str(leg.get("from") or ""), str(leg.get("to") or ""), str(leg.get("date") or ""),
-                                leg_by(leg.get("by", "air")))) for leg in legs]
+        now_ts = time.time()
+        for leg in legs:
+            entry = (str(leg.get("from") or ""), str(leg.get("to") or ""), str(leg.get("date") or ""),
+                     leg_by(leg.get("by", "air"))) + ((str(leg["arrive"]),) if leg.get("arrive") else ())
+            replaced = False
+            next_kept = []
+            for stamp, existing in kept:
+                if _replaces_leg(existing, entry):
+                    if not replaced:
+                        next_kept.append((now_ts, entry))
+                        replaced = True
+                else:
+                    next_kept.append((stamp, existing))
+            if not replaced:
+                next_kept.append((now_ts, entry))
+            kept = next_kept
         self.links_legs[owner] = kept
 
     def _session_legs(self, owner: str) -> list[tuple]:
@@ -1930,6 +2060,7 @@ class QueryRouter:
             leg = None if record.get("place") else stays.claim_leg(
                 record.get("claim"), today, date=record.get("date"),
                 origin=record.get("from"), destination=record.get("to"),
+                arrive=record.get("arrive"),
             )
             claims.append((str(record.get("claim") or ""), leg))
         return claims
@@ -1953,7 +2084,7 @@ class QueryRouter:
                     if found is not None:
                         priced.append((found.isoformat(), place))
                 continue
-            if record.get("from") and record.get("to"):
+            if (record.get("from") and record.get("to")) or record.get("arrive"):
                 continue
             today = aware(record["fetched_at"]).date() if record.get("fetched_at") else now_day
             if stays.claim_leg(claim, today, date=fare_date):
@@ -2742,7 +2873,15 @@ class QueryRouter:
         from tripwright import stays
 
         found = stays.nights(self._session_legs(owner), booked=stays.plan_legs(plan)[1])
-        new = stays.unpriced(found, self._priced(owner))
+        priced = self._priced(owner)
+        fare_records = self._fare_records(owner)
+        new = []
+        for night in found:  # a night on board stays until its structured way fares are recorded, naming what is missing
+            if night.get("on_board"):
+                if missing := stays.missing(night, fare_records):
+                    new.append(dict(night, missing=missing))
+            elif stays.unpriced([night], priced):
+                new.append(night)
         if not new:
             return response
         self._told(owner).update(stays.night_key(night) for night in new)

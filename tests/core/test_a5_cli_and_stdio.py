@@ -210,6 +210,31 @@ def test_web_evidence_fare_cli_date_and_place_flags(tmp_path, capsys, monkeypatc
     assert refused_leg.out == ""
     assert "omit from/to" in refused_leg.err and "3-letter IATA" in refused_leg.err
 
+    # CLI `--arrive` on `query web_evidence` stores arrival date and refuses arrive before date with two paths.
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.omio.com/vie-par-night-cli",
+        "--quote", "89 EUR", "--claim", "NJ 468 Vienna to Paris 2027-06-18",
+        "--date", "2027-06-18", "--from", "Vienna", "--to", "Paris", "--arrive", "2027-06-19",
+        "--providers", "synthetic",
+    ]) == 0
+    payload_night = json.loads(capsys.readouterr().out)
+    assert payload_night["status"] == "sourced"
+    assert payload_night["evidence"]["arrive"] == "2027-06-19"
+
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.omio.com/bad-arrive-cli",
+        "--quote", "89 EUR", "--claim", "NJ 468 Vienna to Paris 2027-06-18",
+        "--date", "2027-06-18", "--from", "Vienna", "--to", "Paris", "--arrive", "2027-06-17",
+        "--providers", "synthetic",
+    ]) == 1
+    refused_arr = capsys.readouterr()
+    assert refused_arr.out == ""
+    assert "omit arrive" in refused_arr.err
+
 
 
 # --- real stdio ----------------------------------------------------------------------------------------------------------
@@ -245,7 +270,9 @@ def test_the_new_kinds_and_the_record_path_over_real_stdio(tmp_path):
     found = asyncio.run(probe(tmp_path))
     kinds, arguments = found["schema"]
     assert {"latest_departure", "web_evidence"} <= set(kinds)
-    assert arguments["type"] == "object" and "properties" not in arguments
+    assert arguments["type"] == "object" and arguments.get("additionalProperties") is True
+    assert {"legs", "from", "to", "date", "arrive"} <= set(arguments["properties"])
+    assert "arrive" in arguments["properties"]["legs"]["items"]["properties"]
     error, text, latest = found["latest"]
     assert not error, text
     assert latest["status"] == "unverified" and latest["evidence"]["synthetic"] is True  # demo data: never checked

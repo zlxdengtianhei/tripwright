@@ -842,6 +842,53 @@ def test_web_evidence_fare_from_to_refusals_show_both_paths_and_keep_pending_ado
     assert len(adopted) == 1 and adopted[0]["from"] == "VIE" and adopted[0]["to"] == "MUC" and adopted[0]["date"] == "2027-04-02"
 
 
+def test_web_evidence_fare_arrive_refusals_dedup_and_pending_adoption(repo_service):
+    """`arrive` on `web_evidence(type='fare')` refuses invalid, before-date, missing-date, non-string, non-fare, or
+    place-conflicting inputs with two actionable paths; distinguishes night vs daytime fares in deduplication; and
+    preserves `arrive` across staged pending-fare adoption."""
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    base = dict(type="fare", read_from="connector", url="https://www.omio.com/u/night-leg",
+                quote="89 EUR", claim="Vienna to Paris 2027-03-14")
+
+    for bad_extra, expected in (
+        ({"date": "2027-03-14", "from": "VIE", "to": "PAR", "arrive": "2027-03-13"}, "omit arrive"),
+        ({"date": "2027-03-14", "from": "VIE", "to": "PAR", "arrive": "2027-03-32"}, "omit arrive"),
+        ({"date": "2027-03-14", "from": "VIE", "to": "PAR", "arrive": "2027-03"}, "omit arrive"),
+        ({"date": "2027-03-14", "from": "VIE", "to": "PAR", "arrive": ""}, "omit arrive"),
+        ({"date": "2027-03-14", "from": "VIE", "to": "PAR", "arrive": " 2027-03-15 "}, "omit arrive"),
+        ({"date": "2027-03-14", "from": "VIE", "to": "PAR", "arrive": 20270315}, "omit arrive"),
+        ({"from": "VIE", "to": "PAR", "arrive": "2027-03-15"}, "omit arrive"),
+        ({"date": "2027-03-14", "place": "PAR", "arrive": "2027-03-15"}, "do not go together"),
+        ({"type": "rule", "read_from": "page", "check_quote": False, "date": "2027-03-14", "arrive": "2027-03-15"}, "only for type='fare'"),
+    ):
+        with pytest.raises(ValueError, match=expected):
+            asyncio.run(service.query("local", "web_evidence", dict(base, **bad_extra)))
+
+    # Same URL and quote: night arrive, same-day arrive, and no arrive are distinct; equivalent night fare reuses.
+    night = asyncio.run(service.query("local", "web_evidence", dict(base, **{"date": "2027-03-14", "from": "Vienna", "to": "Paris", "arrive": "2027-03-15"})))
+    assert "reused" not in night and night["evidence"]["arrive"] == "2027-03-15"
+    night_dup = asyncio.run(service.query("local", "web_evidence", dict(base, **{"date": "2027-03-14", "from": "VIE", "to": "PAR", "arrive": "2027-03-15"})))
+    assert night_dup["reused"] is True and night_dup["evidence"]["id"] == night["evidence"]["id"]
+    same_day = asyncio.run(service.query("local", "web_evidence", dict(base, **{"date": "2027-03-14", "from": "VIE", "to": "PAR", "arrive": "2027-03-14"})))
+    assert "reused" not in same_day and same_day["evidence"]["id"] != night["evidence"]["id"]
+    day_plain = asyncio.run(service.query("local", "web_evidence", dict(base, **{"date": "2027-03-14", "from": "VIE", "to": "PAR"})))
+    assert "reused" not in day_plain and day_plain["evidence"]["id"] not in (night["evidence"]["id"], same_day["evidence"]["id"])
+
+    # Staged fare falling in Vienna preserves `arrive` on adoption.
+    staged = asyncio.run(service.query("local", "web_evidence", dict(
+        base, url="https://www.omio.com/u/vienna-night", claim="Munich to Vienna 2027-04-02",
+        **{"date": "2027-04-02", "from": "MUC", "to": "VIE", "arrive": "2027-04-03"},
+    )))
+    assert staged["stored_in_trip"] is None and staged["evidence"]["arrive"] == "2027-04-03"
+    service.turn("local", "Switch to Vienna", trip="2027-04-vienna", scenario="status")
+    adopted = [e for e in service.store.all("evidence", "local") if e.get("url") == "https://www.omio.com/u/vienna-night"]
+    assert len(adopted) == 1 and adopted[0]["arrive"] == "2027-04-03"
+
+
 
 
 # --- Contract 3: Text alone NEVER switches trips (all 3 review rounds' probes) --------------------------------------
@@ -979,11 +1026,16 @@ def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_determi
     assert "trip" in tools["turn"]["inputSchema"]["properties"]
     assert "trips" in tools["state"]["inputSchema"]["properties"]["view"]["enum"]
     query_args = tools["query"]["inputSchema"]["properties"]["arguments"]
-    assert query_args["type"] == "object" and "properties" not in query_args
+    assert query_args["type"] == "object" and query_args.get("additionalProperties") is True
+    assert "required" not in query_args
+    assert {"legs", "from", "to", "date", "arrive"} <= set(query_args["properties"])
+    leg_props = query_args["properties"]["legs"]["items"]["properties"]
+    assert {"from", "to", "date", "by", "arrive"} <= set(leg_props)
     assert "date" in query_args["description"] and "place" in query_args["description"] and "YYYY-MM-DD" in query_args["description"]
-    assert "from" in query_args["description"] and "to" in query_args["description"]
+    assert "from" in query_args["description"] and "to" in query_args["description"] and "arrive" in query_args["description"]
     assert "read_from" in query_args["description"] and "propose" in query_args["description"]
-    assert "date?,place?,from?,to?" in tools["query"]["description"]
+    assert "date?,place?,from?,to?,arrive?" in tools["query"]["description"]
+    assert "legs:[{from,to,date,by?,arrive?}]" in tools["query"]["description"]
 
     # AST check on trips.py: no model calls, no network, no recall/links city/intent heuristics.
     source = Path(trips.__file__).read_text(encoding="utf-8")

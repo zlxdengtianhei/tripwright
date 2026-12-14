@@ -41,6 +41,7 @@ def web_record(arguments: dict, *, quote_found: bool | str, check: str | None, a
                   **({"place": arguments["place"]} if arguments.get("place") is not None else {}),
                   **({"from": arguments["from"]} if arguments.get("from") is not None else {}),
                   **({"to": arguments["to"]} if arguments.get("to") is not None else {}),
+                  **({"arrive": arguments["arrive"]} if arguments.get("arrive") is not None else {}),
                   # Q20 (2026-11-23): the host names the page and the thing in the user's languages at ingest
                   names=list(arguments.get("names") or []), asks=list(arguments.get("asks") or []))
     reason = uncounted(record)
