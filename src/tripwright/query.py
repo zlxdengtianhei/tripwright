@@ -165,8 +165,11 @@ class Arguments(BaseModel):
     fresh: bool | None = None
     place: WeatherPlace | None = Field(default=None, description=(
         "weather and opening: a stored place (ID or name) or {name,lat,lon}; links: the town or area of a stay, a name "
-        "as the booking sites should search it (Booking.com, Airbnb; Hostelworld and Vio for a city they have an ID for)."))
-    date: str | None = None
+        "as the booking sites should search it (Booking.com, Airbnb; Hostelworld and Vio for a city they have an ID for); "
+        "web_evidence (type='fare', stays): the stay's city name or IATA city code (e.g. 'Munich', 'MUC')."))
+    date: str | None = Field(default=None, description=(
+        "YYYY-MM-DD. web_evidence (type='fare'): the fare's date (departure date for a flight/train/bus, check-in date "
+        "for a stay); also used by weather, opening and latest_departure."))
     lat: float | None = None
     lon: float | None = None
     km: float | None = None
@@ -303,6 +306,10 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
     stay = None  # links: a stay's place is a name for the booking site, not a stored place
     if kind == "links" and isinstance(arguments.get("place"), str):
         stay, arguments = arguments["place"], {key: value for key, value in arguments.items() if key != "place"}
+    has_web_place = kind == "web_evidence" and "place" in arguments and arguments["place"] is not None
+    fare_place_raw = arguments["place"] if has_web_place else None
+    if has_web_place:
+        arguments = {key: value for key, value in arguments.items() if key != "place"}
     try:
         parsed = Arguments.model_validate(arguments)
     except ValidationError as error:
@@ -329,6 +336,7 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
     if parsed.until is not None and parsed.arrive_by:
         problems.append("arguments.until and arguments.arrive_by do not go together: until pages departures forward "
                         "from `when`")
+    fare_place_val = None
     if kind == "web_evidence":
         problems += [f"arguments.{name}: the service records the time of a web check itself; do not send it"
                      for name in HOST_TIMES if name in arguments]
@@ -337,9 +345,47 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                 public_url(parsed.url)
             except ValueError as error:
                 problems.append(f"arguments.url {error}, got {parsed.url!r}")
+        if parsed.date is not None:
+            date_text = parsed.date.strip()
+            valid_date = False
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_text):
+                try:
+                    Date.fromisoformat(date_text)
+                    valid_date = True
+                except ValueError:
+                    pass
+            if valid_date:
+                parsed.date = date_text
+            else:
+                problems.append(
+                    f"arguments.date must be YYYY-MM-DD (e.g. '2027-04-02': departure date for a flight/train/bus, "
+                    f"check-in date for a stay), got {parsed.date!r}"
+                )
+        if has_web_place:
+            if parsed.type is not None and parsed.type != "fare":
+                problems.append(
+                    "arguments.place on web_evidence is only for type='fare' (room fares); omit place or set type='fare'"
+                )
+            elif not isinstance(fare_place_raw, str):
+                problems.append(
+                    f"arguments.place must be a city name or 3-letter IATA city code string (e.g. 'Munich' or 'MUC'), "
+                    f"got {json_type(fare_place_raw)}"
+                )
+            elif parsed.type == "fare":
+                from tripwright.render import links
+                try:
+                    links.fare_place(fare_place_raw)
+                    fare_place_val = fare_place_raw.strip()
+                except ValueError as error:
+                    problems.append(str(error))
     if problems:
         raise ValueError("Invalid query arguments: " + "; ".join(problems))
-    return dict(parsed.model_dump(exclude_none=True, by_alias=True), **({"place": stay} if stay is not None else {}))
+    extra = {}
+    if stay is not None:
+        extra["place"] = stay
+    elif fare_place_val is not None:
+        extra["place"] = fare_place_val
+    return dict(parsed.model_dump(exclude_none=True, by_alias=True), **extra)
 
 
 def json_value(value):
@@ -1608,6 +1654,18 @@ def _same_web_record(record: dict, new: dict) -> bool:
         return False
     if new.get("counts_as_checked") and not record.get("counts_as_checked"):
         return False
+    if record.get("date") != new.get("date"):
+        return False
+    old_place, new_place = record.get("place"), new.get("place")
+    if old_place != new_place:
+        if not (old_place and new_place):
+            return False
+        from tripwright.render import links
+        try:
+            if links.fare_place(old_place) != links.fare_place(new_place):
+                return False
+        except ValueError:
+            return False
     return True
 
 
@@ -1768,25 +1826,56 @@ class QueryRouter:
                     if now_ts - stamp < 12 * 3600 and record["id"] not in record_ids]
             self.pending_fares[owner] = kept
 
-    def _fare_claims(self, owner: str) -> list[tuple[str, tuple | None]]:
-        """Each current fare record's claim with the leg it names (stays.claim_leg; None for a room)."""
-        from tripwright import stays
-
-        claims = []
+    def _fare_records(self, owner: str) -> list[dict]:
+        """Current, unexpired fare evidence records for `owner`."""
+        records = []
         for record in self.store.all("evidence", owner):
             if record.get("type") != "fare" or record.get("expired"):
                 continue
             if record.get("valid_until") and aware(record["valid_until"]) <= clock():
                 continue  # the service's clock: a replay pins it to the question's time
-            today = aware(record["fetched_at"]).date() if record.get("fetched_at") else clock().date()
-            claims.append((str(record.get("claim") or ""), stays.claim_leg(record.get("claim"), today)))
-        return claims
+            records.append(record)
+        return records
 
-    def _priced(self, owner: str) -> set[str]:
-        """The check-in days a room fare is recorded for (stays.room_day)."""
+    def _fare_claims(self, owner: str) -> list[tuple[str, tuple | None]]:
+        """Each current fare record's claim with the leg it names (stays.claim_leg; None for a room)."""
         from tripwright import stays
 
-        return {day for claim, leg in self._fare_claims(owner) if not leg and (day := stays.room_day(claim, clock().date()))}
+        claims = []
+        for record in self._fare_records(owner):
+            today = aware(record["fetched_at"]).date() if record.get("fetched_at") else clock().date()
+            leg = None if record.get("place") else stays.claim_leg(record.get("claim"), today, date=record.get("date"))
+            claims.append((str(record.get("claim") or ""), leg))
+        return claims
+
+    def _priced(self, owner: str) -> list[tuple[str, str | None]]:
+        """Recorded room fares as `(checkin_date, place_or_None)`: structured `place`+`date` clears only that city on
+        that night; unstructured room fares without `place` keep the existing day-only fallback."""
+        from tripwright import stays
+
+        priced: list[tuple[str, str | None]] = []
+        now_day = clock().date()
+        for record in self._fare_records(owner):
+            place = record.get("place")
+            fare_date = record.get("date")
+            claim = str(record.get("claim") or "")
+            if place:
+                if fare_date:
+                    priced.append((fare_date, place))
+                else:
+                    found = stays.first_date(claim, now_day)
+                    if found is not None:
+                        priced.append((found.isoformat(), place))
+                continue
+            today = aware(record["fetched_at"]).date() if record.get("fetched_at") else now_day
+            if stays.claim_leg(claim, today, date=fare_date):
+                continue
+            if fare_date:
+                if stays.ROOM.search(claim):
+                    priced.append((fare_date, None))
+            elif day := stays.room_day(claim, now_day):
+                priced.append((day, None))
+        return priced
 
     def _told(self, owner: str) -> set:
         return self.told.setdefault(owner, set())
@@ -2565,8 +2654,7 @@ class QueryRouter:
         from tripwright import stays
 
         found = stays.nights(self._session_legs(owner), booked=stays.plan_legs(plan)[1])
-        priced = self._priced(owner)
-        new = [night for night in found if night["checkin"] not in priced]
+        new = stays.unpriced(found, self._priced(owner))
         if not new:
             return response
         self._told(owner).update(stays.night_key(night) for night in new)

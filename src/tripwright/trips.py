@@ -8,9 +8,10 @@ at a time. Trip ownership belongs to the host agent (D-35, principle 8):
 2. The server obeys explicit `turn(trip=...)` / `turn(new_trip=...)` and never switches trips from free-form message
    text.
 3. On writes carrying structured dates (`propose` `plan.start`/`plan.end`, `days[].date`, `bookings[].date`, or
-   unambiguous full dates with a 4-digit year in a `fare` claim), if the date falls outside the current trip and inside
-   another stored trip's date range, the write is guarded deterministically (plan refused, fare staged in memory) with
-   a ready-to-run `turn(trip="<id>")` instruction. Yearless or undated claims are never guessed and are stored normally.
+   `web_evidence` `type="fare"` structured `date` — falling back to explicit 4-digit-year dates in `claim` only when
+   `date` is omitted), if the date falls outside the current trip and inside another stored trip's date range, the
+   write is guarded deterministically (plan refused, fare staged in memory) with a ready-to-run `turn(trip="<id>")`
+   instruction. Yearless or undated claims are never guessed and are stored normally.
 """
 from __future__ import annotations
 
@@ -371,8 +372,17 @@ def date_mismatch(
     )
 
 
-def fare_fits_trip(claim: str | None, entry: dict[str, Any] | None) -> bool:
-    """Whether a held session fare's full date(s) fall within `entry`'s committed date range."""
-    dates = extract_full_dates(claim)
+def fare_dates(claim: str | None, *, date: Any = None) -> list[Date]:
+    """Dates checked against trip ranges for a fare: when structured `date` is provided, check ONLY it and ignore
+    any dates in `claim`; otherwise fall back to explicit 4-digit-year dates in `claim`."""
+    parsed = _parse_iso(date)
+    if parsed is not None:
+        return [parsed]
+    return extract_full_dates(claim)
+
+
+def fare_fits_trip(claim: str | None, entry: dict[str, Any] | None, *, date: Any = None) -> bool:
+    """Whether a held session fare's date(s) fall within `entry`'s committed date range."""
+    dates = fare_dates(claim, date=date)
     start, end = _trip_span(entry)
     return bool(dates and start and end and any(start <= d <= end for d in dates))

@@ -652,7 +652,9 @@ class Tripwright:
         entry = next((item for item in self._trips(owner) if item["id"] == trip_id), None)
         if entry is None:
             return [], set()
-        matched = self.query_router.matching_pending_fares(owner, lambda record: trips.fare_fits_trip(record.get("claim"), entry))
+        matched = self.query_router.matching_pending_fares(
+            owner, lambda record: trips.fare_fits_trip(record.get("claim"), entry, date=record.get("date"))
+        )
         if not matched:
             return [], set()
         present = {record["id"] for record in self.store.all("evidence", owner)}
@@ -1556,7 +1558,7 @@ class Tripwright:
             self._keep_frame(owner, arguments, plan, zone)
         defer_mismatch = None
         if kind == "web_evidence" and arguments.get("type") == "fare" and self.repository is not None:
-            fare_dates = trips.extract_full_dates(arguments.get("claim"))
+            fare_dates = trips.fare_dates(arguments.get("claim"), date=arguments.get("date"))
             defer_mismatch = trips.date_mismatch(
                 self._trips(owner), self.current_trip(owner), fare_dates,
                 kind="fare", current_has_plan=bool(plan), language=language,
