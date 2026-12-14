@@ -14,7 +14,9 @@ get what was left out; it stops as soon as the result fits.
    text of an entry consider.entries also carries; pack.markdown; catalog row texts cut to 32, then 20 characters (every
    id stays); records and pack.meta.required, which state(view='ledger') and state(view='graph') give again. A `state`
    result first loses `checks`, unless it is a pack (view='pack'), whose checks are what its checker reads.
-2. Every other list, the largest first, from its end; catalog rows go into catalog.omitted, counted by kind.
+2. Every other list, the largest first, from its end; catalog rows go into catalog.omitted, counted by kind, and the ids
+   of recall.found entries left out are named with the call that fetches them. Text (recall.use and the mark on an
+   entry pushed cut, with the call that fetches it whole) is never shortened.
 3. The user's requirements, consider.entries, from the end, counted in consider.more. A requirement the host does not see
    is one it does not apply, so nothing but stage 4 goes after them.
 4. The hard nodes, the questions to ask and the first part's material.
@@ -85,14 +87,16 @@ def merge(notes: dict, note: Note) -> None:
         return
     key = (note["part"], note["how"])
     if key in notes and note.get("n") is not None:
-        notes[key] = dict(note, n=notes[key]["n"] + note["n"])
+        # a later cut takes the entries before those cut earlier: its ids go first, so they stay in the list's order
+        notes[key] = dict(note, n=notes[key]["n"] + note["n"], ids=note.get("ids", []) + notes[key].get("ids", []))
     else:
         notes[key] = note
 
 
 def headed(result: dict, notes: dict, budget: int) -> dict:
     parts = [dict(part=", ".join(f"{path} ({n})" for path, n in note["lists"].items()) if note.get("lists") else note["part"],
-                  how=note["how"].format(n=note.get("n"))) for note in notes.values()]
+                  how=note["how"].format(n=note.get("n"), ids="[" + ", ".join(f"'{id}'" for id in note.get("ids", [])) + "]"))
+             for note in notes.values()]
     return dict(trimmed=dict(note=NOTE.format(limit=budget), parts=parts),
                 **{key: value for key, value in result.items() if key != "trimmed"})
 
@@ -261,11 +265,27 @@ def catalog_rows(result: dict) -> tuple[dict, Note | None]:
                                                       "query(kind='saved', arguments={{list: '<kind>'}}) lists a kind's rows")
 
 
+def found_entries(result: dict) -> tuple[dict, Note | None]:
+    """The last half of recall.found (at least one). Their ids go into the note with the call that fetches them whole:
+    these are the entries that best match the message, some pushed cut (marked so, and named in recall.use), and the
+    catalog rows that also list them may be gone by now."""
+    found = at(result, "recall", "found")
+    if not isinstance(found, list) or not found:
+        return result, None
+    cut = max(1, len(found) // 2)
+    gone = [entry["id"] for entry in found[-cut:] if isinstance(entry, dict) and entry.get("id")]
+    return put(result, ("recall", "found"), found[:-cut]), dict(
+        part="recall.found", n=cut, ids=gone,
+        how="the last {n} entries left out; query(kind='saved', arguments={{ids:{ids}}}) fetches them whole")
+
+
 def ordinary(result: dict) -> tuple[dict, Note | None]:
     """Stage 2: the end of the largest list that is neither a requirement nor a stage-4 block."""
     path = largest(result, None)
     if path is None:
         return result, None
+    if path == ("recall", "found"):
+        return found_entries(result)
     return catalog_rows(result) if path == ("recall", "catalog", "lines") else cut_list(result, path)
 
 

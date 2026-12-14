@@ -279,6 +279,21 @@ def short(text: str, terms: set[str] | None = None, limit: int = TEXT_LIMIT) -> 
     return ("…" if start else "") + text[start:start + limit - 1] + "…"
 
 
+# Ends a text a turn pushed cut (`pushed`): without it a cut entry read as the whole of what the repository holds, and
+# hosts said it held nothing more (2026-12-12 precision measurements: a travel time cut off this way, two hosts).
+CUT = dict(zh="（已截）", en=" (cut)")
+
+
+def pushed(text: str, limit: int, language: str = "zh") -> tuple[str, bool]:
+    """A text as a turn pushes it, `limit` characters at most: whole when it fits, else its beginning ending in
+    "…" and CUT; the flag says whether it was cut (`query(kind="saved", arguments={ids})` gives the whole)."""
+    whole = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(whole) <= limit:
+        return whole, False
+    mark = CUT["en" if language == "en" else "zh"]
+    return short(whole, None, limit - len(mark)) + mark, True
+
+
 def local(at: str | None, zone: str | None) -> str | None:
     if not at:
         return None

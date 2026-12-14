@@ -261,3 +261,19 @@ def test_a_real_turn_with_many_preferences_keeps_every_one_within_the_default_li
     assert fit.size(raw) > fit.TEXT_LIMIT and len(raw["consider"]["entries"]) >= 45
     out = fit.fit("turn", raw)
     assert fit.size(out) <= fit.TEXT_LIMIT and out["consider"] == raw["consider"]
+
+
+def test_recall_found_entries_left_out_are_named_with_the_call_that_fetches_them():
+    result = turn(rows=0, entries=2, pairs=0, found=0)
+    result["pack"]["markdown"], result["records"] = None, None  # no copies to go first: found is the largest list
+    result["recall"]["found"] = [dict(id=f"ldn-found-{n}", text="伦敦虚构博物馆开到 21:00，" * 8 + "…（已截）") for n in range(12)]
+    result["recall"]["use"] = "found 里标“（已截）”的只给了开头：先取全文 query(kind='saved', arguments={ids:['ldn-found-0']})。" + result["recall"]["use"]
+    budget = fit.size(result) - fit.size(result["recall"]["found"]) // 2
+    out = fit.fit("turn", result, budget)
+    assert fit.size(out) <= budget and out["recall"]["use"] == result["recall"]["use"]
+    kept = out["recall"]["found"]
+    assert 0 < len(kept) < 12 and kept == result["recall"]["found"][:len(kept)]
+    [how] = [part["how"] for part in out["trimmed"]["parts"] if part["part"] == "recall.found"]
+    left = [entry["id"] for entry in result["recall"]["found"][len(kept):]]
+    assert f"the last {len(left)} entries" in how
+    assert "query(kind='saved', arguments={ids:[" + ", ".join(f"'{item}'" for item in left) + "]})" in how

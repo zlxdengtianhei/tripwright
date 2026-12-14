@@ -330,7 +330,7 @@ AFTER_OPEN = dict(zh="第一条发出去以后照这里做：", en="After the fi
 # designed text say what `+n` and `omitted` are and how `list` opens them (without them a merged row's other members, and the
 # entries the budget left out, cannot be reached by id).
 RECALL_USE = dict(
-    zh="recall.found 是字面最像的几条全文（opening_material 里“仓里存的”是其中最好的）：没过期的直接用、写出处，不重查。"
+    zh=f"recall.found 是字面最像的几条，每条只给开头 {RECALL_TEXT} 字，短的就是全文（opening_material 里“仓里存的”是其中最好的）：没过期的直接用、写出处，不重查。"
        "recall.catalog 是仓里现有条目的目录，一行一条：id、类别、开头几十个字（短的整条都在；行尾 +n 是开头相同、并在这一行的条数）。"
        "写回答前把 catalog 从头看一遍，只挑回答这句话真用得上的——票的规则、订了什么、用户以前说过的、以前查过的事——"
        "即使和用户的说法没有一个词相同；用 query(kind='saved', arguments={ids:[…]}) 一次取回全文和出处，最多 8 条；用不上就一条也不取。"
@@ -342,7 +342,8 @@ RECALL_USE = dict(
        "仓里没有怎么办：每个要答的点，取回之前先判它是哪一种。①仓里有、没过期：用它，写出处。②仓里有、标了过期：按那一行说的地方重查。"
        "③仓里没有，而这是公开能查到的事（营业时间、票价、规则、活动、交通、景点）：说仓里没存，用你自己的网页搜索查，搜当地语言的关键词加城市名，官方页优先，最多 3 页；"
        "读到要写进回答的，一页一次 query(kind='web_evidence') 记进仓，asks 写用户这句原话。④仓里没有，而这事只有用户自己知道（订了什么、偏好、以前说过什么）：说仓里没存，问用户，不上网。",
-    en="recall.found is the few entries that match the words best, in full (the “In the repository” lines of opening_material are the best "
+    en=f"recall.found is the few entries that match the words best, each to its first {RECALL_TEXT} characters, so a short one is whole "
+       "(the “In the repository” lines of opening_material are the best "
        "of them): use what has not expired, with its source, without looking again. recall.catalog lists everything the repository holds, "
        "one row each: id, kind, the first few dozen characters (a short entry is whole; a trailing +n counts the entries with the same "
        "beginning merged into the row). Before writing the answer read the catalog from the top and pick only what this message really needs "
@@ -362,6 +363,16 @@ RECALL_USE = dict(
        "— local-language keywords plus the city, official pages first, at most 3 pages; record each page that goes into the answer once with "
        "query(kind='web_evidence'), with the user's own words as asks. (4) Not in the repository, and only the user knows it (what was booked, "
        "preferences, what they said before): say the repository does not hold it and ask the user; do not search the web.")
+# Opens recall.use when an entry was cut to RECALL_TEXT (recall.pushed), with the call that fetches the cut ones whole, filled
+# in. 2026-12-12 precision measurements: an entry the question needed was cut and recall.use called found whole, so two hosts
+# said the repository held no travel time although the whole entry had it. The call goes first and filled in: in the fare
+# replays of 2026-12-12 hosts followed a call they read first, and not a general sentence further on.
+RECALL_CUT = dict(
+    zh="found 或 opening_material 里标“（已截）”的只给了开头：这句要用到其中哪条，回答前先取全文 "
+       "query(kind='saved', arguments={{ids:{ids}}})，只留真要用的编号；没取全文之前，不说仓里没有。",
+    en="Entries marked “(cut)” in found or opening_material show only their beginning: if this message needs one, fetch "
+       "the full text before answering with query(kind='saved', arguments={{ids:{ids}}}), keeping only the ids you need; "
+       "until then, do not say the repository lacks it. ")
 RECALL_POINTER = dict(zh="仓里已有的东西见 recall：先读 recall.use。", en="What the repository already holds is in recall: read recall.use first. ")
 AFTER_FIRST = dict(zh="用户回了话、或 researcher 的报告回来之后照这里做，不再调 turn：",
                    en="After the user replies or the researcher's report returns, do this without calling turn again: ")
@@ -881,6 +892,8 @@ class Tripwright:
             opens = bool(scenario != "system" and self._reply_flow() == "two")
             opening = opening_material(plan or {}, at, language) if road or opens else None
             recalled = self._recall(owner, plan or None, text, points, at, event_id, language)
+            cut = recalled["cut"]  # counted before the opening takes its lines out of found: those lines carry the mark too
+            recalled = {key: value for key, value in recalled.items() if key != "cut"}
             held = bool(recalled["found"] or recalled.get("catalog"))  # the repository held something (in recall or the opening)
             decision = decide.answer(self.store, owner, event_id, receipt["received_at"], aware)
             decided, opened = decision["answered"], decision["opened"]
@@ -940,7 +953,8 @@ class Tripwright:
             if recalled["found"] or recalled.get("catalog"):
                 # the instruction for `recall` travels inside it (hold-out 2026-11-24: with a dispatch the answer's
                 # `after_first_part` is written again and the text put into it was lost; no later step rewrites this)
-                response["recall"] = dict(use=RECALL_USE[language], **recalled)
+                cut_lead = RECALL_CUT[language].format(ids="[" + ", ".join(f"'{item}'" for item in cut) + "]") if cut else ""
+                response["recall"] = dict(use=cut_lead + RECALL_USE[language], **recalled)
 
             def with_use(text: str) -> str:
                 """`text` (an `after_first_part`) with what the host does with a conflict, and where `recall` is read."""
@@ -1143,11 +1157,13 @@ class Tripwright:
         # the catalog (catalog.py): a row for every entry the repository holds, so the host can pick by meaning what
         # the lexical top few missed; computed from the same entries, without this message's own records
         listed = catalog.build(found["pool"]["entries"], at=aware(at), zone=zone, language=language, scores=found["pool"]["scores"])
+        texts = [recall.pushed(entry["text"], RECALL_TEXT, language) for entry in found["found"]]
+        # `cut`: the ids of the entries pushed cut, for RECALL_CUT; the turn takes it out before the host sees the block
         return dict(found=[dict({key: entry[key] for key in ("found", "id", "source", "path", "line", "commit", "snippet",
                                                               "snippet_line", "snippet_exact", "cited_as") if key in entry},
-                                text=recall.short(entry["text"], None, RECALL_TEXT),
-                                **({} if entry["in_force"] else dict(in_force=False)))
-                           for entry in found["found"]],
+                                text=text, **({} if entry["in_force"] else dict(in_force=False)))
+                           for entry, (text, _) in zip(found["found"], texts)],
+                    cut=[entry["id"] for entry, (_, cut) in zip(found["found"], texts) if cut],
                     **(dict(catalog=listed) if listed["lines"] or listed["omitted"] else {}))
 
     def _quick_first(self, text: str, scenario: str, clock: dict, anchors: list[dict], plan: dict | None,
