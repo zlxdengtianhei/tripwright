@@ -434,3 +434,71 @@ def test_structured_date_on_flight_fare_and_same_url_dedup_distinguishes_date_an
     assert "reused" not in r_d2 and r_d2["evidence"]["id"] != r_d1["evidence"]["id"]
     r_other_city = asyncio.run(service.query("alice", "web_evidence", dict(same_url, claim="Hotel A Rome", date="2027-04-09", place="Rome")))
     assert "reused" not in r_other_city and r_other_city["evidence"]["id"] != r_d1["evidence"]["id"]
+
+
+def test_fare_place_probe2_lowercase_iata_codes_match_links_code_and_keep_three_letter_city_names(make, monkeypatch):
+    """pr33-review Probe 2: lowercase 3-letter IATA codes must match links.code across the entire table (fixing all 61
+    collisions such as bud/waw/krk/las/sea/rio/sao), while preserving 3-letter city names like Kos->KGS and Pau->PUF."""
+    from tripwright.render import links
+
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+
+    for code in ("bud", "waw", "krk", "las", "sea", "rio", "sao", "kos"):
+        assert links.fare_place(code) == links.code(code) == code.upper()
+    # Preserve title-case 3-letter city names and non-IATA 3-letter city names.
+    assert links.fare_place("Kos") == "KGS"
+    assert links.fare_place("Pau") == "PUF"
+    assert links.fare_place("pau") == "PUF"
+    assert links.fare_place("Bud") == "BUD"
+
+    # Full-table invariant: every 3-letter IATA code in flight_places.tsv resolves identically in lower and upper case.
+    all_codes = sorted({code for _, code in links.flight_places()["places"] if len(code) == 3 and code.isalpha()})
+    mismatches = [c for c in all_codes if links.fare_place(c.lower()) != links.code(c.lower()) or links.fare_place(c) != c]
+    assert mismatches == []
+
+    # End-to-end: VIE -> BUD -> LIS with place="bud" clears Budapest's overnight reminder.
+    service = make(None, router=offline)
+    query(service, "links", legs=[
+        {"from": "VIE", "to": "BUD", "date": "2027-04-09"},
+        {"from": "BUD", "to": "LIS", "date": "2027-04-10"},
+    ])
+    res = fare_with(service, "Hotel Danube 2027-04-09", quote="110 EUR", date="2027-04-09", place="bud")
+    assert "stay" not in res
+
+
+def test_ground_leg_ambiguous_city_same_place_and_qualified_basel(make, monkeypatch):
+    """pr33-review non-blocking items 2 & 3: a ground-leg night in Florence (Italy) matches FLR/Florence, IT/Firenze
+    and must NOT match FLO/Florence, US; qualified 'Basel, CH' clears a ground-leg Basel night."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+
+    n_fl_ground = stays.nights([
+        ("Rome", "Florence", "2027-04-09", "train"),
+        ("Florence", "Venice", "2027-04-10", "train"),
+    ])[0]
+    for good in ("FLR", "flr", "Florence, IT", "Firenze", "Florenz", "佛罗伦萨"):
+        assert stays.same_place(n_fl_ground, good), good
+    for wrong in ("FLO", "flo", "Florence, US"):
+        assert not stays.same_place(n_fl_ground, wrong), wrong
+
+    # End-to-end: ground-leg Florence stays when US FLO is recorded, and clears when Italian FLR is recorded.
+    service = make(None, router=offline)
+    query(service, "links", legs=[
+        {"from": "Rome", "to": "Florence", "date": "2027-04-09", "by": "train"},
+        {"from": "Florence", "to": "Venice", "date": "2027-04-10", "by": "train"},
+    ])
+    wrong_res = fare_with(service, "Florence SC Motel 95 USD", quote="95 USD", date="2027-04-09", place="FLO")
+    assert [n["place"] for n in wrong_res["stay"]["nights"]] == ["Florence"]
+    right_res = fare_with(service, "Hotel Arno 150 EUR", quote="150 EUR", date="2027-04-09", place="Florence, IT")
+    assert "stay" not in right_res
+
+    # Ground-only Basel + Zürich: qualified "Basel, CH" clears only Basel.
+    service_ch = make(None, router=offline)
+    query(service_ch, "links", legs=[
+        {"from": "Paris", "to": "Basel", "date": "2027-04-09", "by": "train"},
+        {"from": "Basel", "to": "Munich", "date": "2027-04-10", "by": "train"},
+        {"from": "Paris", "to": "Zürich", "date": "2027-04-09", "by": "train"},
+        {"from": "Zürich", "to": "Munich", "date": "2027-04-10", "by": "train"},
+    ])
+    after_basel = fare_with(service_ch, "Basel Hotel 140 CHF", quote="140 CHF", date="2027-04-09", place="Basel, CH")
+    assert [n["place"] for n in after_basel["stay"]["nights"]] == ["Zürich"]
+

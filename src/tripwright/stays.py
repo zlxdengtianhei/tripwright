@@ -196,6 +196,23 @@ def night_key(night: dict) -> tuple[str, str]:
     return night["checkin"], resolved(night["place"]) or night["place"].casefold()
 
 
+@cache
+def _ground_city_code(ground_key: str) -> str | None:
+    """The unique IATA city code for a ground_cities.yaml entry when its alternate spellings resolve unambiguously
+    in flight_places.tsv (e.g. 'florence' via 'Firenze'/'佛罗伦萨' -> 'FLR'; 'basel' -> None)."""
+    from tripwright.render import links
+
+    entry = links.ground_cities().get(ground_key)
+    if not entry:
+        return None
+    codes = set()
+    for alias in entry.get("names") or ():
+        found = links.flight_place(alias)
+        if found and not isinstance(found, links.Unsure):
+            codes.add(found)
+    return next(iter(codes)) if len(codes) == 1 else None
+
+
 def _place_tokens(name: str, by: str | None = None) -> frozenset[str]:
     """Place identifiers (city/airport codes, ground city key, folded canonical city name) used to match a structured
     room fare's `place` against a night without guessing from free-form claim text."""
@@ -207,7 +224,14 @@ def _place_tokens(name: str, by: str | None = None) -> frozenset[str]:
     try:
         code = links.fare_place(text)
     except ValueError:
-        return keys(text, by)
+        tokens = set(keys(text, by))
+        if not any(token.startswith("code:") for token in tokens):
+            for token in list(tokens):
+                if token.startswith("ground:"):
+                    ground_code = _ground_city_code(token.removeprefix("ground:"))
+                    if ground_code:
+                        tokens.add("code:" + ground_code)
+        return frozenset(tokens)
     tokens = {"name:" + links.folded(text)}
     ground = links.ground_names().get(links.folded(text))
     if ground:

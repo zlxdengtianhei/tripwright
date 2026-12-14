@@ -101,6 +101,7 @@ MAX_LEGS = 6  # Skyscanner's multicity page takes origin0 … origin5
 
 WRITTEN_CODE = re.compile(r"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])")  # "Newark EWR", "London (LHR)": a capital code in a name
 QUALIFIED = re.compile(r"^(?P<name>.+?)\s*(?:,\s*|\(\s*|\s+)(?P<country>[A-Za-z]{2})\s*\)?$")  # "Paris, FR", "Paris (fr)"
+GROUND_QUALIFIED = re.compile(r"^(?P<name>.+?)\s*(?:,\s*[A-Za-z]{2}|\(\s*[A-Za-z]{2}\s*\))$")  # "Basel, CH", "Basel (CH)"
 # Words that say "airport" and nothing about which one, in the languages of flight_places.tsv's names.
 AIRPORT_WORDS = {"airport", "airports", "international", "intl", "regional", "municipal", "airfield", "field", "air",
                  "aeroporto", "aeropuerto", "aeroport", "flughafen", "flygplats", "lufthavn", "lentoasema", "luchthaven",
@@ -163,10 +164,19 @@ def _known_code(text: str) -> str | None:
     return None
 
 
+def _refuse_fare_place(value: str, why: str | None = None) -> None:
+    detail = f": {why}" if why else ""
+    raise ValueError(
+        f"arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
+        f"(e.g. 'MUC', 'PAR'), got {value!r}{detail}; omit place to record the fare anyway "
+        f"(reminders then clear by date), or pass a city name or 3-letter IATA city code in the table"
+    )
+
+
 def fare_place(value: str) -> str:
     """Resolve a room fare's `place` to a known IATA city/airport code (or a ground_cities.yaml city name when the
     city only appears there, e.g. Basel), following `links`'s own place lookup. Unknown or ambiguous names are refused
-    with how to fix them."""
+    with how to fix them (including omitting `place` for out-of-table towns)."""
     def _from_table(name: str) -> str | None:
         found = flight_place(name)
         if isinstance(found, Unsure):
@@ -175,33 +185,63 @@ def fare_place(value: str) -> str:
 
     def _ground(name: str) -> str | None:
         key = ground_names().get(folded(name))
+        if not key and (qualified := GROUND_QUALIFIED.match(name)):
+            key = ground_names().get(folded(qualified["name"]))
         return ground_cities()[key]["names"][0] if key else None
 
     text = str(value or "").strip()
     if not text:
-        raise ValueError("arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
-                         "(e.g. 'MUC', 'PAR'), got ''")
+        _refuse_fare_place("")
     if re.fullmatch(r"[A-Za-z]{3}", text):
-        result = (_known_code(text) or _from_table(text)) if text.isupper() else (_from_table(text) or _known_code(text))
+        if text.isupper() or text.islower():
+            result = _known_code(text) or _from_table(text)
+        else:
+            # Title-case 3-letter city names ("Kos" -> KGS, "Pau" -> PUF) check exact city spellings before IATA codes,
+            # while title-case codes ("Bud", "Las", "Sea") avoid falling into airport by_words.
+            folded_text = folded(text)
+            table = flight_places()
+            exact_cities = [
+                place for place in table["names"].get(folded_text, ())
+                if place[0] == "city" and any(folded(spelling) == folded_text for spelling in table["spellings"][place])
+            ]
+            result = (_from_table(text) if exact_cities else None) or _known_code(text) or _from_table(text)
         if result or (result := _ground(text)):
             return result
-        raise ValueError(f"arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
-                         f"(e.g. 'MUC', 'PAR'), got {value!r}: {refused(text)}")
+        _refuse_fare_place(value, refused(text))
     capitals = not any(char.islower() for char in text)
-    if capitals and (result := _from_table(text)):
+    if capitals and (result := (_from_table(text) or _ground(text))):
         return result
     written = sorted(set(WRITTEN_CODE.findall(text)))
-    if len(written) == 1 and (result := _known_code(within(written[0], text))):
-        return result
-    if len(written) > 1 and not capitals:
+    if len(written) > 1 and (not capitals or sum(1 for item in written if _known_code(item)) > 1):
         raise ValueError(f"arguments.place takes one city name or IATA code, got {value!r}: it holds more than one "
                          "code; pass one city name or IATA city code")
+    if len(written) == 1:
+        item = written[0]
+        rest = re.sub(r"^[\s,.;:()\-–—]+|[\s,.;:()\-–—]+$", "", WRITTEN_CODE.sub(" ", text, count=1))
+        if not re.search(r"[A-Za-z\u4e00-\u9fff]{2}", rest):
+            if result := _known_code(item):
+                return result
+        else:
+            other = flight_place(rest)
+            if other is not None and not isinstance(other, Unsure):
+                if _known_code(item) and related(item, other):
+                    return item
+                return other
+            if isinstance(other, Unsure):
+                table = flight_places()
+                rest_hits = table["names"].get(folded(rest), set()) | table["names"].get("".join(name_words(rest)), set())
+                if _known_code(item) and any(related(item, place[1]) for place in rest_hits):
+                    return item
+                raise ValueError(f"arguments.place needs a city name or IATA city code, got {value!r}: {other}")
+            # `rest` is unknown in flight_places.tsv: ignore an all-caps word ("SAN GIMIGNANO") or a trailing
+            # comma-separated 3-letter country code ("Atlantis, USA", "Colmar, FRA").
+            if not capitals and not re.search(rf",\s*{item}\s*$", text) and (result := _known_code(item)):
+                return result
     if not capitals and (result := _from_table(text)):
         return result
     if result := _ground(text):
         return result
-    raise ValueError(f"arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
-                     f"(e.g. 'MUC', 'PAR'), got {value!r}: {refused(text)}")
+    _refuse_fare_place(value, refused(text))
 
 
 def within(written: str, text: str) -> str:

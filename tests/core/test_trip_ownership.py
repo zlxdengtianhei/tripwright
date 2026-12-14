@@ -647,6 +647,65 @@ def test_web_evidence_rejects_invalid_date_and_unknown_or_ambiguous_place_with_g
         )))
 
 
+def test_web_evidence_fare_place_probe1_out_of_table_towns_show_both_paths(repo_service):
+    """pr33-review Probe 1: out-of-table small towns refuse with both paths — omit place to record anyway, or pass a
+    city name or 3-letter IATA city code from the service's table."""
+    service, _ = repo_service
+    for town in ("Mittenwald", "Hallstatt", "Colmar", "Bellagio"):
+        with pytest.raises(ValueError) as exc_info:
+            asyncio.run(service.query("local", "web_evidence", dict(
+                type="fare", read_from="connector", url=f"https://www.trivago.com/{town}",
+                quote="130 EUR", claim=f"Gasthof {town} 2027-04-09", date="2027-04-09", place=town,
+            )))
+        msg = str(exc_info.value)
+        assert "no city or airport of that name" in msg
+        assert "omit place" in msg
+        assert "3-letter IATA city code" in msg
+    # Following the first path (omitting `place`) succeeds cleanly.
+    recorded = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="connector", url="https://www.trivago.com/Mittenwald",
+        quote="130 EUR", claim="Gasthof Mittenwald 2027-04-09", date="2027-04-09",
+    )))
+    assert recorded["status"] == "sourced" and "place" not in recorded["evidence"]
+
+
+def test_web_evidence_fare_place_all_caps_multicode_qualified_ground_and_iso3_edges(repo_service):
+    """pr33-review non-blocking items 1 & 3: all-caps multi-code reports multi-code; qualified Basel works;
+    comma-appended ISO-3 country codes or unknown all-caps towns are not misread as airport codes."""
+    from tripwright.render import links
+
+    service, _ = repo_service
+    base = dict(type="fare", read_from="page", url="https://example.com/fare", quote="EUR 120", claim="Hotel €120")
+
+    for multi in ("MUC / FCO", "CDG, ORY", "JFK EWR", "PAR LON", "PARIS CDG ORY"):
+        with pytest.raises(ValueError, match=r"it holds more than one code"):
+            asyncio.run(service.query("local", "web_evidence", dict(base, place=multi)))
+
+    # Ambiguous city with ISO-3 country code must stay ambiguous, while a matching city/airport code still resolves.
+    with pytest.raises(ValueError, match=r"Birmingham, GB \(BHX\); Birmingham, US \(BHM\)"):
+        asyncio.run(service.query("local", "web_evidence", dict(base, place="Birmingham, USA")))
+    assert links.fare_place("Birmingham (BHM)") == "BHM"
+    assert links.fare_place("Birmingham (BHX)") == "BHX"
+    assert links.fare_place("Paris, FRA") == "PAR"
+    assert links.fare_place("New York, USA") == "NYC"
+    assert links.fare_place("London (LHR)") == "LHR"
+    assert links.fare_place("LONDON (LHR)") == "LHR"
+
+    # Unknown town with comma ISO-3 country code or unknown all-caps name must refuse (not misread as USA/FRA/SAN).
+    for unknown in ("Atlantis, USA", "Colmar, FRA", "SAN GIMIGNANO"):
+        with pytest.raises(ValueError, match=r"no city or airport.*omit place"):
+            asyncio.run(service.query("local", "web_evidence", dict(base, place=unknown)))
+
+    # Ground-only city with country qualifier ("Basel, CH", "Basel (CH)", "Bâle, CH").
+    for qualified_basel in ("Basel, CH", "Basel (CH)", "Bâle, CH", "basel, ch"):
+        assert links.fare_place(qualified_basel) == "Basel"
+        res = asyncio.run(service.query("local", "web_evidence", dict(
+            base, url=f"https://example.com/{qualified_basel.replace(' ', '_')}", place=qualified_basel,
+        )))
+        assert res["evidence"]["place"] == qualified_basel
+
+
+
 # --- Contract 3: Text alone NEVER switches trips (all 3 review rounds' probes) --------------------------------------
 
 ALL_JUDGE_PROBES_FROM_VIENNA = [

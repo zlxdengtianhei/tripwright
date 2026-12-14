@@ -136,6 +136,55 @@ def test_the_command_line_as_a_host_runs_it(tmp_path):
     assert run.stderr.strip() == printed["summary"] and "不算核过" in run.stderr
 
 
+def test_web_evidence_fare_cli_date_and_place_flags(tmp_path, capsys, monkeypatch):
+    """CLI `--date` and `--place` flags on `query web_evidence` store structured fields, clear only the named city's
+    overnight reminder, and surface the same two-path refusal for out-of-table small towns as MCP."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    database = tmp_path / "fare-cli.sqlite3"
+    seeded(database)
+
+    # Record a room fare with --date and --place via CLI.
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.trivago.com/munich-cli",
+        "--quote", "130 EUR", "--claim", "Hotel Munich 2027-04-09",
+        "--date", "2027-04-09", "--place", "Munich",
+        "--providers", "synthetic",
+    ]) == 0
+    printed = capsys.readouterr()
+    payload = json.loads(printed.out)
+    assert payload["status"] == "sourced"
+    assert payload["evidence"]["date"] == "2027-04-09"
+    assert payload["evidence"]["place"] == "Munich"
+
+    # Lowercase 3-letter IATA code via --place also works cleanly.
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.trivago.com/bud-cli",
+        "--quote", "110 EUR", "--claim", "Hotel Danube 2027-04-09",
+        "--date", "2027-04-09", "--place", "bud",
+        "--providers", "synthetic",
+    ]) == 0
+    payload_bud = json.loads(capsys.readouterr().out)
+    assert payload_bud["evidence"]["place"] == "bud"
+
+    # Out-of-table town via --place returns exit 1 with both guidance paths on stderr.
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.trivago.com/hallstatt-cli",
+        "--quote", "160 EUR", "--claim", "Gasthof Hallstatt 2027-04-09",
+        "--date", "2027-04-09", "--place", "Hallstatt",
+        "--providers", "synthetic",
+    ]) == 1
+    refused = capsys.readouterr()
+    assert refused.out == ""
+    assert "omit place" in refused.err and "3-letter IATA city code" in refused.err
+
+
+
 # --- real stdio ----------------------------------------------------------------------------------------------------------
 
 async def call(session, tool, arguments):
