@@ -17,6 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import ValidationError, WithJsonSchema
 
+from tripwright import fit
 from tripwright.agents import server_instructions
 from tripwright.events import SourceNature
 from tripwright.trip import input_problems
@@ -113,12 +114,13 @@ def unexpected(name: str, error: BaseException) -> ToolError:
                      "tell the user the server operator must check its log")
 
 
-def compact(result):
+def compact(result, tool: str = ""):
     """A dict result as compact JSON text beside the same structured content. The library indents the text by two
-    spaces, about 29% of a `turn` result's bytes (2026-11-12); the text is what a model reads."""
+    spaces, about 29% of a `turn` result's bytes (2026-11-12); the text is what a model reads. A result longer than
+    hosts read whole is shortened first (fit.py); one that fits is left as it is."""
     if not isinstance(result, dict):
         return result
-    text = pydantic_core.to_json(result, fallback=str).decode()
+    text = pydantic_core.to_json(fit.fit(tool, result), fallback=str).decode()
     return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=pydantic_core.from_json(text))
 
 
@@ -135,7 +137,7 @@ def expose_errors(function):
         @wraps(function)
         async def asynchronous(*args, **kwargs):
             try:
-                return compact(await function(*args, **kwargs))
+                return compact(await function(*args, **kwargs), function.__name__)
             except (ValueError, KeyError, TypeError) as error:
                 raise ToolError(reason(error)) from None
             except ToolError:
@@ -147,7 +149,7 @@ def expose_errors(function):
     @wraps(function)
     def synchronous(*args, **kwargs):
         try:
-            return compact(function(*args, **kwargs))
+            return compact(function(*args, **kwargs), function.__name__)
         except (ValueError, KeyError, TypeError) as error:
             raise ToolError(reason(error)) from None
         except ToolError:
