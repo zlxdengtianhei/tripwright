@@ -1831,7 +1831,15 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
     from tripwright import fares, stays
-    own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
+    own = [
+        (
+            stays.ground_leg_end(leg["from"]) if leg_by(leg.get("by", "air")) == "ground" else leg["from"],
+            stays.ground_leg_end(leg["to"]) if leg_by(leg.get("by", "air")) == "ground" else leg["to"],
+            leg["date"],
+            leg_by(leg.get("by", "air")),
+        )
+        for leg in arguments.get("legs") or []
+    ]
     every = list(dict.fromkeys(own + list(seen or [])))
     found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
     # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
@@ -1924,11 +1932,20 @@ class QueryRouter:
 
     def _remember_legs(self, owner: str, arguments: dict):
         """Keep a links call's legs for this session (before they are checked: a refused ground city is still where the
-        user goes)."""
+        user goes). Empty ends are skipped, and unlinked ground ends without an exact flight_places match stay
+        exact-only so stays never guesses another city from their first words."""
+        from tripwright import stays
+
         legs = [leg for leg in arguments.get("legs") or [] if isinstance(leg, dict)]
         kept = [(stamp, leg) for stamp, leg in self.links_legs.get(owner, []) if time.time() - stamp < 12 * 3600]
-        kept += [(time.time(), (str(leg.get("from") or ""), str(leg.get("to") or ""), str(leg.get("date") or ""),
-                                leg_by(leg.get("by", "air")))) for leg in legs]
+        for leg in legs:
+            origin, destination = str(leg.get("from") or ""), str(leg.get("to") or "")
+            if not origin.strip() or not destination.strip():
+                continue
+            way = leg_by(leg.get("by", "air"))
+            if way == "ground":
+                origin, destination = stays.ground_leg_end(origin), stays.ground_leg_end(destination)
+            kept.append((time.time(), (origin, destination, str(leg.get("date") or ""), way)))
         self.links_legs[owner] = kept
 
     def _session_legs(self, owner: str) -> list[tuple]:

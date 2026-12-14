@@ -1,36 +1,46 @@
-"""Write `src/tripwright/render/ground_cities.yaml`: European city names and search IDs for ground links.
+"""Write `src/tripwright/render/ground_cities.yaml`: European city names, sourced station names and search IDs.
 
 `query(kind="links")` with `by="ground"` builds Omio and FlixBus search links offline without calling external APIs at
-runtime. The original hand-built table held 34 European cities; hosts sending other European cities or stations (e.g.
-Palermo Centrale, Galway) got no search link or failed the whole call.
+runtime, and `web_evidence(type="fare")` resolves `from`/`to` against the same exact tables (no first-word prefix
+guessing).
 
-Which cities, which names:
+Scope and selection rules:
 
-- base list: every city already in `ground_cities.yaml` (keeping its existing Omio/FlixBus/Hostelworld/Vio IDs so
-  earlier links stay identical), plus European non-district (`feature_code != PPLX`) cities from GeoNames
-  `cities15000.txt` (CC BY 4.0) with population >= 100,000, or population >= 75,000 and an administrative seat
-  (`PPLC`, `PPLA`, `PPLA2`, which captures regional travel hubs such as Galway, Lucerne, Avignon and Luxembourg while
-  leaving out minor metro suburbs);
-- Omio lookup: `https://api.omio.com/nemo/positions/suggest/?locale=en&term=<name>&limit=20` — kept only when a
+- geographic scope: 44 European ISO-2 country codes (`EUROPE`, excluding RU/TR). Territories under those country codes
+  that Omio marks `inEurope == true` and serves with train/bus stations (specifically Spanish Ceuta and the four Canary
+  Islands cities under `ES`) are included and documented in `docs/DATA_SOURCES.md`.
+- base city list: every hand-curated seed city already in `ground_cities.yaml` (carrying Hostelworld or Vio IDs — the
+  original 34 cities, keeping their existing IDs and names so earlier links stay identical), plus European non-district
+  (`feature_code != PPLX`) cities from GeoNames `cities15000.txt` (CC BY 4.0) with population >= 100,000, or
+  population >= 75,000 and an administrative seat (`PPLC`, `PPLA`, `PPLA2`).
+- Omio city lookup: `https://api.omio.com/nemo/positions/suggest/?locale=en&term=<name>&limit=20` — kept only when a
   city-level (`type == "location"`), `inEurope == true` entry matches the country code, lies within 35 km of the
-  GeoNames coordinates, and has at least one train or bus station (`locationDetails`);
-- FlixBus lookup: `https://global.api.flixbus.com/search/autocomplete/cities?q=<name>&lang=en` — optional (cities
-  without FlixBus service such as Galway keep Omio only); kept only when `is_flixbus_city == true`, country matches,
-  coordinates lie within 35 km, and the entry is not an airport stop;
-- names: taken from Omio's own `defaultCityName` / `translatedCityNames`, GeoNames primary/ASCII name, and FlixBus's
-  city name (never invented). Any name that `flight_places.tsv` resolves to a non-European city, or any 3-letter name
-  colliding with a foreign IATA code, is dropped so European ground entries never hijack foreign cities or airports.
-  Every folded name in the table maps to at most one city.
+  GeoNames coordinates, has at least one train or bus station (`locationDetails`), and matches a GeoNames name.
+- Omio station lookup: from the same Omio suggest endpoint (queried by the city's Omio name and, when different, its
+  local-language name or short seed name), collect top rail stations (`type == "station"`, `inEurope == true`, country
+  matched, belonging to the city's `locationPositionId` or within 10 km with a city-prefixed name), excluding airports,
+  bare station names without city prefix, and generic `<City> Station` labels. Every station carries its Omio `source`.
+- FlixBus lookup: `https://global.api.flixbus.com/search/autocomplete/cities?q=<name>&lang=en` — optional; kept only
+  when `is_flixbus_city == true`, country matches, coordinates lie within 35 km, the entry is not an airport stop, and
+  the returned FlixBus city name (ignoring a parenthetical qualifier such as `Freiburg (i.Br.)` or `Offenbach (Main)`)
+  matches one of this city's known GeoNames/Omio names. Each FlixBus UUID is assigned to at most one city.
+- alias hygiene: Latin translations from Omio's `translatedCityNames` are accepted only when corroborated by GeoNames
+  `alternateNames` (preventing noisy machine-translated or wrong-city labels such as `Tweed Heads` or `Tšernobyl`).
+  Administrative-unit suffixes/prefixes (`kommune`, `község`, `Municipality`, `Comune`, `Municipalité`, etc.),
+  landmark/venue names, mixed Han+Latin or broken spellings (`OErebro`, trailing apostrophes, corrupted 1-char-prefixed
+  Han copies) are filtered out. Any name that `flight_places.tsv` resolves to a different country (city, airport, or
+  `by_words` candidates) or any 3-letter Latin name colliding with a foreign IATA code is dropped. Every folded city or
+  station name in the table maps to at most one city.
 
 Sources (download GeoNames `cities15000.zip`, then run the script; the YAML output is checked in, the service fetches
 nothing at runtime):
 
 - GeoNames `cities15000.zip`, https://download.geonames.org/export/dump/cities15000.zip , CC BY 4.0
-  https://creativecommons.org/licenses/by/4.0/ (European city list, coordinates and populations);
-- Omio positions suggest API, https://api.omio.com/nemo/positions/suggest/ (city search terms & translated names);
+  https://creativecommons.org/licenses/by/4.0/ (European city list, coordinates, populations and curated alternate names);
+- Omio positions suggest API, https://api.omio.com/nemo/positions/suggest/ (city search terms, stations & translations);
 - FlixBus city autocomplete API, https://global.api.flixbus.com/search/autocomplete/cities (city UUIDs);
 - this repository's `render/flight_places.tsv` (OpenTravelData CC BY 4.0 & OurAirports public domain, used only to avoid
-  cross-continent and 3-letter IATA collisions).
+  cross-country and 3-letter IATA collisions).
 
     uv run python scripts/build_ground_cities.py --cities /path/to/cities15000.txt --read 2026-12-14
 """
@@ -55,34 +65,77 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "src" / "tripwright" / "render" / "ground_cities.yaml"
 FLIGHT_PLACES = ROOT / "src" / "tripwright" / "render" / "flight_places.tsv"
 
-# European ISO-2 country codes (excluding RU/TR, which are mostly outside Omio/FlixBus European rail/bus scope).
+# 44 European ISO-2 country codes (excluding RU/TR, which are mostly outside Omio/FlixBus European rail/bus scope).
 EUROPE = {
     "AL", "AD", "AT", "BE", "BA", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IS",
     "IE", "IT", "XK", "LV", "LI", "LT", "LU", "MT", "MD", "MC", "ME", "NL", "MK", "NO", "PL", "PT", "RO",
     "SM", "RS", "SK", "SI", "ES", "SE", "CH", "UA", "GB", "VA",
 }
+LOCAL_LANG = {
+    "PT": "pt", "ES": "es", "IT": "it", "DE": "de", "AT": "de", "CH": "de", "FR": "fr",
+    "BE": "fr", "NL": "nl", "CZ": "cs", "PL": "pl", "HU": "hu", "RO": "ro", "SK": "sk",
+    "SI": "sl", "HR": "hr", "DK": "da", "SE": "sv", "NO": "nb", "FI": "fi",
+}
 SEAT_CODES = {"PPLC", "PPLA", "PPLA2"}
-TRANSLATION_LANGS = ("en", "de", "fr", "it", "es", "pt", "nl", "sv", "da", "nb", "fi", "pl", "cs", "hr", "hu", "ro",
-                     "sk", "sl", "zh", "zh_TW")
-AIRPORT_STOP = re.compile(r"\b(?:airport|flughafen|aeroporto|a[ée]roport|aeropuerto|letisko|lotnisko|lufthavn)\b",
-                          re.IGNORECASE)
-NAME_SCRIPT = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ɏ\u4e00-\u9fff][A-Za-zÀ-ÖØ-öø-ɏ\u4e00-\u9fff .'’\-/]{1,49}$")
-HAN = re.compile(r"^[\u4e00-\u9fff]{2,12}$")
+TRANSLATION_LANGS = ("zh", "en", "de", "fr", "it", "es", "nl", "pl", "cs", "pt", "sv", "da", "nb", "fi", "hu", "hr",
+                     "ro", "sk", "sl", "zh_TW")
+
+AIRPORT_STOP = re.compile(
+    r"\b(?:airport|flughafen|aeroporto|a[ée]roport|aeropuerto|letisko|leti[šs]t[ěe]|lotnisko|lufthavn|"
+    r"luchthaven|flygplats|terminal\s*\d+|t[1-5])\b",
+    re.IGNORECASE,
+)
+STATION_AIRPORT_STOP = re.compile(
+    r"\b(?:airport|flughafen|aeroporto|a[ée]roport|aeropuerto|letisko|leti[šs]t[ěe]|lotnisko|lufthavn|"
+    r"luchthaven|flygplats|schiphol|zaventem|gatwick|heathrow|stansted|luton|beauvais|orly|roissy|"
+    r"malpensa|linate|fiumicino|ciampino|el prat|barajas|kastrup|gardermoen|vantaa|modlin|chopina|ok[eę]cie|"
+    r"balice|terminal\s*\d+|t[1-5])\b",
+    re.IGNORECASE,
+)
+ADMIN_UNIT = re.compile(
+    r"\b(?:kommun[ae]?|komuna|k[öo]zs[ée]g|municipality|municipalit[ée]|municipio|munic[íi]pio|comune|commune|"
+    r"urbano|gemeinde|stadtgemeinde|marktgemeinde|gmina|powiat|oblast|raion|arrondissement|borough|canton|"
+    r"okres|kraj|megye|jude[țt]|op[šs]tina|op[ćc]ina|ob[čc]ina|voivodeship|d[ée]partement|concelho|freguesia|"
+    r"prefecture|province|district|county|metropolitan|city of|ville de|citt[àa] di|stad van)\b",
+    re.IGNORECASE,
+)
+LANDMARK_TERM = re.compile(
+    r"\b(?:disneyland|f[æa]stningen|fortress|castle|palace|gracht|canal|station|bahnhof|gare|stazione|"
+    r"estaci[óo]n|dworzec|n[áa]dra[žz][íi]|autostazione|terminal)\b",
+    re.IGNORECASE,
+)
+GENERIC_STATION_TAIL = re.compile(r"(?:(?:train|railway|rail|bus)\s+)?station|international", re.IGNORECASE)
+PAREN_NOISE = re.compile(r"\((?:s-?bahn|u-?bahn|u\d+|m-?c|rer|metro|autoreisezuganlage|bus|tram|schweiz|italy|france)\)",
+                         re.IGNORECASE)
+LATIN_NAME = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ɏ][A-Za-zÀ-ÖØ-öø-ɏ .'’\-]{1,49}$")
+STATION_SCRIPT = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ɏ][A-Za-zÀ-ÖØ-öø-ɏ0-9 .()'’\-]{3,60}$")
+HAN_NAME = re.compile(r"^[\u4e00-\u9fff][\u4e00-\u9fff·\-]{1,14}$")
+HAN_ADMIN_END = re.compile(r"[市县区镇省州]$")
+DOUBLE_CAPS_UMLAUT = re.compile(r"^(?:AE|OE|UE)[a-z]")
+PAREN_QUAL = re.compile(r"\s*\([^)]*\)")
+
 MAX_KM = 35.0
+MAX_STATION_KM = 10.0
 MAX_NAMES = 12
+MAX_STATIONS = 5
 
 HEADER = """\
-# City names and IDs for the bus, train, hostel and hotel search links (render/links.py: omio_trip, flixbus_trip,
-# hostelworld_stays, vio_stays; query(kind="links") with legs[].by = "ground", or a stay's place), generated by
-# scripts/build_ground_cities.py; do not edit by hand.
+# City names, sourced station names and IDs for bus, train, hostel and hotel search links (render/links.py: omio_trip,
+# flixbus_trip, hostelworld_stays, vio_stays, fare_place; query(kind="links") with legs[].by = "ground", stay place, or
+# web_evidence fare from/to), generated by scripts/build_ground_cities.py; do not edit by hand.
+# Geographic scope: 44 European ISO-2 country codes (excluding RU/TR; includes Spanish Ceuta and Canary Islands where
+# Omio marks inEurope=true and serves rail/bus stations). See docs/DATA_SOURCES.md.
 # City list source: GeoNames cities15000.zip (https://download.geonames.org/export/dump/cities15000.zip, CC BY 4.0
 # https://creativecommons.org/licenses/by/4.0/; European non-district cities with population >= 100,000, or >= 75,000
 # for PPLC/PPLA/PPLA2 seats, plus the original 34 cities).
 # country: ISO 3166-1 alpha-2 country code (used to prevent cross-country matches such as "Florence, US").
 # names: how a host may write the city (any of them or the key; case, accents, spaces and hyphens do not matter);
-#        taken from Omio's translatedCityNames, GeoNames and FlixBus (never invented).
+#        Latin translations from Omio are kept only when corroborated by GeoNames alternateNames; admin suffixes,
+#        landmarks, broken strings and cross-country flight_places.tsv conflicts are excluded.
 # omio: the city name Omio's documented link searches by (departurePosTerm); read from Omio's own place lookup.
-# flixbus: optional city ID (UUID) its search page takes; read from FlixBus's city lookup, city level, country checked.
+# flixbus: optional city ID (UUID) its search page takes; city level, country, distance and city-name checked, unique.
+# stations: optional rail stations returned by Omio's positions suggest API for this city (exact folded match, each with
+#           source; airports, bare station words and generic "<City> Station" names are excluded).
 # hostelworld: optional city ID its search page needs; read from the search link on that city's own page.
 # vio: optional place ID Vio's hotel search needs; read from the city's own page listed in Vio's public sitemap.
 # Read {read}. Each `source` is the address the entry was read from.
@@ -174,12 +227,16 @@ def load_flight_guards() -> tuple[dict[str, set[str]], set[str]]:
     return code_countries, non_eu_own_names
 
 
+def omio_url(term: str) -> str:
+    return f"https://api.omio.com/nemo/positions/suggest/?locale=en&term={urllib.parse.quote(term)}&limit=20"
+
+
 def query_omio(term: str, cc: str, lat: float, lon: float, geo_names: set[str],
-               cache_dir: Path | None) -> tuple[dict | None, str]:
-    source = f"https://api.omio.com/nemo/positions/suggest/?locale=en&term={urllib.parse.quote(term)}&limit=20"
+               cache_dir: Path | None) -> tuple[dict | None, str, list]:
+    source = omio_url(term)
     data = fetch_json(source, cache_dir)
     if not isinstance(data, list):
-        return None, source
+        return None, source, []
     candidates = []
     for item in data:
         if item.get("type") != "location" or not item.get("inEurope"):
@@ -207,12 +264,24 @@ def query_omio(term: str, cc: str, lat: float, lon: float, geo_names: set[str],
         exact = folded(name) == folded(term) or folded(item.get("defaultName") or "") == folded(term)
         candidates.append((0 if exact else 1, dist, -(item.get("searchVolume") or 0), item))
     if not candidates:
-        return None, source
+        return None, source, data
     candidates.sort(key=lambda row: (row[0], row[1], row[2]))
-    return candidates[0][3], source
+    return candidates[0][3], source, data
 
 
-def query_flixbus(term: str, cc: str, lat: float, lon: float, cache_dir: Path | None) -> tuple[dict | None, str]:
+def flixbus_name_matches(fb_name: str, city_names: set[str]) -> bool:
+    """True when FlixBus's returned city name (or its base before a parenthetical qualifier like 'Freiburg (i.Br.)' or
+    'Offenbach (Main)') matches one of this city's known GeoNames/Omio names."""
+    if not fb_name:
+        return False
+    if folded(fb_name) in city_names:
+        return True
+    base = PAREN_QUAL.sub("", fb_name).strip()
+    return bool(base) and folded(base) in city_names
+
+
+def query_flixbus(term: str, cc: str, lat: float, lon: float, city_names: set[str],
+                  cache_dir: Path | None) -> tuple[dict | None, str]:
     source = f"https://global.api.flixbus.com/search/autocomplete/cities?q={urllib.parse.quote(term)}&lang=en"
     data = fetch_json(source, cache_dir)
     if not isinstance(data, list):
@@ -229,15 +298,20 @@ def query_flixbus(term: str, cc: str, lat: float, lon: float, cache_dir: Path | 
         name = str(item.get("name") or "").strip()
         if not name or AIRPORT_STOP.search(name):
             continue
+        if not flixbus_name_matches(name, city_names):
+            continue
         loc = item.get("location") or {}
         if loc.get("lat") is None or loc.get("lon") is None:
             continue
         dist = km(lat, lon, float(loc["lat"]), float(loc["lon"]))
         if dist > MAX_KM:
             continue
-        exact = folded(name) == folded(term)
+        base = PAREN_QUAL.sub("", name).strip()
+        exact_full = folded(name) == folded(term)
+        exact_base = folded(base) == folded(term)
         no_paren = "(" not in name
-        candidates.append((0 if (exact and no_paren) else 1 if exact else 2 if no_paren else 3, dist, item))
+        rank = 0 if (exact_full and no_paren) else 1 if exact_base else 2 if no_paren else 3
+        candidates.append((rank, dist, item))
     if not candidates:
         return None, source
     candidates.sort(key=lambda row: (row[0], row[1]))
@@ -245,20 +319,32 @@ def query_flixbus(term: str, cc: str, lat: float, lon: float, cache_dir: Path | 
 
 
 def safe_name(name: str, cc: str, code_countries: dict[str, set[str]], non_eu_own_names: set[str],
-              *, is_own: bool = False) -> bool:
-    """True when `name` is clean, not too short, and does not hijack a foreign city or foreign 3-letter IATA code."""
+              *, is_own: bool = False, geo_han: list[str] | None = None) -> bool:
+    """True when `name` is a clean city name without admin suffixes, landmarks, broken/mixed scripts, or cross-country
+    conflicts with `flight_places.tsv`."""
     from tripwright.render import links
 
     name = " ".join(str(name or "").split())
-    if not name or "(" in name or ")" in name or "," in name or "/" in name:
+    if not name or "(" in name or ")" in name or "," in name or "/" in name or " - " in name:
         return False
-    if not NAME_SCRIPT.match(name):
+    if name.startswith(("'", "’", "-", ".")) or name.endswith(("'", "’", "-")):
         return False
-    key = folded(name)
-    if HAN.match(name):
-        if len(name) < 2:
+    if DOUBLE_CAPS_UMLAUT.match(name):
+        return False
+    is_han = bool(HAN_NAME.fullmatch(name))
+    if is_han:
+        if len(name) < 2 or HAN_ADMIN_END.search(name):
             return False
+        # Drop corrupted 1-char-prepended Han copies of a GeoNames Chinese name (e.g. '尔特尔德' vs '特尔德').
+        for g in geo_han or ():
+            if len(name) == len(g) + 1 and name.endswith(g) and name[0] not in "大小新老旧东西南北上下":
+                return False
     else:
+        if not LATIN_NAME.fullmatch(name):
+            return False
+        if ADMIN_UNIT.search(name) or LANDMARK_TERM.search(name) or AIRPORT_STOP.search(name):
+            return False
+        key = folded(name)
         if len(key) < 3:
             return False
         # Avoid 3-letter Latin aliases that collide with an IATA code of another country (e.g. Oss -> OSS Osh).
@@ -266,6 +352,8 @@ def safe_name(name: str, cc: str, code_countries: dict[str, set[str]], non_eu_ow
             ccs = code_countries.get(key.upper())
             if ccs and cc not in ccs:
                 return False
+
+    key = folded(name)
     table = links.flight_places()
     places = table["places"]
     # Never claim a foreign translation alias that is a non-European city's own name (e.g. Augusta, Grenada, Cordova, Florencia).
@@ -273,56 +361,184 @@ def safe_name(name: str, cc: str, code_countries: dict[str, set[str]], non_eu_ow
         return False
     fp = links.flight_place(name)
     if isinstance(fp, links.Unsure):
-        # Drop if every candidate in flight_places.tsv is outside Europe (e.g. Augusta: US, US).
-        hits = table["names"].get(key, set()) | table["names"].get("".join(links.name_words(name)), set())
-        if hits and all(places[p][0] not in EUROPE for p in hits):
+        hits = (
+            table["names"].get(key, set())
+            | table["names"].get("".join(links.name_words(name)), set())
+            | links.by_words(name, None)
+        )
+        if hits and all(places[p][0] != cc for p in hits):
             return False
     elif fp is not None:
-        if ("city", fp) in places and places[("city", fp)][0] not in EUROPE:
-            return False
-        if ("city", fp) not in places and ("airport", fp) in places and places[("airport", fp)][0] not in EUROPE:
+        place = ("city", fp) if ("city", fp) in places else ("airport", fp)
+        if place in places and places[place][0] != cc:
             return False
     return True
 
 
 def collect_names(primary: str, extra: list[str], omio_item: dict | None, cc: str,
                   code_countries: dict[str, set[str]], non_eu_own_names: set[str],
-                  *, preserve: list[str] | None = None) -> list[str]:
-    """Build deduplicated list of names from Omio's translations, GeoNames and FlixBus (plus preserved base names)."""
+                  *, geo_names: set[str] | None = None, geo_han: list[str] | None = None,
+                  preserve: list[str] | None = None) -> list[str]:
+    """Build deduplicated list of clean city names from Omio, GeoNames and preserved base names.
+
+    Non-Han translations from Omio's `translatedCityNames` are kept only when corroborated by `geo_names`
+    (GeoNames `alternateNames`), preventing machine-translated or wrong-city labels from entering the table."""
     own_folded = {folded(primary), *(folded(x) for x in extra if x)}
-    raw: list[str] = []
-    if preserve:
-        raw.extend(preserve)
-    raw.append(primary)
-    # Put GeoNames local/ASCII & FlixBus names ahead of minor language exonyms so ASCII spellings (e.g. Wroclaw, Lodz) are never cut.
-    raw.extend(extra)
+    preserved_folded = {folded(n) for n in (preserve or [])}
+
+    raw: list[tuple[str, bool]] = []  # (name, corroborated_or_own)
+    for item in preserve or ():
+        raw.append((item, True))
+    raw.append((primary, True))
+    for item in extra:
+        raw.append((item, True))
     if omio_item:
         for key in ("defaultCityName", "defaultName"):
             if omio_item.get(key):
-                raw.append(str(omio_item[key]))
+                raw.append((str(omio_item[key]), True))
         translated = omio_item.get("translatedCityNames") or {}
-        # Prioritize zh/zh_TW alongside main European languages before capping at MAX_NAMES.
-        for lang in ("zh", "en", "de", "fr", "it", "es", "nl", "pl", "cs", "pt", "sv", "da", "nb", "fi", "hu", "hr",
-                     "ro", "sk", "sl", "zh_TW"):
+        for lang in TRANSLATION_LANGS:
             val = translated.get(lang)
-            if val:
-                raw.append(str(val))
+            if not val:
+                continue
+            val_str = str(val).strip()
+            if lang in ("zh", "zh_TW"):
+                raw.append((val_str, True))
+            else:
+                # Latin exonym from Omio: keep only when GeoNames also attests it (or it matches own/preserved names).
+                f = folded(val_str)
+                corroborated = (geo_names is None) or (f in geo_names) or (f in own_folded) or (f in preserved_folded)
+                raw.append((val_str, corroborated))
 
     out: list[str] = []
     seen: set[str] = set()
-    preserved_folded = {folded(n) for n in (preserve or [])}
-    for item in raw:
+    for item, corroborated in raw:
         clean = " ".join(str(item or "").split())
         if not clean:
             continue
         f = folded(clean)
         if not f or f in seen:
             continue
-        if f in preserved_folded or safe_name(clean, cc, code_countries, non_eu_own_names, is_own=f in own_folded):
-            seen.add(f)
-            out.append(clean)
-        if len(out) >= MAX_NAMES and f not in preserved_folded:
+        if f not in preserved_folded:
+            if len(out) >= MAX_NAMES:
+                continue
+            if not corroborated:
+                continue
+            if not safe_name(clean, cc, code_countries, non_eu_own_names,
+                             is_own=f in own_folded, geo_han=geo_han):
+                continue
+        seen.add(f)
+        out.append(clean)
+    return out
+
+
+def safe_station_name(name: str, cc: str, city_prefixes: list[str]) -> bool:
+    """True when `name` is a clean, city-prefixed rail station name (not a bare station word, airport, generic
+    '<City> Station', or foreign flight_places.tsv match)."""
+    from tripwright.render import links
+
+    clean = " ".join(str(name or "").split())
+    if not clean or "," in clean or "/" in clean:
+        return False
+    if not STATION_SCRIPT.fullmatch(clean):
+        return False
+    if STATION_AIRPORT_STOP.search(clean) or PAREN_NOISE.search(clean) or ADMIN_UNIT.search(clean):
+        return False
+    if clean.endswith(("'", "’", "-")):
+        return False
+    fc = folded(clean)
+    # Must strictly start with one of this city's own names (at a word/hyphen/paren boundary) so bare station names
+    # ('Termini', 'Centrale', 'Gare de Lyon', 'St Pancras') and unrelated stations never enter.
+    matched_prefix = False
+    for pref_raw in city_prefixes:
+        fp = folded(pref_raw)
+        if not fp or len(fp) < 3 or fc == fp:
             continue
+        if not fc.startswith(fp):
+            continue
+        # Verify boundary in accent-stripped lowercase text (space, hyphen, or '(' after city name).
+        plain_clean = "".join(c for c in unicodedata.normalize("NFKD", clean) if not unicodedata.combining(c)).casefold()
+        plain_pref = "".join(c for c in unicodedata.normalize("NFKD", pref_raw) if not unicodedata.combining(c)).casefold()
+        if plain_clean.startswith(plain_pref) and len(plain_clean) > len(plain_pref):
+            sep = plain_clean[len(plain_pref)]
+            tail = plain_clean[len(plain_pref):].lstrip(" -–—")
+            if sep in (" ", "-", "–", "—", "(") and tail:
+                # Reject generic "<City> Station" / "<City> Train Station" / "<City> Railway Station"
+                if GENERIC_STATION_TAIL.fullmatch(tail):
+                    return False
+                matched_prefix = True
+                break
+    if not matched_prefix:
+        return False
+    # Never claim a name that flight_places.tsv resolves to a different country or an airport.
+    fp = links.flight_place(clean)
+    if fp is not None and not isinstance(fp, links.Unsure):
+        places = links.flight_places()["places"]
+        place = ("city", fp) if ("city", fp) in places else ("airport", fp)
+        if place in places and (place[0] == "airport" or places[place][0] != cc):
+            return False
+    return True
+
+
+def collect_stations(responses: list[tuple[str, list]], city_pos_id: int | None, cc: str, lat: float, lon: float,
+                     city_names_raw: list[str]) -> list[dict]:
+    """Collect up to MAX_STATIONS top Omio rail stations belonging to this city, each carrying its Omio source URL."""
+    # Prefer longest city prefixes first when checking station prefix boundaries.
+    prefixes = sorted({n.strip() for n in city_names_raw if n and len(folded(n)) >= 3 and not HAN_NAME.fullmatch(n.strip())},
+                      key=lambda s: -len(s))
+    city_folded = {folded(n) for n in city_names_raw if n}
+    candidates: list[tuple[int, int, str, str]] = []  # (searchVolume, positionId, station_name, source_url)
+    seen_pos_cand: set[tuple[str, str]] = set()
+    for source_url, payload in responses:
+        if not isinstance(payload, list):
+            continue
+        for item in payload:
+            if item.get("type") != "station" or not item.get("inEurope"):
+                continue
+            if (item.get("countryCode") or "").upper() != cc:
+                continue
+            ilat, ilon = item.get("latitude"), item.get("longitude")
+            if ilat is None or ilon is None:
+                continue
+            dist = km(lat, lon, float(ilat), float(ilon))
+            same_city = city_pos_id is not None and item.get("locationPositionId") == city_pos_id
+            if not same_city and dist > MAX_STATION_KM:
+                continue
+            if dist > MAX_KM:
+                continue
+            vol = int(item.get("searchVolume") or 0)
+            pid = int(item.get("positionId") or 0)
+            for cand in (item.get("defaultName"), (item.get("translatedNames") or {}).get("en")):
+                if not cand:
+                    continue
+                clean = " ".join(str(cand).split())
+                fc = folded(clean)
+                if not fc or fc in city_folded:
+                    continue
+                if not safe_station_name(clean, cc, prefixes):
+                    continue
+                key = (fc, source_url)
+                if key in seen_pos_cand:
+                    continue
+                seen_pos_cand.add(key)
+                candidates.append((vol, pid, clean, source_url))
+
+    candidates.sort(key=lambda row: (-row[0], row[2]))
+    out: list[dict] = []
+    seen_folded: set[str] = set()
+    seen_pids: set[int] = set()
+    for vol, pid, clean, source_url in candidates:
+        fc = folded(clean)
+        if fc in seen_folded:
+            continue
+        if pid not in seen_pids:
+            if len(seen_pids) >= MAX_STATIONS:
+                continue
+            if len(seen_pids) >= 1 and vol < 100:
+                continue
+            seen_pids.add(pid)
+        seen_folded.add(fc)
+        out.append({"name": clean, "source": source_url})
     return out
 
 
@@ -341,6 +557,11 @@ def format_yaml(cities: dict[str, dict], read_date: str) -> str:
             fb = city["flixbus"]
             lines.append(f"    flixbus: {{id: {json.dumps(fb['id'], ensure_ascii=False)}, "
                          f"source: {json.dumps(fb['source'], ensure_ascii=False)}}}\n")
+        if city.get("stations"):
+            lines.append("    stations:\n")
+            for stn in city["stations"]:
+                lines.append(f"      - {{name: {json.dumps(stn['name'], ensure_ascii=False)}, "
+                             f"source: {json.dumps(stn['source'], ensure_ascii=False)}}}\n")
         if "hostelworld" in city:
             hw = city["hostelworld"]
             lines.append(f"    hostelworld: {{id: {hw['id']}, "
@@ -398,17 +619,54 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
             seen_geoids.add(row["geonameid"])
             selected.append(dict(row, existing_key=None, existing_entry=None))
 
-    # 3. Query Omio and FlixBus concurrently (cached when --cache is given).
+    # 3. Query Omio (cities + stations) and FlixBus concurrently (cached when --cache is given).
+    def fetch_extra_station_responses(omio_item: dict, base_source: str, base_data: list, cc: str,
+                                      extra_terms: list[str]) -> list[tuple[str, list]]:
+        responses: list[tuple[str, list]] = [(base_source, base_data)]
+        queried = {base_source}
+        local_lang = LOCAL_LANG.get(cc)
+        terms = list(extra_terms)
+        if local_lang:
+            lv = (omio_item.get("translatedCityNames") or {}).get(local_lang)
+            if lv:
+                terms.append(str(lv).strip())
+        omio_name = (omio_item.get("defaultCityName") or omio_item.get("defaultName") or "").strip()
+        for term in terms:
+            if not term or folded(term) == folded(omio_name):
+                continue
+            url = omio_url(term)
+            if url in queried:
+                continue
+            queried.add(url)
+            payload = fetch_json(url, cache_dir)
+            if isinstance(payload, list):
+                responses.append((url, payload))
+        return responses
+
     def enrich(item: dict) -> dict | None:
         cc, lat, lon = item["country"], item["lat"], item["lon"]
         geo_names = {folded(x) for x in (item["name"], item["ascii"], *item["alts"]) if x}
+        geo_han = [x for x in item["alts"] if HAN_NAME.fullmatch(x) and not HAN_ADMIN_END.search(x)]
         if item["existing_entry"] is not None:
             base = item["existing_entry"]
-            omio_item, _ = query_omio(base["omio"]["name"], cc, lat, lon, set(), cache_dir)
+            omio_item, omio_source, omio_data = query_omio(base["omio"]["name"], cc, lat, lon, set(), cache_dir)
             names = collect_names(
                 base["omio"]["name"], [item["name"], item["ascii"]], omio_item, cc,
-                code_countries, non_eu_own_names, preserve=list(base["names"]),
+                code_countries, non_eu_own_names, geo_names=geo_names, geo_han=geo_han,
+                preserve=list(base["names"]),
             )
+            stations: list[dict] = []
+            if omio_item is not None:
+                extra_terms = [item["name"]]
+                # For multi-word seed names (e.g. "Frankfurt am Main"), also query shorter seed name ("Frankfurt")
+                # so Omio returns main rail stations such as "Frankfurt (Main) Hbf".
+                if len(base["omio"]["name"].split()) >= 2:
+                    for seed_name in base["names"]:
+                        if len(seed_name.split()) == 1 and LATIN_NAME.fullmatch(seed_name):
+                            extra_terms.append(seed_name)
+                            break
+                responses = fetch_extra_station_responses(omio_item, omio_source, omio_data, cc, extra_terms)
+                stations = collect_stations(responses, omio_item.get("positionId"), cc, lat, lon, names)
             out = {
                 "country": cc,
                 "names": names,
@@ -417,6 +675,8 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
             }
             if "flixbus" in base:
                 out["flixbus"] = dict(base["flixbus"])
+            if stations:
+                out["stations"] = stations
             if "hostelworld" in base:
                 out["hostelworld"] = dict(base["hostelworld"])
             if "vio" in base:
@@ -424,31 +684,40 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
             return {"key": item["existing_key"], "entry": out}
 
         # Try English/ASCII name first, then local name on Omio.
-        omio_item, omio_source = query_omio(item["ascii"], cc, lat, lon, geo_names, cache_dir)
+        omio_item, omio_source, omio_data = query_omio(item["ascii"], cc, lat, lon, geo_names, cache_dir)
         if omio_item is None and item["name"] != item["ascii"]:
-            omio_item, omio_source = query_omio(item["name"], cc, lat, lon, geo_names, cache_dir)
+            omio_item, omio_source, omio_data = query_omio(item["name"], cc, lat, lon, geo_names, cache_dir)
         if omio_item is None:
             return None
         omio_name = (omio_item.get("defaultCityName") or omio_item.get("defaultName") or "").strip()
-        if not safe_name(omio_name, cc, code_countries, non_eu_own_names, is_own=True):
-            # Primary name belongs to a non-European city or collides with a foreign 3-letter IATA code: skip city.
+        # Normalize spaced hyphen ("Vitoria - Gasteiz") and trailing apostrophe ("Mariupol'") for display/validation
+        # while keeping Omio's exact `omio_name` in `omio.name`.
+        primary_display = re.sub(r"\s+-\s+", "-", omio_name).strip("'’")
+        if not safe_name(primary_display, cc, code_countries, non_eu_own_names, is_own=True, geo_han=geo_han):
+            # Primary name belongs to another country in flight_places.tsv or collides with a foreign 3-letter IATA code.
             return None
-        # Query FlixBus with Omio's English city name, falling back to GeoNames local/ASCII name.
-        fb_item, fb_source = query_flixbus(omio_name, cc, lat, lon, cache_dir)
-        if fb_item is None and folded(item["name"]) != folded(omio_name):
-            fb_item, fb_source = query_flixbus(item["name"], cc, lat, lon, cache_dir)
-        if fb_item is None and folded(item["ascii"]) not in {folded(omio_name), folded(item["name"])}:
-            fb_item, fb_source = query_flixbus(item["ascii"], cc, lat, lon, cache_dir)
 
-        extra = [item["name"], item["ascii"]]
-        if fb_item and "(" not in str(fb_item.get("name") or ""):
-            extra.append(str(fb_item["name"]))
-        names = collect_names(omio_name, extra, omio_item, cc, code_countries, non_eu_own_names)
+        names = collect_names(
+            primary_display, [item["name"], item["ascii"]], omio_item, cc,
+            code_countries, non_eu_own_names, geo_names=geo_names, geo_han=geo_han,
+        )
         if not names:
             return None
         key = slug(omio_name)
         if not key or len(folded(key)) < 3:
             return None
+
+        # Known names for FlixBus city-name verification (GeoNames + Omio, never blind distance-only matching).
+        known_for_fb = set(geo_names) | {folded(n) for n in names} | {folded(omio_name), folded(key)}
+        fb_item, fb_source = query_flixbus(omio_name, cc, lat, lon, known_for_fb, cache_dir)
+        if fb_item is None and folded(item["name"]) != folded(omio_name):
+            fb_item, fb_source = query_flixbus(item["name"], cc, lat, lon, known_for_fb, cache_dir)
+        if fb_item is None and folded(item["ascii"]) not in {folded(omio_name), folded(item["name"])}:
+            fb_item, fb_source = query_flixbus(item["ascii"], cc, lat, lon, known_for_fb, cache_dir)
+
+        responses = fetch_extra_station_responses(omio_item, omio_source, omio_data, cc, [item["name"]])
+        stations = collect_stations(responses, omio_item.get("positionId"), cc, lat, lon, names)
+
         out = {
             "country": cc,
             "names": names,
@@ -457,6 +726,8 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
         }
         if fb_item is not None:
             out["flixbus"] = {"id": fb_item["id"], "source": fb_source}
+        if stations:
+            out["stations"] = stations
         return {"key": key, "entry": out}
 
     enriched: list[dict] = []
@@ -465,10 +736,11 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
             if res is not None:
                 enriched.append(res)
 
-    # 4. Resolve any key or name collisions deterministically: existing 34 first, then highest searchVolume/population.
+    # 4. Resolve key, name, FlixBus UUID and station collisions deterministically: seeds first, then volume/population.
     enriched.sort(key=lambda item: (-item["entry"]["_rank"][0], -item["entry"]["_rank"][1], -item["entry"]["_rank"][2], item["key"]))
     cities: dict[str, dict] = {}
     used_folded: set[str] = set()
+    used_flixbus_ids: set[str] = set()
 
     for item in enriched:
         key = item["key"]
@@ -485,15 +757,39 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
                 kept_names.append(name)
         if not kept_names:
             continue
-        # Ensure primary Omio name wasn't dropped by a collision with another city
         if not is_existing and folded(entry["omio"]["name"]) in used_folded:
             continue
+        if "flixbus" in entry:
+            fb_id = entry["flixbus"]["id"]
+            if fb_id in used_flixbus_ids:
+                if is_existing:
+                    raise ValueError(f"Duplicate existing FlixBus ID {fb_id!r} on {key!r}")
+                entry.pop("flixbus")
+            else:
+                used_flixbus_ids.add(fb_id)
         used_folded.add(folded(key))
         for name in kept_names:
             used_folded.add(folded(name))
         entry.pop("_rank", None)
         entry["names"] = kept_names
         cities[key] = entry
+
+    # Deduplicate station names across cities (city names always win; earlier higher-volume cities win station ties).
+    used_station_folded: set[str] = set(used_folded)
+    for key in [item["key"] for item in enriched if item["key"] in cities]:
+        entry = cities[key]
+        if "stations" not in entry:
+            continue
+        kept_stations = []
+        for stn in entry["stations"]:
+            fs = folded(stn["name"])
+            if fs and fs not in used_station_folded:
+                used_station_folded.add(fs)
+                kept_stations.append(stn)
+        if kept_stations:
+            entry["stations"] = kept_stations
+        else:
+            entry.pop("stations")
 
     return cities
 
@@ -520,7 +816,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     args.out.write_text(text, encoding="utf-8")
     with_fb = sum(1 for c in cities.values() if "flixbus" in c)
-    print(f"wrote {args.out}: {len(cities)} cities ({with_fb} with FlixBus, {len(text) / 1024:.1f} KiB)")
+    total_stns = sum(len(c.get("stations") or ()) for c in cities.values())
+    print(f"wrote {args.out}: {len(cities)} cities ({with_fb} with FlixBus, {total_stns} stations, {len(text) / 1024:.1f} KiB)")
     return 0
 
 

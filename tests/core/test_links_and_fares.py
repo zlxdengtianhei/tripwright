@@ -161,6 +161,17 @@ def test_a_ground_city_without_an_id_reports_unlinked_instead_of_failing_whole_c
     assert unlisted["unlinked"][0]["missing"] == ["Atlantis"] and "Atlantis" in unlisted["unlinked"][0]["note"]
     with pytest.raises(ValueError, match="full date"):
         query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03", "by": "ground"}])
+    # Empty or whitespace-only ground endpoints are malformed and must be refused, never swallowed into unlinked.
+    for bad_legs in (
+        [{"from": "", "to": "Paris", "date": "2027-05-10", "by": "ground"}],
+        [{"from": "Paris", "to": "   ", "date": "2027-05-10", "by": "ground"}],
+        [
+            {"from": "Paris", "to": "Vienna", "date": "2027-05-10", "by": "ground"},
+            {"from": "   ", "to": "Berlin", "date": "2027-05-11", "by": "ground"},
+        ],
+    ):
+        with pytest.raises(ValueError, match="non-empty place"):
+            query(service, "links", legs=bad_legs)
     with pytest.raises(ValueError, match="by"):
         query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03-15", "by": "sea"}])
     # a city written in words without by=ground is a flight leg between the two cities' codes (2026-12-12); a name

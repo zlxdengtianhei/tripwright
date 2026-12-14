@@ -195,7 +195,9 @@ def _ground_canonical(city: dict) -> str:
     (e.g. Frankfurt am Main -> FRA, Prague -> PRG), else its primary ground city name (e.g. Basel, Galway)."""
     places = flight_places()["places"]
     cc = city.get("country")
-    for candidate in (city["omio"]["name"], *city["names"]):
+    omio_name = (city.get("omio") or {}).get("name")
+    candidates = ([omio_name] if omio_name else []) + list(city.get("names") or ())
+    for candidate in candidates:
         found = placed(candidate, cc) if cc else flight_place(candidate)
         if found is not None and not isinstance(found, Unsure) and ("city", found) in places:
             if not cc or places[("city", found)][0] == cc:
@@ -205,11 +207,11 @@ def _ground_canonical(city: dict) -> str:
 
 def fare_place(value: str, *, field: str = "place") -> str:
     """Resolve a fare's `place`, `from`, or `to` to a known IATA city/airport code (or a ground_cities.yaml city name
-    when the city only appears there, e.g. Basel, Galway), following `links`'s own place lookup. For `from`/`to`, a
-    station named by a ground city's first words ("Frankfurt Hbf", "Prague hl.n.", "Amsterdam Centraal") uses the same
-    first-word lookup as `ground_city`, unless that first word is ambiguous across countries (e.g. "Florence Station").
-    Unknown or ambiguous names raise `UnmatchedPlace` (a `ValueError` subclass); malformed inputs (empty or multiple
-    codes) raise plain `ValueError`."""
+    when the city only appears there, e.g. Basel, Galway), using exact table lookup only (no first-word prefix
+    guessing). For `from`/`to`, exact sourced rail station names in `ground_cities.yaml` (e.g. "Amsterdam Centraal",
+    "Roma Termini", "Basel SBB") also resolve to their city's canonical code or ground name. Unknown or ambiguous names
+    raise `UnmatchedPlace` (a `ValueError` subclass); malformed inputs (empty or multiple codes) raise plain
+    `ValueError`."""
     def _refuse_unsure(why: str) -> None:
         if field == "place":
             raise UnmatchedPlace(f"arguments.place needs a city name or IATA city code, got {value!r}: {why}", reason=why)
@@ -226,23 +228,16 @@ def fare_place(value: str, *, field: str = "place") -> str:
         return found
 
     def _ground(name: str) -> str | None:
-        key = ground_names().get(folded(name))
+        f = folded(name)
+        key = ground_names().get(f)
         if key:
             city = ground_cities()[key]
             return city["names"][0] if field == "place" else _ground_canonical(city)
-        if field == "place":
-            return None
-        # For `from`/`to`, reuse ground_city's first-word station rule when the input has no comma or country qualifier.
-        if "," in name or GROUND_QUALIFIED.match(name) or len(name.split()) < 2:
-            return None
-        found, prefix = _ground_lookup_with_prefix(name)
-        if found is None:
-            return None
-        if prefix:
-            prefix_hit = flight_place(prefix)
-            if isinstance(prefix_hit, Unsure):
-                _refuse_unsure(prefix_hit)
-        return _ground_canonical(found)
+        if field != "place":
+            station_key = ground_station_names().get(f)
+            if station_key:
+                return _ground_canonical(ground_cities()[station_key])
+        return None
 
     text = str(value or "").strip()
     if not text:
@@ -263,6 +258,10 @@ def fare_place(value: str, *, field: str = "place") -> str:
         if result or (result := _ground(text)):
             return result
         _refuse_fare_place(value, refused(text), field=field)
+    # Exact sourced rail station names (e.g. "Basel SBB", "Amsterdam Centraal", "Lisboa Santa Apolónia") resolve
+    # directly before WRITTEN_CODE so a 3-letter station token never collides with a foreign IATA airport code.
+    if field != "place" and (station_key := ground_station_names().get(folded(text))):
+        return _ground_canonical(ground_cities()[station_key])
     capitals = not any(char.islower() for char in text)
     if capitals and (result := _from_table(text)):
         return result
@@ -293,12 +292,6 @@ def fare_place(value: str, *, field: str = "place") -> str:
                 if _known_code(item) and any(related(item, place[1]) for place in rest_hits):
                     return item
                 _refuse_unsure(other)
-            # When `rest` is a known ground-only city (e.g. "Galway BUS", "Basel TER"), do not let a trailing
-            # 3-letter railway/bus token match a foreign airport code (BUS=Batumi, TER=Terceira).
-            if field != "place" and "," not in text and not GROUND_QUALIFIED.match(text):
-                ground_key = ground_names().get(folded(rest))
-                if ground_key:
-                    return _ground_canonical(ground_cities()[ground_key])
             # `rest` is unknown in flight_places.tsv: ignore an all-caps word ("SAN GIMIGNANO") or a trailing
             # comma-separated 3-letter country code ("Atlantis, USA", "Colmar, FRA").
             if not capitals and not re.search(rf",\s*{item}\s*$", text) and (result := _known_code(item)):
@@ -558,6 +551,15 @@ def ground_names() -> dict[str, str]:
 
 
 @cache
+def ground_station_names() -> dict[str, str]:
+    return {
+        folded(station["name"]): key
+        for key, city in ground_cities().items()
+        for station in city.get("stations") or ()
+    }
+
+
+@cache
 def _ground_countries() -> frozenset[str]:
     return frozenset(city["country"] for city in ground_cities().values() if city.get("country"))
 
@@ -567,69 +569,70 @@ def _known_countries() -> frozenset[str]:
     return _ground_countries() | frozenset(info[0] for info in flight_places()["places"].values() if info[0])
 
 
-def _is_non_ground_flight_place(text: str) -> bool:
-    """True when `text` itself is a known city or airport in flight_places.tsv outside ground_cities's countries
-    (e.g. 'Porto Alegre', 'Cambridge Bay', 'León de los Aldama'), so the first-word rule never cuts it into a
-    European city."""
-    found = flight_place(text)
-    if found is None or isinstance(found, Unsure):
-        return False
-    places = flight_places()["places"]
+@cache
+def _seed_prefix_names() -> dict[str, str]:
+    """Folded names of the original 34 hand-curated seed cities (those carrying Hostelworld or Vio IDs) that do not
+    also appear as any non-European spelling in flight_places.tsv. Used only by `ground_city_lookup`'s legacy
+    first-word fallback so existing ground-leg station/airport inputs (e.g. 'Wien Hbf') remain compatible with `main`
+    without widening prefix matching to the 623 added cities or hijacking any non-European flight_places spelling."""
+    cities = ground_cities()
     countries = _ground_countries()
-    if ("city", found) in places:
-        return places[("city", found)][0] not in countries
-    if ("airport", found) in places:
-        return places[("airport", found)][0] not in countries
-    return False
+    table = flight_places()
+    non_eu_spellings = {
+        folded(spelling)
+        for place, (cc, _, _, _) in table["places"].items()
+        if cc not in countries
+        for spelling in table["spellings"][place]
+    }
+    return {
+        folded(name): key
+        for key, city in cities.items()
+        if "hostelworld" in city or "vio" in city
+        for name in (key, *city["names"])
+        if folded(name) not in non_eu_spellings
+    }
 
 
-def _ground_lookup_with_prefix(value: str) -> tuple[dict | None, str | None]:
-    """Look up a ground city without raising. Returns `(city_dict_with_key, matched_prefix)` or `(None, None)`."""
+def ground_city_lookup(value: str) -> dict | None:
+    """The city a ground leg names from ground_cities.yaml:
+    1. exact folded city name or Omio-sourced rail station name across all cities (with optional ISO-2 country
+       qualifier such as 'Florence, IT'; mismatched countries return None);
+    2. for inputs without a comma or country qualifier, legacy first-word fallback restricted strictly to `main`'s
+       original 34 seed cities whose spelling does not collide with any non-European spelling in `flight_places.tsv`."""
     text = str(value or "").strip()
     if not text:
-        return None, None
+        return None
     cities = ground_cities()
     names = ground_names()
+    stations = ground_station_names()
     # Explicit ISO-2 country qualifier (", IT", "(US)"): country must match, never falls back across countries.
     qualified = GROUND_QUALIFIED.match(text)
     if qualified and qualified["country"].upper() in _known_countries():
         cc = qualified["country"].upper()
         inner = qualified["name"].strip()
-        key = names.get(folded(inner))
+        f_inner = folded(inner)
+        key = names.get(f_inner) or stations.get(f_inner)
         if key and cities[key].get("country") == cc:
-            return dict(cities[key], key=key), inner
-        if "," not in inner:
-            words = inner.split()
-            for size in range(len(words), 0, -1):
-                prefix = " ".join(words[:size])
-                key = names.get(folded(prefix))
-                if key and cities[key].get("country") == cc:
-                    return dict(cities[key], key=key), prefix
-        return None, None
+            return dict(cities[key], key=key)
+        return None
+    f = folded(text)
+    if key := names.get(f) or stations.get(f):
+        return dict(cities[key], key=key)
     if "," in text:
-        key = names.get(folded(text))
-        return (dict(cities[key], key=key), text) if key else (None, None)
-    if key := names.get(folded(text)):
-        return dict(cities[key], key=key), text
-    if _is_non_ground_flight_place(text):
-        return None, None
+        return None
+    seed_names = _seed_prefix_names()
     words = text.split()
-    for size in range(len(words), 0, -1):
-        prefix = " ".join(words[:size])
-        if key := names.get(folded(prefix)):
-            return dict(cities[key], key=key), prefix
-    return None, None
-
-
-def ground_city_lookup(value: str) -> dict | None:
-    """The city a ground leg names from ground_cities.yaml, or None when the table has no match."""
-    return _ground_lookup_with_prefix(value)[0]
+    for size in range(len(words) - 1, 0, -1):
+        if key := seed_names.get(folded(" ".join(words[:size]))):
+            return dict(cities[key], key=key)
+    return None
 
 
 def ground_city(value: str) -> dict:
-    """The city a ground leg names, from ground_cities.yaml; a station of one names its city by its first words
-    ("Paris Gare de Lyon", "Wien Hbf", 2026-12-13: refused in replays, and the host retried with the city); any other place
-    is refused."""
+    """The city a ground leg names, from ground_cities.yaml (city names and Omio-sourced rail stations, exact folded
+    match only); empty input or any other place is refused."""
+    if not str(value or "").strip():
+        raise ValueError("A link needs a non-empty place")
     found = ground_city_lookup(value)
     if found is None:
         total = len(ground_cities())
@@ -770,6 +773,8 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
     for origin, destination, day in ground or []:
         if MONTH.fullmatch(day):
             raise ValueError(f"A bus or train leg needs a full date (YYYY-MM-DD), got {day!r}")
+        if not str(origin or "").strip() or not str(destination or "").strip():
+            raise ValueError("A link needs a non-empty place")
         iso_day = date.fromisoformat(day).isoformat()
         start, end = ground_city_lookup(origin), ground_city_lookup(destination)
         missing = [name for name, found in ((origin, start), (destination, end)) if found is None]

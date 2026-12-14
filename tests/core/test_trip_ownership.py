@@ -731,13 +731,22 @@ def test_web_evidence_fare_from_to_refusals_show_both_paths_and_keep_pending_ado
             assert f"arguments.{field}" in msg, (bad, field, msg)
             assert "omit from/to" in msg and "3-letter IATA" in msg, (bad, field, msg)
 
-    # Known ground stations (e.g. Basel SBB, Prague hl.n., Frankfurt Hbf, Amsterdam Centraal) resolve cleanly:
-    for idx, station in enumerate(("Basel SBB", "Prague hl.n.", "Frankfurt Hbf", "Amsterdam Centraal")):
+    # Omio-sourced ground stations in ground_cities.yaml resolve cleanly without prefix guessing:
+    for idx, station in enumerate(("Basel SBB", "Amsterdam Centraal", "Frankfurt (Main) Hbf", "Praha hlavní nádraží")):
         ok_station = asyncio.run(service.query("local", "web_evidence", dict(
             base, url=f"https://www.kiwi.com/u/fromto-stn-{idx}", **{"from": station, "to": "HEL"},
         )))
         assert ok_station["status"] == "sourced" and "unmatched" not in ok_station
         assert ok_station["evidence"]["from"] == station
+
+    # Unlisted station abbreviations (not verbatim in Omio) keep the fare and surface `unmatched` instead of guessing:
+    for idx, unlisted_station in enumerate(("Prague hl.n.", "Frankfurt Hbf")):
+        kept_station = asyncio.run(service.query("local", "web_evidence", dict(
+            base, url=f"https://www.kiwi.com/u/fromto-unlisted-stn-{idx}", **{"from": unlisted_station, "to": "HEL"},
+        )))
+        assert kept_station["status"] == "sourced"
+        assert [u["field"] for u in kept_station["unmatched"]] == ["from"]
+        assert kept_station["unmatched"][0]["value"] == unlisted_station
 
     # Out-of-table small towns, typos, unknown codes, country-qualified Basel, unknown ISO-3 / all-caps, and
     # ambiguous bare city names record the fare instead of dropping it, and report the unmatched end(s):
