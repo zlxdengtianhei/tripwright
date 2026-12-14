@@ -307,6 +307,13 @@ def test_an_arrival_through_a_stop_yields_to_the_sure_night_and_a_change_of_plan
                           ("LHR", "JFK", "2027-04-13", "air", "via"), ("New York", "Boston", "2027-04-14", "train")])
     assert [(each["place"], each["checkin"], each.get("change")) for each in found] == [("Reykjavík", "2027-04-13", True)]
     assert "同一机场转机" in stays.say(found) and "a change of planes" in stays.say(found, "en")
+    # a city's name is not enough for a change of planes: a links leg without `by` is read as a flight, a train too
+    by_name = stays.nights([("London", "Vienna", "2027-09-03", "air"), ("VIE", "MAD", "2027-09-05", "air")])
+    assert [(each["place"], each.get("change")) for each in by_name] == [("Vienna", None)]
+    # the same night written both ways keeps the mark its codes give
+    both = stays.nights([("London", "Reykjavik", "2027-04-13", "air"), ("Reykjavik", "New York", "2027-04-14", "air"),
+                         ("LHR", "KEF", "2027-04-13", "air"), ("KEF", "JFK", "2027-04-14", "air")])
+    assert [(each["place"], each.get("change")) for each in both] == [("Reykjavík", True)]
     # alone, a chain through a stop still puts its night
     alone = stays.nights([("LHR", "KEF", "2027-04-13", "air", "via"), ("Reykjavik", "Vik", "2027-04-14", "ground")])
     assert [(each["place"], each["checkin"]) for each in alone] == [("Reykjavík", "2027-04-13")]

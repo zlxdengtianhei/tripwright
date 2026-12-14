@@ -248,10 +248,17 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
         night = dict(place=shown(destination, by), checkin=arrived.isoformat(), checkout=leaves[2].isoformat(), nights=count,
                      arrive=f"{origin} → {destination} {arrived.isoformat()}",
                      leave=f"{leaves[0]} → {leaves[1]} {leaves[2].isoformat()}")
-        if by == "air" and leaves[5] == "air" and resolved(str(destination)) == resolved(str(leaves[0])):
-            night["change"] = True  # flown in and out of one airport: a change of planes, maybe a night at the airport
+        written = str(destination).strip()
+        if by == "air" and re.fullmatch(r"[A-Z]{3}", written) and any(
+                leg[5] == "air" and leg[2] == leaves[2] and str(leg[0]).strip() == written for leg in onward):
+            # flown in and out of one airport, both legs written with its code ("LHR→KEF", "KEF→JFK"): a change of
+            # planes, maybe a night at the airport. A city's name is not enough: a links leg without `by` is read as
+            # a flight, and a host sent a train that way (2026-12-14 replay)
+            night["change"] = True
         key = night_key(night)  # CDG, ORY and Paris are one place: one night (2026-12-13 review)
         if key in seen:
+            if night.get("change"):
+                found = [dict(kept, change=True) if night_key(kept) == key else kept for kept in found]
             continue
         seen.add(key)
         found.append(dict(night, unsure=True) if unsure else night)
