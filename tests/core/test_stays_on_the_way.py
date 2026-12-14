@@ -271,3 +271,33 @@ def test_a_room_search_for_a_place_the_table_does_not_know_leaves_its_coordinate
 ])
 def test_a_room_fare_is_a_claim_with_a_room_a_date_and_no_route(claim, day):
     assert stays.room_day(claim, TODAY) == day
+
+
+# --- a night ride priced against a room (2026-12-14) ------------------------------------------------------------------
+
+def test_a_night_on_the_way_asks_for_a_room_price_even_when_the_plan_may_ride_through_it():
+    zh = query_links_night("zh")
+    assert zh["stay"]["say"].endswith(stays.NIGHT_RIDE["zh"]) and "夜车和住一晚这两条路" in zh["stay"]["say"]
+    english = fare_links(dict(legs=[{"from": "Vienna", "to": "Paris", "date": "2027-04-10", "by": "ground"},
+                                    {"from": "CDG", "to": "LHR", "date": "2027-04-11"}]), "en")
+    assert english["stay"]["say"].endswith(stays.NIGHT_RIDE["en"]) and "compare the two ways" in english["stay"]["say"]
+
+
+def query_links_night(language):
+    return fare_links(dict(legs=[{"from": "Vienna", "to": "Paris", "date": "2027-04-10", "by": "ground"},
+                                 {"from": "CDG", "to": "LHR", "date": "2027-04-11"}]), language)
+
+
+def test_no_night_on_the_way_says_nothing_of_a_night_ride(make, monkeypatch):
+    import json
+
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    answers = [fare_links(dict(legs=[{"from": "LHR", "to": "JFK", "date": "2027-02-10"},
+                                     {"from": "JFK", "to": "LHR", "date": "2027-02-17"}]), "zh"),
+               fare(service, "LHR→JFK 2027-04-10 10:00, 1 adult"),
+               fare(service, "JFK→LHR 2027-04-20 18:00, 1 adult")]
+    for answer in answers:
+        assert "stay" not in answer
+        text = json.dumps(answer, ensure_ascii=False)
+        assert stays.NIGHT_RIDE["zh"] not in text and "夜车" not in text and "night train" not in text
