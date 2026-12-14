@@ -7,11 +7,10 @@ at a time. Trip ownership belongs to the host agent (D-35, principle 8):
    title, start, end, areas, and which one is current).
 2. The server obeys explicit `turn(trip=...)` / `turn(new_trip=...)` and never switches trips from free-form message
    text.
-3. On writes carrying structured dates (`propose` `plan.start`/`plan.end`, `days[].date`, `bookings[].date`, and
-   `bookings[].fares[].date`, or unambiguous full dates with a 4-digit year in a `fare` claim), if the date falls
-   outside the current trip and inside another stored trip's date range, the write is guarded deterministically (plan
-   refused, fare staged in memory) with a ready-to-run `turn(trip="<id>")` instruction. Yearless or undated claims are
-   never guessed and are stored normally.
+3. On writes carrying structured dates (`propose` `plan.start`/`plan.end`, `days[].date`, `bookings[].date`, or
+   unambiguous full dates with a 4-digit year in a `fare` claim), if the date falls outside the current trip and inside
+   another stored trip's date range, the write is guarded deterministically (plan refused, fare staged in memory) with
+   a ready-to-run `turn(trip="<id>")` instruction. Yearless or undated claims are never guessed and are stored normally.
 """
 from __future__ import annotations
 
@@ -258,7 +257,7 @@ def extract_full_dates(text: str | None) -> list[Date]:
 
 
 def structured_dates(entries: Any) -> list[Date]:
-    """Extract valid YYYY-MM-DD `date` values from Day or Booking dicts (including nested `fares[].date`)."""
+    """Extract valid YYYY-MM-DD `date` values from a list of Day or Booking dicts."""
     if not isinstance(entries, list):
         return []
     found: set[Date] = set()
@@ -267,19 +266,12 @@ def structured_dates(entries: Any) -> list[Date]:
             parsed = _parse_iso(entry.get("date"))
             if parsed is not None:
                 found.add(parsed)
-            fares = entry.get("fares")
-            if isinstance(fares, list):
-                for fare in fares:
-                    if isinstance(fare, dict):
-                        fare_date = _parse_iso(fare.get("date"))
-                        if fare_date is not None:
-                            found.add(fare_date)
     return sorted(found)
 
 
 def plan_dates(plan: Any = None, *, days: Any = None, bookings: Any = None) -> list[Date]:
     """Extract valid YYYY-MM-DD structured travel dates from a full `plan` dict or partial `days`/`bookings` patches
-    (`plan.start`, `plan.end`, `days[].date`, `bookings[].date`, and `bookings[].fares[].date`; excludes `due`)."""
+    (`plan.start`, `plan.end`, `days[].date`, and `bookings[].date`; excludes `due` and `bookings[].fares[].date`)."""
     found: set[Date] = set()
     if isinstance(plan, dict):
         for key in ("start", "end"):
