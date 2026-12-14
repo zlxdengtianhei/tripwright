@@ -5,7 +5,7 @@ import json
 import os
 import re
 import time
-from datetime import timedelta
+from datetime import date as Date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -417,7 +417,10 @@ def placeholder_sources(record: dict, event_id: str) -> dict:
 
 
 def person_id(value, plan: dict | None, field: str):
-    """Resolve a trip person by ID or display name, without guessing partial matches."""
+    """Resolve a trip person by ID or display name, without guessing partial matches.
+    For a solo trip, a host's generic turn speaker='user'/'用户' resolves to the sole traveler because turn runs
+    before state() can reveal the trip's person IDs; multi-person trips and non-user roles (agent/stranger/outsider)
+    remain strictly rejected."""
     if value is None or plan is None:
         return value
     if not isinstance(value, str):
@@ -429,6 +432,8 @@ def person_id(value, plan: dict | None, field: str):
     matches = [person for person in people if folded in (person["id"].casefold(), person["name"].casefold())]
     if len(matches) == 1:
         return matches[0]["id"]
+    if field == "speaker" and len(people) == 1 and folded in ("user", "用户"):
+        return people[0]["id"]
     choices = ", ".join(f"{person['id']} ({person['name']})" for person in people) or "no people in this trip"
     raise ValueError(f"{field}: unknown person {value!r}; this trip's people are {choices}")
 
@@ -697,29 +702,23 @@ class Tripwright:
         if trip and new_trip and trip != new_trip:
             raise ValueError("Pass either trip or new_trip, not two different trip IDs")
         requested_trip = trip or new_trip
-        current_plan = self.versions.current(owner)["plan"]
-        speaker = person_id(speaker, current_plan, "speaker")
-        subject = person_list(subject, current_plan, "subject")
-        record = normalize_record_people(record, current_plan, "record")
-        # S5: a record of the wrong shape (or one the ledger refuses, below) never refuses the turn: the message is
-        # received and the first part drafted as without it; recorded.not_recorded says what was left out and where to
-        # send it again
-        refused_record = None
-        try:
-            record_input = (checked_record(record) if record is not None else None) or None
-        except ValueError as error:
-            record_input, refused_record = None, str(error)
         # A bad point never refuses the message (trip60): what passes is kept, a place the user's words contradict is
         # replaced by the one they name, and points_note says what changed.
         points, points_note = first_part.lenient_points(points)
         request_id = request_id or identifier("REQ")
         prior = self.outbox.find(owner, "turn", request_id)
         nature_key = "host_restatement" if nature == "user_verbatim" and not native_ref else nature
-        incoming = dict(text=text, nature=nature_key, channel=channel, native_ref=native_ref,
-                        speaker=speaker, suspicious_words=[])
-        collision = next((event for event in self.store.all("events", owner)
-                          if event.get("request_id") == request_id and encode(event["received"]) != encode(incoming)), None)
-        if collision is not None or (prior is not None and encode(prior["replay"].get("input")) != encode(record_input)):
+        base_collision = next(
+            (event for event in self.store.all("events", owner)
+             if event.get("request_id") == request_id and (
+                 event["received"].get("text") != text
+                 or event["received"].get("nature") != nature_key
+                 or event["received"].get("channel") != channel
+                 or event["received"].get("native_ref") != native_ref
+             )),
+            None,
+        )
+        if base_collision is not None:
             request_id = identifier("REQ")
             prior = None
         self.take_in()
@@ -765,12 +764,41 @@ class Tripwright:
                         trip_match = dict(matched, auto_switch=False, switch_blocked=str(error))
                 elif matched["status"] in ("other", "none", "ambiguous"):
                     trip_match = matched
+
+        def resolve_people_and_record(plan_for_people: dict | None):
+            resolved_speaker = person_id(speaker, plan_for_people, "speaker")
+            resolved_subject = person_list(subject, plan_for_people, "subject")
+            resolved_record = normalize_record_people(record, plan_for_people, "record")
+            # S5: a record of the wrong shape (or one the ledger refuses, below) never refuses the turn: the message is
+            # received and the first part drafted as without it; recorded.not_recorded says what was left out and where to
+            # send it again
+            refused = None
+            try:
+                parsed = (checked_record(resolved_record) if resolved_record is not None else None) or None
+            except ValueError as error:
+                parsed, refused = None, str(error)
+            return resolved_speaker, resolved_subject, resolved_record, parsed, refused
+
+        refused_record = None
+        record_input = None
+        if switch_to is None:
+            current_plan = self.versions.current(owner)["plan"]
+            speaker, subject, record, record_input, refused_record = resolve_people_and_record(current_plan)
+            incoming = dict(text=text, nature=nature_key, channel=channel, native_ref=native_ref,
+                            speaker=speaker, suspicious_words=[])
+            collision = next((event for event in self.store.all("events", owner)
+                              if event.get("request_id") == request_id and encode(event["received"]) != encode(incoming)), None)
+            if collision is not None or (prior is not None and encode(prior["replay"].get("input")) != encode(record_input)):
+                request_id = identifier("REQ")
+                prior = None
         adopted_fares: list[str] = []
         with self.store.transaction():
             opened = memory.switch(self, owner, switch_to) if switch_to and prior is None else None
+            active_plan = self.versions.current(owner)["plan"]
+            if switch_to is not None:
+                speaker, subject, record, record_input, refused_record = resolve_people_and_record(active_plan)
             adopted_records = self._take_matching_fares(owner, switch_to) if switch_to and prior is None else []
             adopted_fares = [record["id"] for record in adopted_records]
-            active_plan = self.versions.current(owner)["plan"]
             if points:
                 points, replaced_places = packs.placed_by_words(active_plan, points)
                 points_note += replaced_places
@@ -1542,11 +1570,15 @@ class Tripwright:
         if kind == "latest_departure":
             self._keep_frame(owner, arguments, plan, zone)
         defer_mismatch = None
-        if kind == "web_evidence" and arguments.get("type") == "fare" and self.repository is not None and plan is not None:
+        if kind == "web_evidence" and arguments.get("type") == "fare" and self.repository is not None:
             listed = self._trips(owner)
-            fare_match = trips.match(listed, self.current_trip(owner), arguments.get("claim") or "",
-                                     scenario="quick", language=language)
-            if fare_match["status"] in ("none", "other"):
+            current_id = self.current_trip(owner)
+            fare_match = trips.match(listed, current_id, arguments.get("claim") or "",
+                                     scenario="quick", language=language, strict_place=True)
+            if (
+                fare_match["status"] in ("none", "other")
+                or (fare_match["status"] == "ambiguous" and fare_match.get("matched") and current_id not in fare_match["matched"])
+            ):
                 defer_mismatch = fare_match
 
         async def lookup():
@@ -2284,10 +2316,42 @@ class Tripwright:
                         note="Put unbooked fares or day notes in days[].notes (plans may be []); timed blocks go in days[].plans[].tracks[].blocks[].")
         if view == "day":
             # The text view remains; json is the same day object that propose(days=[...]) accepts.
-            text = repo_files.day_text(self, owner, date or "")
-            day = next((day for day in (current["plan"] or {}).get("days", []) if str(day["date"]) == date), None)
+            plan = current.get("plan")
+            if not plan:
+                raise ValueError("No committed trip")
+            day = next((entry for entry in plan.get("days", []) if str(entry["date"]) == (date or "")), None)
             if day is None:
-                raise ValueError(f"Unknown plan day: {date!r}")
+                start_str, end_str = str(plan.get("start") or ""), str(plan.get("end") or "")
+                existing = [str(entry["date"]) for entry in plan.get("days", [])]
+                in_range = False
+                if date and start_str and end_str:
+                    try:
+                        in_range = Date.fromisoformat(start_str) <= Date.fromisoformat(date) <= Date.fromisoformat(end_str)
+                    except ValueError:
+                        in_range = False
+                if in_range:
+                    areas = list(plan.get("areas") or [])
+                    template = dict(date=date, title="", area=areas[0] if areas else "", plans=[], notes="")
+                    return dict(
+                        version=current["number"],
+                        needs_replan=current.get("needs_replan", False),
+                        warnings=current.get("warnings", []),
+                        exists=False,
+                        text=(
+                            f"{date} is within this trip ({start_str}..{end_str}) but has no day entry yet "
+                            f"(existing days: {', '.join(existing) or 'none'}). "
+                            f"To create it, fill in `template` (title and area from {areas}) and call propose(days=[day])."
+                        ),
+                        json=None,
+                        template=template,
+                        areas=areas,
+                        shape=plan_shapes()["plan.days.*"],
+                    )
+                raise ValueError(
+                    f"Unknown trip date: {date!r} is outside this trip's dates ({start_str}..{end_str}); "
+                    f"existing days: {', '.join(existing) or 'none'}"
+                )
+            text = repo_files.day_text(self, owner, date or "")
             return dict(version=current["number"], needs_replan=current.get("needs_replan", False),
                         warnings=current.get("warnings", []), text=text, json=day)
         if view == "ledger":

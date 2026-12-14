@@ -48,18 +48,38 @@ RecordArguments = Annotated[Any, WithJsonSchema(CHANGES_SCHEMA)]
 PlanArguments = Annotated[Any, WithJsonSchema({
     "type": "object",
     "description": (
-        "Complete Trip object (state(view='blank') returns an example with shapes): "
-        "{id, title, start, end, timezone, areas, people:[{id,name}], places?, bookings?, "
+        "Complete Trip object (state(view='blank') returns a full example with shapes): "
+        "{id, title, start, end, timezone, areas, people:[{id,name}], "
+        "places?:[{id,name,name_local,area,price?:{...},notes?}], "
+        "bookings?:[{id,date,kind,what,subject,status,why_now?,where?:[str],fares?}], "
         "days:[{date, title, area, notes?, plans:[{name, note?, tracks:[{subject, blocks:[{id, start, end?, kind, "
-        "text|place|options, note?}]}]}], anchors?}]}. Unbooked fares or day notes fit in days[].notes (plans may be [])."
+        "text|place|options, note?}]}]}], anchors?}]}. Block place/origin/destination take plan.places[].id; "
+        "block fare takes bookings[].fares[].id (not a price string). Unbooked fares fit in days[].notes (plans may be [])."
     ),
 })]
 DaysArgument = Annotated[Any, WithJsonSchema({
     "type": "array", "items": {"type": "object"},
     "description": (
-        "Whole Day objects patched by date (from state(view='day').json): "
+        "Whole Day objects patched by date (from state(view='day').json or .template): "
         "{date, title, area, notes?, plans:[{name, note?, tracks:[{subject, blocks:[...]}]}], anchors?}. "
         "Unbooked fares or day notes fit in notes; timed blocks live under plans[].tracks[].blocks[]."
+    ),
+})]
+PlacesArgument = Annotated[Any, WithJsonSchema({
+    "type": "array", "items": {"type": "object"},
+    "description": (
+        "Place objects patched by id: {id, name, name_local, area (in plan.areas), kind?, reason?, "
+        "price?: {amount?, currency?, note?, source?, ...} (object, not string), notes? (not 'note'), "
+        "aliases?, asks?, links?, opening_hours?, hours_source?: {url, evidence_id}}."
+    ),
+})]
+BookingsArgument = Annotated[Any, WithJsonSchema({
+    "type": "array", "items": {"type": "object"},
+    "description": (
+        "Booking objects patched by id: {id, date (YYYY-MM-DD), kind, what, subject: [person_id], "
+        "status: to_buy|to_book|to_contact|bought|booked|contacted|on_site|cancelled, "
+        "why_now (required if to_buy|to_book|to_contact), where?: [str], contact?: {name}, "
+        "fares?: [{id, segment, ticket, subject, amount_per_person?, currency?, date?, estimated?}]}."
     ),
 })]
 ObjectList = Annotated[Any, WithJsonSchema({"type": "array", "items": {"type": "object"}})]
@@ -312,8 +332,8 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
     @server.tool(title="Propose plan or ledger changes against a context", annotations=write, structured_output=True)
     @expose_errors
     def propose(ctx_id: str, base_version: int | None = None, idempotency_key: str | None = None, plan: PlanArguments | None = None,
-                days: DaysArgument | None = None, places: ObjectList | None = None,
-                bookings: ObjectList | None = None, changes: RecordArguments | None = None,
+                days: DaysArgument | None = None, places: PlacesArgument | None = None,
+                bookings: BookingsArgument | None = None, changes: RecordArguments | None = None,
                 usages: UsageArguments | None = None, restore_version: RestoreArgument = None,
                 blocks: BlocksArgument = None) -> dict[str, Any]:
         """Creates a draft from ctx_id; nothing is saved until commit. plan is a complete trip (shape state(view='plan').plan). days (whole days by date, as state(view='day').json returns one), places and bookings (by id) patch the plan; not with plan. Without them the draft changes only the ledger. Q20: a place may carry aliases and asks, a record names and asks (other names; ways the user may ask), stored and searched. The service validates changes/usages; records keep their IDs and cite this turn's event. With usages or revisions omitted, the service records which applicable conditions/decisions were touched (filled_by=service) and sets no precedence between preferences; so is a condition left out. Names in speaker/subject resolve to trip person IDs. A choice the user did not state goes in changes.items with source.basis='agent_inference'. Only a user decision with must=true locks. Refused: a changed user decision without changes.revisions; a changed must, booked item or hard node this message's words do not carry; competing preferences before the user chose. Returns draft_id, checks, refusals and the unverified facts it brings in (ask_user while they wait for an answer, else tell_user)."""
