@@ -365,6 +365,69 @@ def test_empty_trip_stages_other_trips_full_date_fare_and_restart_or_expiry_drop
     assert len(service.store.all("evidence", "local")) == 0
 
 
+def test_pending_fares_survive_turn_transaction_rollback_and_adopt_on_retry(repo_service, monkeypatch):
+    service, repo = repo_service
+    lisbon = dict(
+        id="2027-05-lisbon", title="Lisbon 2027-05-10 to 05-12",
+        start="2027-05-10", end="2027-05-12", timezone="Europe/Lisbon",
+        areas=["lisbon"], people=[dict(id="p1", name="Traveler")],
+        days=[dict(date="2027-05-10", title="Arrive Lisbon", area="lisbon")],
+    )
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, lisbon)
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    # Stage one Vienna fare and one unrelated Lisbon fare while active trip is Paris.
+    r_vienna = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/vienna-stay", quote="EUR 210",
+        claim="Danube Hotel 2027-04-02 €210",
+    )))
+    r_lisbon = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/lisbon-stay", quote="EUR 160",
+        claim="Alfama Hotel 2027-05-10 €160",
+    )))
+    assert r_vienna["stored_in_trip"] is None and r_lisbon["stored_in_trip"] is None
+    before_pending = list(service.query_router.pending_fares["local"])
+    assert [rec["id"] for _, rec in before_pending] == [r_vienna["evidence"]["id"], r_lisbon["evidence"]["id"]]
+
+    # 1. Fail immediately after _take_matching_fares (inside events.receive): rollback must keep pending fares intact.
+    def boom_receive(*args, **kwargs):
+        raise RuntimeError("simulated events.receive failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(service.events, "receive", boom_receive)
+        with pytest.raises(RuntimeError, match="simulated events.receive failure"):
+            service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+
+    assert service.current_trip("local") == "2027-03-paris"
+    assert len(service.store.all("evidence", "local")) == 0
+    assert service.query_router.pending_fares["local"] == before_pending
+
+    # 2. Fail later in the transaction (inside present_pack after events.receive + outbox.add): still intact.
+    def boom_pack(*args, **kwargs):
+        raise RuntimeError("simulated present_pack failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(service, "present_pack", boom_pack)
+        with pytest.raises(RuntimeError, match="simulated present_pack failure"):
+            service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+
+    assert service.current_trip("local") == "2027-03-paris"
+    assert len(service.store.all("evidence", "local")) == 0
+    assert service.query_router.pending_fares["local"] == before_pending
+
+    # 3. Retry without fault: Vienna fare is adopted and dropped, while unrelated Lisbon fare stays pending.
+    switched = service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+    assert service.current_trip("local") == "2027-04-vienna"
+    assert switched["adopted_fares"] == [r_vienna["evidence"]["id"]]
+    assert [rec["id"] for rec in service.store.all("evidence", "local")] == [r_vienna["evidence"]["id"]]
+    assert [rec["id"] for _, rec in service.query_router.pending_fares["local"]] == [r_lisbon["evidence"]["id"]]
+    service.committer.flush(push=False)
+    assert len(list((repo.root / "trips/2027-04-vienna/evidence").rglob("*.yaml"))) == 1
+    assert check_repo(repo)["ok"] is True
+
+
 @pytest.mark.parametrize("claim", [
     "Danube Hotel（维也纳）04-02—05 3 晚：€210",
     "Belvedere Hotel（维也纳）4 月 2 日至 5 日 3 晚：€220",
