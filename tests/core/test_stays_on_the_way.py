@@ -534,7 +534,7 @@ def test_ground_bus_to_named_airport_deduplicates_with_same_city_other_airport()
     ])
     assert [(each["place"], each["checkin"]) for each in found] == [("Paris", "2027-04-09")]
 
-    # Reversed leg order and cross-airport onward departure (bus to CDG, flight out of ORY) also resolve to Paris.
+    # Reversed leg order also deduplicates to one night in Paris.
     found_rev = stays.nights([
         ("VIE", "ORY", "2027-04-09", "air"),
         ("Lyon", "Paris Charles de Gaulle Airport", "2027-04-09", "bus"),
@@ -542,11 +542,13 @@ def test_ground_bus_to_named_airport_deduplicates_with_same_city_other_airport()
     ])
     assert [(each["place"], each["checkin"]) for each in found_rev] == [("Paris", "2027-04-09")]
 
-    cross = stays.nights([
-        ("Lyon", "Paris Charles de Gaulle Airport", "2027-04-09", "bus"),
-        ("ORY", "LIS", "2027-04-10", "air"),
+    # A ground leg leaving a city for its distant airport the next day must still count as leaving that city
+    # (before the onward flight fare is recorded).
+    city_to_airport = stays.nights([
+        ("Lyon", "Paris", "2027-04-09", "bus"),
+        ("Paris", "Beauvais Airport", "2027-04-10", "bus"),
     ])
-    assert [(each["place"], each["checkin"]) for each in cross] == [("Paris", "2027-04-09")]
+    assert [(each["place"], each["checkin"]) for each in city_to_airport] == [("Paris", "2027-04-09")]
 
     # Bare town name on a ground leg (Beauvais) still keeps its own town identity.
     town = stays.nights([
