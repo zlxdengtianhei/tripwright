@@ -1004,7 +1004,8 @@ def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_determi
     assert {"from", "to", "date", "by", "arrive"} <= set(leg_props)
     assert "date" in query_args["description"] and "place" in query_args["description"] and "YYYY-MM-DD" in query_args["description"]
     assert "from" in query_args["description"] and "to" in query_args["description"] and "arrive" in query_args["description"]
-    assert "date?,place?,from?,to?" in tools["query"]["description"]
+    assert "date?,place?,from?,to?,arrive?" in tools["query"]["description"]
+    assert "legs:[{from,to,date,by?,arrive?}]" in tools["query"]["description"]
 
     # AST check on trips.py: no model calls, no network, no recall/links city/intent heuristics.
     source = Path(trips.__file__).read_text(encoding="utf-8")
