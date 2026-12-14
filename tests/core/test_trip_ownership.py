@@ -472,6 +472,181 @@ def test_extract_full_dates_only_returns_explicit_four_digit_year_dates():
     assert trips.extract_full_dates("04-02—05 4月2日 Apr 2 2027-04") == []
 
 
+# --- Contract 2b: Structured `date` and `place` on web_evidence(type="fare") (D-43) ---------------------------------
+
+@pytest.mark.parametrize("claim", [
+    "Vienna Tram 2027.04.02 - 3.15 EUR",
+    "Vienna Tram 2027.04.02 — 3.15 €",
+    "Vienna Tram 2027.04.02 - 12.25 CHF",
+    "Vienna Tram 2027.04.02 - 8.20 元",
+])
+def test_structured_fare_date_fixes_dot_date_decimal_price_probe_and_omitted_matches_main(repo_service, claim):
+    service, repo = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    # Without `date`: main fallback behavior (dot-separated date not parsed -> stored in current Paris trip).
+    plain = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/tram-plain", quote="3.15 EUR", claim=claim,
+    )))
+    assert "trip_mismatch" not in plain and "stored_in_trip" not in plain
+    assert len(service.store.all("evidence", "local")) == 1
+
+    # With structured `date`: checks ONLY `date` (ignores `3.15` and claim text), stages off Paris, adopts into Vienna.
+    structured = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/tram-dated", quote="3.15 EUR", claim=claim,
+        date="2027-04-02",
+    )))
+    assert structured["stored_in_trip"] is None
+    assert structured["trip_mismatch"]["status"] == "other"
+    assert structured["trip_mismatch"]["target"] == "2027-04-vienna"
+    assert structured["evidence"]["date"] == "2027-04-02"
+    assert len(service.store.all("evidence", "local")) == 1  # Paris untouched
+
+    switched = service.turn("local", "切到维也纳", trip="2027-04-vienna", scenario="plan")
+    assert switched["adopted_fares"] == [structured["evidence"]["id"]]
+    assert [r["id"] for r in service.store.all("evidence", "local")] == [structured["evidence"]["id"]]
+    service.committer.flush(push=False)
+    assert (repo.root / f"trips/2027-04-vienna/evidence/2027-04-02/{structured['evidence']['id']}.yaml").is_file()
+    assert check_repo(repo)["ok"] is True
+
+
+def test_structured_fare_date_fixes_chinese_fetch_prefix_and_lisbon_decimal_probes(repo_service):
+    service, repo = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    service.turn("local", "Open Lisbon", new_trip="2027-05-lisbon", scenario="plan")
+    assert service.current_trip("local") == "2027-05-lisbon"
+
+    # Probe 1b (Lisbon decimal price): both without and with structured `date="2027-05-10"` store cleanly in Lisbon.
+    for idx, extra in enumerate(({}, dict(date="2027-05-10"))):
+        res = asyncio.run(service.query("local", "web_evidence", dict(
+            type="fare", read_from="page", url=f"https://example.com/lis-tram-{idx}", quote="4.02 EUR",
+            claim="Lisbon Tram 2027.05.10 - 4.02 EUR", **extra,
+        )))
+        assert "trip_mismatch" not in res and "stored_in_trip" not in res
+
+    # Probe 2a (Chinese "查价：2027-03-14，Alfama Hotel 5月10日 €160"):
+    # Without `date`: main fallback sees 2027-03-14 and stages it for Paris.
+    plain_cn = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/alfama-plain", quote="EUR 160",
+        claim="查价：2027-03-14，Alfama Hotel 5月10日 €160",
+    )))
+    assert plain_cn["stored_in_trip"] is None and plain_cn["trip_mismatch"]["target"] == "2027-03-paris"
+
+    # With structured `date="2027-05-10"` + `place="Lisbon"`: claim's "查价：2027-03-14" is completely ignored -> stored in Lisbon.
+    fixed_cn = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/alfama-dated", quote="EUR 160",
+        claim="查价：2027-03-14，Alfama Hotel 5月10日 €160", date="2027-05-10", place="Lisbon",
+    )))
+    assert "trip_mismatch" not in fixed_cn and "stored_in_trip" not in fixed_cn
+    assert fixed_cn["evidence"]["date"] == "2027-05-10" and fixed_cn["evidence"]["place"] == "Lisbon"
+
+    # Probe 2a variant with timezone ("查价：2027-03-14 10:00 CET Alfama Hotel 5月10日 €160"):
+    # Without `date` stores in Lisbon (main); with `date="2027-05-10"` stores in Lisbon.
+    for idx, extra in enumerate(({}, dict(date="2027-05-10", place="LIS"))):
+        res = asyncio.run(service.query("local", "web_evidence", dict(
+            type="fare", read_from="page", url=f"https://example.com/alfama-cet-{idx}", quote="EUR 160",
+            claim="查价：2027-03-14 10:00 CET Alfama Hotel 5月10日 €160", **extra,
+        )))
+        assert "trip_mismatch" not in res and "stored_in_trip" not in res
+
+    # Probe 2b ("2027-04-02 10:00 查理大桥门票 €20") while on Paris: both without `date` (main) and with `date="2027-04-02"`
+    # stage for Vienna; and a Vienna fare whose claim carries Paris fetch date 2027-03-14 is staged for & adopted ONLY into Vienna.
+    service.turn("local", "Back to Paris", trip="2027-03-paris", scenario="plan")
+    service.query_router.pending_fares["local"] = []
+    for idx, (claim, extra) in enumerate((
+        ("2027-04-02 10:00 查理大桥门票 €20", {}),
+        ("2027-04-02 10:00 查理大桥门票 €20", dict(date="2027-04-02")),
+        ("查价：2027-03-14，Danube Hotel €210", dict(date="2027-04-02", place="Vienna")),
+    )):
+        staged = asyncio.run(service.query("local", "web_evidence", dict(
+            type="fare", read_from="page", url=f"https://example.com/vienna-p2-{idx}", quote=f"EUR {20 + idx}",
+            claim=claim, **extra,
+        )))
+        assert staged["stored_in_trip"] is None and staged["trip_mismatch"]["target"] == "2027-04-vienna"
+
+    # Switching back to Paris (same trip) must NOT adopt the Vienna-dated fare even though its claim mentions 2027-03-14.
+    stay_paris = service.turn("local", "Stay Paris", trip="2027-03-paris", scenario="plan")
+    assert "adopted_fares" not in stay_paris
+    sw_vienna = service.turn("local", "Switch Vienna", trip="2027-04-vienna", scenario="plan")
+    assert len(sw_vienna["adopted_fares"]) == 3
+    service.committer.flush(push=False)
+    assert check_repo(repo)["ok"] is True
+
+
+def test_structured_fare_date_completely_overrides_claim_dates_in_both_directions(repo_service):
+    service, _ = repo_service
+    _seed_trip(service, vienna_plan())
+    _seed_trip(service, paris_plan())
+    assert service.current_trip("local") == "2027-03-paris"
+
+    # Claim mentions Vienna's 2027-04-02, but structured `date` is inside Paris -> stored in Paris (claim ignored).
+    in_paris = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/p-hotel", quote="EUR 150",
+        claim="Paris Hotel (checked 2027-04-02) €150", date="2027-03-14", place="PAR",
+    )))
+    assert "trip_mismatch" not in in_paris and "stored_in_trip" not in in_paris
+    assert in_paris["evidence"]["date"] == "2027-03-14" and in_paris["evidence"]["place"] == "PAR"
+
+    # Claim mentions Paris's 2027-03-14, but structured `date` is inside Vienna -> staged for Vienna (claim ignored).
+    in_vienna = asyncio.run(service.query("local", "web_evidence", dict(
+        type="fare", read_from="page", url="https://example.com/v-hotel", quote="EUR 210",
+        claim="Hotel quote fetched 2027-03-14, €210", date="2027-04-03", place="VIE",
+    )))
+    assert in_vienna["stored_in_trip"] is None and in_vienna["trip_mismatch"]["target"] == "2027-04-vienna"
+
+    # Non-fare web_evidence with valid `date` does not trigger the fare date gate.
+    non_fare = asyncio.run(service.query("local", "web_evidence", dict(
+        type="event", read_from="page", url="https://example.com/concert", quote="Concert on 2027-04-03",
+        claim="Vienna spring concert", date="2027-04-03", check_quote=False,
+    )))
+    assert "trip_mismatch" not in non_fare and "stored_in_trip" not in non_fare
+
+
+def test_web_evidence_rejects_invalid_date_and_unknown_or_ambiguous_place_with_guidance(repo_service):
+    service, _ = repo_service
+    base = dict(type="fare", read_from="page", url="https://example.com/fare", quote="EUR 120", claim="Hotel €120")
+
+    for bad_date in ("", "2027.04.02", "2027-4-2", "2027-02-30", "20270402", "2027-04", "2027-04-02T10:00"):
+        with pytest.raises(ValueError, match=r"arguments\.date must be YYYY-MM-DD"):
+            asyncio.run(service.query("local", "web_evidence", dict(base, date=bad_date)))
+    with pytest.raises(ValueError, match=r"arguments\.date must be a string"):
+        asyncio.run(service.query("local", "web_evidence", dict(base, date=20270402)))
+
+    # Bad / unknown / ambiguous / multi-code / non-string `place`
+    for bad_place, expected in (
+        ("", r"arguments\.place needs a city name"),
+        ("   ", r"arguments\.place needs a city name"),
+        ("Atlantis", r"arguments\.place needs a city name.*no city or airport"),
+        ("Lodnon", r"London, GB \(LON\)"),
+        ("ZZZ", r"arguments\.place needs a city name.*no city or airport"),
+        ("LOND", r"arguments\.place needs a city name.*no city or airport"),
+        ("Birmingham", r"Birmingham, GB \(BHX\); Birmingham, US \(BHM\)"),
+        ("New York EWR JFK", r"more than one code"),
+    ):
+        with pytest.raises(ValueError, match=expected):
+            asyncio.run(service.query("local", "web_evidence", dict(base, place=bad_place)))
+
+    for bad_type_place in (123, ["Munich"], {"name": "Munich", "lat": 48.1, "lon": 11.5}):
+        with pytest.raises(ValueError, match=r"arguments\.place must be a city name or 3-letter IATA city code string"):
+            asyncio.run(service.query("local", "web_evidence", dict(base, place=bad_type_place)))
+
+    # `place` on non-fare web_evidence is refused with clear guidance.
+    with pytest.raises(ValueError, match=r"arguments\.place on web_evidence is only for type='fare'"):
+        asyncio.run(service.query("local", "web_evidence", dict(
+            type="rule", read_from="page", url="https://example.com/rule", quote="Rule text",
+            claim="Some rule", place="Munich", check_quote=False,
+        )))
+    # Invalid `date` on non-fare web_evidence is also rejected.
+    with pytest.raises(ValueError, match=r"arguments\.date must be YYYY-MM-DD"):
+        asyncio.run(service.query("local", "web_evidence", dict(
+            type="rule", read_from="page", url="https://example.com/rule", quote="Rule text",
+            claim="Some rule", date="../bad", check_quote=False,
+        )))
+
+
 # --- Contract 3: Text alone NEVER switches trips (all 3 review rounds' probes) --------------------------------------
 
 ALL_JUDGE_PROBES_FROM_VIENNA = [
@@ -606,6 +781,10 @@ def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_determi
         assert len(tool["description"]) <= cap
     assert "trip" in tools["turn"]["inputSchema"]["properties"]
     assert "trips" in tools["state"]["inputSchema"]["properties"]["view"]["enum"]
+    query_args = tools["query"]["inputSchema"]["properties"]["arguments"]
+    assert query_args["type"] == "object" and "properties" not in query_args
+    assert "date" in query_args["description"] and "place" in query_args["description"] and "YYYY-MM-DD" in query_args["description"]
+    assert "date?,place?" in tools["query"]["description"]
 
     # AST check on trips.py: no model calls, no network, no recall/links city/intent heuristics.
     source = Path(trips.__file__).read_text(encoding="utf-8")

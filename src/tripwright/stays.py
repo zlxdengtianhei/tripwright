@@ -151,13 +151,14 @@ def room_day(claim, today: Date) -> str | None:
 RETURN = re.compile(r"\breturn(?:ing)?\b|\binbound\b|\s\+\s|返程|回程", re.IGNORECASE)
 
 
-def claim_leg(claim, today: Date) -> tuple | None:
+def claim_leg(claim, today: Date, *, date: str | None = None) -> tuple | None:
     """The leg a fare's claim describes, (from, to, YYYY-MM-DD, "air" for codes), or None when it names no route or
-    no date: codes first ("CDG→LGW / STN→VIE": CDG to VIE), else two names around an arrow or "to". A round trip
-    counts its way out only ("LHR→VIE 14 Jun, return VIE→LHR 22 Jun": in replays the return's codes with the way
-    out's date put a night where there was none)."""
+    no date: codes first ("CDG→LGW / STN→VIE": CDG to VIE), else two names around an arrow or "to". When structured
+    `date` is provided, use it directly instead of parsing dates from `claim`. A round trip counts its way out only
+    ("LHR→VIE 14 Jun, return VIE→LHR 22 Jun": in replays the return's codes with the way out's date put a night where
+    there was none)."""
     text = RETURN.split(str(claim or ""), maxsplit=1)[0]
-    when = first_date(text, today)
+    when = day(date) if date else first_date(text, today)
     if when is None:
         return None
     plain = re.sub(r"\([^()]*\)", " ", text)  # "KEF(FI)", "(Icelandair FI451)": what is in brackets is no stop
@@ -193,6 +194,88 @@ def shown(name: str, by: str | None = None) -> str:
 def night_key(night: dict) -> tuple[str, str]:
     """One night, however its place is written ("Vienna", "VIE", "Wien" are one key)."""
     return night["checkin"], resolved(night["place"]) or night["place"].casefold()
+
+
+def _place_tokens(name: str, by: str | None = None) -> frozenset[str]:
+    """Place identifiers (city/airport codes, ground city key, folded canonical city name) used to match a structured
+    room fare's `place` against a night without guessing from free-form claim text."""
+    from tripwright.render import links
+
+    tokens = set(keys(name, by))
+    try:
+        code = links.fare_place(name)
+    except ValueError:
+        code = None
+    if code:
+        places = links.flight_places()["places"]
+        spellings = links.flight_places()["spellings"]
+        if ("city", code) in places:
+            tokens.add("code:" + code)
+            primary = spellings.get(("city", code), [None])[0]
+            if primary:
+                tokens.add("city_name:" + links.folded(primary))
+        elif ("airport", code) in places:
+            tokens.add("code:" + code)
+            city = places[("airport", code)][2]
+            town = by == "ground" or (by is None and links.ground_names().get(links.folded(name)))
+            if not town:
+                tokens.add("code:" + city)
+                primary = spellings.get(("city", city), [None])[0]
+                if primary:
+                    tokens.add("city_name:" + links.folded(primary))
+        else:
+            ground = links.ground_names().get(links.folded(code))
+            if ground:
+                tokens.add("ground:" + ground)
+    return frozenset(tokens)
+
+
+def _night_tokens(night: dict) -> frozenset[str]:
+    """Place identifiers for a night, consulting its arrive/leave leg endpoint when `shown()` turned an ambiguous
+    city's code into a shared name (e.g. FLR/FLO -> 'Florence')."""
+    tokens = set(_place_tokens(night["place"]))
+    if not any(token.startswith("code:") for token in tokens):
+        for field, index in (("arrive", 1), ("leave", 0)):
+            leg_text = str(night.get(field) or "")
+            if " → " in leg_text:
+                part = leg_text.rsplit(" ", 1)[0].split(" → ", 1)[index].strip()
+                if part:
+                    tokens.update(keys(part))
+    return frozenset(tokens)
+
+
+def same_place(night: dict, place: str) -> bool:
+    """Whether a structured room fare's `place` refers to the same city as `night`."""
+    from tripwright.render import links
+
+    left = _night_tokens(night)
+    right = _place_tokens(place)
+    left_codes = {token for token in left if token.startswith("code:")}
+    right_codes = {token for token in right if token.startswith("code:")}
+    if left_codes and right_codes:
+        return bool(left_codes & right_codes)
+    left_ground = {token for token in left if token.startswith("ground:")}
+    right_ground = {token for token in right if token.startswith("ground:")}
+    if left_ground and right_ground:
+        return bool(left_ground & right_ground)
+    left_names = {token.removeprefix("name:") for token in left if token.startswith("name:")}
+    right_city_names = {token.removeprefix("city_name:") for token in right if token.startswith("city_name:")}
+    if left_names & right_city_names:
+        return True
+    return links.folded(night["place"]) == links.folded(place)
+
+
+def unpriced(found: list[dict], priced: list[tuple[str, str | None]]) -> list[dict]:
+    """The nights in `found` not yet covered by a recorded room fare. Each entry in `priced` is `(checkin, place)`:
+    when `place` is set, only that city on that check-in date is cleared; when `place` is None, any night on that
+    check-in date is cleared (the fallback when the host did not pass `place`)."""
+    return [
+        night for night in found
+        if not any(
+            fare_day == night["checkin"] and (fare_place is None or same_place(night, fare_place))
+            for fare_day, fare_place in priced
+        )
+    ]
 
 
 def day(value) -> Date | None:

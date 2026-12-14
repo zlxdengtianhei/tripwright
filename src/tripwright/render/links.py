@@ -154,6 +154,56 @@ def unplaced(value, why: str):
                      f"{value!r}: {why}; or for a bus or train search give the leg by=\"ground\"")
 
 
+def _known_code(text: str) -> str | None:
+    """Return `text` uppercased when it is a known IATA city or airport code in flight_places.tsv, else None."""
+    places = flight_places()["places"]
+    upper = text.upper()
+    if ("city", upper) in places or ("airport", upper) in places:
+        return upper
+    return None
+
+
+def fare_place(value: str) -> str:
+    """Resolve a room fare's `place` to a known IATA city/airport code (or a ground_cities.yaml city name when the
+    city only appears there, e.g. Basel), following `links`'s own place lookup. Unknown or ambiguous names are refused
+    with how to fix them."""
+    def _from_table(name: str) -> str | None:
+        found = flight_place(name)
+        if isinstance(found, Unsure):
+            raise ValueError(f"arguments.place needs a city name or IATA city code, got {value!r}: {found}")
+        return found
+
+    def _ground(name: str) -> str | None:
+        key = ground_names().get(folded(name))
+        return ground_cities()[key]["names"][0] if key else None
+
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
+                         "(e.g. 'MUC', 'PAR'), got ''")
+    if re.fullmatch(r"[A-Za-z]{3}", text):
+        result = (_known_code(text) or _from_table(text)) if text.isupper() else (_from_table(text) or _known_code(text))
+        if result or (result := _ground(text)):
+            return result
+        raise ValueError(f"arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
+                         f"(e.g. 'MUC', 'PAR'), got {value!r}: {refused(text)}")
+    capitals = not any(char.islower() for char in text)
+    if capitals and (result := _from_table(text)):
+        return result
+    written = sorted(set(WRITTEN_CODE.findall(text)))
+    if len(written) == 1 and (result := _known_code(within(written[0], text))):
+        return result
+    if len(written) > 1 and not capitals:
+        raise ValueError(f"arguments.place takes one city name or IATA code, got {value!r}: it holds more than one "
+                         "code; pass one city name or IATA city code")
+    if not capitals and (result := _from_table(text)):
+        return result
+    if result := _ground(text):
+        return result
+    raise ValueError(f"arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
+                     f"(e.g. 'MUC', 'PAR'), got {value!r}: {refused(text)}")
+
+
 def within(written: str, text: str) -> str:
     """The code a name carries ("London (LHR)": LHR), or the place the rest of the name gives when the code is not
     that place's or one of its airports ("Paris, FRA": PAR; "New York, USA": NYC)."""
