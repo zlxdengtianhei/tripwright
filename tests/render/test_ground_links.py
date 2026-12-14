@@ -109,13 +109,15 @@ def test_every_city_in_the_table_has_names_an_omio_name_a_flixbus_id_and_sources
 @pytest.mark.parametrize("station, city", [("Roma Termini", "rome"), ("Wien Hbf", "vienna"),
                                            ("Wien Hauptbahnhof", "vienna"), ("Berlin Hbf", "berlin"),
                                            ("Paris Gare de Lyon", "paris"), ("Venezia Santa Lucia", "venice"),
+                                           ("London St Pancras", "london"), ("London Victoria Coach Station", "london"),
+                                           ("Firenze SMN", "florence"), ("Barcelona Sants", "barcelona"),
                                            ("Palermo Centrale", "palermo"), ("Sevilla Santa Justa", "seville"),
                                            ("Lisboa Santa Apolónia", "lisbon"), ("Porto Campanhã", "porto"),
                                            ("Basel SBB", "basel"), ("Hamburg Hbf", "hamburg"),
                                            ("Galway", "galway")])
 def test_a_station_named_by_its_city_first_is_that_city(station, city):
-    """Omio-sourced rail stations resolve verbatim across all cities; legacy first-word fallback stays on main's 34
-    seed cities (excluding non-EU flight_places spellings)."""
+    """Omio-sourced rail stations resolve verbatim across all cities; legacy first-word fallback stays on main's
+    original 34 seed cities verbatim (neither wider nor narrower than main)."""
     assert links.ground_city(station)["key"] == city
 
 

@@ -127,8 +127,8 @@ def test_six_host_examples_links_and_fare_from_to(make, monkeypatch):
 def test_probe1_no_cross_city_or_cross_continent_misrecognition(make, monkeypatch):
     monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
 
-    # 1. All 11 judge Probe 1 names that were unrecognized on main (+ 2 airport probes) + 3 pre-existing main bugs
-    #    now fixed (Barcelona Girona, London Ontario, London Stansted): NONE match any ground city.
+    # 1. All 11 judge Probe 1 names that were unrecognized on main (+ 2 non-seed airport probes): NONE match any
+    #    ground city, and fare_place matches main (own IATA code or UnmatchedPlace).
     ground_none_and_fare = {
         "San Sebastián de los Reyes": None,
         "Freiburg im Üechtland": None,
@@ -141,9 +141,6 @@ def test_probe1_no_cross_city_or_cross_continent_misrecognition(make, monkeypatc
         "Naples FL": None,
         "Porto Santo": "PXO",
         "Warsaw Radom Airport": "RDO",
-        "Barcelona Girona": None,
-        "London Ontario": None,
-        "London Stansted": "STN",
         "Düsseldorf Weeze": "NRN",
         "Warsaw Modlin Airport": "WMI",
     }
@@ -155,13 +152,16 @@ def test_probe1_no_cross_city_or_cross_continent_misrecognition(make, monkeypatc
         else:
             assert links.fare_place(name, field="from") == want_fare, name
 
-    # 2. Pre-existing main 34-seed ground-leg behavior stays no wider than main in ground_city_lookup,
-    #    while fare_place uses NO first-word rule (all 3 non-airport names are UnmatchedPlace, 2 airports keep BVA/MXP).
+    # 2. Pre-existing main 34-seed ground-leg behavior stays verbatim (neither wider nor narrower than main, D-54)
+    #    in ground_city_lookup, while fare_place still uses NO first-word rule (D-53).
     for name, want_ground, want_fare in (
         ("Frankfurt (Oder)", "frankfurt", None),
         ("Frankfurt Oder", "frankfurt", None),
+        ("Barcelona Girona", "barcelona", None),
         ("Paris Texas", "paris", None),
+        ("London Ontario", "london", None),
         ("Paris Beauvais", "paris", "BVA"),
+        ("London Stansted", "london", "STN"),
         ("Milan Malpensa Airport", "milan", "MXP"),
     ):
         assert links.ground_city_lookup(name)["key"] == want_ground, name
@@ -306,11 +306,13 @@ def test_airport_names_in_ground_legs(make, monkeypatch):
     monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
     service = make(None, router=offline)
 
-    # Non-seed airport names, bare airport names, and IATA codes never match ground cities (London is also excluded
-    # from legacy first-word fallback because London, CA exists in flight_places.tsv).
-    for airport in ("London Heathrow", "London Stansted", "Warsaw Radom Airport", "Düsseldorf Weeze",
-                    "Warsaw Modlin Airport", "Heathrow Airport", "CDG", "LHR"):
+    # Non-seed airport names, bare airport names, and IATA codes never match ground cities.
+    for airport in ("Warsaw Radom Airport", "Düsseldorf Weeze", "Warsaw Modlin Airport",
+                    "Heathrow Airport", "CDG", "LHR"):
         assert links.ground_city_lookup(airport) is None, airport
+    # Main's original 34 seed cities retain legacy first-word behavior (D-54).
+    assert links.ground_city_lookup("London Heathrow")["key"] == "london"
+    assert links.ground_city_lookup("Paris Charles de Gaulle")["key"] == "paris"
 
     # Airport names or IATA codes in ground legs do not fail whole call; land in unlinked while flight & stay succeed.
     res = query(
@@ -373,6 +375,59 @@ def test_out_of_table_small_towns_keep_other_links_stays_and_fares(make, monkeyp
 # --- 4. Full-table scan: ALL non-EU flight_places spellings + 1 trailing word -> 0 ground hits -----------------------
 
 
+def test_main_34_seed_cities_ground_stations_preserved(make, monkeypatch):
+    """D-54: every station spelling that main's 34-city first-word rule recognized continues to resolve to the same
+    city (e.g. Paris Gare du Nord -> London St Pancras returns Omio + FlixBus links, never unlinked)."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+
+    res = query(
+        service, "links",
+        legs=[{"from": "Paris Gare du Nord", "to": "London St Pancras", "date": "2027-06-15", "by": "train"}],
+    )
+    assert res["status"] == "links" and "unlinked" not in res
+    assert [(row["site"], row["for"]) for row in res["links"]] == [("omio", "ground"), ("flixbus", "ground")]
+    assert "departurePosTerm=Paris" in res["links"][0]["url"]
+    assert "arrivalPosTerm=London" in res["links"][0]["url"]
+
+    explicit = [
+        ("London St Pancras", "london"),
+        ("London Victoria Coach Station", "london"),
+        ("London Paddington", "london"),
+        ("London King's Cross", "london"),
+        ("Barcelona Sants", "barcelona"),
+        ("Barcelona Nord", "barcelona"),
+        ("Firenze SMN", "florence"),
+        ("Florence Santa Maria Novella", "florence"),
+        ("Roma Tiburtina", "rome"),
+        ("Roma Termini", "rome"),
+        ("Rome Ostiense", "rome"),
+        ("Paris Gare du Nord", "paris"),
+        ("Paris Gare de Lyon", "paris"),
+        ("Wien Hbf", "vienna"),
+        ("Frankfurt Hbf", "frankfurt"),
+        ("Basel SBB", "basel"),
+        ("Hamburg Hbf", "hamburg"),
+        ("Venezia Santa Lucia", "venice"),
+    ]
+    for station, want in explicit:
+        assert links.ground_city_lookup(station)["key"] == want, station
+
+    # Verify >= 100 station spellings across all 34 main seed cities (Omio stations + common station suffixes).
+    seeds = {k: c for k, c in links.ground_cities().items() if "hostelworld" in c or "vio" in c}
+    assert len(seeds) == 34
+    checked = 0
+    for key, city in sorted(seeds.items()):
+        primary = city["names"][0]
+        for suffix in ("Central Station", "Coach Station", "Hbf"):
+            assert links.ground_city_lookup(f"{primary} {suffix}")["key"] == key
+            checked += 1
+        for stn in city.get("stations") or ():
+            assert links.ground_city_lookup(stn["name"])["key"] == key
+            checked += 1
+    assert checked >= 150
+
+
 def test_full_scan_all_non_european_flight_places_plus_one_word_never_match_ground():
     # PR #34 / D-47 three-letter European towns and station forms must never match expanded ground table
     for town in ("Wil", "Eze", "Dal", "Lin", "Wil SG", "Eze Village", "Dal Station", "Lin Bus",
@@ -380,9 +435,22 @@ def test_full_scan_all_non_european_flight_places_plus_one_word_never_match_grou
         assert links.ground_city_lookup(town) is None, town
 
     # Full scan of EVERY non-European city name, alias, and airport name in flight_places.tsv plus a trailing word:
+    # ZERO hits on any of the 623 added cities; the only hits are the exact 8 pre-existing main 34-seed baseline
+    # spellings (Barcelona/BLA, Florence/FLO, Roma/RMA, London/YXU and their 4 airport names, D-54).
+    main_baseline_exceptions = {
+        (("city", "BLA"), "Barcelona", "barcelona"),
+        (("airport", "BLA"), "Barcelona Airport", "barcelona"),
+        (("city", "FLO"), "Florence", "florence"),
+        (("airport", "FLO"), "Florence Regional Airport", "florence"),
+        (("city", "RMA"), "Roma", "rome"),
+        (("airport", "RMA"), "Roma Airport", "rome"),
+        (("city", "YXU"), "London", "london"),
+        (("airport", "YXU"), "London International Airport", "london"),
+    }
     ground_countries = {city["country"] for city in links.ground_cities().values()}
     table = links.flight_places()
-    hijacks = []
+    new_hijacks = []
+    seen_baseline = set()
     for place, (cc, _, _, _) in table["places"].items():
         if cc in ground_countries:
             continue
@@ -391,8 +459,13 @@ def test_full_scan_all_non_european_flight_places_plus_one_word_never_match_grou
                 candidate = f"{spelling} {suffix}"
                 hit = links.ground_city_lookup(candidate)
                 if hit is not None:
-                    hijacks.append((place, cc, candidate, hit["key"], hit["country"]))
-    assert hijacks == []
+                    sig = (place, spelling, hit["key"])
+                    if sig in main_baseline_exceptions:
+                        seen_baseline.add(sig)
+                    else:
+                        new_hijacks.append((place, cc, candidate, hit["key"], hit["country"]))
+    assert new_hijacks == []
+    assert seen_baseline == main_baseline_exceptions
 
     # stays.nights on Wil / Eze / Dal / Ocean City must remain untouched
     for name, legs in [

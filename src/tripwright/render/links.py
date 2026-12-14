@@ -571,25 +571,15 @@ def _known_countries() -> frozenset[str]:
 
 @cache
 def _seed_prefix_names() -> dict[str, str]:
-    """Folded names of the original 34 hand-curated seed cities (those carrying Hostelworld or Vio IDs) that do not
-    also appear as any non-European spelling in flight_places.tsv. Used only by `ground_city_lookup`'s legacy
-    first-word fallback so existing ground-leg station/airport inputs (e.g. 'Wien Hbf') remain compatible with `main`
-    without widening prefix matching to the 623 added cities or hijacking any non-European flight_places spelling."""
-    cities = ground_cities()
-    countries = _ground_countries()
-    table = flight_places()
-    non_eu_spellings = {
-        folded(spelling)
-        for place, (cc, _, _, _) in table["places"].items()
-        if cc not in countries
-        for spelling in table["spellings"][place]
-    }
+    """Folded names of the original 34 hand-curated seed cities (those carrying Hostelworld or Vio IDs).
+    Used only by `ground_city_lookup`'s legacy first-word fallback so every ground-leg station spelling that `main`
+    recognized (e.g. 'London St Pancras', 'London Victoria Coach Station', 'Wien Hbf', 'Firenze SMN') continues to
+    resolve to the exact same city without widening prefix matching to the 623 added cities."""
     return {
         folded(name): key
-        for key, city in cities.items()
+        for key, city in ground_cities().items()
         if "hostelworld" in city or "vio" in city
         for name in (key, *city["names"])
-        if folded(name) not in non_eu_spellings
     }
 
 
@@ -598,7 +588,7 @@ def ground_city_lookup(value: str) -> dict | None:
     1. exact folded city name or Omio-sourced rail station name across all cities (with optional ISO-2 country
        qualifier such as 'Florence, IT'; mismatched countries return None);
     2. for inputs without a comma or country qualifier, legacy first-word fallback restricted strictly to `main`'s
-       original 34 seed cities whose spelling does not collide with any non-European spelling in `flight_places.tsv`."""
+       original 34 seed cities."""
     text = str(value or "").strip()
     if not text:
         return None
