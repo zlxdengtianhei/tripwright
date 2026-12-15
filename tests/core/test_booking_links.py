@@ -444,9 +444,10 @@ def test_repro_bad_link_missing_date_or_route_or_unlisted_city_accepts_fare_with
 
 
 def test_repro_unlinked_fare_dedupe_does_not_collapse_different_quotes(service):
-    """Review 2 blocking probe (`review2_dedupe_numeric_prefix_probe`) + D-71 amount/currency dedupe: for url=None fares
-    with the same source and claim, different amounts or currencies stay distinct while different wordings of the same
-    amount and currency merge."""
+    """Review 2 blocking probe (`review2_dedupe_numeric_prefix_probe`) + exact normalized quote dedupe for fares:
+    for url=None fares with the same source and claim, any two quotes that differ after collapsing whitespace,
+    case-folding, and stripping trailing `.`, `,`, `;` stay distinct (including conservative wording differences such
+    as `price 24.99 EUR` vs `24.99 EUR`), while non-fare web records keep main's substring dedupe unchanged."""
     # Exact judge probe: 24.99 EUR followed by 124.99 EUR on the same source+claim must store two distinct records
     first = record(service, fare(LINKS["omio_impact_token_cut"], quote="24.99 EUR",
                                  claim="Train Salzburg → Venice, 1 adult"))
@@ -457,10 +458,11 @@ def test_repro_unlinked_fare_dedupe_does_not_collapse_different_quotes(service):
     assert second["evidence"]["id"] != first["evidence"]["id"]
     assert second["evidence"]["quote"] == "124.99 EUR"
 
-    # Re-recording either amount (including wording/case/punctuation variations) reuses its own record
-    first_again = record(service, fare(LINKS["omio_impact_token_cut"], quote="  24.99  eur ",
-                                       claim="Train Salzburg → Venice, 1 adult"))
-    assert first_again.get("reused") is True and first_again["evidence"]["id"] == first["evidence"]["id"]
+    # Re-recording either quote differing only in whitespace, case, or trailing period/comma/semicolon reuses it
+    for variant in ("  24.99  eur ", "24.99 EUR.", "24.99 EUR,", "24.99 EUR;"):
+        again = record(service, fare(LINKS["omio_impact_token_cut"], quote=variant,
+                                     claim="Train Salzburg → Venice, 1 adult"))
+        assert again.get("reused") is True and again["evidence"]["id"] == first["evidence"]["id"], variant
     second_again = record(service, fare(LINKS["omio_impact_token_cut"], quote="124.99 EUR",
                                         claim="Train Salzburg → Venice, 1 adult"))
     assert second_again.get("reused") is True and second_again["evidence"]["id"] == second["evidence"]["id"]
@@ -473,7 +475,8 @@ def test_repro_unlinked_fare_dedupe_does_not_collapse_different_quotes(service):
     assert not low.get("reused") and low["evidence"]["id"] != high["evidence"]["id"]
     assert low["evidence"]["quote"] == "24.99 EUR"
 
-    # Prefix containment (EUR 24 vs EUR 240) stays distinct, while wording variants of 24.99 EUR merge (D-71)
+    # Prefix containment (EUR 24 vs EUR 240) and conservative wording changes (`price 24.99 EUR` vs `24.99 EUR`)
+    # stay distinct rather than parsing or substring-matching quotes (each fare record expires in 12 hours).
     p_short = record(service, fare(LINKS["omio_impact_token_cut"], quote="EUR 24",
                                    claim="Bus Prague → Brno, 1 adult"))
     p_long = record(service, fare(LINKS["omio_impact_token_cut"], quote="EUR 240",
@@ -481,14 +484,26 @@ def test_repro_unlinked_fare_dedupe_does_not_collapse_different_quotes(service):
     assert not p_long.get("reused") and p_long["evidence"]["id"] != p_short["evidence"]["id"]
     p_worded = record(service, fare(LINKS["omio_impact_token_cut"], quote="price 24.99 EUR",
                                     claim="Train Salzburg → Venice, 1 adult"))
-    assert p_worded.get("reused") is True and p_worded["evidence"]["id"] == first["evidence"]["id"]
+    assert not p_worded.get("reused") and p_worded["evidence"]["id"] != first["evidence"]["id"]
 
-    # Non-fare linked records keep main's existing substring dedupe behavior unchanged
+    # Non-fare linked records keep main's existing substring dedupe behavior completely unchanged
     linked_a = record(service, dict(type="price", read_from="page", url="https://example.org/ferry",
                                     quote="Single ticket 4 EUR, cash only", claim="Ferry single 4 EUR"))
     linked_b = record(service, dict(type="price", read_from="page", url="https://www.example.org/ferry/",
                                     quote="Single ticket 4 EUR", claim="Ferry single"))
     assert linked_b.get("reused") is True and linked_b["evidence"]["id"] == linked_a["evidence"]["id"]
+    linked_num_a = record(service, dict(type="price", read_from="page", url="https://example.org/museum",
+                                        quote="4 EUR", claim="Museum entry"))
+    linked_num_b = record(service, dict(type="price", read_from="page", url="https://example.org/museum",
+                                        quote="14 EUR", claim="Museum entry"))
+    assert linked_num_b.get("reused") is True and linked_num_b["evidence"]["id"] == linked_num_a["evidence"]["id"]
+
+    # A fare record on the same URL as a non-fare record never merges with the non-fare record
+    mixed_price = record(service, dict(type="price", read_from="page", url="https://example.org/mixed",
+                                       quote="24.99 EUR", claim="Ticket info"))
+    mixed_fare = record(service, dict(type="fare", read_from="page", url="https://example.org/mixed",
+                                      quote="24.99 EUR", claim="Train Vienna → Munich 2027-04-09"))
+    assert not mixed_fare.get("reused") and mixed_fare["evidence"]["id"] != mixed_price["evidence"]["id"]
 
 
 def test_repro_review3_replaced_link_numeric_probe(service):
@@ -516,21 +531,65 @@ def test_repro_review3_replaced_link_numeric_probe(service):
         assert second["evidence"]["quote"] == "124.99 EUR", label
 
 
-def test_repro_review3_dedupe_tradeoff_probe(service):
-    """VERDICT3 tradeoff probe (`review3_dedupe_tradeoff_probe`): wording/case/punctuation variations of the same
-    amount and currency on an unlinked fare must merge into one record instead of splitting into four."""
-    variants = ["24.99 EUR", "price 24.99 EUR", "24.99 EUR adult fare", "24.99 eur", "24.99 EUR."]
-    ids = []
-    for idx, quote in enumerate(variants):
-        res = record(service, fare(LINKS["omio_impact_token_cut"], quote=quote,
-                                   claim="Train Salzburg → Venice, 1 adult"))
-        assert res["evidence"]["url"] is None
-        if idx == 0:
-            assert not res.get("reused")
-        else:
-            assert res.get("reused") is True, (quote, res)
-        ids.append(res["evidence"]["id"])
-    assert len(set(ids)) == 1, ids
+@pytest.mark.parametrize("kind", ["real_page", "replaced_omio", "replaced_awin", "unlinked"])
+def test_repro_review3_dedupe_tradeoff_probe(tmp_path, monkeypatch, kind):
+    """Conservative exact-normalized-quote tradeoff across all three fare link forms: variants differing only in
+    whitespace, case, or trailing `.`, `,`, `;` merge into one record, whereas wording changes (`price 24.99 EUR`,
+    `24.99 EUR adult fare`, `EUR 24.99`) conservatively store separate 12h records instead of guessing prices."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    svc = Tripwright(Store(tmp_path / f"{kind}_tradeoff.sqlite3"))
+    try:
+        # Formatting-only variants merge
+        same_variants = [
+            "24.99 EUR", "  24.99  eur ", "24.99 EUR.", "24.99 EUR,", "24.99 EUR;",
+            "24.99 EUR . ", "24.99 EUR。", "24.99 EUR，", "24.99 EUR；",
+        ]
+        same_ids = []
+        for idx, quote in enumerate(same_variants):
+            res = record(svc, _fare_args_for_kind(kind, quote, tag="tradeoff"))
+            if idx == 0:
+                assert not res.get("reused"), (kind, quote)
+            else:
+                assert res.get("reused") is True, (kind, quote, res)
+            same_ids.append(res["evidence"]["id"])
+        assert len(set(same_ids)) == 1, (kind, same_ids)
+
+        # Wording variants stay separate (accepted conservative tradeoff)
+        wording_variants = ["price 24.99 EUR", "24.99 EUR adult fare", "EUR 24.99"]
+        distinct_ids = [same_ids[0]]
+        for quote in wording_variants:
+            res = record(svc, _fare_args_for_kind(kind, quote, tag="tradeoff"))
+            assert not res.get("reused"), (kind, quote, res)
+            distinct_ids.append(res["evidence"]["id"])
+        assert len(set(distinct_ids)) == 4, (kind, distinct_ids)
+    finally:
+        svc.jobs.stop()
+
+
+@pytest.mark.parametrize("kind", ["real_page", "replaced_omio", "replaced_awin", "unlinked"])
+def test_repro_review4_context_numbers_ranges_and_spacing_never_merge(tmp_path, monkeypatch, kind):
+    """VERDICT4 R9 probes: train numbers (`ICE 957`), flight numbers (`LH 123`), natural dates (`9 Apr 2027`),
+    spaced/en-dash price ranges, and irregular space groupings must never falsely merge different quotes."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    for tag, q1, q2 in (
+        ("train_ice_957", "ICE 957 EUR 24.99", "ICE 957 EUR 29.99"),
+        ("flight_lh_123", "LH 123 EUR 24.99", "LH 123 EUR 29.99"),
+        ("date_9_apr_2027", "9 Apr 2027 EUR 24.99", "9 Apr 2027 EUR 29.99"),
+        ("spaced_range_lower", "EUR 24.99 - 34.99", "24.99 EUR"),
+        ("spaced_range_upper", "24.99 - 34.99 EUR", "34.99 EUR"),
+        ("endash_range_upper", "24.99–34.99 EUR", "34.99 EUR"),
+        ("irregular_space_group", "1 23 EUR", "23 EUR"),
+    ):
+        svc = Tripwright(Store(tmp_path / f"{kind}_{tag}.sqlite3"))
+        try:
+            first = record(svc, _fare_args_for_kind(kind, q1, tag=tag))
+            second = record(svc, _fare_args_for_kind(kind, q2, tag=tag))
+            assert not first.get("reused"), (kind, tag, q1)
+            assert not second.get("reused"), (kind, tag, q1, q2)
+            assert second["evidence"]["id"] != first["evidence"]["id"], (kind, tag, q1, q2)
+            assert second["evidence"]["quote"] == q2, (kind, tag, q2)
+        finally:
+            svc.jobs.stop()
 
 
 def _fare_args_for_kind(kind: str, quote: str, *, tag: str) -> dict:
@@ -569,17 +628,29 @@ def _fare_args_for_kind(kind: str, quote: str, *, tag: str) -> dict:
     ("trailing_zero_24_240", "EUR 24", "EUR 240"),
     ("currency_eur_usd", "24.99 EUR", "24.99 USD"),
     ("currency_eur_gbp", "24.99 EUR", "24.99 GBP"),
-    ("currency_eur_sek", "24.99 EUR", "24.99 SEK"),
+    ("currency_sek_nok", "100 SEK", "100 NOK"),
     ("currency_usd_cad", "$24.99", "$24.99 CAD"),
+    ("train_number_ice_957", "ICE 957 EUR 24.99", "ICE 957 EUR 29.99"),
+    ("flight_number_lh_123", "LH 123 EUR 24.99", "LH 123 EUR 29.99"),
+    ("date_9_apr_2027", "9 Apr 2027 EUR 24.99", "9 Apr 2027 EUR 29.99"),
+    ("spaced_range_lower", "EUR 24.99 - 34.99", "24.99 EUR"),
+    ("spaced_range_upper", "24.99 - 34.99 EUR", "34.99 EUR"),
+    ("endash_range_upper", "24.99–34.99 EUR", "34.99 EUR"),
+    ("irregular_space_group", "1 23 EUR", "23 EUR"),
     ("space_thousands", "1 258 kr", "2 258 kr"),
     ("multi_stay_total", "Hotel €80 per night, €561 per stay", "Hotel €80 per night, €640 per stay"),
-    ("range_vs_single", "24.99–34.99 EUR", "34.99 EUR"),
     ("priced_vs_missing_currency", "24.99 EUR", "4.99"),
     ("bare_numbers_no_currency", "4.99", "14.99"),
+    ("wording_conservative_prefix", "24.99 EUR", "price 24.99 EUR"),
+    ("wording_conservative_suffix", "24.99 EUR", "24.99 EUR adult fare"),
+    ("wording_conservative_order", "24.99 EUR", "EUR 24.99"),
+    ("unpriced_no_substring", "Sold out", "Sold out online"),
+    ("non_trailing_punct_diff", "24.99 EUR", "24,99 EUR"),
+    ("trailing_excl_not_stripped", "24.99 EUR", "24.99 EUR!"),
 ])
-def test_fare_dedupe_property_distinct_prices_never_merge(tmp_path, monkeypatch, kind, pair_name, q1, q2):
-    """D-71 property: across real pages, replaced prefilled pages, and unlinked records, two fares with different
-    amounts or currencies never collapse into one record."""
+def test_fare_dedupe_property_distinct_normalized_quotes_never_merge(tmp_path, monkeypatch, kind, pair_name, q1, q2):
+    """Property: across real pages, replaced prefilled pages, and unlinked records, any two fare quotes that differ
+    after collapsing whitespace, case-folding, and stripping trailing `.`, `,`, `;` never merge."""
     monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
     svc = Tripwright(Store(tmp_path / f"{kind}_{pair_name}.sqlite3"))
     try:
@@ -594,28 +665,25 @@ def test_fare_dedupe_property_distinct_prices_never_merge(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("kind", ["real_page", "replaced_omio", "replaced_awin", "unlinked"])
-def test_fare_dedupe_property_same_amount_and_currency_variants_merge(tmp_path, monkeypatch, kind):
-    """D-71 property: across real pages, replaced prefilled pages, and unlinked records, different wordings of the
-    same amount and currency merge into one record."""
+def test_fare_dedupe_property_whitespace_case_and_trailing_punct_merge(tmp_path, monkeypatch, kind):
+    """Property: across real pages, replaced prefilled pages, and unlinked records, fare quotes differing only in
+    whitespace, letter case, or trailing period/comma/semicolon merge into one record, while distinct quotes stay
+    separate."""
     monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
     svc = Tripwright(Store(tmp_path / f"{kind}_same.sqlite3"))
     try:
         groups = [
             ("eur_24_99", [
-                "24.99 EUR", "price 24.99 EUR", "EUR 24.99", "24.99 EUR.",
-                "  24.99  eur ", "24.99 EUR adult fare", "€24.99", "24,99 €", "24.99€",
+                "24.99 EUR", "  24.99   eur ", "24.99\tEUR\n", "24.99\u00a0EUR",
+                "24.99 EUR.", "24.99 EUR,", "24.99 EUR;", "24.99 EUR . ", "24.99 EUR...",
+                "24.99 EUR。", "24.99 EUR，", "24.99 EUR；",
             ]),
-            ("eur_24_int", ["24 EUR", "24.00 EUR", "EUR 24", "€24.00."]),
-            ("kr_thousands", ["1 258 kr", "1,258 kr", "1258 kr."]),
-            ("stay_pair", [
-                '"price_per_night":"90 €","price_per_stay":"629 €"',
-                "Hotel 90 € per night, 629 € per stay (Non-refundable)",
-            ]),
+            ("eur_24_99_worded", ["price 24.99 EUR", "  PRICE  24.99  EUR.", "price 24.99 eur;"]),
+            ("train_ice_957", ["ICE 957 EUR 24.99", "  ice  957  eur  24.99. ", "ICE 957 EUR 24.99,"]),
+            ("unpriced_sold_out", ["Sold out", "  sold   out . ", "SOLD OUT;"]),
         ]
         group_ids = []
         for tag, variants in groups:
-            # For replaced links the URL is identical across groups unless dates differ; use distinct routes/claims or
-            # separate stores per group via tag. All groups here differ in amount/currency so they stay distinct too!
             seen_ids = []
             for idx, q in enumerate(variants):
                 res = record(svc, _fare_args_for_kind(kind, q, tag="shared"))
@@ -629,23 +697,6 @@ def test_fare_dedupe_property_same_amount_and_currency_variants_merge(tmp_path, 
         assert len(set(group_ids)) == len(groups), (kind, group_ids)
     finally:
         svc.jobs.stop()
-
-
-def test_fare_dedupe_fallback_when_quote_has_no_parseable_price(service):
-    """D-71 fallback: fare quotes with no parseable amount+currency follow the existing rule (exact normalized equality
-    when unlinked; substring match when linked, without splitting across numbers)."""
-    # Unlinked: exact normalized match merges, extra words stay separate
-    u1 = record(service, _fare_args_for_kind("unlinked", "Sold out", tag="no_price"))
-    u2 = record(service, _fare_args_for_kind("unlinked", "  sold   out ", tag="no_price"))
-    u3 = record(service, _fare_args_for_kind("unlinked", "Sold out online", tag="no_price"))
-    assert u2.get("reused") is True and u2["evidence"]["id"] == u1["evidence"]["id"]
-    assert not u3.get("reused") and u3["evidence"]["id"] != u1["evidence"]["id"]
-
-    # Linked (real page & replaced prefilled page): non-numeric quotes keep substring fallback
-    for kind in ("real_page", "replaced_omio"):
-        l1 = record(service, _fare_args_for_kind(kind, "Sold out", tag="no_price_linked"))
-        l2 = record(service, _fare_args_for_kind(kind, "Sold out online", tag="no_price_linked"))
-        assert l2.get("reused") is True and l2["evidence"]["id"] == l1["evidence"]["id"], kind
 
 
 def test_repro_structured_station_suffix_whitelist_and_boundaries(service):
@@ -790,8 +841,8 @@ def test_deferred_other_trip_fare_with_bad_link_still_replaces_and_notes(tmp_pat
         assert res["evidence"]["url"] == expected and res["link_note"]["action"] == "replaced"
         assert "prefilled search page" in res["summary"]
 
-        # Unlinked & replaced deferred fares with numeric-prefix quotes (24.99 EUR vs 124.99 EUR) stay distinct,
-        # while wording variants of the same amount merge
+        # Unlinked & replaced deferred fares: different normalized quotes stay distinct (including train-number
+        # context and conservative wording changes), while whitespace/case/trailing-punctuation variants merge.
         hold_a = asyncio.run(svc.query("local", "web_evidence", fare(
             LINKS["omio_impact_token_cut"], date="2027-05-12", quote="24.99 EUR",
             claim="Train Salzburg → Venice 2027-05-12, 1 adult",
@@ -800,25 +851,35 @@ def test_deferred_other_trip_fare_with_bad_link_still_replaces_and_notes(tmp_pat
             LINKS["omio_impact_token_cut"], date="2027-05-12", quote="124.99 EUR",
             claim="Train Salzburg → Venice 2027-05-12, 1 adult",
         )))
-        hold_a_var = asyncio.run(svc.query("local", "web_evidence", fare(
-            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="EUR 24.99",
+        hold_a_same = asyncio.run(svc.query("local", "web_evidence", fare(
+            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="  24.99  eur.",
+            claim="Train Salzburg → Venice 2027-05-12, 1 adult",
+        )))
+        hold_a_worded = asyncio.run(svc.query("local", "web_evidence", fare(
+            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="price 24.99 EUR",
             claim="Train Salzburg → Venice 2027-05-12, 1 adult",
         )))
         assert hold_a["evidence"]["url"] is None and not hold_a.get("reused")
         assert hold_b["evidence"]["url"] is None and not hold_b.get("reused")
         assert hold_b["evidence"]["id"] != hold_a["evidence"]["id"]
-        assert hold_a_var.get("reused") is True and hold_a_var["evidence"]["id"] == hold_a["evidence"]["id"]
+        assert hold_a_same.get("reused") is True and hold_a_same["evidence"]["id"] == hold_a["evidence"]["id"]
+        assert not hold_a_worded.get("reused") and hold_a_worded["evidence"]["id"] != hold_a["evidence"]["id"]
 
         rep_a = asyncio.run(svc.query("local", "web_evidence", fare(
-            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="24.99 EUR",
+            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="ICE 957 EUR 24.99",
             claim="Train Salzburg → Venice 2027-05-12, 1 adult", **{"from": "Salzburg", "to": "Venice"},
         )))
         rep_b = asyncio.run(svc.query("local", "web_evidence", fare(
-            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="124.99 EUR",
+            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="ICE 957 EUR 29.99",
+            claim="Train Salzburg → Venice 2027-05-12, 1 adult", **{"from": "Salzburg", "to": "Venice"},
+        )))
+        rep_a_same = asyncio.run(svc.query("local", "web_evidence", fare(
+            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="  ice  957  eur  24.99;",
             claim="Train Salzburg → Venice 2027-05-12, 1 adult", **{"from": "Salzburg", "to": "Venice"},
         )))
         assert rep_a["link_note"]["action"] == "replaced" and rep_b["link_note"]["action"] == "replaced"
         assert not rep_b.get("reused") and rep_b["evidence"]["id"] != rep_a["evidence"]["id"]
+        assert rep_a_same.get("reused") is True and rep_a_same["evidence"]["id"] == rep_a["evidence"]["id"]
     finally:
         svc.committer.flush(push=False)
         svc.jobs.stop()
