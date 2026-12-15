@@ -103,5 +103,9 @@ def cite(evidence: dict, language: str, zone: str | None = None) -> str:
         pass  # an unknown zone keeps UTC
     stamp = when.strftime("%Y-%m-%d %H:%M ") + (when.tzname() or "UTC")
     site = str(evidence.get("source") or "").removeprefix("www.")
-    return f"（{site}，{stamp} 查，{evidence.get('url')}）" if language != "en" else \
-        f"({site}, looked up {stamp}, {evidence.get('url')})"
+    url = evidence.get("url")
+    if url:
+        return f"（{site}，{stamp} 查，{url}）" if language != "en" else f"({site}, looked up {stamp}, {url})"
+    if site:
+        return f"（{site}，{stamp} 查）" if language != "en" else f"({site}, looked up {stamp})"
+    return f"（{stamp} 查）" if language != "en" else f"(looked up {stamp})"

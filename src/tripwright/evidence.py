@@ -32,9 +32,11 @@ def web_record(arguments: dict, *, quote_found: bool | str, check: str | None, a
     before this point."""
     recorded = (at or datetime.fromisoformat(storage.now())).astimezone(timezone.utc).replace(microsecond=0)
     kind, read_from = arguments["type"], arguments.get("read_from", "page")
-    record = dict(id=identifier("EV"), kind="web", source=urlsplit(arguments["url"]).hostname, url=arguments["url"],
+    url = arguments.get("url")
+    source = urlsplit(url).hostname if url else (arguments.get("source") or "unlinked")
+    record = dict(id=identifier("EV"), kind="web", source=source, url=url,
                   quote=arguments["quote"], claim=arguments["claim"], type=kind, read_from=read_from,
-                  quote_found=quote_found, value=dict(url=arguments["url"], quote=arguments["quote"], claim=arguments["claim"]),
+                  quote_found=quote_found, value=dict(url=url, quote=arguments["quote"], claim=arguments["claim"]),
                   fetched_at=recorded.isoformat(), valid_until=(recorded + timedelta(hours=WEB_VALID_HOURS[kind])).isoformat(),
                   stale=False, synthetic=False, notes=[note for note in [check] if note],
                   date=arguments.get("date"), place_id=None, facts=[],
