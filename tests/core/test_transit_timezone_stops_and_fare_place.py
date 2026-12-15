@@ -647,8 +647,7 @@ def test_cross_country_belfast_and_madrid_tenerife_report_ambiguous_with_candida
 def test_cross_border_credible_station_not_silently_rewritten_to_origin_country(make_service):
     """R1 regression: Basel (CH) -> Freiburg has credible rail stations in both DE (ranked first) and CH;
     must never silently rewrite DE Freiburg Hauptbahnhof to CH Fribourg/Freiburg. Same for Paris (FR) -> Luxembourg (LU).
-    Meanwhile transoceanic mismatches (Cambridge GB -> London CA 5800km) and weak non-station picks (Newcastle IE BUS)
-    still constrain to the nearby credible same-country station."""
+    Weak non-station picks (Newcastle IE BUS) still constrain to a single-country credible anchor (Edinburgh GB)."""
     upstream = ScriptedMotis({
         "Basel": [
             _stop_hit(
@@ -682,25 +681,6 @@ def test_cross_border_credible_station_not_silently_rewritten_to_origin_country(
                 areas=[(4, "Île-de-France"), (6, "Paris")],
             ),
         ],
-        "Cambridge": [
-            _stop_hit(
-                "Cambridge", "gb-nr_cambridge", 52.194, 0.137,
-                country="GB", tz="Europe/London", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
-                areas=[(4, "England"), (6, "Cambridgeshire")],
-            ),
-        ],
-        "London": [
-            _stop_hit(
-                "London Bridge", "gb-nr_london_bridge", 51.505, -0.086,
-                country="GB", tz="Europe/London", modes=["REGIONAL_RAIL", "SUBURBAN"],
-                areas=[(4, "England"), (5, "Greater London")],
-            ),
-            _stop_hit(
-                "London", "ca-viarail_93", 42.981, -81.247,
-                country="CA", tz="America/Toronto", modes=["LONG_DISTANCE"],
-                areas=[(4, "Ontario"), (8, "London")],
-            ),
-        ],
         "Newcastle": [
             _stop_hit(
                 "Newcastle", "gb-nr_newcastle", 54.968, -1.617,
@@ -730,14 +710,264 @@ def test_cross_border_credible_station_not_silently_rewritten_to_origin_country(
     assert res_pl["status"] == "sourced"
     assert res_pl["searched"]["destination"]["stop_id"] == "lu-cfl_luxembourg"
 
-    # 3) Cambridge (GB) -> London (CA VIA Rail 5861km vs GB London Bridge 78km): still fixes transoceanic mismatch
-    res_cl = _query(service, "transit", origin="Cambridge", destination="London", when="2027-03-18T09:00+00:00")
-    assert res_cl["status"] == "sourced"
-    assert res_cl["searched"]["destination"]["stop_id"] == "gb-nr_london_bridge"
-
-    # 4) Newcastle (IE BUS closest name vs GB rail) -> Edinburgh (GB): still fixes weak non-station pick
+    # 3) Newcastle (IE BUS closest name vs GB rail) -> Edinburgh (GB single-country anchor): still fixes weak pick
     res_ne = _query(service, "transit", origin="Newcastle", destination="Edinburgh", when="2027-03-18T09:00+00:00")
     assert res_ne["status"] == "sourced"
+    assert res_ne["searched"]["origin"]["stop_id"] == "gb-nr_newcastle"
+
+
+def test_boston_south_station_to_cambridge_keeps_us_origin_and_flags_cambridge(make_service):
+    """Cross-ocean regression: Boston South Station (US rail first + GB subway) -> Cambridge (GB rail + KE/FR bus)
+    must NEVER rewrite origin to GB (Boston Manor); origin stays US and empty routing flags Cambridge."""
+    geocodes = {
+        "Boston South Station": [
+            _stop_hit(
+                "Boston (South Station)", "us-flixbus_boston_south", 42.352, -71.055,
+                country="US", tz="America/New_York", modes=["COACH", "REGIONAL_RAIL", "SUBWAY", "BUS"],
+                areas=[(4, "Massachusetts"), (6, "Suffolk County")],
+            ),
+            _stop_hit(
+                "Boston Manor Station", "gb-dft-bods_940GZZLUBOS", 51.496, -0.325,
+                country="GB", tz="Europe/London", modes=["SUBWAY", "BUS"],
+                areas=[(4, "England"), (5, "Greater London")],
+            ),
+        ],
+        "Cambridge": [
+            _stop_hit(
+                "Cambridge", "gb-nr_cambridge", 52.194, 0.137,
+                country="GB", tz="Europe/London", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+                areas=[(4, "England"), (6, "Cambridgeshire")],
+            ),
+            _stop_hit(
+                "Cambridge", "ke-matatus_0500CAM", -1.320, 36.790,
+                country="KE", tz="Africa/Nairobi", modes=["BUS"],
+                areas=[(4, "Nairobi")],
+            ),
+            _stop_hit(
+                "Cambridge", "fr-twisto_cabr01", 49.180, -0.360,
+                country="FR", tz="Europe/Paris", modes=["BUS"],
+                areas=[(4, "Normandie")],
+            ),
+        ],
+    }
+
+    def itineraries_for(from_place, to_place, when, from_obj, to_obj):
+        if from_place.startswith("us-") and to_place.startswith("gb-"):
+            return []
+        # If origin were wrongly rewritten to GB, upstream would return a bogus London route
+        start_s = (when + timedelta(minutes=10)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        end_s = (when + timedelta(minutes=70)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return [{
+            "startTime": start_s, "endTime": end_s, "duration": 3600,
+            "legs": [{
+                "mode": "SUBWAY", "displayName": "Piccadilly",
+                "from": from_obj, "to": to_obj,
+                "startTime": start_s, "endTime": end_s, "duration": 3600, "realTime": False,
+            }],
+        }]
+
+    upstream = ScriptedMotis(geocodes, itineraries_for=itineraries_for)
+    service = make_service(upstream, language="zh")
+
+    # Direct resolve_pair check: origin stays US, never rewritten to GB
+    pair = asyncio.run(service.query_router.transit.resolve_pair("Boston South Station", "Cambridge"))
+    assert pair.origin.chosen is not None
+    assert pair.origin.chosen.country == "US"
+    assert pair.origin.chosen.id == "us-flixbus_boston_south"
+    assert pair.origin.constrained is False
+
+    # Query with explicit US offset and with naive time (inferred as America/New_York, not Europe/London)
+    for when_arg, expected_offset in (("2027-01-18T09:00-05:00", "-05:00"), ("2027-01-18T09:00", "-05:00")):
+        upstream.requests.clear()
+        res = _query(service, "transit", origin="Boston South Station", destination="Cambridge", when=when_arg)
+        assert res["status"] == "unverified"
+        assert set(res["ambiguous"]) == {"destination"}
+        assert res["ambiguous"]["destination"]["said"] == "Cambridge"
+        assert res["ambiguous"]["destination"]["why"] == "cross_country"
+        assert "origin" not in res["ambiguous"]
+        plans = upstream.plan_requests()
+        assert len(plans) == 2  # tries 20 min then 60 min walk
+        assert all(req.url.params["fromPlace"] == "us-flixbus_boston_south" for req in plans)
+        assert all(req.url.params["time"].endswith(expected_offset) for req in plans)
+
+
+def test_transoceanic_credible_stations_kept_and_reported_ambiguous_when_empty(make_service):
+    """Credible stations are never silently rewritten across countries, even across oceans; when cross-ocean
+    routing returns empty, ambiguous ends and their candidates are reported."""
+    upstream = ScriptedMotis(
+        {
+            "Chicago Union Station": [
+                _stop_hit(
+                    "Chicago Union Station", "us-amtrak_CHI", 41.879, -87.640,
+                    country="US", tz="America/Chicago", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+                    areas=[(4, "Illinois"), (6, "Cook County")],
+                ),
+            ],
+            "Birmingham": [
+                _stop_hit(
+                    "Birmingham New Street", "gb-nr_bham", 52.478, -1.899,
+                    country="GB", tz="Europe/London", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+                    areas=[(4, "England"), (6, "West Midlands")],
+                ),
+                _stop_hit(
+                    "Birmingham", "us-amtrak_BHM", 33.513, -86.806,
+                    country="US", tz="America/Chicago", modes=["LONG_DISTANCE"],
+                    areas=[(4, "Alabama"), (6, "Jefferson County")],
+                ),
+                _stop_hit(
+                    "Birmingham", "ca-sudbury_4595", 46.500, -80.990,
+                    country="CA", tz="America/Toronto", modes=["BUS"],
+                    areas=[(4, "Ontario")],
+                ),
+            ],
+            "Cambridge": [
+                _stop_hit(
+                    "Cambridge", "gb-nr_cambridge", 52.194, 0.137,
+                    country="GB", tz="Europe/London", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+                    areas=[(4, "England"), (6, "Cambridgeshire")],
+                ),
+                _stop_hit(
+                    "Cambridge", "ke-matatus_0500CAM", -1.320, 36.790,
+                    country="KE", tz="Africa/Nairobi", modes=["BUS"],
+                    areas=[(4, "Nairobi")],
+                ),
+                _stop_hit(
+                    "Cambridge", "fr-twisto_cabr01", 49.180, -0.360,
+                    country="FR", tz="Europe/Paris", modes=["BUS"],
+                    areas=[(4, "Normandie")],
+                ),
+            ],
+            "London": [
+                _stop_hit(
+                    "London Bridge", "gb-nr_london_bridge", 51.505, -0.086,
+                    country="GB", tz="Europe/London", modes=["REGIONAL_RAIL", "SUBURBAN"],
+                    areas=[(4, "England"), (5, "Greater London")],
+                ),
+                _stop_hit(
+                    "London", "ca-viarail_93", 42.981, -81.247,
+                    country="CA", tz="America/Toronto", modes=["LONG_DISTANCE"],
+                    areas=[(4, "Ontario"), (8, "London")],
+                ),
+                _stop_hit(
+                    "London", "rs-beograd_20269", 44.810, 20.460,
+                    country="RS", tz="Europe/Belgrade", modes=["BUS"],
+                    areas=[(4, "Beograd")],
+                ),
+            ],
+        },
+        itineraries_for=lambda *_: [],
+    )
+    service = make_service(upstream, language="zh")
+
+    # 1) Chicago Union Station (US) -> Birmingham (GB first, US Amtrak second): keeps original pick, flags destination
+    res_cb = _query(
+        service, "transit",
+        origin="Chicago Union Station", destination="Birmingham", when="2027-03-18T09:00-06:00",
+    )
+    assert res_cb["status"] == "unverified"
+    assert set(res_cb["ambiguous"]) == {"destination"}
+    assert any(c["stop_id"] == "us-amtrak_BHM" for c in res_cb["ambiguous"]["destination"]["candidates"])
+
+    # 2) Cambridge (GB/KE/FR) -> London (CA Via Rail vs GB London Bridge): no silent rewrite, flags both ends
+    res_cl = _query(service, "transit", origin="Cambridge", destination="London", when="2027-03-18T09:00+00:00")
+    assert res_cl["status"] == "unverified"
+    assert set(res_cl["ambiguous"]) == {"origin", "destination"}
+    assert any(c["stop_id"] == "gb-nr_london_bridge" for c in res_cl["ambiguous"]["destination"]["candidates"])
+
+
+def test_weak_pick_only_constrained_when_anchor_hits_all_in_one_country(make_service):
+    """A weak/non-station pick is constrained to the other end's country only when ALL upstream hits of the
+    anchor belong to a single country; otherwise neither end is rewritten and both ends report ambiguous."""
+    cambridge_multi = [
+        _stop_hit(
+            "Cambridge", "gb-nr_cambridge", 52.194, 0.137,
+            country="GB", tz="Europe/London", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+            areas=[(4, "England"), (6, "Cambridgeshire")],
+        ),
+        _stop_hit(
+            "Cambridge", "ke-matatus_0500CAM", -1.320, 36.790,
+            country="KE", tz="Africa/Nairobi", modes=["BUS"],
+            areas=[(4, "Nairobi")],
+        ),
+        _stop_hit(
+            "Cambridge", "fr-twisto_cabr01", 49.180, -0.360,
+            country="FR", tz="Europe/Paris", modes=["BUS"],
+            areas=[(4, "Normandie")],
+        ),
+    ]
+    newcastle_hits = [
+        _stop_hit(
+            "Newcastle", "gb-nr_newcastle", 54.968, -1.617,
+            country="GB", tz="Europe/London", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+            areas=[(4, "England"), (6, "Newcastle upon Tyne")],
+        ),
+        _stop_hit(
+            "Lw Newcastle", "ie-tfi_galway_newcastle", 53.279, -9.063,
+            country="IE", tz="Europe/Dublin", modes=["BUS"],
+            areas=[(4, "Connacht"), (8, "Newcastle")],
+        ),
+    ]
+    london_multi = [
+        _stop_hit(
+            "London Bridge", "gb-nr_london_bridge", 51.505, -0.086,
+            country="GB", tz="Europe/London", modes=["REGIONAL_RAIL", "SUBURBAN"],
+            areas=[(4, "England"), (5, "Greater London")],
+        ),
+        _stop_hit(
+            "London", "ca-viarail_93", 42.981, -81.247,
+            country="CA", tz="America/Toronto", modes=["LONG_DISTANCE"],
+            areas=[(4, "Ontario"), (8, "London")],
+        ),
+        _stop_hit(
+            "London", "rs-beograd_20269", 44.810, 20.460,
+            country="RS", tz="Europe/Belgrade", modes=["BUS"],
+            areas=[(4, "Beograd")],
+        ),
+    ]
+    edinburgh_with_unlocated = [
+        *EDINBURGH_HITS,
+        _stop_hit(
+            "Edinburgh", "xx-unlocated_ed", 55.950, -3.190,
+            country=None, tz=None, modes=["BUS"], areas=[],
+        ),
+    ]
+    upstream = ScriptedMotis({
+        "Belfast": BELFAST_HITS,
+        "Newcastle": newcastle_hits,
+        "Cambridge": cambridge_multi,
+        "London": london_multi,
+        "Edinburgh": EDINBURGH_HITS,
+        "Edinburgh Partial": edinburgh_with_unlocated,
+    })
+    service = make_service(upstream, language="zh")
+
+    # 1) Belfast (weak US) -> Cambridge (GB/KE/FR): multi-country anchor rejected -> both ends ambiguous, no /plan
+    res_bc = _query(service, "transit", origin="Belfast", destination="Cambridge", when="2027-03-18T09:00+00:00")
+    assert res_bc["status"] == "unverified"
+    assert set(res_bc["ambiguous"]) == {"origin", "destination"}
+    assert upstream.plan_requests() == []
+
+    # 2) Newcastle (weak IE closest name) -> Cambridge (GB/KE/FR): both ends ambiguous, no /plan
+    res_nc = _query(service, "transit", origin="Newcastle", destination="Cambridge", when="2027-03-18T09:00+00:00")
+    assert res_nc["status"] == "unverified"
+    assert set(res_nc["ambiguous"]) == {"origin", "destination"}
+    assert upstream.plan_requests() == []
+
+    # 3) Newcastle (weak IE) -> London (CA/GB/RS): no shared-country fallback -> both ends ambiguous, no /plan
+    res_nl = _query(service, "transit", origin="Newcastle", destination="London", when="2027-03-18T09:00+00:00")
+    assert res_nl["status"] == "unverified"
+    assert set(res_nl["ambiguous"]) == {"origin", "destination"}
+    assert upstream.plan_requests() == []
+
+    # 4) Anchor with an unlocated (country=None) hit is NOT all-in-one-country -> both ends ambiguous
+    res_ep = _query(service, "transit", origin="Belfast", destination="Edinburgh Partial", when="2027-03-18T09:00+00:00")
+    assert res_ep["status"] == "unverified"
+    assert set(res_ep["ambiguous"]) == {"origin", "destination"}
+    assert upstream.plan_requests() == []
+
+    # 5) Contrast: anchor with ALL hits in GB (Edinburgh) still constrains weak picks cleanly
+    res_ne = _query(service, "transit", origin="Newcastle", destination="Edinburgh", when="2027-03-18T09:00+00:00")
+    assert res_ne["status"] == "sourced" and "ambiguous" not in res_ne
     assert res_ne["searched"]["origin"]["stop_id"] == "gb-nr_newcastle"
 
 

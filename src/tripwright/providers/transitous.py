@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import unicodedata
@@ -116,18 +115,6 @@ class ResolvedPair:
     destination: ResolvedEnd
 
 
-_TRANSOCEANIC_KM = 3500.0
-_NEARBY_KM = 1500.0
-
-
-def _distance_km(a: Place, b: Place) -> float:
-    lat1, lon1 = math.radians(a.lat), math.radians(a.lon)
-    lat2, lon2 = math.radians(b.lat), math.radians(b.lon)
-    dlat, dlon = lat2 - lat1, lon2 - lon1
-    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-    return 12742.0 * math.asin(min(1.0, math.sqrt(h)))
-
-
 def _is_station(place: Place, *, has_modes: bool = False) -> bool:
     if has_modes and not place.modes:
         return False
@@ -152,24 +139,45 @@ def _top_hits(text: str, hits: list[Place]) -> list[Place]:
 
 
 def _anchor_country(end: ResolvedEnd) -> str | None:
-    if end.chosen is None or not end.raw_hits or not any(hit.country for hit in end.raw_hits):
+    if end.chosen is None or not end.raw_hits:
+        return None
+    countries = {hit.country for hit in end.raw_hits}
+    if len(countries) != 1 or None in countries:
         return None
     said = end.sourced.value["said"]
     has_modes = any(hit.modes for hit in end.raw_hits)
-    top = _top_hits(said, list(end.raw_hits))
-    top_cc = {hit.country for hit in top if hit.country}
-    if len(top_cc) == 1 and end.chosen.country in top_cc and _credible(said, end.chosen, has_modes=has_modes):
-        return end.chosen.country
-    if _is_station(end.chosen, has_modes=has_modes) and end.chosen.country:
-        station_cc = {hit.country for hit in end.raw_hits if hit.country and _is_station(hit, has_modes=has_modes)}
-        if station_cc == {end.chosen.country}:
-            return end.chosen.country
+    if _credible(said, end.chosen, has_modes=has_modes):
+        return next(iter(countries))
     return None
 
 
 def _station_countries(hits: tuple[Place, ...]) -> set[str]:
     has_modes = any(hit.modes for hit in hits)
     return {hit.country for hit in hits if hit.country and _is_station(hit, has_modes=has_modes)}
+
+
+def _blocked_weak_constrain(end: ResolvedEnd, other: ResolvedEnd) -> bool:
+    """True when `end` is a weak/non-station pick that could match `other`'s country (or share a station country
+    with a multi-country `other`), but `other` was not used as an anchor because its upstream hits span multiple
+    countries or include unlocated stops."""
+    if end.chosen is None or other.chosen is None or not end.raw_hits or not other.raw_hits:
+        return False
+    other_cc = {hit.country for hit in other.raw_hits}
+    if len(other_cc) == 1 and None not in other_cc:
+        return False
+    said = end.sourced.value["said"]
+    has_modes = any(hit.modes for hit in end.raw_hits)
+    if _is_station(end.chosen, has_modes=has_modes) and end.sourced.value.get("how") != "closest name":
+        return False
+    if other.chosen.country and end.chosen.country != other.chosen.country:
+        same_cc = [hit for hit in end.raw_hits if hit.country == other.chosen.country]
+        if same_cc and _credible(said, ranked(said, same_cc)[0][0], has_modes=has_modes):
+            return True
+    other_top = _top_hits(other.sourced.value["said"], list(other.hits))
+    other_top_cc = {hit.country for hit in other_top if hit.country}
+    if len(other_top_cc) > 1 and (_station_countries(end.raw_hits) & _station_countries(other.raw_hits)):
+        return True
+    return False
 
 
 def stop_candidates(hits: list[Place], limit: int = 5) -> list[dict]:
@@ -196,8 +204,9 @@ def stop_candidates(hits: list[Place], limit: int = 5) -> list[dict]:
 def ambiguous_ends(pair: ResolvedPair, *, empty_results: bool = False) -> dict[str, dict]:
     """Identify text ends whose stop resolution cannot be trusted.
 
-    Before routing (`empty_results=False`): flags multi-country collisions with weak/closest-name picks and
-    cross-country weak picks so the caller does not route to the wrong continent or pick a wrong timezone.
+    Before routing (`empty_results=False`): flags multi-country collisions with weak/closest-name picks,
+    cross-country weak picks, and a multi-country peer when it could not anchor an ambiguous weak pick,
+    so the caller does not route to the wrong continent or pick a wrong timezone.
     After an empty routing result (`empty_results=True`, excluding known coverage gaps): also flags `closest name`,
     cross-country non-exact picks, non-credible stops, and multi-station cities where a bare city name matched one
     terminus among several (e.g. Paris -> Paris-Est / Paris-Nord).
@@ -251,6 +260,23 @@ def ambiguous_ends(pair: ResolvedPair, *, empty_results: bool = False) -> dict[s
                 "has_rail_candidate": any(RAIL_MODES & set(c.get("modes") or ()) for c in cands),
                 "candidates": cands,
             }
+    if not empty_results:
+        for end_name, end, other_name, other in (
+            ("origin", pair.origin, "destination", pair.destination),
+            ("destination", pair.destination, "origin", pair.origin),
+        ):
+            if end_name in flagged and other_name not in flagged and _blocked_weak_constrain(end, other):
+                cands = stop_candidates(list(other.raw_hits))
+                flagged[other_name] = {
+                    "said": other.sourced.value["said"],
+                    "matched": other.chosen.name,
+                    "matched_country": other.chosen.country,
+                    "matched_stop_id": other.chosen.id,
+                    "how": other.sourced.value["how"],
+                    "why": "multiple_countries",
+                    "has_rail_candidate": any(RAIL_MODES & set(c.get("modes") or ()) for c in cands),
+                    "candidates": cands,
+                }
     return flagged
 
 
@@ -440,25 +466,12 @@ class TransitousProvider(HTTPProvider):
 
     @budgeted
     async def resolve_pair(self, origin: Place | str, destination: Place | str, *, fresh=False) -> ResolvedPair:
-        """Resolve origin and destination together, constraining a cross-country mismatch to the other end's country
-        when a credible stop exists there."""
+        """Resolve origin and destination together, constraining a weak/non-station cross-country pick only when the
+        other end's upstream hits all belong to a single country and a credible stop exists there."""
         first, second = await gather_cancel(self._resolve_end(origin, fresh=fresh), self._resolve_end(destination, fresh=fresh))
         anchor_o, anchor_d = _anchor_country(first), _anchor_country(second)
-        target_o, target_d = anchor_d, anchor_o
-        if anchor_o is None and anchor_d is None:
-            common = _station_countries(first.raw_hits) & _station_countries(second.raw_hits)
-            if len(common) == 1:
-                target_o = target_d = next(iter(common))
 
-        def ref_place(other: ResolvedEnd, target: str) -> Place | None:
-            if other.chosen is not None and other.chosen.country == target:
-                return other.chosen
-            lat, lon = other.sourced.value.get("lat"), other.sourced.value.get("lon")
-            if lat is not None and lon is not None:
-                return Place("", float(lat), float(lon))
-            return None
-
-        def constrain(end: ResolvedEnd, other: ResolvedEnd, target: str | None) -> ResolvedEnd:
+        def constrain(end: ResolvedEnd, target: str | None) -> ResolvedEnd:
             if not target or end.chosen is None or end.chosen.country == target or not end.raw_hits:
                 return end
             same_cc = [hit for hit in end.raw_hits if hit.country == target]
@@ -469,21 +482,14 @@ class TransitousProvider(HTTPProvider):
             candidate = ranked(said, same_cc)[0][0]
             if not _credible(said, candidate, has_modes=has_modes):
                 return end
-            # Never silently replace a credible nearby station in another country (e.g. Basel CH -> Freiburg DE
-            # must not be rewritten to Fribourg CH); only replace weak/non-station picks or transoceanic mismatches.
+            # Keep any credible station picked cleanly (not closest name); only constrain weak/non-station picks,
+            # and only when the other end's upstream hits are all in one country.
             if _is_station(end.chosen, has_modes=has_modes) and end.sourced.value.get("how") != "closest name":
-                ref = ref_place(other, target)
-                far_detour = (
-                    ref is not None
-                    and _distance_km(ref, end.chosen) > _TRANSOCEANIC_KM
-                    and _distance_km(ref, candidate) < _NEARBY_KM
-                )
-                if not far_detour:
-                    return end
+                return end
             hits_sourced = replace(end.sourced, value=list(end.raw_hits))
             return self._pick_end(said, hits_sourced, same_cc, constrained=True)
 
-        return ResolvedPair(origin=constrain(first, second, target_o), destination=constrain(second, first, target_d))
+        return ResolvedPair(origin=constrain(first, anchor_d), destination=constrain(second, anchor_o))
 
     @budgeted
     async def walk_minutes(self, origin: Place, destinations: list[Place], *, fresh=False, max_min=60):
