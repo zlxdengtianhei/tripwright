@@ -5,6 +5,7 @@ All test itineraries are fictional 2027 journeys; no network calls are made (in-
 from __future__ import annotations
 
 import asyncio
+import sys
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -352,6 +353,90 @@ def test_transit_naive_when_refuses_with_offset_example_when_origin_tz_unknown(m
         _query(dst_svc, "transit", origin="Kraków Główny", destination="Praha hlavní nádraží", when="2027-03-28T02:30")
 
 
+def test_upstream_stop_tz_disagreeing_with_coords_uses_coords_tz(make_service):
+    """R2: when an upstream feed attaches a wrong `tz` to a stop whose coordinates sit in a different timezone,
+    trust the coordinates rather than silently shifting departure times to the wrong zone."""
+    upstream = ScriptedMotis({
+        "Denver Bus Concourse": [
+            _stop_hit(
+                "Denver Bus Concourse", "us-feed_denver_bus", 39.753, -105.000,
+                country="US", tz="America/Chicago", modes=["COACH", "BUS"],
+                areas=[(4, "Colorado"), (6, "Denver")],
+            ),
+        ],
+        "Boulder": [
+            _stop_hit(
+                "Boulder", "us-feed_boulder", 40.015, -105.270,
+                country="US", tz="America/Denver", modes=["BUS"],
+                areas=[(4, "Colorado"), (6, "Boulder")],
+            ),
+        ],
+    })
+    service = make_service(upstream, language="zh")
+    res = _query(
+        service, "transit",
+        origin="Denver Bus Concourse", destination="Boulder", when="2027-01-18T09:00",
+    )
+    assert res["status"] == "sourced"
+    assert res["timezone"] == "America/Denver"
+    assert res["timezone_assumed"]["timezone"] == "America/Denver"
+    assert res["timezone_assumed"]["source"] == "origin_coords"
+    assert "destination_timezone" not in res["timezone_assumed"]
+    assert upstream.plan_requests()[0].url.params["time"] == "2027-01-18T09:00:00-07:00"
+
+
+def test_missing_tzfpy_reports_unknown_timezone_with_offset_example_not_server_error(make_service, monkeypatch):
+    """When tzfpy is missing or fails to import, coords_timezone degrades to None and naive coordinate queries
+    raise the normal invalid-arguments timezone error (with offset example), never ModuleNotFoundError."""
+    from tripwright.adapters.mcp import ToolError, expose_errors
+
+    monkeypatch.setitem(sys.modules, "tzfpy", None)
+    assert coords_timezone(50.069, 19.948) is None
+
+    upstream = ScriptedMotis({
+        "Kraków Główny": [
+            _stop_hit(
+                "Kraków Główny", "pl-Polish-Trains_80416", 50.069, 19.948,
+                country="PL", tz="Europe/Warsaw", modes=["LONG_DISTANCE"], areas=[(6, "Kraków")],
+            ),
+        ],
+        "Praha hlavní nádraží": [
+            _stop_hit(
+                "Praha, hlavni nadrazi", "cz-CZPTT_czptt:stop:CZ:57076", 50.083, 14.436,
+                country="CZ", tz="Europe/Prague", modes=["LONG_DISTANCE"], areas=[(4, "Praha")],
+            ),
+        ],
+    })
+    service = make_service(upstream, language="zh")
+    # Raw coordinates cannot look up a zone without tzfpy -> clean ValueError with offset example
+    with pytest.raises(ValueError) as exc_info:
+        _query(service, "transit", origin="50.069,19.948", destination="50.083,14.436", when="2027-03-18T18:00")
+    msg = str(exc_info.value)
+    assert "could not determine origin's timezone" in msg
+    assert "2027-03-18T18:00+01:00" in msg
+    assert "arguments.timezone" in msg
+
+    # Through the MCP error boundary, it surfaces as a normal timezone ToolError, NOT "Unexpected server error"
+    wrapped = expose_errors(service.query)
+    with pytest.raises(ToolError) as mcp_exc:
+        asyncio.run(wrapped("local", "transit", {
+            "origin": "50.069,19.948", "destination": "50.083,14.436", "when": "2027-03-18T18:00",
+        }))
+    mcp_msg = str(mcp_exc.value)
+    assert "Unexpected server error" not in mcp_msg
+    assert "ModuleNotFoundError" not in mcp_msg
+    assert "2027-03-18T18:00+01:00" in mcp_msg
+
+    # Stops that still carry an upstream tz continue to work via origin_stop fallback
+    ok = _query(
+        service, "transit",
+        origin="Kraków Główny", destination="Praha hlavní nádraží", when="2027-03-18T18:00",
+    )
+    assert ok["status"] == "sourced"
+    assert ok["timezone"] == "Europe/Warsaw"
+    assert ok["timezone_assumed"]["source"] == "origin_stop"
+
+
 # --- 2. Country-aware transit stop resolution & ambiguity reporting -------------------------------------------------
 
 
@@ -527,15 +612,168 @@ def test_cross_country_belfast_and_madrid_tenerife_report_ambiguous_with_candida
     )
     assert retry["status"] == "sourced" and "ambiguous" not in retry
 
-    # Madrid (ES Tenerife bus + FR bus) -> Barcelona Sants (ES): NOT fooled by ES Tenerife bus stop
+    # Madrid (ES Tenerife bus + FR bus) -> Barcelona Sants (ES): NOT fooled by ES Tenerife bus stop,
+    # and explicitly warns that no train station appears in the candidates (R3)
     upstream.requests.clear()
     res_mad = _query(service, "transit", origin="Madrid", destination="Barcelona Sants", when="2027-03-18T18:00+01:00")
     assert res_mad["status"] == "unverified"
     assert "地名没认准" in res_mad["reason"]
     assert set(res_mad["ambiguous"]) == {"origin"}
+    assert res_mad["ambiguous"]["origin"]["has_rail_candidate"] is False
+    assert "候选里没有火车站" in res_mad["sentences"][0]
+    assert "城市＋车站名" in res_mad["sentences"][0]
+    assert "stop_id" not in res_mad["alternative"]
     assert res_mad["ambiguous"]["origin"]["candidates"][0]["country"] == "ES"
     assert "Canarias" in res_mad["ambiguous"]["origin"]["candidates"][0]["area"]
     assert upstream.plan_requests() == []
+
+    # Belfast has a GB rail candidate, so it does NOT emit the "no train station" warning and keeps stop_id guidance
+    assert res["ambiguous"]["origin"]["has_rail_candidate"] is True
+    assert "候选里没有火车站" not in res["sentences"][0]
+    assert "stop_id" in res["alternative"]
+
+    # English version of no-rail candidate warning
+    service_en = make_service(upstream, language="en")
+    res_mad_en = _query(
+        service_en, "transit",
+        origin="Madrid", destination="Barcelona Sants", when="2027-03-18T18:00+01:00",
+    )
+    assert res_mad_en["status"] == "unverified"
+    assert "No train station" in res_mad_en["sentences"][0]
+    assert "city + station name" in res_mad_en["sentences"][0]
+    assert "stop_id" not in res_mad_en["alternative"]
+
+
+def test_cross_border_credible_station_not_silently_rewritten_to_origin_country(make_service):
+    """R1 regression: Basel (CH) -> Freiburg has credible rail stations in both DE (ranked first) and CH;
+    must never silently rewrite DE Freiburg Hauptbahnhof to CH Fribourg/Freiburg. Same for Paris (FR) -> Luxembourg (LU).
+    Meanwhile transoceanic mismatches (Cambridge GB -> London CA 5800km) and weak non-station picks (Newcastle IE BUS)
+    still constrain to the nearby credible same-country station."""
+    upstream = ScriptedMotis({
+        "Basel": [
+            _stop_hit(
+                "Basel SBB", "ch-sbb_basel", 47.547, 7.590,
+                country="CH", tz="Europe/Zurich", modes=["HIGHSPEED_RAIL", "LONG_DISTANCE", "REGIONAL_RAIL"],
+                areas=[(4, "Basel-Stadt"), (8, "Basel")],
+            ),
+        ],
+        "Freiburg": [
+            _stop_hit(
+                "Freiburg Hauptbahnhof", "de-delfi_freiburg_hbf", 47.997, 7.841,
+                country="DE", tz="Europe/Berlin", modes=["HIGHSPEED_RAIL", "LONG_DISTANCE", "REGIONAL_RAIL"],
+                areas=[(4, "Baden-Württemberg"), (6, "Freiburg im Breisgau")],
+            ),
+            _stop_hit(
+                "Fribourg/Freiburg", "ch-sbb_fribourg", 46.803, 7.151,
+                country="CH", tz="Europe/Zurich", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+                areas=[(4, "Fribourg/Freiburg"), (8, "Fribourg - Freiburg")],
+            ),
+        ],
+        "Paris": PARIS_HITS,
+        "Luxembourg": [
+            _stop_hit(
+                "Luxembourg", "lu-cfl_luxembourg", 49.600, 6.134,
+                country="LU", tz="Europe/Luxembourg", modes=["HIGHSPEED_RAIL", "LONG_DISTANCE", "REGIONAL_RAIL"],
+                areas=[(6, "Luxembourg")],
+            ),
+            _stop_hit(
+                "Luxembourg", "fr-idfm_luxembourg", 48.846, 2.340,
+                country="FR", tz="Europe/Paris", modes=["REGIONAL_RAIL", "BUS"],
+                areas=[(4, "Île-de-France"), (6, "Paris")],
+            ),
+        ],
+        "Cambridge": [
+            _stop_hit(
+                "Cambridge", "gb-nr_cambridge", 52.194, 0.137,
+                country="GB", tz="Europe/London", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+                areas=[(4, "England"), (6, "Cambridgeshire")],
+            ),
+        ],
+        "London": [
+            _stop_hit(
+                "London Bridge", "gb-nr_london_bridge", 51.505, -0.086,
+                country="GB", tz="Europe/London", modes=["REGIONAL_RAIL", "SUBURBAN"],
+                areas=[(4, "England"), (5, "Greater London")],
+            ),
+            _stop_hit(
+                "London", "ca-viarail_93", 42.981, -81.247,
+                country="CA", tz="America/Toronto", modes=["LONG_DISTANCE"],
+                areas=[(4, "Ontario"), (8, "London")],
+            ),
+        ],
+        "Newcastle": [
+            _stop_hit(
+                "Newcastle", "gb-nr_newcastle", 54.968, -1.617,
+                country="GB", tz="Europe/London", modes=["LONG_DISTANCE", "REGIONAL_RAIL"],
+                areas=[(4, "England"), (6, "Newcastle upon Tyne")],
+            ),
+            _stop_hit(
+                "Lw Newcastle", "ie-tfi_galway_newcastle", 53.279, -9.063,
+                country="IE", tz="Europe/Dublin", modes=["BUS"],
+                areas=[(4, "Connacht"), (8, "Newcastle")],
+            ),
+        ],
+        "Edinburgh": EDINBURGH_HITS,
+    })
+    service = make_service(upstream, language="zh")
+
+    # 1) Basel (CH) -> Freiburg (DE ranked first, CH ranked second): NEVER silently pick CH
+    for when_arg in ("2027-03-18T09:00+01:00", "2027-03-18T09:00"):
+        res_bf = _query(service, "transit", origin="Basel", destination="Freiburg", when=when_arg)
+        assert not (res_bf["status"] == "sourced" and res_bf["searched"]["destination"]["stop_id"] == "ch-sbb_fribourg")
+        assert res_bf["status"] == "sourced"
+        assert res_bf["searched"]["destination"]["stop_id"] == "de-delfi_freiburg_hbf"
+        assert res_bf["searched"]["destination"]["name"] == "Freiburg Hauptbahnhof"
+
+    # 2) Paris (FR) -> Luxembourg (LU ranked first, FR RER B second): keeps LU
+    res_pl = _query(service, "transit", origin="Paris", destination="Luxembourg", when="2027-03-18T09:00+01:00")
+    assert res_pl["status"] == "sourced"
+    assert res_pl["searched"]["destination"]["stop_id"] == "lu-cfl_luxembourg"
+
+    # 3) Cambridge (GB) -> London (CA VIA Rail 5861km vs GB London Bridge 78km): still fixes transoceanic mismatch
+    res_cl = _query(service, "transit", origin="Cambridge", destination="London", when="2027-03-18T09:00+00:00")
+    assert res_cl["status"] == "sourced"
+    assert res_cl["searched"]["destination"]["stop_id"] == "gb-nr_london_bridge"
+
+    # 4) Newcastle (IE BUS closest name vs GB rail) -> Edinburgh (GB): still fixes weak non-station pick
+    res_ne = _query(service, "transit", origin="Newcastle", destination="Edinburgh", when="2027-03-18T09:00+00:00")
+    assert res_ne["status"] == "sourced"
+    assert res_ne["searched"]["origin"]["stop_id"] == "gb-nr_newcastle"
+
+
+def test_zero_mode_ghost_station_with_empty_results_reports_ambiguous_with_real_station_first(make_service):
+    """When a feed contains a zero-mode ghost stop whose name contains 'Station' alongside real served stations,
+    an empty timetable result reports ambiguity with the real served station ranked first."""
+    upstream = ScriptedMotis(
+        {
+            "Denver Union Station": [
+                _stop_hit(
+                    "Union Station", "us-real_denver_union", 39.754, -105.001,
+                    country="US", tz="America/Denver", modes=["COACH", "REGIONAL_RAIL", "TRAM", "BUS"],
+                    areas=[(4, "Colorado"), (6, "Denver")],
+                ),
+                _stop_hit(
+                    "Denver Union Station Bus Concourse", "us-ghost_nebraska", 40.825, -98.343,
+                    country="US", tz="America/Chicago", modes=[],
+                    areas=[(4, "Nebraska"), (6, "Hall County")],
+                ),
+            ],
+            "Boulder": [
+                _stop_hit(
+                    "Boulder", "us-real_boulder", 40.015, -105.270,
+                    country="US", tz="America/Denver", modes=["BUS"],
+                    areas=[(4, "Colorado"), (6, "Boulder")],
+                ),
+            ],
+        },
+        itineraries_for=lambda *_: [],
+    )
+    service = make_service(upstream, language="zh")
+    res = _query(service, "transit", origin="Denver Union Station", destination="Boulder", when="2027-01-18T09:00")
+    assert res["status"] == "unverified"
+    assert set(res["ambiguous"]) == {"origin"}
+    assert res["ambiguous"]["origin"]["why"] == "weak_match"
+    assert res["ambiguous"]["origin"]["candidates"][0]["stop_id"] == "us-real_denver_union"
 
 
 def test_paris_to_nice_empty_result_reports_ambiguous_instead_of_nothing_found(make_service):

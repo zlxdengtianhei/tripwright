@@ -169,6 +169,6 @@ Google 数据 API 和非官方 HAFAS 接口当前没有接入。回答中的 Goo
 - [GeoNames](https://www.geonames.org/)，地名别名表（`cities500.zip`）与欧洲地面交通城市表清单（`cities15000.zip`），CC BY 4.0（见上文“地名别名表”与 `render/ground_cities.yaml`）；机票地名表的中文名也并入了它（见上文“机票地名表”）。
 - [OpenTravelData](https://github.com/opentraveldata/opentraveldata)，机票地名表的城市与机场代码、名字和 page rank，城市坐标表的城市点，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)；筛选并裁剪了代码、名字与 page rank，城市点只取机票地名表里的城市、保留 3 位小数（见上文“机票地名表”“城市坐标表”）。
 - [OurAirports](https://ourairports.com/data/)，哪些机场有定期航班，公有领域（Public Domain）。
-- [tzfpy](https://github.com/ringsaturn/tzfpy)（MIT 代码许可；内嵌来自 [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) / `tzf-dist` 的简化时区边界数据，[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)），仅在 `query(kind="transit")` 缺少时区且上游站点未附 `tz` 时按起点经纬度离线查 IANA 时区。
+- [tzfpy](https://github.com/ringsaturn/tzfpy)（MIT 代码许可；内嵌来自 [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) / `tzf-dist` 的简化时区边界数据，边界取自 © OpenStreetMap contributors，[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)），在 `query(kind="transit")` 缺少时区时按起点经纬度离线查 IANA 时区并与上游站点 `tz` 互核（不一致时以坐标为准）。
 
 额外来源接入后，再按其实际条款补充署名与使用边界。

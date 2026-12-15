@@ -1985,10 +1985,13 @@ def _ambiguous_stop_response(ambiguous: dict[str, dict], language: str) -> dict:
     said_why = why_templates["zh" if language == "zh" else "en"]
     sentences = []
     named_ends = []
+    any_rail = False
     for end_name in ("origin", "destination"):
         if end_name not in ambiguous:
             continue
         info = ambiguous[end_name]
+        has_rail = bool(info.get("has_rail_candidate", True))
+        any_rail = any_rail or has_rail
         label = end_labels[end_name]
         named_ends.append(f"{label} {info['said']!r}")
         cc = info.get("matched_country") or ("未知国家" if language == "zh" else "unknown")
@@ -2003,11 +2006,17 @@ def _ambiguous_stop_response(ambiguous: dict[str, dict], language: str) -> dict:
             else:
                 cands.append(f"{cand['name']} ({meta}, stop_id: {cand['stop_id']})")
         if language == "zh":
-            sentences.append(f"{label} {info['said']!r} 地名没认准（{why_text}）。候选：{'；'.join(cands)}")
+            no_rail = "候选里没有火车站，请写城市＋车站名（勿直接选下面非火车站站号）。" if not has_rail else ""
+            sentences.append(f"{label} {info['said']!r} 地名没认准（{why_text}）。{no_rail}候选：{'；'.join(cands)}")
         else:
-            sentences.append(f"{label.capitalize()} {info['said']!r} was not clearly identified ({why_text}). Candidates: {'; '.join(cands)}")
-    retry = ("请改用更具体的站名（如城市＋车站名）或直接将候选里的站号（stop_id）传入 origin/destination 重查。" if language == "zh"
-             else "Re-query with a specific station name (e.g. city + station) or pass one of the candidate stop_id values directly as origin/destination.")
+            no_rail = "No train station is in the candidates—re-query with 'city + station name' rather than a non-rail stop below. " if not has_rail else ""
+            sentences.append(f"{label.capitalize()} {info['said']!r} was not clearly identified ({why_text}). {no_rail}Candidates: {'; '.join(cands)}")
+    if any_rail:
+        retry = ("请改用更具体的站名（如城市＋车站名）或直接将候选里的站号（stop_id）传入 origin/destination 重查。" if language == "zh"
+                 else "Re-query with a specific station name (e.g. city + station) or pass one of the candidate stop_id values directly as origin/destination.")
+    else:
+        retry = ("候选里没有火车站，请改用更具体的“城市＋车站名”传入 origin/destination 重查。" if language == "zh"
+                 else "No train station appears in the candidates; re-query with a specific 'city + station name' as origin/destination.")
     sentences.append(retry)
     if language == "zh":
         reason = f"地名没认准：{'、'.join(named_ends)} 没对上确定站点"
