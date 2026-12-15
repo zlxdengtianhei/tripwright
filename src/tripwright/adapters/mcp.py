@@ -110,8 +110,8 @@ QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
             "date": {"type": "string", "description": "YYYY-MM-DD departure date"},
             "by": {"type": "string", "description": "air (default), bus or train"},
             "arrive": {"type": "string", "description": (
-                "YYYY-MM-DD arrival date, when a later day than date (a night bus or train): that night is on "
-                "board, no room to price")}}}}},
+                "YYYY-MM-DD arrival date, when a later day than date (a night bus or train): that night is planned "
+                "on board")}}}}},
     "description": (
         "Arguments for the chosen kind. For web_evidence with type='fare' (web/connector prices with a url; "
         "read_from is 'page', 'search_snippet' or 'connector' — put URL-less user-stated prices in propose, "
