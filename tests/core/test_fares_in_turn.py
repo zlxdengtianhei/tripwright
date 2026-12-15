@@ -127,6 +127,8 @@ def test_the_steps_send_trains_and_buses_to_virail_and_name_its_three_traps():
                                                "an option with price 0 has no price")):
         first = fares.STEPS[words][0]
         assert tool in first and "OUIGO" in first and "journey_search" in first
+        # only where the host has it: "已连的 Virail" / "when it is connected", not an order to use it
+        assert ("已连的 Virail 的 search_transport" if words == "zh" else "Virail's search_transport when it is connected") in first
         assert first.endswith(fares.VIRAIL[words]) and "resolve_place" in fares.VIRAIL[words]
         for trap in (english, retry, zero):
             assert fares.VIRAIL[words].count(trap) == 1
@@ -138,12 +140,16 @@ def test_the_steps_send_trains_and_buses_to_virail_and_name_its_three_traps():
 def test_ground_links_say_to_price_with_virail_first_only_where_it_is_connected(service):
     # the host knows its own tools, so the line holds only when Virail's search_transport is one of them
     result = asyncio.run(service.query("alice", "links", dict(
-        legs=[dict(**{"from": "Paris", "to": "Lyon", "date": "2027-03-17", "by": "ground"})],
+        legs=[dict(**{"from": "London", "to": "Paris", "date": "2027-03-15"}),
+              dict(**{"from": "Paris", "to": "Lyon", "date": "2027-03-17", "by": "ground"})],
         place="Lyon", checkin="2027-03-17", checkout="2027-03-19")))
     ground = [row for row in result["links"] if row["for"] == "ground"]
     assert ground and all(row["note"].endswith(" " + fares.GROUND_FIRST["en"]) for row in ground)
     assert fares.GROUND_FIRST["en"].startswith("If Virail's search_transport is among your tools")
-    assert all(fares.GROUND_FIRST["en"] not in row["note"] for row in result["links"] if row["for"] != "ground")
+    assert fares.GROUND_FIRST["zh"].startswith("宿主工具里有 Virail 的 search_transport 时")
+    others = [row for row in result["links"] if row["for"] != "ground"]
+    assert {row["for"] for row in others} == {"flight", "stay"}
+    assert all("Virail" not in row["note"] for row in others)
 
 
 def test_a_ground_leg_without_search_links_still_points_to_virail(service):

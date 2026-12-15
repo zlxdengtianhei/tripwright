@@ -97,7 +97,7 @@ Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口�
 | Virail | `https://virail.ai/mcp` | 火车、大巴，另有机票、轮渡、拼车；欧洲为主，多家运营方一起比。工具 `search_transport` 给价、时刻和订票链接 `bookingUrl` | 调通：维也纳→慕尼黑、巴黎→里昂、米兰→罗马都给了价和订票链接；一班 FlixBus 的价与 FlixBus 自己的查价一致，4 班 Frecciarossa 里 3 班与 Trenitalia 自己的查价一致 |
 | OUIGO | `https://mcp.ouigo.com` | 只有 OUIGO（法国低价高铁）。工具 `journey_search` 给价和预填车次的 `deepLink` | 调通：巴黎→里昂，一班 19 €，与 Virail 给的一致 |
 
-用 Virail 时有三点（2026-12-15 实测所见），查证员的查价步骤里也写了：城名用英文（例：`Vienna`；德语 `Wien` 曾被认成 Wiener Neustadt），拿不准先用它的 `resolve_place` 核对；第一次查询常在约 10 秒处断掉（5 对城市里 4 对），等 15—20 秒原样再发一次就回；有的条目 `price` 是 0，算没价。它一次只回最便宜的 10 条，要看全部，用它的 `open_full_results` 给用户链接。记价照上面的写法：`read_from="connector"`，`url` 填 `bookingUrl`（OUIGO 是 `deepLink`）。`links` 的火车大巴那几条也提一句：宿主工具里有 Virail 的 `search_transport` 时先用它查价。
+用 Virail 时有三点（2026-12-15 实测所见），价格题 `turn` 返回的 `fares` 查价步骤和查证员角色的查价一节里也写了：城名用英文（例：`Vienna`；德语 `Wien` 曾被认成 Wiener Neustadt），拿不准先用它的 `resolve_place` 核对；第一次查询常在约 10 秒处断掉（5 对城市里 4 对），等 15—20 秒原样再发一次就回；有的条目 `price` 是 0，算没价。它一次只回最便宜的 10 条，要看全部，用它的 `open_full_results` 给用户链接。记价照上面的写法：`read_from="connector"`，`url` 填 `bookingUrl`（OUIGO 是 `deepLink`）。`links` 的火车大巴那几条也提一句：宿主工具里有 Virail 的 `search_transport` 时先用它查价。
 
 各 AI 应用怎样加（三家都没在 AI 应用里实测过加 Virail、OUIGO；上面的“调通”是从服务器上直接发 MCP 请求）：
 
@@ -134,7 +134,7 @@ TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价�
 | --- | --- | --- | --- | --- | --- |
 | Claude 网页（claude.ai） | 能（实测）：Plugins → Add custom connector；地址要公网 HTTPS、443 端口；Free 只能加 1 个自定义连接器 | 能：目录里一键加，不用登录（2026-12-13 实测：Booking.com、eDreams、Rome2Rio、Turo、Wyndham 调通；Uber 只限美国；Expedia 报错、只限美国旅客；见上一节） | 有网页搜索和读页；装了 Claude in Chrome 扩展时，实测它在用户 Chrome 里开过 FlixBus 与 Booking.com 页 | 用户自己的 Chrome 能读到价：2026-12-13 在一台家用 Mac 的 Chrome 里打开预填链接给的 Skyscanner（2 个）、Booking.com（2 个）、Vio、Omio、Google Flights 结果页，7/7 打开、读到价、0 次验证码（用浏览器自动化工具开的，不是经 Claude in Chrome） | 连接器；开了 Claude in Chrome 的也可读页；再加预填链接 |
 | Claude 桌面应用 | 官方帮助写能加自定义连接器；没实测 | 能（同网页） | 设置里打开 Claude in Chrome 后能（官方帮助，要付费计划）；没实测 | 没核 | 连接器；开了 Claude in Chrome 的也可读页 |
-| Claude Code 命令行 | 能（实测）：`claude mcp add --transport http tripwright <地址>`；本机跑，内网和 localhost 也能连 | 能，任何远程 MCP；但 Booking.com 文档写不支持 Claude Code，claude.ai 里加的连接器不会自动出现在这里（实测） | 不连 Chrome 时只有网页抓取，读不了靠脚本渲染的页 | 不能：服务器端抓取被验证码拦下（实测） | 自己加的连接器（上面“调通”的 6 家）＋预填链接 |
+| Claude Code 命令行 | 能（实测）：`claude mcp add --transport http tripwright <地址>`；本机跑，内网和 localhost 也能连 | 能，任何远程 MCP；但 Booking.com 文档写不支持 Claude Code，claude.ai 里加的连接器不会自动出现在这里（实测） | 不连 Chrome 时只有网页抓取，读不了靠脚本渲染的页 | 不能：服务器端抓取被验证码拦下（实测） | 自己加的连接器（上面“调通”的 8 家，含火车、大巴的 Virail、OUIGO）＋预填链接 |
 | Claude Code 连 Chrome（`claude --chrome`） | 能（同上） | 能（同上） | 能：用你自己的 Chrome 和登录状态，遇到登录或验证码会停下等你（官方文档；要付费计划、用 `/login` 登录） | 用户自己的 Chrome 里 7/7 结果页读到价、0 次验证码（2026-12-13，同上一行）；经 `--chrome` 读价没实测 | 连接器＋自己读页（记成 `read_from="page"`）＋预填链接 |
 | ChatGPT | 只在网页版加。官方帮助现写完整的自定义 MCP 给 Business、Enterprise、Edu；我们 2026-11-12 在 Free 上实测能加能用；Plus 没核（见 [deploy/CLIENTS.md](../deploy/CLIENTS.md#chatgpt)） | 能：Apps 里有 Booking.com、Expedia、Skyscanner、Omio、Trainline、FlixBus、trivago、Vio 等，按地区和计划有限制 | 付费计划有云端浏览器（在 OpenAI 的机器上跑，不用你的浏览器） | 没核；官方帮助写网站可能拦自动程序 | Apps；再加预填链接 |
 | Devin | 能（实测）：网页 Customize → MCPs → Import JSON；命令行 `devin mcp add`。个人加的连接器会同步进你所有 Devin 会话 | 能 | 会话机器里有浏览器，验证码可由你接手 | 没核；它在云端机器上，推断会像服务器一样碰到验证码 | 连接器、会话浏览器；实测里主要靠网页搜索 |
