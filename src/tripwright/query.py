@@ -418,18 +418,8 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                     f"arguments.date must be YYYY-MM-DD (e.g. '2027-04-02': departure date for a flight/train/bus, "
                     f"check-in date for a stay), got {parsed.date!r}"
                 )
-        # a fare tool's tracking link: the seller's page inside a whole one is stored, a cut one is refused; the address
-        # kept passes the same check as a given one, whatever rewrote it (2026-12-15)
-        if url_ok and parsed.type == "fare":
-            from tripwright import booking_links
-            try:
-                stored = booking_links.kept(parsed.url, day=parsed.date if valid_date else None)
-                public_url(stored)
-                parsed.url = stored
-            except booking_links.Unusable as error:
-                problems.append(f"arguments.url {error}")
-            except ValueError as error:
-                problems.append(f"arguments.url {error}, got {parsed.url!r}")
+        # Tracking links for fares are resolved in QueryRouter._web (unwrapping whole Awin→FlixBus links, or replacing
+        # cut/made-up links with the service's prefilled search page / dropping unusable links without refusing the fare).
         if has_web_place:
             if parsed.type is not None and parsed.type != "fare":
                 problems.append(
@@ -2935,7 +2925,43 @@ class QueryRouter:
                 check = None if found else "The quote is not in the fetched page's text (a page built by scripts may hide it)."
             except PageUnavailable as error:
                 check = f"The page could not be checked: {error.reason}"
+        link_note: dict | None = None
+        link_summary = ""
+        link_evidence_note: str | None = None
+        if arguments["type"] == "fare":
+            from tripwright import booking_links
+
+            outcome = booking_links.resolve(
+                arguments["url"],
+                day=arguments.get("date"),
+                origin=arguments.get("from"),
+                destination=arguments.get("to"),
+                claim=arguments.get("claim"),
+                today=clock().date(),
+            )
+            if outcome.url is not None:
+                try:
+                    public_url(outcome.url)
+                except ValueError as error:
+                    raise ValueError(f"Invalid query arguments: arguments.url {error}, got {outcome.url!r}") from None
+            arguments = dict(arguments, url=outcome.url, **({"source": outcome.source} if outcome.url is None and outcome.source else {}))
+            if outcome.action == "replaced":
+                reason = outcome.reason_en if language == "en" else outcome.reason_zh
+                link_note = dict(action="replaced", reason=reason, url=outcome.url)
+                link_summary = (f"; original link not stored ({reason}), replaced with the service's prefilled search page"
+                                if language == "en" else f"；原链接未存（{reason}），已换成服务预填搜索页")
+                link_evidence_note = (f"Original booking link replaced with prefilled search page ({outcome.reason_en}).")
+            elif outcome.action == "dropped":
+                reason = outcome.reason_en if language == "en" else outcome.reason_zh
+                why_none = outcome.why_no_prefill_en if language == "en" else outcome.why_no_prefill_zh
+                link_note = dict(action="dropped", reason=reason, why_no_prefill=why_none)
+                link_summary = (f"; original link not stored ({reason}), and {why_none}; fare recorded without a link"
+                                if language == "en" else f"；原链接未存（{reason}），且{why_none}，票价已记下但不带链接")
+                link_evidence_note = (f"Original booking link dropped ({outcome.reason_en}; {outcome.why_no_prefill_en}).")
         evidence = web_record(arguments, quote_found=found, check=check)
+        if link_evidence_note:
+            evidence["notes"].append(link_evidence_note)
+        link_extra = {"link_note": link_note} if link_note else {}
         unmatched = _unmatched_fare_places(evidence)
         unmatched_extra = {"unmatched": unmatched} if unmatched else {}
         if defer_trip_mismatch is not None and evidence.get("type") == "fare":
@@ -2950,9 +2976,9 @@ class QueryRouter:
             counted = evidence["counts_as_checked"]
             summary = (f"暂存报价 {evidence['id']}（未挂进当前行程 {defer_trip_mismatch.get('current')}）：{evidence['claim']}"
                        if language == "zh" else
-                       f"Held fare {evidence['id']} outside current trip {defer_trip_mismatch.get('current')}: {evidence['claim']}")
+                       f"Held fare {evidence['id']} outside current trip {defer_trip_mismatch.get('current')}: {evidence['claim']}") + link_summary
             return dict(status="sourced" if counted else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
-                        evidence=evidence, **unmatched_extra, quote_found=evidence.get("quote_found"), counts_as_checked=counted,
+                        evidence=evidence, **link_extra, **unmatched_extra, quote_found=evidence.get("quote_found"), counts_as_checked=counted,
                         **({"reused": True} if reused else {}), stored_in_trip=None,
                         trip_mismatch=defer_trip_mismatch, summary=summary,
                         notice=defer_trip_mismatch.get("say") or "Held in session only: fare date belongs to another trip.")
@@ -2962,9 +2988,9 @@ class QueryRouter:
         if earlier is not None:
             words = ("已存过 {id}（{when} 读的同一页同一句），没再记" if language == "zh" else "Already recorded as {id} (the same page and quote, read {when}); not recorded again")
             return dict(status="sourced" if earlier.get("counts_as_checked") else "unverified", kind="web_evidence",
-                        **fare_cite(earlier, language, zone), evidence=earlier, **unmatched_extra,
+                        **fare_cite(earlier, language, zone), evidence=earlier, **link_extra, **unmatched_extra,
                         quote_found=earlier.get("quote_found"), counts_as_checked=earlier.get("counts_as_checked", False), reused=True,
-                        summary=words.format(id=earlier["id"], when=earlier.get("fetched_at")),
+                        summary=words.format(id=earlier["id"], when=earlier.get("fetched_at")) + link_summary,
                         notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
         self.store.put("evidence", owner, evidence, insert=True)
         counted = evidence["counts_as_checked"]
@@ -2975,14 +3001,14 @@ class QueryRouter:
         summary = (f"记成证据 {evidence['id']}：{evidence['claim']}（{evidence['source']}，{quote_word}；"
                    f"{'可以写核过，要带原句' if counted else '不算核过：' + why}）" if language == "zh" else
                    f"Recorded {evidence['id']}: {evidence['claim']} ({evidence['source']}, {quote_word}; "
-                   f"{'may be called checked, with the quote' if counted else 'not checked: ' + evidence['not_counted']})")
+                   f"{'may be called checked, with the quote' if counted else 'not checked: ' + evidence['not_counted']})") + link_summary
         if unmatched:
             labels = ("、".join(f"{u['field']}={u['value']!r}" for u in unmatched) if language == "zh" else
                       ", ".join(f"{u['field']}={u['value']!r}" for u in unmatched))
             summary += (f"；注意：{labels} 未对上服务地名表，票价已记下（见 unmatched）" if language == "zh" else
                         f"; note: {labels} did not match the service's place table (fare still recorded; see unmatched)")
         response = dict(status="sourced" if counted else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
-                        evidence=evidence, **unmatched_extra, quote_found=found,
+                        evidence=evidence, **link_extra, **unmatched_extra, quote_found=found,
                         counts_as_checked=counted, summary=summary,
                         notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
         if not counted:
