@@ -813,7 +813,9 @@ def test_a_night_ride_marked_with_arrive_is_planned_on_board_with_a_room_as_the_
         '写回答前先定途中这一晚怎么过，不要改成问用户要不要查：Paris 2027-04-10 晚打算在车上过（Vienna → Paris'
         ' 2027-04-10 出发、2027-04-11 到；CDG → LHR 2027-04-11 走）。已核到这一程的班次和到达时间'
         '，这一晚就不用订房，回答里说一句；没核到，就把“前一天到、住一晚”当另一条路，照常查这一晚的房价：① 连着 trivago：照那一晚'
-        '的 trivago 原样调（参数已填好）；没连就给那一晚的 links，写明价在页面上。② 写进回答的每个房价先记一条：query('
+        '的 trivago 原样调（参数已填好）；没连就给那一晚的 links，写明价在页面上。'
+        'trivago 一次回约 10 家、带照片，常被截短：截短后留下的那段已有好几家的房价，从中挑两三家就够，不必再取。'
+        '② 写进回答的每个房价先记一条：query('
         "kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。③ 回答里两条路并列：坐这一程，或前一天到、住一晚（给两三家房价）。")
     assert "stay" not in fare(service, "CDG→LHR 2027-04-11 08:00, 1 adult")  # no reminder for a night on board
     english = stays.say([night], "en")
@@ -823,7 +825,9 @@ def test_a_night_ride_marked_with_arrive_is_planned_on_board_with_a_room_as_the_
         "checked this ride's departure and arrival times, the night needs no room: say so. If not, take arriving the day "
         "before and staying the night as another way, and price that night as usual: 1. With trivago connected, make the "
         "night's `trivago` call as given (its arguments are filled in); without it, give the night's `links` and say the "
-        "price is on the page. 2. Record each room price you quote first: query(kind='web_evidence', "
+        "price is on the page. trivago answers with about ten properties and their photos and is often cut short: "
+        "the part left already has several prices; pick two or three from it, no need to fetch more. 2. Record each "
+        "room price you quote first: query(kind='web_evidence', "
         "arguments=stay.record.arguments), with the night's `claim`. 3. In the answer give both ways: this ride, or "
         "arriving the day before with two or three rooms.")
 
@@ -1119,6 +1123,7 @@ def test_a_ride_with_no_leg_leaving_is_a_night_planned_on_board(make, monkeypatc
         "写回答前先定途中这一晚怎么过，不要改成问用户要不要查：Paris 2027-04-10 晚打算在车上过（Vienna → Paris 2027-04-10 出发、"
         "2027-04-11 到）。已核到这一程的班次和到达时间，这一晚就不用订房，回答里说一句；没核到，就把“前一天到、住一晚”当另一条路，"
         "照常查这一晚的房价：① 连着 trivago：照那一晚的 trivago 原样调（参数已填好）；没连就给那一晚的 links，写明价在页面上。"
+        "trivago 一次回约 10 家、带照片，常被截短：截短后留下的那段已有好几家的房价，从中挑两三家就够，不必再取。"
         "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
         "③ 回答里两条路并列：坐这一程，或前一天到、住一晚（给两三家房价）。")
     assert stays.say([night], "en").startswith(
@@ -1146,3 +1151,46 @@ def test_a_clashing_leg_sent_again_is_said_again(make, monkeypatch):
     assert clashes(query(service, "links", legs=legs)) == [["CDG → LHR 2027-04-10"]]
     again = query(service, "links", legs=legs)
     assert clashes(again) == [["CDG → LHR 2027-04-10"]] and again["stay"]["say"].startswith("写回答前先和用户核日期")
+
+
+# --- the trivago answer (2026-12-15): about ten properties with photos, often cut short; no parameter narrows it -----
+
+TRIVAGO_PARIS = dict(tool="trivago-accommodation-radius-search", arguments=dict(
+    latitude=stays.point("Paris")[0], longitude=stays.point("Paris")[1], arrival="2027-04-10", departure="2027-04-11",
+    adults=1, rooms=1))
+
+
+@pytest.mark.parametrize("legs, kind", [
+    ([{"from": "Vienna", "to": "Paris", "date": "2027-04-10", "by": "train"}, FLY_ON_ARRIVAL], "room"),
+    ([NIGHT_BUS, FLY_ON_ARRIVAL], "on board"),
+    ([NIGHT_BUS], "on board"),
+], ids=["room", "planned-on-board", "ride-alone"])
+def test_the_trivago_prefill_is_the_centre_the_dates_and_one_room_for_every_kind_of_night(make, monkeypatch, legs, kind):
+    """The prefill stays as it was: the tool has no count, page, radius or photo switch, and its filters (rating,
+    stars, price, amenities) still return ten properties with photos; a filter would only narrow what the user sees."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    [night] = query(make(None, router=offline), "links", legs=legs)["stay"]["nights"]
+    assert kinds({"stay": {"nights": [night]}})[0][3] == kind
+    assert night["trivago"] == TRIVAGO_PARIS
+
+
+def test_step_one_of_a_room_says_the_trivago_answer_is_long_and_the_part_left_is_enough():
+    """The whole step for a room night, zh and en, with the sentence on the trivago answer after step 1."""
+    found = stays.nights([("Vienna", "Paris", "2027-04-10", "ground"), ("CDG", "LHR", "2027-04-11", "air")])
+    assert stays.say(found) == (
+        "写回答前先查途中这一晚的房价，不要改成问用户要不要查：Paris 2027-04-10 入住、2027-04-11 退房（Vienna → Paris 2027-04-10 到，"
+        "CDG → LHR 2027-04-11 走）。总价要把这一晚算进去。① 连着 trivago：照那一晚的 trivago 原样调（参数已填好）；没连就给那一晚的 "
+        "links，写明价在页面上。trivago 一次回约 10 家、带照片，常被截短：截短后留下的那段已有好几家的房价，从中挑两三家就够，不必再取。"
+        "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
+        "③ 回答里给两三家，写每晚价还是总价，总价算进这一晚。只有那一段其实第二天才到、凌晨才到，或这一晚在车上、机场过，"
+        "才跳过并说一句为什么（日期按各段的出发日算）。")
+    assert stays.say(found, "en") == (
+        "Before you answer, price the night on the way; do not offer to look it up later: Paris, 2027-04-10 to 2027-04-11 "
+        "(arrive Vienna → Paris 2027-04-10, leave CDG → LHR 2027-04-11). The total includes this night. 1. With trivago "
+        "connected, make the night's `trivago` call as given (its arguments are filled in); without it, give the night's "
+        "`links` and say the price is on the page. trivago answers with about ten properties and their photos and is "
+        "often cut short: the part left already has several prices; pick two or three from it, no need to fetch more. "
+        "2. Record each room price you quote first: query(kind='web_evidence', arguments=stay.record.arguments), with the "
+        "night's `claim`. 3. In the answer give two or three rooms, per night or for the stay, and add the night to the "
+        "total. Skip a night only when the leg in fact arrives the next day or after midnight, or the night is spent on a "
+        "bus or at an airport, and say why (dates are each leg's departure date).")

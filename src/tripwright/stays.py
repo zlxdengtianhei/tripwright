@@ -637,6 +637,17 @@ def listing(night: dict, language: str) -> str:
     return f"{night['place']} {night['checkin']} 入住、{night['checkout']} 退房（{night['arrive']} 到，{night['leave']} 走）"
 
 
+# What step 1 adds about the trivago answer (2026-12-15): about ten properties, each with a photo, some 300,000
+# characters; hosts cut it short at 25,000 tokens (10 of 14 calls) and the part left still holds several prices, while
+# the cut's own note sends them to look for paging the tool does not have. No parameter of the tool narrows it: it has
+# no count, page, radius or photo switch, and its rating, star, price and amenity filters still return ten.
+CUT_SHORT = {
+    "zh": "trivago 一次回约 10 家、带照片，常被截短：截短后留下的那段已有好几家的房价，从中挑两三家就够，不必再取。",
+    "en": ("trivago answers with about ten properties and their photos and is often cut short: the part left already "
+           "has several prices; pick two or three from it, no need to fetch more."),
+}
+
+
 def calling(found: list[dict], language: str) -> str:
     """Step 1's trivago call: as given when every night's coordinates are filled in, else with the city centre's."""
     filled = all(isinstance(trivago(night)["arguments"]["latitude"], float) for night in found)
@@ -661,7 +672,7 @@ def aboard(board: list[dict], language: str = "zh", *, alone: bool = True) -> st
                 "checked this ride's departure and arrival times, the night needs no room: say so. If not, take arriving "
                 "the day before and staying the night as another way, and price that night as usual: 1. With trivago "
                 f"connected, {calling(board, language)}; without it, give the night's `links` and say the price is on the "
-                "page. 2. Record each room price you quote first: query(kind='web_evidence', "
+                f"page. {CUT_SHORT['en']} 2. Record each room price you quote first: query(kind='web_evidence', "
                 "arguments=stay.record.arguments), with the night's `claim`. 3. In the answer give both ways: this ride, "
                 "or arriving the day before with two or three rooms.")
     listed = "；".join(listing(night, language) for night in board)
@@ -670,7 +681,7 @@ def aboard(board: list[dict], language: str = "zh", *, alone: bool = True) -> st
                 "当另一条路，照上面①②查那一晚的房价，回答里两条路并列。")
     return (f"写回答前先定途中这一晚怎么过，不要改成问用户要不要查：{listed}。已核到这一程的班次和到达时间，这一晚就不用订房，"
             "回答里说一句；没核到，就把“前一天到、住一晚”当另一条路，照常查这一晚的房价："
-            f"① 连着 trivago：{calling(board, language)}；没连就给那一晚的 links，写明价在页面上。"
+            f"① 连着 trivago：{calling(board, language)}；没连就给那一晚的 links，写明价在页面上。{CUT_SHORT['zh']}"
             "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
             "③ 回答里两条路并列：坐这一程，或前一天到、住一晚（给两三家房价）。")
 
@@ -699,14 +710,14 @@ def say(found: list[dict], language: str = "zh", *, priced: list[dict] | None = 
         listed = "; ".join(listing(night, language) for night in found)
         return (f"Before you answer, price the night on the way; do not offer to look it up later: {listed}. The total "
                 f"includes this night. 1. With trivago connected, {call}; without it, give the night's `links` and say "
-                "the price is on the page. 2. Record each room price you quote first: query(kind='web_evidence', "
+                f"the price is on the page. {CUT_SHORT['en']} 2. Record each room price you quote first: query(kind='web_evidence', "
                 "arguments=stay.record.arguments), with the night's `claim`. 3. In the answer give two or three rooms, "
                 "per night or for the stay, and add the night to the total. Skip a night only when the leg in fact "
                 "arrives the next day or after midnight, or the night is spent on a bus or at an airport, and say why "
                 "(dates are each leg's departure date).")
     listed = "；".join(listing(night, language) for night in found)
     return (f"写回答前先查途中这一晚的房价，不要改成问用户要不要查：{listed}。总价要把这一晚算进去。"
-            f"① 连着 trivago：{call}；没连就给那一晚的 links，写明价在页面上。"
+            f"① 连着 trivago：{call}；没连就给那一晚的 links，写明价在页面上。{CUT_SHORT['zh']}"
             "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
             "③ 回答里给两三家，写每晚价还是总价，总价算进这一晚。只有那一段其实第二天才到、凌晨才到，或这一晚在车上、机场过，"
             "才跳过并说一句为什么（日期按各段的出发日算）。")
