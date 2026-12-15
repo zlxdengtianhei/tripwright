@@ -6,6 +6,7 @@ recorded there (invented 2027 trips; two are cut further by hand). Offline."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 
@@ -105,3 +106,105 @@ def test_only_fares_are_read(service):
     # a standing price keeps whatever link it was given
     arguments = dict(fare(LINKS["awin_cut_in_date"]), type="price", claim="Entrance fee, 2027")
     assert record(service, arguments)["evidence"]["url"] == LINKS["awin_cut_in_date"]
+
+
+# --- second review (2026-12-15): probes that must hold, and the loop from `links` back into a recorded fare ----------
+
+AWIN = "https://www.awin1.com/cread.php?awinmid=112620&awinaffid=758101&ued="
+PAGE = "shop.global.flixbus.com/search?departureCity=1394&arrivalCity=94&rideDate=09.04.2027"
+
+
+def awin(target: str) -> str:
+    from urllib.parse import quote
+    return AWIN + quote(target, safe="")
+
+
+def token(payload: dict, *, header: dict | None = None, signature: str = "s" * 43) -> str:
+    def part(value: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+    return f"{part(header or {'alg': 'HS256', 'typ': 'JWT'})}.{part(payload)}.{signature}"
+
+
+TRIP = dict(departureDate="2027-04-09", departurePosition=368586, arrivalPosition=376946)
+
+
+@pytest.mark.parametrize("target", [f"javascript://{PAGE}", f"javascript://{PAGE}#%0Aalert(1)", f"data://{PAGE}",
+                                    f"ftp://{PAGE}", f"//{PAGE}", f"http://{PAGE}", f"https://evil.example@{PAGE}",
+                                    f"https://shop.global.flixbus.com:9999/search?departureCity=1394&arrivalCity=94"
+                                    f"&rideDate=09.04.2027", f"https://evilflixbus.com/search?departureCity=1394"
+                                    f"&arrivalCity=94&rideDate=09.04.2027"])
+def test_only_an_https_flixbus_page_is_taken_out_of_an_awin_link(service, target):
+    # anything else keeps the Awin link as given: no other scheme, user part, port or site reaches the record
+    stored = record(service, fare(awin(target)))["evidence"]["url"]
+    assert stored == awin(target) and stored.startswith("https://www.awin1.com/")
+
+
+def test_a_rewritten_address_is_checked_like_a_given_one(service, monkeypatch):
+    # whatever a rewriter returns, a non-http address is refused, not stored
+    monkeypatch.setattr(booking_links, "kept", lambda url, day=None: f"javascript://{PAGE}")
+    with pytest.raises(ValueError, match="must be an http or https address with a host"):
+        record(service, fare(LINKS["flixbus_page"]))
+
+
+def test_capital_letters_and_a_trailing_dot_do_not_skip_the_reading(service):
+    upper = "HTTPS://WWW.AWIN1.COM" + LINKS["awin_whole"][len("https://www.awin1.com"):]
+    assert record(service, fare(upper))["evidence"]["url"].startswith("https://shop.global.flixbus.com/search?")
+    for cut in (LINKS["awin_without_target"].replace("https://", "HTTPS://"),
+                LINKS["awin_without_target"].replace("www.awin1.com", "www.awin1.com."),
+                LINKS["omio_impact_token_cut"].replace("omio.sjv.io", "omio.sjv.io.")):
+        with pytest.raises(ValueError, match="Invalid query arguments: arguments.url is an"):
+            record(service, fare(cut))
+
+
+def test_a_site_that_only_contains_omio_in_its_name_is_not_read_as_omio(service):
+    url = "https://omio.com.example.org/links/anything"
+    assert record(service, fare(url))["evidence"]["url"] == url
+
+
+def test_a_bad_date_is_not_put_into_the_suggested_page(service):
+    with pytest.raises(ValueError) as refused:
+        record(service, fare(LINKS["awin_cut_in_date"], date="2027-02-31"))
+    assert "rideDate=<DD.MM.YYYY>" in str(refused.value) and "31.02.2027" not in str(refused.value)
+
+
+def test_omios_own_search_widget_link_is_stored(service):
+    url = ("https://www.omio.com/links/626fa8a9-f982-43d0-ace9-9a13f6b14612?departurePosTerm=Paris&arrivalPosTerm=Lyon"
+           "&departureDate=2027-05-10&currency=EUR")
+    for read_from in ("connector", "page"):
+        assert record(service, fare(url, read_from=read_from))["evidence"]["url"] == url
+
+
+@pytest.mark.parametrize("ride", ["31.02.2027", "29.02.2027", "2027-04-09", "9.4.2027"])
+def test_a_flixbus_page_without_a_real_date_is_refused(ride):
+    with pytest.raises(booking_links.Unusable, match="lacks rideDate"):
+        booking_links.kept(awin(f"https://shop.global.flixbus.com/search?departureCity=1&arrivalCity=2&rideDate={ride}"))
+    assert "rideDate=29.02.2028" in booking_links.kept(
+        awin("https://shop.global.flixbus.com/search?departureCity=1&arrivalCity=2&rideDate=29.02.2028"))
+
+
+@pytest.mark.parametrize("bad", [
+    dict(signature="s" * 42), dict(signature="s" * 44), dict(payload=dict(TRIP, departureDate="2027-02-31")),
+    dict(payload=dict(TRIP, departurePosition="")), dict(payload=dict(TRIP, arrivalPosition=None)),
+    dict(header="not-json")])
+def test_an_omio_token_that_is_not_whole_is_refused(bad):
+    payload = bad.get("payload", TRIP)
+    made = token(payload, signature=bad.get("signature", "s" * 43))
+    if bad.get("header"):
+        made = "bm90LWpzb24" + made[made.index("."):]
+    assert booking_links.kept(f"https://www.omio.com/links/{token(TRIP)}") == f"https://www.omio.com/links/{token(TRIP)}"
+    with pytest.raises(booking_links.Unusable):
+        booking_links.kept(f"https://www.omio.com/links/{made}")
+
+
+def test_every_link_the_service_gives_can_be_recorded(service):
+    # the loop: each prefilled page of `links` (flights, Omio and FlixBus for a ground leg, stays) is a fare record
+    result = asyncio.run(service.query("alice", "links", dict(
+        legs=[dict(**{"from": "London", "to": "Paris", "date": "2027-05-08"}),
+              dict(**{"from": "Paris", "to": "Lyon", "date": "2027-05-10", "by": "ground"})],
+        place="Lyon", checkin="2027-05-10", checkout="2027-05-12")))
+    sites = {row["site"] for row in result["links"]}
+    assert {"skyscanner", "google-flights", "omio", "flixbus", "booking", "airbnb"} <= sites
+    for row in result["links"]:
+        for read_from in ("connector", "page"):
+            stored = record(service, fare(row["url"], read_from=read_from, claim=f"{row['site']} 2027-05-10 {read_from}"))
+            assert stored["evidence"]["url"] == row["url"], row["site"]
