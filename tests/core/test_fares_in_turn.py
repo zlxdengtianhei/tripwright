@@ -116,3 +116,40 @@ def test_the_server_instructions_carry_the_price_rule_within_claude_codes_cap():
     assert "copy its `cite`" in text
     agents = (ROOT / "src/tripwright/agents/generated/repo/AGENTS.init.md").read_text(encoding="utf-8")
     assert "Look each price up with a connected fare tool" in agents
+
+
+def test_the_steps_send_trains_and_buses_to_virail_and_say_to_send_a_broken_search_again():
+    # 2026-12-15: hosts gave no ground fare in 9 of 9 replays; Virail's connector prices trains and buses. Its first
+    # search often breaks off and answers when sent again; the steps say so. The service calls none of it.
+    for words, tool, retry in (("zh", "Virail 的 search_transport", "等 15—20 秒原样重试一次"),
+                               ("en", "Virail's search_transport", "wait 15–20 seconds and send it again unchanged")):
+        first = fares.STEPS[words][0]
+        assert tool in first and "OUIGO" in first and "journey_search" in first
+        # only where the host has it: "已连的 Virail" / "when it is connected", not an order to use it
+        assert ("已连的 Virail 的 search_transport" if words == "zh" else "Virail's search_transport when it is connected") in first
+        assert first.endswith(fares.VIRAIL[words]) and fares.VIRAIL[words].count(retry) == 1
+        url = fares.RECORD[words]["arguments"]["url"]
+        assert "bookingUrl" in url and "deepLink" in url and fares.RECORD[words]["arguments"]["read_from"] == "connector"
+    assert fares.block("en")["do"][0] == fares.STEPS["en"][0]
+
+
+def test_ground_links_say_to_price_with_virail_first_only_where_it_is_connected(service):
+    # the host knows its own tools, so the line holds only when Virail's search_transport is one of them
+    result = asyncio.run(service.query("alice", "links", dict(
+        legs=[dict(**{"from": "London", "to": "Paris", "date": "2027-03-15"}),
+              dict(**{"from": "Paris", "to": "Lyon", "date": "2027-03-17", "by": "ground"})],
+        place="Lyon", checkin="2027-03-17", checkout="2027-03-19")))
+    ground = [row for row in result["links"] if row["for"] == "ground"]
+    assert ground and all(row["note"].endswith(" " + fares.GROUND_FIRST["en"]) for row in ground)
+    assert fares.GROUND_FIRST["en"].startswith("If Virail's search_transport is among your tools")
+    assert fares.GROUND_FIRST["zh"].startswith("宿主工具里有 Virail 的 search_transport 时")
+    others = [row for row in result["links"] if row["for"] != "ground"]
+    assert {row["for"] for row in others} == {"flight", "stay"}
+    assert all("Virail" not in row["note"] for row in others)
+
+
+def test_a_ground_leg_without_search_links_still_points_to_virail(service):
+    for language, line in (("zh", fares.GROUND_FIRST["zh"]), ("en", fares.GROUND_FIRST["en"])):
+        from tripwright.query import fare_links
+        result = fare_links(dict(legs=[dict(**{"from": "Nowhereville", "to": "Lyon", "date": "2027-03-17", "by": "ground"})]), language)
+        assert result["unlinked"] and all(gap["note"].endswith(line) for gap in result["unlinked"])

@@ -387,10 +387,12 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
     if kind == "web_evidence":
         problems += [f"arguments.{name}: the service records the time of a web check itself; do not send it"
                      for name in HOST_TIMES if name in arguments]
+        url_ok = parsed.url is not None
         if parsed.url is not None:
             try:
                 public_url(parsed.url)
             except ValueError as error:
+                url_ok = False
                 problems.append(f"arguments.url {error}, got {parsed.url!r}")
         if has_bad_fare_read_from:
             got = repr(fare_read_from_raw) if isinstance(fare_read_from_raw, str) else json_type(fare_read_from_raw)
@@ -400,9 +402,9 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                 "(read_from='connector', with url); a user-reported price without a URL is already kept by turn — "
                 "put it in the plan via propose (e.g. bookings[].fares[] or changes.facts) instead of web_evidence"
             )
+        valid_date = False
         if parsed.date is not None:
             date_text = parsed.date.strip()
-            valid_date = False
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_text):
                 try:
                     Date.fromisoformat(date_text)
@@ -416,6 +418,18 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                     f"arguments.date must be YYYY-MM-DD (e.g. '2027-04-02': departure date for a flight/train/bus, "
                     f"check-in date for a stay), got {parsed.date!r}"
                 )
+        # a fare tool's tracking link: the seller's page inside a whole one is stored, a cut one is refused; the address
+        # kept passes the same check as a given one, whatever rewrote it (2026-12-15)
+        if url_ok and parsed.type == "fare":
+            from tripwright import booking_links
+            try:
+                stored = booking_links.kept(parsed.url, day=parsed.date if valid_date else None)
+                public_url(stored)
+                parsed.url = stored
+            except booking_links.Unusable as error:
+                problems.append(f"arguments.url {error}")
+            except ValueError as error:
+                problems.append(f"arguments.url {error}, got {parsed.url!r}")
         if has_web_place:
             if parsed.type is not None and parsed.type != "fare":
                 problems.append(
@@ -1836,9 +1850,10 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
     except ValueError as error:
         raise ValueError(f"Invalid query arguments: {error}") from None
     if unlinked and language == "zh":
+        from tripwright import fares
         for gap in unlinked:
             listed = "、".join(repr(place) for place in gap["missing"])
-            gap["note"] = f"服务表里没有 {listed} 的 Omio/FlixBus 搜索号，请到运营方网站直接搜。"
+            gap["note"] = f"服务表里没有 {listed} 的 Omio/FlixBus 搜索号，请到运营方网站直接搜。" + fares.GROUND_FIRST["zh"]
     names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com", "omio": "Omio",
              "flixbus": "FlixBus", "airbnb": "Airbnb", "hostelworld": "Hostelworld", "vio": "Vio"}
     views = dict(zh=dict(day="当天结果", month="整月价格", multicity="多程", search="搜索结果"),

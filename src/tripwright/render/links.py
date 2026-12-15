@@ -18,6 +18,8 @@ from urllib.parse import quote, quote_plus, urlencode
 
 import yaml
 
+from tripwright import fares
+
 MAX_LENGTH = 2048  # Google's documented URL limit; the shortest of the three formats.
 PUBLIC = {"transit", "bus", "train", "tram", "metro", "subway", "ferry", "boat", "coach"}
 GOOGLE_MODES = {"walk": "walking", "walking": "walking", "drive": "driving", "driving": "driving", "car": "driving",
@@ -734,7 +736,8 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
         source = SOURCES.get(site) if form == DOCUMENTED else None
         note = (f"Documented format ({source}, read 2026-12-12)" if source else "Common format, not documented by the site") + \
                ("; opened once with an invented search on 2026-12-12 and the page had it filled in" if site in OPENED else "") + \
-               "; not opened on a phone; the price is on the page" + ASIDES.get(site, "") + "."
+               "; not opened on a phone; the price is on the page" + ASIDES.get(site, "") + "." + \
+               (" " + fares.GROUND_FIRST["en"] if KINDS.get(site) == "ground" else "")
         rows.append({"site": site, "for": KINDS.get(site, "flight"), "view": view, "url": url,
                      "prefilled": prefilled, "format": form, "format_source": source, "note": note})
 
@@ -770,7 +773,7 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
             unlinked.append({
                 "from": origin, "to": destination, "date": iso_day, "by": "ground", "missing": missing,
                 "note": (f"No Omio/FlixBus search ID for {listed_missing} in the service's table; "
-                         "search the operator's site directly."),
+                         "search the operator's site directly. " + fares.GROUND_FIRST["en"]),
             })
             continue
         omio_url = omio_trip(origin, destination, iso_day, currency=currency)
@@ -783,7 +786,8 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
             unlinked.append({
                 "from": origin, "to": destination, "date": iso_day, "by": "ground",
                 "missing": [origin, destination],
-                "note": "No Omio/FlixBus search ID covers both ends of this leg; search the operator's site directly.",
+                "note": "No Omio/FlixBus search ID covers both ends of this leg; search the operator's site directly. "
+                        + fares.GROUND_FIRST["en"],
             })
     if gaps is not None:
         gaps.extend(unlinked)

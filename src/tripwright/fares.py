@@ -35,22 +35,40 @@ def asks(text: str | None) -> bool:
 # The arguments of the one call that records a price; the host fills in the three angle-bracket values.
 RECORD = dict(
     zh=dict(kind="web_evidence", arguments=dict(
-        type="fare", read_from="connector", url="<比价工具给的订票链接；自己读的结果页就写它的网址、read_from 改 page>",
+        type="fare", read_from="connector", url="<比价工具给的订票链接（Virail 的 bookingUrl、OUIGO 的 deepLink）；自己读的结果页就写它的网址、read_from 改 page>",
         quote="<带币种的那一行，照原样>", claim="<哪张票或哪间房、哪天、几个人>")),
     en=dict(kind="web_evidence", arguments=dict(
-        type="fare", read_from="connector", url="<the booking link the fare tool gave; for a results page you read, its "
-                                                "address, with read_from page>",
+        type="fare", read_from="connector", url="<the booking link the fare tool gave (Virail's bookingUrl, OUIGO's "
+                                                "deepLink); for a results page you read, its address, with read_from page>",
         quote="<the line with the price and its currency, as given>", claim="<which ticket or room, which day, for how many>")))
 
+# Virail's connector (https://virail.ai/mcp) prices trains and buses. In tries on 2026-12-15 with invented 2027 trips,
+# four of five first searches broke off after about 10 s and came back when sent again; in a replay with this line,
+# 3 of 4 broken searches were sent again and answered. Two more traps seen in those tries (a German city name read as
+# another town, options with price 0) are left out (principle 4): in the replay arm without any hint, hosts recorded no
+# price-0 option and three German names were read right. docs/DATA_SOURCES.md keeps all three. The service calls none
+# of it (it calls no fare tool for the host).
+VIRAIL = dict(
+    zh="用 Virail 时：第一次查询断了，等 15—20 秒原样重试一次。",
+    en="With Virail: if the first search breaks off, wait 15–20 seconds and send it again unchanged.")
+
+# What a ground leg of `links` adds: the host knows its own tools, so the hint names the tool and holds only when it is
+# there; a host without Virail reads it as not about it and opens the pages.
+GROUND_FIRST = dict(zh="宿主工具里有 Virail 的 search_transport 时，先用它查这段的价。",
+                    en="If Virail's search_transport is among your tools, price this leg with it first.")
+
 STEPS = dict(
-    zh=["查价：机票用已连的比价工具（例：Kiwi.com 的 search-flight），住宿用 trivago、Booking.com 这类（要过夜的段也查房价）；能开浏览器的（例：连着 Chrome）可以打开 "
-        "Skyscanner、Booking 的结果页读价；都没有就用 query(kind='links') 给预填链接，让用户自己开。不自己估价。",
+    zh=["查价：机票用已连的比价工具（例：Kiwi.com 的 search-flight），火车、大巴用已连的 Virail 的 search_transport（法国 OUIGO 线也可用 OUIGO 的 "
+        "journey_search），住宿用 trivago、Booking.com 这类（要过夜的段也查房价）；能开浏览器的（例：连着 Chrome）可以打开 "
+        "Skyscanner、Booking 的结果页读价；都没有就用 query(kind='links') 给预填链接，让用户自己开。不自己估价。" + VIRAIL["zh"],
         "记价：写进回答的每个价格，写之前各记一条：query(kind='web_evidence', arguments=fares.record.arguments)，"
         "填好尖括号里的三项；几条可以同时发。记下的价 12 小时内有效。记价返回带 stay 的，写回答前照它把途中那一晚的房价也查了、记了。",
         "回答里每个价后面照抄记价返回的 cite（站点、查价时刻、链接）；没查到的价写“没查到”，不写估计值。"],
-    en=["Look it up: flights with a connected fare tool (e.g. Kiwi.com's search-flight), stays with trivago, Booking.com and the like (a night the plan needs is priced too); a host "
+    en=["Look it up: flights with a connected fare tool (e.g. Kiwi.com's search-flight), trains and buses with Virail's "
+        "search_transport when it is connected (OUIGO lines in France also with OUIGO's journey_search), stays with trivago, Booking.com "
+        "and the like (a night the plan needs is priced too); a host "
         "that can open a browser (e.g. connected to Chrome) may open Skyscanner's or Booking's results page and read the "
-        "price; with neither, give query(kind='links') prefilled links for the user to open. Never estimate a price.",
+        "price; with neither, give query(kind='links') prefilled links for the user to open. Never estimate a price. " + VIRAIL["en"],
         "Record it: each price you will quote, before you quote it, with query(kind='web_evidence', "
         "arguments=fares.record.arguments), its three angle-bracket values filled in; send several at once. A recorded "
         "fare is current for 12 hours. When a recording returns `stay`, price that night as it says before you answer.",
