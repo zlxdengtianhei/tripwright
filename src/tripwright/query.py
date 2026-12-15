@@ -263,8 +263,8 @@ class Arguments(BaseModel):
         "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
         "an open jaw (up to 6 legs). by=\"ground\" makes a leg a bus and train search (Omio, FlixBus) between two cities "
         "named in words, e.g. Paris to Vienna, each leg its own search; an unlisted place is reported under unlinked. "
-        "A leg that arrives on a later day (a night bus or train) takes arrive, YYYY-MM-DD: its night is on board, no "
-        "room to price."))
+        "A leg that arrives on a later day (a night bus or train, a red-eye flight) takes arrive, YYYY-MM-DD: its night "
+        "is planned on board, with a room as the other way while the ride is not checked."))
     checkin: str | None = Field(default=None, description="links: a stay's first night, YYYY-MM-DD.")
     checkout: str | None = Field(default=None, description="links: the day a stay ends, YYYY-MM-DD.")
     adults: int | None = Field(default=None, ge=1, le=9, description="links: adults travelling; default 1.")
@@ -1870,9 +1870,9 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
     # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
     mine = {f"{origin} → {destination} {day}" for origin, destination, day, *_ in own}
     found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
-             or told is None or stays.night_key(night) not in told]
+             or told is None or stays.told_key(night) not in told]
     if told is not None:
-        told.update(stays.night_key(night) for night in found)
+        told.update(stays.told_key(night) for night in found)
     stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
         if found else {}
     return dict(status="links", kind="links", **stay, links=rows, **({"unlinked": unlinked} if unlinked else {}),
@@ -2846,11 +2846,16 @@ class QueryRouter:
         from tripwright import stays
 
         found = stays.nights(self._session_legs(owner), booked=stays.plan_legs(plan)[1])
-        found = [night for night in found if not night.get("on_board")]  # a night on board has no room to price
-        new = stays.unpriced(found, self._priced(owner))
+        # a night planned on board is priced only as another way, which links' stay names; a fare does not repeat it
+        rooms = [night for night in found if not night.get("on_board")]
+        new = stays.unpriced(rooms, self._priced(owner))
+        # a ride that arrives after the next leg leaves is said once: its legs stay in the session for 12 hours
+        clashes = [night for night in found if night.get("clash") and stays.told_key(night) not in self._told(owner)]
+        if clashes:
+            new = sorted(new + clashes, key=lambda night: night["checkin"])
         if not new:
             return response
-        self._told(owner).update(stays.night_key(night) for night in new)
+        self._told(owner).update(stays.told_key(night) for night in new)
         head = {key: response[key] for key in ("status", "kind", "cite", "say") if key in response}
         if "say" in head:
             head["say"] = head["say"] + stays.reminder(new, language)
