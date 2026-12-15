@@ -22,7 +22,7 @@ from datetime import date as Date
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
 from tripwright.storage import Store, clock, identifier, now
 from tripwright.trip import Model, aware, input_problems, json_type, local_instant, minutes, opening_at, zone
@@ -62,6 +62,29 @@ class LinkLeg(Model):
     destination: str = Field(alias="to")
     date: str
     by: Annotated[Literal["air", "ground"], BeforeValidator(leg_by)] = "air"
+    arrive: str | None = None
+
+    @model_validator(mode="after")
+    def _arrive(self):
+        """`arrive`, the day the leg arrives as the host declares it (a night bus or train, a red-eye): a full date,
+        not before the leg's own full date; the same day is no night ride (2026-12-14)."""
+        if self.arrive is None:
+            return self
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", self.arrive):
+            raise ValueError(f"arrive is a date, YYYY-MM-DD, got {self.arrive!r}")
+        try:
+            reached = Date.fromisoformat(self.arrive)
+        except ValueError:
+            raise ValueError(f"arrive is a date, YYYY-MM-DD, got {self.arrive!r}") from None
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", self.date):
+            raise ValueError(f"arrive goes with a full date on the leg (YYYY-MM-DD), got date {self.date!r}")
+        try:
+            left = Date.fromisoformat(self.date)
+        except ValueError:
+            return self  # the leg's own date is refused where links reads it, in the words it always used
+        if reached < left:
+            raise ValueError(f"arrive {self.arrive} is before the leg's date {self.date}")
+        return self
 
 
 def solver_clock(value: str) -> str:
@@ -239,7 +262,9 @@ class Arguments(BaseModel):
         "London Heathrow; the service turns them into codes and says which), and YYYY-MM-DD, or YYYY-MM for a month of "
         "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
         "an open jaw (up to 6 legs). by=\"ground\" makes a leg a bus and train search (Omio, FlixBus) between two cities "
-        "named in words, e.g. Paris to Vienna, each leg its own search; an unlisted place is reported under unlinked."))
+        "named in words, e.g. Paris to Vienna, each leg its own search; an unlisted place is reported under unlinked. "
+        "A leg that arrives on a later day (a night bus or train, a red-eye flight) takes arrive, YYYY-MM-DD: its night "
+        "is planned on board, with a room as the other way while the ride is not checked."))
     checkin: str | None = Field(default=None, description="links: a stay's first night, YYYY-MM-DD.")
     checkout: str | None = Field(default=None, description="links: the day a stay ends, YYYY-MM-DD.")
     adults: int | None = Field(default=None, ge=1, le=9, description="links: adults travelling; default 1.")
@@ -1837,17 +1862,17 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
             stays.ground_leg_end(leg["to"]) if leg_by(leg.get("by", "air")) == "ground" else leg["to"],
             leg["date"],
             leg_by(leg.get("by", "air")),
-        )
+        ) + ((leg["arrive"],) if leg.get("arrive") else ())
         for leg in arguments.get("legs") or []
     ]
     every = list(dict.fromkeys(own + list(seen or [])))
-    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
+    # a ride alone (`arrive`) is a night planned on board too (2026-12-15)
+    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 or any(len(leg) > 4 for leg in every) else []
     # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
-    mine = {f"{origin} → {destination} {day}" for origin, destination, day, _ in own}
-    found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
-             or told is None or stays.night_key(night) not in told]
+    mine = {f"{origin} → {destination} {day}" for origin, destination, day, *_ in own}
     if told is not None:
-        told.update(stays.night_key(night) for night in found)
+        found = [said for night in found if (said := stays.to_say(night, told, mine)) is not None]
+        told.update(key for night in found for key in stays.said_keys(night))
     stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
         if found else {}
     return dict(status="links", kind="links", **stay, links=rows, **({"unlinked": unlinked} if unlinked else {}),
@@ -1945,7 +1970,10 @@ class QueryRouter:
             way = leg_by(leg.get("by", "air"))
             if way == "ground":
                 origin, destination = stays.ground_leg_end(origin), stays.ground_leg_end(destination)
-            kept.append((time.time(), (origin, destination, str(leg.get("date") or ""), way)))
+            new = (origin, destination, str(leg.get("date") or ""), way) + ((str(leg["arrive"]),) if leg.get("arrive") else ())
+            if len(new) > 4:  # the same leg declared again: the arrive sent last counts (2026-12-15 review)
+                kept = [(stamp, old) for stamp, old in kept if not (len(old) > 4 and old != new and stays.same_leg(old, new))]
+            kept.append((time.time(), new))
         self.links_legs[owner] = kept
 
     def _session_legs(self, owner: str) -> list[tuple]:
@@ -2820,10 +2848,17 @@ class QueryRouter:
         from tripwright import stays
 
         found = stays.nights(self._session_legs(owner), booked=stays.plan_legs(plan)[1])
-        new = stays.unpriced(found, self._priced(owner))
+        # a night planned on board is priced only as another way, which links' stay names; a fare does not repeat it
+        rooms = [night for night in found if not night.get("on_board")]
+        new = stays.unpriced(rooms, self._priced(owner))
+        # a ride that arrives after the next leg leaves is said once: its legs stay in the session for 12 hours
+        clashes = [said for night in found if night.get("clash")
+                   and (said := stays.to_say(night, self._told(owner))) is not None and said.get("clash")]
+        if clashes:
+            new = sorted(new + clashes, key=lambda night: night["checkin"])
         if not new:
             return response
-        self._told(owner).update(stays.night_key(night) for night in new)
+        self._told(owner).update(key for night in new for key in stays.said_keys(night))
         head = {key: response[key] for key in ("status", "kind", "cite", "say") if key in response}
         if "say" in head:
             head["say"] = head["say"] + stays.reminder(new, language)

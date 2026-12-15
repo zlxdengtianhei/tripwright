@@ -1020,7 +1020,10 @@ def test_mcp_instructions_and_tools_within_caps_and_trips_module_is_pure_determi
     assert "trip" in tools["turn"]["inputSchema"]["properties"]
     assert "trips" in tools["state"]["inputSchema"]["properties"]["view"]["enum"]
     query_args = tools["query"]["inputSchema"]["properties"]["arguments"]
-    assert query_args["type"] == "object" and "properties" not in query_args
+    assert query_args["type"] == "object" and query_args["additionalProperties"] is True  # an open object
+    assert set(query_args["properties"]) == {"legs"} and "arrive" in query_args["properties"]["legs"]["items"]["properties"]
+    arrive = query_args["properties"]["legs"]["items"]["properties"]["arrive"]["description"]
+    assert "planned on board" in arrive and "no room to price" not in arrive  # D-57: no room only once the ride is checked
     assert "date" in query_args["description"] and "place" in query_args["description"] and "YYYY-MM-DD" in query_args["description"]
     assert "from" in query_args["description"] and "to" in query_args["description"]
     assert "read_from" in query_args["description"] and "propose" in query_args["description"]

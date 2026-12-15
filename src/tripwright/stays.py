@@ -14,7 +14,12 @@ The links legs are kept in the service's memory for 12 hours, like a fare, and n
 
 Only dates and places: no clock times (a links leg has none), no model (principle 8). So a night here is a night the
 dates put somewhere; whether the user sleeps there (an arrival after midnight, a night on a bus or at an airport needs no
-room) is the host's call, and the step says so. A stay of more than MAX_NIGHTS nights is a trip's destination, not a
+room) is the host's call, and the step says so, unless the host declared it: a links leg's `arrive`, a later day
+than its date (a night bus or train, a red-eye flight), makes the nights up to then ones planned on board: no room
+once the host has checked the ride's times, else arriving the day before and staying the night is another way, priced
+as usual (2026-12-15: hosts that had not checked the night train skipped the room all the same); a next leg that
+leaves before that day is said to clash. A stay of more than MAX_NIGHTS nights
+is a trip's destination, not a
 stop on the way: whether the user needs a room there is a question of its own, and pricing one in every flight answer
 would be noise. A night at the trip's start (the earliest leg's origin), or one the plan already gives a base or a stay
 booking, gets nothing.
@@ -22,7 +27,7 @@ booking, gets nothing.
 from __future__ import annotations
 
 import re
-from datetime import date as Date
+from datetime import date as Date, timedelta
 from functools import cache
 
 MAX_NIGHTS = 2
@@ -400,7 +405,8 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
     come in any order and hold alternatives (two buses on two days): each arrival is read on its own, and one place and
     check-in is given once. A leg within one place (Newark to JFK, both New York) neither arrives nor leaves: a
     same-day change of airport does not take the night away. `booked` holds the check-in dates the plan already
-    sleeps somewhere."""
+    sleeps somewhere. A leg's fifth item is the day it arrives, as the host declared it (`arrive` on a links leg); a
+    later day than its date is a ride (`ride_nights`)."""
     dated = []
     for leg in legs:
         when = day(leg[2])
@@ -410,16 +416,25 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
         start, there = keys(leg[0], by), keys(leg[1], by)
         if start & there:
             continue
-        dated.append((leg[0], leg[1], when, start, there, by))
+        dated.append((leg[0], leg[1], when, start, there, by, day(leg[4]) if len(leg) > 4 and leg[4] else None))
     if not dated:
         return []
-    home = min(dated, key=lambda leg: leg[2])[3]
+    # on the first day a declared ride's origin is where the trip starts: a leg leaving its destination that day clashes
+    home = min(dated, key=lambda leg: (leg[2], not ride(leg)))[3]
     found, seen = [], set()
-    for origin, destination, arrived, start, there, by in dated:
+    # a declared ride first, so its nights on board hold their place and day whatever order the legs came in (a leg
+    # sent before without arrive, or spelt another way, reads as arriving that day)
+    for origin, destination, arrived, start, there, by, reached in sorted(dated, key=lambda leg: not ride(leg)):
         if not there or there & home:
             continue
         onward = sorted((leg for leg in dated if leg[3] & there and not leg[4] & there and leg[2] >= arrived),
                         key=lambda leg: leg[2])
+        if ride((origin, destination, arrived, start, there, by, reached)):
+            for each in ride_nights(origin, destination, arrived, reached, by, onward, booked or set()):
+                if night_key(each) not in seen:
+                    seen.add(night_key(each))
+                    found.append(each)
+            continue
         if not onward or onward[0][2] == arrived:
             continue
         leaves = onward[0]
@@ -435,6 +450,73 @@ def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:
         seen.add(key)
         found.append(night)
     return sorted(found, key=lambda night: night["checkin"])
+
+
+def same_leg(one: tuple, other: tuple) -> bool:
+    """Two legs (from, to, date, by, ...) that are one leg however its places are written ("Wien Hbf" and "Vienna")."""
+    by = mode(one)
+    return (one[2] == other[2] and by == mode(other) and bool(keys(one[0], by) & keys(other[0], by))
+            and bool(keys(one[1], by) & keys(other[1], by)))
+
+
+def ride(leg: tuple) -> bool:
+    """A read leg (`nights`) the host declared to arrive on a later day than it leaves."""
+    return bool(leg[6] and leg[6] > leg[2])
+
+
+def ride_nights(origin: str, destination: str, left: Date, reached: Date, by: str | None, onward: list[tuple],
+                booked: set[str]) -> list[dict]:
+    """A declared ride's nights, given the legs that leave its place on or after the day it leaves (2026-12-15
+    review). The nights up to the day it arrives are on board, whatever comes after (a room there is only the other
+    way, so no cap and no `booked`). A next leg that leaves before that day, the day the ride leaves included, is a
+    clash: said, not guessed away, every such leg (`clash`, each said once: `to_say`). From the day it arrives to the
+    first leg that leaves on or after it is a room, read as any night is, from that day: at most MAX_NIGHTS, none on a
+    date the plan already sleeps somewhere. No leg leaving (the host sent the night ride alone, or as the last leg): the
+    nights on board all the same, with no leg to leave by (2026-12-15: 10 of 12 hosts that marked the night train sent
+    it alone). Whether a night on board needs a room after all (the ride not checked) is the host's call, which the
+    step names."""
+    early = [leg for leg in onward if leg[2] < reached]
+    later = [leg for leg in onward if leg[2] >= reached]
+    place = shown(destination, by)
+    came = f"{origin} → {destination} {left.isoformat()}"
+    board = dict(place=place, checkin=left.isoformat(), checkout=reached.isoformat(), nights=(reached - left).days,
+                 arrive=came, **({"leave": f"{later[0][0]} → {later[0][1]} {later[0][2].isoformat()}"} if later else {}),
+                 on_board=dict(origin=origin, destination=destination, date=left.isoformat(), arrive=reached.isoformat(),
+                               by=by),
+                 **({"clash": [f"{leg[0]} → {leg[1]} {leg[2].isoformat()}" for leg in early]} if early else {}))
+    made = [board]
+    if later and later[0][2] > reached:
+        leaves = later[0]
+        count = (leaves[2] - reached).days
+        if count <= MAX_NIGHTS and reached.isoformat() not in booked:
+            made.append(dict(place=place, checkin=reached.isoformat(), checkout=leaves[2].isoformat(), nights=count,
+                             arrive=came, leave=f"{leaves[0]} → {leaves[1]} {leaves[2].isoformat()}",
+                             reached=reached.isoformat()))
+    return made
+
+
+def clash_key(night: dict, leg: str) -> tuple:
+    """What a session remembers of one told clash: the night and the leg that leaves before the ride arrives."""
+    return night_key(night) + ("clash", leg)
+
+
+def said_keys(night: dict) -> list[tuple]:
+    """What a session remembers as told when a night is said: the night, and each clash it says."""
+    return [night_key(night)] + [clash_key(night, leg) for leg in night.get("clash") or ()]
+
+
+def to_say(night: dict, told: set, mine: set | frozenset = frozenset()) -> dict | None:
+    """A night as it is said now, or None. A clash is said with the legs not told yet or sent in this call: a leg
+    stays in the session for 12 hours, so one told clash said again would repeat after the dates are put right, and a
+    new clash must not hide behind an old one (2026-12-15 review). Without such a leg, the night as any other: when
+    this call's legs make it, or it was not told yet."""
+    clash = [leg for leg in night.get("clash") or () if leg in mine or clash_key(night, leg) not in told]
+    if clash:
+        return dict(night, clash=clash)
+    plain = {key: value for key, value in night.items() if key != "clash"}
+    if night["arrive"] in mine or plain.get("leave") in mine or night_key(plain) not in told:
+        return plain
+    return None
 
 
 GROUND_MODES = {"ground", "bus", "coach", "train", "rail", "railway", "ferry", "boat", "car", "drive", "taxi", "walk",
@@ -524,21 +606,97 @@ def claim(night: dict, adults: int = 1, language: str = "zh") -> str:
 
 
 def listing(night: dict, language: str) -> str:
-    """One night as the step lists it."""
+    """One night as the step lists it. A night on board says so, one or two nights; a room after a night ride is
+    checked into on the day the ride arrives; a ride that arrives after the next leg leaves says the dates clash."""
+    ride = night.get("on_board")
+    if ride:
+        first = day(night["checkin"])
+        dates = [(first + timedelta(days=step)).isoformat() for step in range(night["nights"])]
+        leg = f"{ride['origin']} → {ride['destination']}"
+        if language == "en":
+            nights = f"the night of {dates[0]}" if len(dates) == 1 else f"the nights of {', '.join(dates[:-1])} and {dates[-1]}"
+            said = f"{night['place']}, {nights} planned on board ({leg}, leaves {ride['date']}, arrives {ride['arrive']}"
+            if night.get("clash"):
+                legs = night["clash"]
+                return said + f"; but {', '.join(legs)} {'leaves' if len(legs) == 1 else 'leave'} before that: the dates clash)"
+            return said + (f"; leave {night['leave']})" if night.get("leave") else ")")
+        nights = f"{dates[0]} 晚" if len(dates) == 1 else f"{'、'.join(dates)} {len(dates)} 晚"
+        aboard = "打算在飞机上过" if ride.get("by") == "air" else "打算在车上过"
+        said = f"{night['place']} {nights}{aboard}（{leg} {ride['date']} 出发、{ride['arrive']} 到"
+        if night.get("clash"):
+            return said + f"；可 {'、'.join(night['clash'])} 在那之前就走，日期对不上）"
+        return said + (f"；{night['leave']} 走）" if night.get("leave") else "）")
+    if night.get("reached"):
+        if language == "en":
+            return (f"{night['place']}, {night['checkin']} to {night['checkout']} (arrive {night['arrive']} overnight, "
+                    f"on {night['reached']}; leave {night['leave']})")
+        return (f"{night['place']} {night['checkin']} 入住、{night['checkout']} 退房（{night['arrive']} 出发、"
+                f"{night['reached']} 到，{night['leave']} 走）")
     if language == "en":
         return f"{night['place']}, {night['checkin']} to {night['checkout']} (arrive {night['arrive']}, leave {night['leave']})"
     return f"{night['place']} {night['checkin']} 入住、{night['checkout']} 退房（{night['arrive']} 到，{night['leave']} 走）"
 
 
-def say(found: list[dict], language: str = "zh") -> str:
-    """The step, as one to do before answering (2026-12-13: told "if the plan sleeps there, price that night too",
-    hosts in 10 replays wrote "I haven't priced a hotel, I can if you like" and priced none). It says the trivago call
-    is filled in only when it is: a place without coordinates leaves them to the host (2026-12-13 review)."""
+def calling(found: list[dict], language: str) -> str:
+    """Step 1's trivago call: as given when every night's coordinates are filled in, else with the city centre's."""
     filled = all(isinstance(trivago(night)["arguments"]["latitude"], float) for night in found)
     if language == "en":
-        listed = "; ".join(listing(night, language) for night in found)
-        call = ("make the night's `trivago` call as given (its arguments are filled in)" if filled else
+        return ("make the night's `trivago` call as given (its arguments are filled in)" if filled else
                 "make the night's `trivago` call, first putting the city centre's coordinates where it has angle brackets")
+    return "照那一晚的 trivago 原样调（参数已填好）" if filled else "照那一晚的 trivago 调，尖括号里的经纬度先填上那座城中心的"
+
+
+def aboard(board: list[dict], language: str = "zh", *, alone: bool = True) -> str:
+    """The nights planned on board (2026-12-14: a night ride the host marked with `arrive` was still listed as "arrive
+    that day, check in that day"), with the premise (2026-12-15: hosts that had not checked the night train skipped
+    the room all the same): no room once the ride's times are checked, else the night is priced as another way.
+    Alone it carries the steps; after a night with a room it points to them."""
+    if language == "en":
+        listed = "; ".join(listing(night, language) for night in board)
+        if not alone:
+            return (f" Planned on board: {listed}. If you have checked that ride's departure and arrival times, the night "
+                    "needs no room; if not, take arriving the day before and staying the night as another way: price it "
+                    "with steps 1 and 2 and give both ways in the answer.")
+        return (f"Before you answer, settle the night on the way; do not offer to look it up later: {listed}. If you have "
+                "checked this ride's departure and arrival times, the night needs no room: say so. If not, take arriving "
+                "the day before and staying the night as another way, and price that night as usual: 1. With trivago "
+                f"connected, {calling(board, language)}; without it, give the night's `links` and say the price is on the "
+                "page. 2. Record each room price you quote first: query(kind='web_evidence', "
+                "arguments=stay.record.arguments), with the night's `claim`. 3. In the answer give both ways: this ride, "
+                "or arriving the day before with two or three rooms.")
+    listed = "；".join(listing(night, language) for night in board)
+    if not alone:
+        return (f"另有打算在车上或飞机上过的夜：{listed}。已核到那一程的班次和到达时间就不用订房；没核到，就把“前一天到、住一晚”"
+                "当另一条路，照上面①②查那一晚的房价，回答里两条路并列。")
+    return (f"写回答前先定途中这一晚怎么过，不要改成问用户要不要查：{listed}。已核到这一程的班次和到达时间，这一晚就不用订房，"
+            "回答里说一句；没核到，就把“前一天到、住一晚”当另一条路，照常查这一晚的房价："
+            f"① 连着 trivago：{calling(board, language)}；没连就给那一晚的 links，写明价在页面上。"
+            "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
+            "③ 回答里两条路并列：坐这一程，或前一天到、住一晚（给两三家房价）。")
+
+
+def say(found: list[dict], language: str = "zh", *, priced: list[dict] | None = None) -> str:
+    """The step, as one to do before answering (2026-12-13: told "if the plan sleeps there, price that night too",
+    hosts in 10 replays wrote "I haven't priced a hotel, I can if you like" and priced none). It says the trivago call
+    is filled in only when it is: a place without coordinates leaves them to the host (2026-12-13 review). Nights
+    planned on board come after the step, or alone with their premise and steps (`aboard`); a night whose dates clash
+    only asks to check them, with no room to price until they are (2026-12-15 review). Step 1 says the trivago call
+    is filled in only when it is for every night it may price (`priced`)."""
+    rooms = [night for night in found if not night.get("on_board")]
+    board = [night for night in found if night.get("on_board") and not night.get("clash")]
+    clashed = [night for night in found if night.get("clash")]
+    if board or clashed:
+        said = say(rooms, language, priced=rooms + board) if rooms else ""
+        if board:
+            said += aboard(board, language, alone=not rooms)
+        if clashed:
+            listed = ("; " if language == "en" else "；").join(listing(night, language) for night in clashed)
+            said += (f"{' ' if said else ''}Before you answer, check the dates with the user: {listed}." if language == "en"
+                     else f"写回答前先和用户核日期：{listed}。")
+        return said
+    call = calling(priced or found, language)
+    if language == "en":
+        listed = "; ".join(listing(night, language) for night in found)
         return (f"Before you answer, price the night on the way; do not offer to look it up later: {listed}. The total "
                 f"includes this night. 1. With trivago connected, {call}; without it, give the night's `links` and say "
                 "the price is on the page. 2. Record each room price you quote first: query(kind='web_evidence', "
@@ -547,7 +705,6 @@ def say(found: list[dict], language: str = "zh") -> str:
                 "arrives the next day or after midnight, or the night is spent on a bus or at an airport, and say why "
                 "(dates are each leg's departure date).")
     listed = "；".join(listing(night, language) for night in found)
-    call = "照那一晚的 trivago 原样调（参数已填好）" if filled else "照那一晚的 trivago 调，尖括号里的经纬度先填上那座城中心的"
     return (f"写回答前先查途中这一晚的房价，不要改成问用户要不要查：{listed}。总价要把这一晚算进去。"
             f"① 连着 trivago：{call}；没连就给那一晚的 links，写明价在页面上。"
             "② 写进回答的每个房价先记一条：query(kind='web_evidence', arguments=stay.record.arguments)，claim 照那一晚的 claim 填。"
@@ -556,11 +713,26 @@ def say(found: list[dict], language: str = "zh") -> str:
 
 
 def reminder(found: list[dict], language: str = "zh") -> str:
-    """What a fare's `say` adds when its recording tells a night: the line hosts follow points to the step."""
-    listed = ("; " if language == "en" else "；").join(f"{night['place']} {night['checkin']}" for night in found)
-    if language == "en":
-        return f" Before answering, one more step: price the night on the way ({listed}) as `stay` says, and add it to the total."
-    return f"写回答前还有一步：照 stay 查途中那一晚（{listed}）的房价、记价，总价算进去。"
+    """What a fare's `say` adds when its recording tells a night: the line hosts follow points to the step. A ride
+    that arrives after the next leg leaves asks to check the dates instead (2026-12-15 review)."""
+    rooms = [night for night in found if not night.get("on_board")]
+    clashes = [night["on_board"] | dict(leave="、".join(night["clash"]) if language != "en" else ", ".join(night["clash"]))
+               for night in found if night.get("clash")]
+    said = ""
+    if rooms:
+        listed = ("; " if language == "en" else "；").join(f"{night['place']} {night['checkin']}" for night in rooms)
+        said = (f" Before answering, one more step: price the night on the way ({listed}) as `stay` says, and add it to the total."
+                if language == "en" else f"写回答前还有一步：照 stay 查途中那一晚（{listed}）的房价、记价，总价算进去。")
+    if clashes and language == "en":
+        said += " Before answering, check the dates with the user: " + "; ".join(
+            f"{each['origin']} → {each['destination']} {each['date']} arrives {each['arrive']}, after {each['leave']} "
+            f"{'leave' if ', ' in each['leave'] else 'leaves'}"
+            for each in clashes) + " (see `stay`)."
+    elif clashes:
+        said += "写回答前先和用户核日期：" + "；".join(
+            f"{each['origin']} → {each['destination']} {each['date']} 那一程 {each['arrive']} 才到，{each['leave']} 却在那之前就走"
+            for each in clashes) + "（见 stay）。"
+    return said
 
 
 def block(found: list[dict], language: str = "zh", *, adults: int = 1, currency: str | None = None) -> dict:
@@ -570,7 +742,10 @@ def block(found: list[dict], language: str = "zh", *, adults: int = 1, currency:
 
     words = "en" if language == "en" else "zh"
     listed = []
-    for night in found:
+    for night in found:  # a night planned on board too: a room there is the other way when the ride is not checked
+        if night.get("clash"):  # but not while its dates clash: they are checked first
+            listed.append(dict(night))
+            continue
         try:
             rows = links.search_links(place=night["place"], checkin=night["checkin"], checkout=night["checkout"],
                                       adults=adults, currency=currency)
@@ -578,4 +753,7 @@ def block(found: list[dict], language: str = "zh", *, adults: int = 1, currency:
             rows = []
         listed.append(dict(night, trivago=trivago(night, adults, words),
                            links=[dict(site=row["site"], url=row["url"]) for row in rows], claim=claim(night, adults, words)))
-    return dict(say=say(found, words), nights=listed, record=fares.RECORD[words])
+    # the record template also with nights planned on board only: step 2 records the other way's room with it; with
+    # clashes only there is no room to record yet
+    to_price = any(not night.get("clash") for night in found)
+    return dict(say=say(found, words), nights=listed, **({"record": fares.RECORD[words]} if to_price else {}))

@@ -102,6 +102,16 @@ NewTripArgument = Annotated[str | None, WithJsonSchema({
 QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
     "type": "object",
     "additionalProperties": True,
+    # links legs in the parameter table, with `arrive`: hosts fill what the table lists (2026-12-14: a sentence in the
+    # description was used 0/12, a schema field 12/12)
+    "properties": {"legs": {"type": "array", "description": "links: the legs to search", "items": {
+        "type": "object", "required": ["from", "to", "date"], "properties": {
+            "from": {"type": "string"}, "to": {"type": "string"},
+            "date": {"type": "string", "description": "YYYY-MM-DD departure date"},
+            "by": {"type": "string", "description": "air (default), bus or train"},
+            "arrive": {"type": "string", "description": (
+                "YYYY-MM-DD arrival date, when a later day than date (a night bus or train): that night is planned "
+                "on board")}}}}},
     "description": (
         "Arguments for the chosen kind. For web_evidence with type='fare' (web/connector prices with a url; "
         "read_from is 'page', 'search_snippet' or 'connector' — put URL-less user-stated prices in propose, "
