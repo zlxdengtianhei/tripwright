@@ -175,7 +175,8 @@ async def probe(session) -> dict:
     listing = await session.list_tools()
     schemas = {tool.name: tool.input_schema for tool in listing.tools}
     arguments = schemas["query"]["properties"]["arguments"]
-    results["schema"] = (False, arguments["type"] == "object" and "properties" not in arguments, "")
+    results["schema"] = (False, arguments["type"] == "object" and arguments.get("additionalProperties") is True
+                         and set(arguments.get("properties", {})) == {"legs"}, "")  # only the links legs are listed
     for label, path, value, reason in [("start", ("start",), [], "arguments.day.start must be an object"),
                                        ("stay", ("candidates", 0, "stay"), [], "arguments.day.candidates.0.stay must be an integer, got array"),
                                        ("deps", ("overrides", 0, "deps", 0, 0), [], "arguments.day.overrides.0.deps.0.0 must be a string, got array"),

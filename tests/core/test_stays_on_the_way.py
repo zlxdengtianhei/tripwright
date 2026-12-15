@@ -792,3 +792,101 @@ def test_structured_leg_end_preserves_airport_type_ground_town_name(make, monkey
         ("Paris", "2027-06-01", "2027-06-02"),
         ("Beauvais", "2027-06-02", "2027-06-03"),
     ]
+
+
+# --- a night ride the host marks with `arrive`: that night is on board, not a night to price (2026-12-14) -------
+
+NIGHT_BUS = {"from": "Vienna", "to": "Paris", "date": "2027-04-10", "by": "bus", "arrive": "2027-04-11"}
+FLY_ON_ARRIVAL = {"from": "CDG", "to": "LHR", "date": "2027-04-11"}
+
+
+def test_a_night_ride_marked_with_arrive_is_a_night_on_board_and_no_room_is_asked_for(make, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    answer = query(service, "links", legs=[NIGHT_BUS, FLY_ON_ARRIVAL])
+    [night] = answer["stay"]["nights"]
+    assert night["on_board"] == dict(origin="Vienna", destination="Paris", date="2027-04-10", arrive="2027-04-11", by="ground")
+    assert "trivago" not in night and "claim" not in night
+    assert answer["stay"]["say"] == ("在车上或飞机上过的夜不用查房价：Paris 2027-04-10 晚在车上（Vienna → Paris 2027-04-10 出发、"
+                                     "2027-04-11 到；CDG → LHR 2027-04-11 走）。")
+    assert "stay" not in fare(service, "CDG→LHR 2027-04-11 08:00, 1 adult")  # no reminder for a night on board
+    english = stays.say([night], "en")
+    assert english == ("On board, no room to price: Paris, the night of 2027-04-10 on board (Vienna → Paris, leaves "
+                       "2027-04-10, arrives 2027-04-11; leave CDG → LHR 2027-04-11).")
+
+
+def test_after_the_day_a_night_ride_arrives_the_nights_are_counted_as_ever():
+    found = stays.nights([("Vienna", "Paris", "2027-04-10", "ground", "2027-04-11"), ("CDG", "LHR", "2027-04-12", "air")])
+    assert [(each["checkin"], each["checkout"], each["nights"], bool(each.get("on_board"))) for each in found] == [
+        ("2027-04-10", "2027-04-11", 1, True), ("2027-04-11", "2027-04-12", 1, False)]
+    said = stays.say(found)
+    assert said.startswith("写回答前先查途中这一晚的房价，不要改成问用户要不要查：Paris 2027-04-11 入住、2027-04-12 退房"
+                           "（Vienna → Paris 2027-04-10 出发、2027-04-11 到，CDG → LHR 2027-04-12 走）。")
+    assert said.endswith("在车上或飞机上过的夜不用查房价：Paris 2027-04-10 晚在车上（Vienna → Paris 2027-04-10 出发、2027-04-11 到；"
+                         "CDG → LHR 2027-04-12 走）。")
+    booked = stays.nights([("Vienna", "Paris", "2027-04-10", "ground", "2027-04-11"), ("CDG", "LHR", "2027-04-12", "air")],
+                          booked={"2027-04-11"})
+    assert [each["checkin"] for each in booked] == ["2027-04-10"]  # the plan already sleeps somewhere on the 11th
+
+
+def test_without_arrive_or_with_arrive_on_its_own_date_the_answer_is_as_before(make, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    plain = {key: value for key, value in NIGHT_BUS.items() if key != "arrive"}
+    before = query(make(None, router=offline), "links", legs=[plain, FLY_ON_ARRIVAL])
+    same_day = query(make(None, router=offline), "links", legs=[dict(NIGHT_BUS, arrive="2027-04-10"), FLY_ON_ARRIVAL])
+    assert same_day == before and "on_board" not in before["stay"]["nights"][0]
+    assert "Paris 2027-04-10 入住、2027-04-11 退房" in before["stay"]["say"]
+
+
+def test_two_nights_on_board_are_both_named():
+    [night] = stays.nights([("Vienna", "Lisbon", "2027-04-10", "ground", "2027-04-12"), ("LIS", "LHR", "2027-04-12", "air")])
+    assert night["nights"] == 2
+    assert "Lisbon 2027-04-10、2027-04-11 2 晚在车上" in stays.say([night])
+    assert "the nights of 2027-04-10 and 2027-04-11 on board" in stays.say([night], "en")
+
+
+def test_a_ride_that_arrives_after_the_next_leg_leaves_says_the_dates_clash():
+    [night] = stays.nights([("Vienna", "Paris", "2027-04-10", "ground", "2027-04-12"), ("CDG", "LHR", "2027-04-11", "air")])
+    assert night["clash"] and night["on_board"]["arrive"] == "2027-04-12" and night["checkout"] == "2027-04-11"
+    assert "可 CDG → LHR 2027-04-11 在那之前就走，日期对不上，先核" in stays.say([night])
+    assert "the dates clash, check them" in stays.say([night], "en")
+
+
+def test_a_red_eye_flight_marked_with_arrive_is_a_night_on_the_plane():
+    [night] = stays.nights([("JFK", "LHR", "2027-04-10", "air", "2027-04-11"), ("LHR", "CDG", "2027-04-11", "air")])
+    assert "London 2027-04-10 晚在飞机上" in stays.say([night]) and night["on_board"]["by"] == "air"
+
+
+@pytest.mark.parametrize("leg, words", [
+    (dict(NIGHT_BUS, arrive="2027-04-09"), "arrive 2027-04-09 is before the leg's date 2027-04-10"),
+    (dict(NIGHT_BUS, arrive="2027-04-32"), "arrive is a date, YYYY-MM-DD, got '2027-04-32'"),
+    (dict(NIGHT_BUS, arrive="2027-04"), "arrive is a date, YYYY-MM-DD, got '2027-04'"),
+    (dict(NIGHT_BUS, arrive="11 April"), "arrive is a date, YYYY-MM-DD, got '11 April'"),
+    (dict(NIGHT_BUS, date="2027-04"), "arrive goes with a full date on the leg (YYYY-MM-DD), got date '2027-04'"),
+], ids=["before", "day-32", "month", "words", "leg-month"])
+def test_a_wrong_arrive_is_refused(make, monkeypatch, leg, words):
+    import re
+
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    with pytest.raises(ValueError, match=re.escape(words)):
+        query(make(None, router=offline), "links", legs=[leg, FLY_ON_ARRIVAL])
+
+
+def test_arrive_hides_no_other_wrong_argument(make, monkeypatch):
+    """A leg date that is no real day is refused with the same words with or without arrive (the review of PR #32)."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    outcomes = []
+    for leg in (dict(NIGHT_BUS, date="2027-04-31"), {key: value for key, value in dict(NIGHT_BUS, date="2027-04-31").items() if key != "arrive"}):
+        with pytest.raises(ValueError) as refused:
+            query(make(None, router=offline), "links", legs=[leg, FLY_ON_ARRIVAL])
+        outcomes.append(str(refused.value))
+    assert outcomes[0] == outcomes[1]
+
+
+def test_a_leg_sent_again_with_arrive_counts_as_on_board_for_later_fares(make, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+    service = make(None, router=offline)
+    plain = {key: value for key, value in NIGHT_BUS.items() if key != "arrive"}
+    assert "on_board" not in query(service, "links", legs=[plain, FLY_ON_ARRIVAL])["stay"]["nights"][0]
+    assert query(service, "links", legs=[NIGHT_BUS])["stay"]["nights"][0]["on_board"]
+    assert "stay" not in fare(service, "CDG→LHR 2027-04-11 08:00, 1 adult")
