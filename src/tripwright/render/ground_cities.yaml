@@ -8,12 +8,15 @@
 # for PPLC/PPLA/PPLA2 seats, plus the original 34 cities).
 # country: ISO 3166-1 alpha-2 country code (used to prevent cross-country matches such as "Florence, US").
 # names: how a host may write the city (any of them or the key; case, accents, spaces and hyphens do not matter);
-#        Latin translations from Omio are kept only when corroborated by GeoNames alternateNames; admin suffixes,
-#        landmarks, broken strings and cross-country flight_places.tsv conflicts are excluded.
+#        Omio translations (Latin and zh/zh_TW) are kept only when corroborated by GeoNames alternateNames or
+#        same-country flight_places.tsv city names; aliases matching another country's city name in cities15000.txt,
+#        admin suffixes, landmarks, broken strings and cross-country flight_places.tsv conflicts are excluded.
+# prefix_names: on the original 34 seed cities only, `main`'s exact pre-expansion spelling list used solely by
+#               ground_city_lookup's legacy first-word fallback (neither wider nor narrower than `main`).
 # omio: the city name Omio's documented link searches by (departurePosTerm); read from Omio's own place lookup.
 # flixbus: optional city ID (UUID) its search page takes; city level, country, distance and city-name checked, unique.
-# stations: optional rail stations returned by Omio's positions suggest API for this city (exact folded match, each with
-#           source; airports, bare station words and generic "<City> Station" names are excluded).
+# stations: optional rail/bus stations returned by Omio's positions suggest API for this city (exact folded match, each
+#           with source; airports, bare station words and generic "<City> Station" names are excluded).
 # hostelworld: optional city ID its search page needs; read from the search link on that city's own page.
 # vio: optional place ID Vio's hotel search needs; read from the city's own page listed in Vio's public sitemap.
 # Read 2026-12-14. Each `source` is the address the entry was read from.
@@ -25,31 +28,31 @@ cities:
     flixbus: {id: "d8c734b8-e368-4a54-a632-a12170c92c63", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=A%20Coru%C3%B1a&lang=en"}
   aalborg:
     country: "DK"
-    names: ["Aalborg", "奥尔堡", "Ålborg", "奧爾堡"]
+    names: ["Aalborg", "奥尔堡", "Ålborg"]
     omio: {name: "Aalborg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Aalborg&limit=20"}
     flixbus: {id: "40e1761c-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Aalborg&lang=en"}
     stations:
       - {name: "Aalborg st", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Aalborg&limit=20"}
   aarhus:
     country: "DK"
-    names: ["Aarhus", "Århus", "奥胡斯", "奧胡斯"]
+    names: ["Aarhus", "Århus", "奥胡斯"]
     omio: {name: "Aarhus", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Arhus&limit=20"}
     flixbus: {id: "40e0927c-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Aarhus&lang=en"}
   aberdeen:
     country: "GB"
-    names: ["Aberdeen", "阿伯丁", "亞伯丁"]
+    names: ["Aberdeen", "阿伯丁"]
     omio: {name: "Aberdeen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Aberdeen&limit=20"}
     flixbus: {id: "4588b4ab-79ea-4c6d-88ae-30b58611f263", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Aberdeen&lang=en"}
   aix-en-provence:
     country: "FR"
-    names: ["Aix-en-Provence", "普罗旺斯地区艾克斯", "普羅旺斯地區艾克斯"]
+    names: ["Aix-en-Provence", "普罗旺斯地区艾克斯"]
     omio: {name: "Aix-en-Provence", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Aix-en-Provence&limit=20"}
     flixbus: {id: "40dfe54b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Aix-en-Provence&lang=en"}
     stations:
       - {name: "Aix-en-Provence TGV", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Aix-en-Provence&limit=20"}
   albacete:
     country: "ES"
-    names: ["Albacete", "阿尔巴塞特", "阿爾巴塞特"]
+    names: ["Albacete"]
     omio: {name: "Albacete", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Albacete&limit=20"}
     flixbus: {id: "5cd0f104-6163-4ee7-90dd-04550934fd18", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Albacete&lang=en"}
     stations:
@@ -79,7 +82,7 @@ cities:
     flixbus: {id: "40e0bdb5-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Alessandria&lang=en"}
   algeciras:
     country: "ES"
-    names: ["Algeciras", "阿尔赫西拉斯", "阿爾赫西拉斯"]
+    names: ["Algeciras", "阿尔赫西拉斯"]
     omio: {name: "Algeciras", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Algeciras&limit=20"}
     flixbus: {id: "17f23dab-47ca-4c54-8f6c-435e166ed2b1", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Algeciras&lang=en"}
   alicante:
@@ -91,27 +94,28 @@ cities:
       - {name: "Alicante-Terminal", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Alicante&limit=20"}
   almeria:
     country: "ES"
-    names: ["Almería", "阿尔梅里亚", "阿爾梅利亞"]
+    names: ["Almería", "阿尔梅里亚"]
     omio: {name: "Almería", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Almeria&limit=20"}
     flixbus: {id: "bc10a7b9-d61c-4ad8-9054-de82b2c64ceb", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Almer%C3%ADa&lang=en"}
   amadora:
     country: "PT"
-    names: ["Amadora", "阿玛多拉"]
+    names: ["Amadora"]
     omio: {name: "Amadora", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Amadora&limit=20"}
   amersfoort:
     country: "NL"
-    names: ["Amersfoort", "阿姆斯福尔特"]
+    names: ["Amersfoort"]
     omio: {name: "Amersfoort", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Amersfoort&limit=20"}
     stations:
       - {name: "Amersfoort Central", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Amersfoort&limit=20"}
   amiens:
     country: "FR"
-    names: ["Amiens", "亚眠"]
+    names: ["Amiens"]
     omio: {name: "Amiens", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Amiens&limit=20"}
     flixbus: {id: "40dfe705-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Amiens&lang=en"}
   amsterdam:
     country: "NL"
     names: ["Amsterdam", "阿姆斯特丹", "Amesterdão", "Amszterdam"]
+    prefix_names: ["Amsterdam", "阿姆斯特丹"]
     omio: {name: "Amsterdam", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Amsterdam&limit=20"}
     flixbus: {id: "40dde3b8-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Amsterdam&lang=en"}
     stations:
@@ -124,7 +128,7 @@ cities:
     vio: {id: 47319, source: "https://www.vio.com/p/47319/en/the-netherlands/amsterdam"}
   ancona:
     country: "IT"
-    names: ["Ancona", "安科纳", "Ancône", "Ankona", "安科納"]
+    names: ["Ancona", "安科纳", "Ancône", "Ankona"]
     omio: {name: "Ancona", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ancona&limit=20"}
     flixbus: {id: "40df3877-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ancona&lang=en"}
     stations:
@@ -135,19 +139,19 @@ cities:
     omio: {name: "Anderlecht", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Anderlecht&limit=20"}
   andria:
     country: "IT"
-    names: ["Andria", "安德里亚"]
+    names: ["Andria"]
     omio: {name: "Andria", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Andria&limit=20"}
     flixbus: {id: "40e2a99f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Andria&lang=en"}
   angers:
     country: "FR"
-    names: ["Angers", "安格斯", "昂熱"]
+    names: ["Angers"]
     omio: {name: "Angers", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Angers&limit=20"}
     flixbus: {id: "40dfe7c7-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Angers&lang=en"}
     stations:
       - {name: "Angers Saint-Laud", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Angers&limit=20"}
   antwerp:
     country: "BE"
-    names: ["Antwerp", "安特卫普", "Antwerpen", "Anvers", "Anversa", "Amberes", "Antwerpia", "Antverpy", "Antuérpia", "安特衛普"]
+    names: ["Antwerp", "安特卫普", "Antwerpen", "Anvers", "Anversa", "Amberes", "Antwerpia", "Antverpy", "Antuérpia"]
     omio: {name: "Antwerp", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Antwerp&limit=20"}
     flixbus: {id: "40dee1a4-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Antwerp&lang=en"}
     stations:
@@ -159,19 +163,19 @@ cities:
       - {name: "Antwerpen-Zuid", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Antwerp&limit=20"}
   apeldoorn:
     country: "NL"
-    names: ["Apeldoorn", "阿珀尔多恩"]
+    names: ["Apeldoorn"]
     omio: {name: "Apeldoorn", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Apeldoorn&limit=20"}
     flixbus: {id: "40e07d89-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Apeldoorn&lang=en"}
     stations:
       - {name: "Apeldoorn De Maten", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Apeldoorn&limit=20"}
   arad:
     country: "RO"
-    names: ["Arad", "阿拉德"]
+    names: ["Arad"]
     omio: {name: "Arad", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Arad&limit=20"}
     flixbus: {id: "40e10c53-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Arad&lang=en"}
   arezzo:
     country: "IT"
-    names: ["Arezzo", "阿雷佐"]
+    names: ["Arezzo"]
     omio: {name: "Arezzo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Arezzo&limit=20"}
     flixbus: {id: "40e2a539-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Arezzo&lang=en"}
     stations:
@@ -182,7 +186,7 @@ cities:
     omio: {name: "Argenteuil", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Argenteuil&limit=20"}
   arnhem:
     country: "NL"
-    names: ["Arnhem", "阿纳姆", "Arnheim", "阿納姆"]
+    names: ["Arnhem", "阿纳姆", "Arnheim"]
     omio: {name: "Arnhem", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Arnhem&limit=20"}
     flixbus: {id: "40dddfdb-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Arnhem&lang=en"}
     stations:
@@ -194,19 +198,19 @@ cities:
     flixbus: {id: "d672b263-63d4-4741-a4a3-475437d31e9c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Athens&lang=en"}
   augsburg:
     country: "DE"
-    names: ["Augsburg", "奥格斯堡", "Augsbourg", "Augsburgo", "奧格斯堡"]
+    names: ["Augsburg", "奥格斯堡", "Augsbourg", "Augsburgo"]
     omio: {name: "Augsburg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Augsburg&limit=20"}
     flixbus: {id: "40da3fd1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Augsburg&lang=en"}
     stations:
       - {name: "Augsburg Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Augsburg&limit=20"}
   aveiro:
     country: "PT"
-    names: ["Aveiro", "阿威罗", "阿維羅"]
+    names: ["Aveiro"]
     omio: {name: "Aveiro", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Aveiro&limit=20"}
     flixbus: {id: "86584bb1-a08f-44e0-a576-c911e85996e5", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Aveiro&lang=en"}
   avignon:
     country: "FR"
-    names: ["Avignon", "阿维尼翁", "Avignone", "Awinion", "亞維儂"]
+    names: ["Avignon", "Avignone", "Awinion"]
     omio: {name: "Avignon", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Avignon&limit=20"}
     flixbus: {id: "40dff20a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Avignon&lang=en"}
     stations:
@@ -214,12 +218,12 @@ cities:
       - {name: "Avignon Centre", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Avignon&limit=20"}
   bacau:
     country: "RO"
-    names: ["Bacău", "巴克烏", "Bákó"]
+    names: ["Bacău"]
     omio: {name: "Bacău", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bacau&limit=20"}
     flixbus: {id: "930ac328-dd44-43e3-aba3-310bbc6bebfb", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bac%C4%83u&lang=en"}
   badajoz:
     country: "ES"
-    names: ["Badajoz", "巴达霍斯", "巴達霍斯"]
+    names: ["Badajoz"]
     omio: {name: "Badajoz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Badajoz&limit=20"}
     flixbus: {id: "d7c48dea-e74b-4f37-8432-92d9846d0319", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Badajoz&lang=en"}
   badalona:
@@ -228,12 +232,12 @@ cities:
     omio: {name: "Badalona", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Badalona&limit=20"}
   baia-mare:
     country: "RO"
-    names: ["Baia Mare", "巴亞馬雷"]
+    names: ["Baia Mare"]
     omio: {name: "Baia Mare", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Baia%20Mare&limit=20"}
     flixbus: {id: "00aebc9d-f202-43f7-a7e1-547d71e96755", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Baia%20Mare&lang=en"}
   bakhmut:
     country: "UA"
-    names: ["Bakhmut", "阿特米夫斯克", "Bachmut", "Bajmut"]
+    names: ["Bakhmut", "Bachmut", "Bajmut"]
     omio: {name: "Bakhmut", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bakhmut&limit=20"}
   balti:
     country: "MD"
@@ -251,7 +255,8 @@ cities:
     omio: {name: "Barakaldo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Barakaldo&limit=20"}
   barcelona:
     country: "ES"
-    names: ["Barcelona", "巴塞罗那", "Barcelone", "Barcellona", "巴賽隆納"]
+    names: ["Barcelona", "巴塞罗那", "Barcelone", "Barcellona"]
+    prefix_names: ["Barcelona", "巴塞罗那"]
     omio: {name: "Barcelona", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Barcelona&limit=20"}
     flixbus: {id: "40e086ed-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Barcelona&lang=en"}
     stations:
@@ -273,18 +278,19 @@ cities:
       - {name: "Bari Palese-Macchie", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bari&limit=20"}
   barking:
     country: "GB"
-    names: ["Barking", "巴金"]
+    names: ["Barking"]
     omio: {name: "Barking", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Barking&limit=20"}
     stations:
       - {name: "Barking Riverside", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Barking&limit=20"}
   barletta:
     country: "IT"
-    names: ["Barletta", "巴雷塔"]
+    names: ["Barletta"]
     omio: {name: "Barletta", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Barletta&limit=20"}
     flixbus: {id: "40e272aa-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Barletta&lang=en"}
   basel:
     country: "CH"
     names: ["Basel", "Bâle", "巴塞尔", "Basilea", "Bazylea", "Basilej", "Basileia", "Bázel", "巴塞爾"]
+    prefix_names: ["Basel", "Bâle", "巴塞尔"]
     omio: {name: "Basel", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Basel&limit=20"}
     flixbus: {id: "40de3026-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Basel&lang=en"}
     stations:
@@ -293,7 +299,7 @@ cities:
     hostelworld: {id: 3514, source: "https://www.hostelworld.com/hostels/europe/switzerland/basel/"}
   basildon:
     country: "GB"
-    names: ["Basildon", "巴斯尔登"]
+    names: ["Basildon"]
     omio: {name: "Basildon", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Basildon&limit=20"}
   basingstoke:
     country: "GB"
@@ -314,7 +320,7 @@ cities:
       - {name: "Belfast Port", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Belfast&limit=20"}
   belgrade:
     country: "RS"
-    names: ["Belgrade", "贝尔格莱德", "Belgrad", "Belgrado", "Bělehrad", "Beograd", "貝爾格勒"]
+    names: ["Belgrade", "贝尔格莱德", "Belgrad", "Belgrado", "Bělehrad", "Beograd"]
     omio: {name: "Belgrade", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Belgrade&limit=20"}
     flixbus: {id: "340bdce6-7eb1-4c50-bd1e-fd43485cdfef", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Belgrade&lang=en"}
   berdyansk:
@@ -323,7 +329,8 @@ cities:
     omio: {name: "Berdyansk", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Berdyansk&limit=20"}
   bergamo:
     country: "IT"
-    names: ["Bergamo", "贝加莫", "Bergame", "貝加莫"]
+    names: ["Bergamo", "贝加莫", "Bergame"]
+    prefix_names: ["Bergamo", "贝加莫"]
     omio: {name: "Bergamo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bergamo&limit=20"}
     flixbus: {id: "40e098df-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bergamo&lang=en"}
     stations:
@@ -336,12 +343,13 @@ cities:
     flixbus: {id: "fb7f04bd-f9fb-4569-9253-71b6d7e78a4e", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bergen&lang=en"}
   bergisch-gladbach:
     country: "DE"
-    names: ["Bergisch Gladbach", "贝尔吉施格拉德巴赫"]
+    names: ["Bergisch Gladbach"]
     omio: {name: "Bergisch Gladbach", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bergisch%20Gladbach&limit=20"}
     flixbus: {id: "40e13bc9-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bergisch%20Gladbach&lang=en"}
   berlin:
     country: "DE"
     names: ["Berlin", "柏林", "Berlino", "Berlijn", "Berlim", "Berliini"]
+    prefix_names: ["Berlin", "柏林"]
     omio: {name: "Berlin", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Berlin&limit=20"}
     flixbus: {id: "40d8f682-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Berlin&lang=en"}
     stations:
@@ -382,14 +390,14 @@ cities:
       - {name: "Białystok Starosielce", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bialystok&limit=20"}
   bielefeld:
     country: "DE"
-    names: ["Bielefeld", "比勒费尔德", "比勒費爾德"]
+    names: ["Bielefeld", "比勒费尔德"]
     omio: {name: "Bielefeld", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bielefeld&limit=20"}
     flixbus: {id: "40dad33a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bielefeld&lang=en"}
     stations:
       - {name: "Bielefeld Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bielefeld&limit=20"}
   bielsko-biala:
     country: "PL"
-    names: ["Bielsko-Biała", "Bielsko-Biala", "比尔斯克-比亚瓦", "Bílsko-Bělá"]
+    names: ["Bielsko-Biała", "Bielsko-Biala", "Bílsko-Bělá"]
     omio: {name: "Bielsko-Biała", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bielsko-Biala&limit=20"}
     flixbus: {id: "b1a97ddc-eb89-4da8-b90d-3f9be5af1fec", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bielsko-Bia%C5%82a&lang=en"}
     stations:
@@ -406,7 +414,7 @@ cities:
     flixbus: {id: "ce828091-8057-46aa-8d69-a62458730e19", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bila%20Tserkva&lang=en"}
   bilbao:
     country: "ES"
-    names: ["Bilbao", "毕尔巴鄂", "Bilbau", "畢爾包"]
+    names: ["Bilbao", "毕尔巴鄂", "Bilbau"]
     omio: {name: "Bilbao", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bilbao&limit=20"}
     flixbus: {id: "40e087a9-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bilbao&lang=en"}
     stations:
@@ -414,13 +422,13 @@ cities:
       - {name: "Bilbao-Concordia", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bilbao&limit=20"}
   birkenhead:
     country: "GB"
-    names: ["Birkenhead", "伯肯海德"]
+    names: ["Birkenhead"]
     omio: {name: "Birkenhead", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Birkenhead&limit=20"}
     stations:
       - {name: "Birkenhead Hamilton Square", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Birkenhead&limit=20"}
   birmingham:
     country: "GB"
-    names: ["Birmingham", "伯明翰", "伯明罕"]
+    names: ["Birmingham", "伯明翰"]
     omio: {name: "Birmingham", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Birmingham&limit=20"}
     flixbus: {id: "5415b966-f8b8-4b27-8620-1641c1a43e45", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Birmingham&lang=en"}
     stations:
@@ -440,7 +448,7 @@ cities:
     omio: {name: "Blackburn", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Blackburn&limit=20"}
   blackpool:
     country: "GB"
-    names: ["Blackpool", "布莱克浦"]
+    names: ["Blackpool"]
     omio: {name: "Blackpool", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Blackpool&limit=20"}
     flixbus: {id: "ebd85e43-8221-4e79-937a-45e43fc65e84", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Blackpool&lang=en"}
     stations:
@@ -455,7 +463,7 @@ cities:
       - {name: "Bochum Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bochum&limit=20"}
   bologna:
     country: "IT"
-    names: ["Bologna", "博洛尼亚", "Bologne", "Bolonia", "Bolonha", "波隆那"]
+    names: ["Bologna", "博洛尼亚", "Bologne", "Bolonia", "Bolonha"]
     omio: {name: "Bologna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bologna&limit=20"}
     flixbus: {id: "40df3653-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bologna&lang=en"}
     stations:
@@ -466,11 +474,11 @@ cities:
       - {name: "Bologna S. Vitale", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bologna&limit=20"}
   bolton:
     country: "GB"
-    names: ["Bolton", "博尔顿", "博爾頓"]
+    names: ["Bolton", "博尔顿"]
     omio: {name: "Bolton", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bolton&limit=20"}
   bolzano:
     country: "IT"
-    names: ["Bolzano", "博尔扎诺", "Bozen", "波札諾"]
+    names: ["Bolzano", "Bozen"]
     omio: {name: "Bolzano", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bolzano&limit=20"}
     flixbus: {id: "40de47eb-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bolzano&lang=en"}
     stations:
@@ -479,7 +487,7 @@ cities:
       - {name: "Bolzano Sud", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bolzano&limit=20"}
   bonn:
     country: "DE"
-    names: ["Bonn", "波恩", "Bona", "波昂"]
+    names: ["Bonn", "波恩", "Bona"]
     omio: {name: "Bonn", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bonn&limit=20"}
     flixbus: {id: "40dadbff-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bonn&lang=en"}
     stations:
@@ -505,7 +513,7 @@ cities:
       - {name: "Bottrop Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bottrop&limit=20"}
   boulogne-billancourt:
     country: "FR"
-    names: ["Boulogne-Billancourt", "布洛涅-比兰库尔"]
+    names: ["Boulogne-Billancourt"]
     omio: {name: "Boulogne-Billancourt", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Boulogne-Billancourt&limit=20"}
   bournemouth:
     country: "GB"
@@ -514,11 +522,11 @@ cities:
     flixbus: {id: "eb50c18c-24d4-4bbf-b544-8457d4f105a6", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bournemouth&lang=en"}
   bracknell:
     country: "GB"
-    names: ["Bracknell", "布拉克内尔"]
+    names: ["Bracknell"]
     omio: {name: "Bracknell", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bracknell&limit=20"}
   braga:
     country: "PT"
-    names: ["Braga", "布拉加"]
+    names: ["Braga"]
     omio: {name: "Braga", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Braga&limit=20"}
     flixbus: {id: "6c664e12-b4d8-40cb-94d1-f2958baba419", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Braga&lang=en"}
   braila:
@@ -528,12 +536,12 @@ cities:
     flixbus: {id: "b55804c3-af77-4960-bd20-b8278d3de73d", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Br%C4%83ila&lang=en"}
   brasov:
     country: "RO"
-    names: ["Braşov", "布拉索夫", "Braszów", "Brassó"]
+    names: ["Braşov", "Braszów", "Brassó"]
     omio: {name: "Braşov", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brasov&limit=20"}
     flixbus: {id: "40e10f3a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bra%C5%9Fov&lang=en"}
   bratislava:
     country: "SK"
-    names: ["Bratislava", "布拉迪斯拉发", "Bratysława", "Pozsony", "布拉提斯拉瓦"]
+    names: ["Bratislava", "布拉迪斯拉发", "Bratysława", "Pozsony"]
     omio: {name: "Bratislava", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bratislava&limit=20"}
     flixbus: {id: "40de54de-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bratislava&lang=en"}
     stations:
@@ -548,7 +556,7 @@ cities:
       - {name: "Breda-Prinsenbeek", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Breda&limit=20"}
   bremen:
     country: "DE"
-    names: ["Bremen", "不来梅", "Brême", "Brema", "Brémy", "不來梅"]
+    names: ["Bremen", "不来梅", "Brême", "Brema", "Brémy"]
     omio: {name: "Bremen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bremen&limit=20"}
     flixbus: {id: "40da6e70-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bremen&lang=en"}
     stations:
@@ -562,7 +570,7 @@ cities:
       - {name: "Bremerhaven Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bremerhaven&limit=20"}
   brescia:
     country: "IT"
-    names: ["Brescia", "布雷西亚", "布雷西亞"]
+    names: ["Brescia", "布雷西亚"]
     omio: {name: "Brescia", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brescia&limit=20"}
     flixbus: {id: "40df2b0e-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Brescia&lang=en"}
     stations:
@@ -574,19 +582,19 @@ cities:
     flixbus: {id: "40dffb4b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Brest&lang=en"}
   brighton:
     country: "GB"
-    names: ["Brighton", "布赖顿", "布萊頓"]
+    names: ["Brighton", "布赖顿"]
     omio: {name: "Brighton", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brighton&limit=20"}
     flixbus: {id: "3e36f13b-b7d7-43e3-b8ad-2a59c322e4fd", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Brighton&lang=en"}
   brindisi:
     country: "IT"
-    names: ["Brindisi", "布林迪西"]
+    names: ["Brindisi"]
     omio: {name: "Brindisi", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brindisi&limit=20"}
     flixbus: {id: "40e09c84-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Brindisi&lang=en"}
     stations:
       - {name: "Brindisi-Perrino", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brindisi&limit=20"}
   bristol:
     country: "GB"
-    names: ["Bristol", "布里斯托"]
+    names: ["Bristol"]
     omio: {name: "Bristol", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Bristol&limit=20"}
     flixbus: {id: "8aa5378a-5f22-429c-88f7-2468ffab2757", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bristol&lang=en"}
     stations:
@@ -607,7 +615,7 @@ cities:
     omio: {name: "Brovary", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brovary&limit=20"}
   bruges:
     country: "BE"
-    names: ["Bruges", "Brugge", "布鲁日", "Brugia", "Bruggy", "Brygge", "布魯日"]
+    names: ["Bruges", "Brugge", "Brugia", "Bruggy", "Brygge"]
     omio: {name: "Bruges", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brugge&limit=20"}
     flixbus: {id: "40df5e22-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bruges&lang=en"}
     stations:
@@ -616,6 +624,7 @@ cities:
   brussels:
     country: "BE"
     names: ["Brussels", "Bruxelles", "Brussel", "布鲁塞尔", "Bruselas", "Bruksela", "Brusel", "Bruxelas", "Bryssel", "Brüsszel", "布魯塞爾"]
+    prefix_names: ["Brussels", "Bruxelles", "Brussel", "布鲁塞尔"]
     omio: {name: "Brussels", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Brussels&limit=20"}
     flixbus: {id: "40de6287-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Brussels&lang=en"}
     stations:
@@ -635,7 +644,8 @@ cities:
     flixbus: {id: "40e110b4-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Bucharest&lang=en"}
   budapest:
     country: "HU"
-    names: ["Budapest", "布达佩斯", "Boedapest", "Budapeszt", "Budapeste", "Budimpešta", "Budapesta", "布達佩斯"]
+    names: ["Budapest", "布达佩斯", "Boedapest", "Budapeszt", "Budapeste", "Budimpešta", "Budapesta"]
+    prefix_names: ["Budapest", "布达佩斯"]
     omio: {name: "Budapest", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Budapest&limit=20"}
     flixbus: {id: "40de6527-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Budapest&lang=en"}
     stations:
@@ -654,7 +664,7 @@ cities:
       - {name: "Burgas-Tovarna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Burgas&limit=20"}
   burgos:
     country: "ES"
-    names: ["Burgos", "布尔戈斯", "布爾戈斯"]
+    names: ["Burgos", "布尔戈斯"]
     omio: {name: "Burgos", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Burgos&limit=20"}
     flixbus: {id: "1544a5aa-38b2-4576-9e0c-e0f7368a96f6", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Burgos&lang=en"}
     stations:
@@ -721,7 +731,7 @@ cities:
       - {name: "Cambridge South", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Cambridge&limit=20"}
   cardiff:
     country: "GB"
-    names: ["Cardiff", "加的夫", "卡地夫"]
+    names: ["Cardiff", "加的夫"]
     omio: {name: "Cardiff", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Cardiff&limit=20"}
     flixbus: {id: "f4310851-ef17-4748-b3ba-8ece22f4fdb0", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Cardiff&lang=en"}
     stations:
@@ -730,31 +740,31 @@ cities:
       - {name: "Cardiff Bay", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Cardiff&limit=20"}
   carlisle:
     country: "GB"
-    names: ["Carlisle", "卡莱尔"]
+    names: ["Carlisle"]
     omio: {name: "Carlisle", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Carlisle&limit=20"}
     flixbus: {id: "3fe3a878-30f7-454b-b312-e9cbc4778418", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Carlisle&lang=en"}
   castellon-de-la-plana:
     country: "ES"
-    names: ["Castellón de la Plana", "Castelló de la Plana", "卡斯特利翁-德拉普拉纳", "卡斯特利翁德拉普拉納"]
+    names: ["Castellón de la Plana", "Castelló de la Plana", "卡斯特利翁德拉普拉納"]
     omio: {name: "Castellón de la Plana", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Castello%20de%20la%20Plana&limit=20"}
     flixbus: {id: "4187f1fa-7482-458f-b706-48827fad3272", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Castell%C3%B3n%20de%20la%20Plana&lang=en"}
   catania:
     country: "IT"
-    names: ["Catania", "卡塔尼亚", "Catane", "Katania", "卡塔尼亞"]
+    names: ["Catania", "Catane", "Katania"]
     omio: {name: "Catania", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Catania&limit=20"}
     flixbus: {id: "fb17adee-7d5b-4b10-8872-e930644061f2", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Catania&lang=en"}
     stations:
       - {name: "Catania Centrale", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Catania&limit=20"}
   catanzaro:
     country: "IT"
-    names: ["Catanzaro", "卡坦扎罗"]
+    names: ["Catanzaro"]
     omio: {name: "Catanzaro", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Catanzaro&limit=20"}
     flixbus: {id: "0b00444b-2a2c-43e9-9c17-06277a1e36cd", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Catanzaro&lang=en"}
     stations:
       - {name: "Catanzaro Lido", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Catanzaro&limit=20"}
   ceske-budejovice:
     country: "CZ"
-    names: ["České Budějovice", "捷克布杰约维采", "Budweis", "Czeskie Budziejowice"]
+    names: ["České Budějovice", "Budweis", "Czeskie Budziejowice"]
     omio: {name: "České Budějovice", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ceske%20Budejovice&limit=20"}
     flixbus: {id: "40de6751-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=%C4%8Cesk%C3%A9%20Bud%C4%9Bjovice&lang=en"}
     stations:
@@ -765,7 +775,8 @@ cities:
     omio: {name: "Ceuta", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ceuta&limit=20"}
   chambery:
     country: "FR"
-    names: ["Chambéry", "尚贝里", "尚貝里"]
+    names: ["Chambéry", "尚贝里"]
+    prefix_names: ["Chambéry", "尚贝里"]
     omio: {name: "Chambéry", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chambery&limit=20"}
     flixbus: {id: "40df5fc1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Chambery&lang=en"}
     stations:
@@ -773,14 +784,14 @@ cities:
     hostelworld: {id: 14373, source: "https://www.hostelworld.com/hostels/europe/france/chambery"}
   charleroi:
     country: "BE"
-    names: ["Charleroi", "沙勒罗瓦", "沙勒羅瓦"]
+    names: ["Charleroi", "沙勒罗瓦"]
     omio: {name: "Charleroi", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Charleroi&limit=20"}
     flixbus: {id: "40df60ba-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Charleroi&lang=en"}
     stations:
       - {name: "Charleroi-Sud", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Charleroi&limit=20"}
   chelmsford:
     country: "GB"
-    names: ["Chelmsford", "切姆斯福德"]
+    names: ["Chelmsford"]
     omio: {name: "Chelmsford", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chelmsford&limit=20"}
     flixbus: {id: "78f99785-cdde-4765-b8c1-10307fedfd36", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Chelmsford&lang=en"}
   cheltenham:
@@ -799,7 +810,7 @@ cities:
       - {name: "Chemnitz Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chemnitz&limit=20"}
   cherkasy:
     country: "UA"
-    names: ["Cherkasy", "切尔卡西", "Tscherkassy", "Tcherkassy", "Čerkasy", "Tsjerkasy", "Czerkasy", "Tjerkasy", "Tšerkasy", "Čerkasi"]
+    names: ["Cherkasy", "Tscherkassy", "Tcherkassy", "Čerkasy", "Tsjerkasy", "Czerkasy", "Tjerkasy", "Tšerkasy", "Čerkasi"]
     omio: {name: "Cherkasy", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Cherkasy&limit=20"}
     flixbus: {id: "1d686eb4-76c0-42be-985f-bc37af6f2bed", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Cherkasy&lang=en"}
   chernihiv:
@@ -811,7 +822,7 @@ cities:
       - {name: "Chernihiv-Pivnichnyi", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chernihiv&limit=20"}
   chernivtsi:
     country: "UA"
-    names: ["Chernivtsi", "切尔诺夫策", "Czernowitz", "Černivci", "Czerniowce", "Černovice", "Tjernivtsi", "Tsjernivtsi", "Tšernivtsi", "Cernăuți"]
+    names: ["Chernivtsi", "Czernowitz", "Černivci", "Czerniowce", "Černovice", "Tjernivtsi", "Tsjernivtsi", "Tšernivtsi", "Cernăuți"]
     omio: {name: "Chernivtsi", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chernivtsi&limit=20"}
     stations:
       - {name: "Chernivtsi-Pivnichna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chernivtsi&limit=20"}
@@ -822,12 +833,12 @@ cities:
     flixbus: {id: "04e8553f-09c8-43d0-9ef5-d31a2289eb89", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Chester&lang=en"}
   chesterfield:
     country: "GB"
-    names: ["Chesterfield", "切斯特菲尔德"]
+    names: ["Chesterfield"]
     omio: {name: "Chesterfield", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chesterfield&limit=20"}
     flixbus: {id: "2241982a-6c18-4d58-b634-7a278d5492d2", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Chesterfield&lang=en"}
   chisinau:
     country: "MD"
-    names: ["Chişinău", "基希讷乌", "Kiszyniów", "Kišiněv", "Kišinjev", "基希訥烏"]
+    names: ["Chişinău", "基希讷乌", "Kiszyniów", "Kišiněv", "Kišinjev"]
     omio: {name: "Chişinău", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chisinau&limit=20"}
     flixbus: {id: "9a929ac8-f5e8-4d16-9794-e3376bb21679", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Chi%C5%9Fin%C4%83u&lang=en"}
   chorzow:
@@ -839,7 +850,7 @@ cities:
       - {name: "Chorzów Miasto", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Chorzow&limit=20"}
   clermont-ferrand:
     country: "FR"
-    names: ["Clermont-Ferrand", "克莱蒙费朗", "克萊蒙費朗"]
+    names: ["Clermont-Ferrand", "克莱蒙费朗"]
     omio: {name: "Clermont-Ferrand", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Clermont-Ferrand&limit=20"}
     flixbus: {id: "40df47f8-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Clermont-Ferrand&lang=en"}
   cluj-napoca:
@@ -863,7 +874,8 @@ cities:
       - {name: "Colchester Town", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Colchester&limit=20"}
   cologne:
     country: "DE"
-    names: ["Cologne", "Köln", "科隆", "Koeln", "Colonia", "Keulen", "Kolonia", "Kolín nad Rýnem"]
+    names: ["Cologne", "Köln", "科隆", "Koeln", "Keulen", "Kolonia", "Kolín nad Rýnem"]
+    prefix_names: ["Cologne", "Köln", "科隆"]
     omio: {name: "Cologne", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Cologne&limit=20"}
     flixbus: {id: "40d91025-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Cologne&lang=en"}
     stations:
@@ -874,7 +886,7 @@ cities:
     hostelworld: {id: 24, source: "https://www.hostelworld.com/hostels/europe/germany/cologne/"}
   como:
     country: "IT"
-    names: ["Como", "科莫", "Côme"]
+    names: ["Como", "科莫"]
     omio: {name: "Como", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Como&limit=20"}
     flixbus: {id: "dd129ead-912c-4052-8e6a-cd441c14d0b6", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Como&lang=en"}
     stations:
@@ -891,6 +903,7 @@ cities:
   copenhagen:
     country: "DK"
     names: ["Copenhagen", "København", "哥本哈根", "Kopenhagen", "Copenhague", "Copenaghen", "Kopenhaga", "Kodaň", "Copenhaga", "Köpenhamn", "Kööpenhamina", "Koppenhága"]
+    prefix_names: ["Copenhagen", "København", "哥本哈根"]
     omio: {name: "Copenhagen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Copenhagen&limit=20"}
     flixbus: {id: "40de7db1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Copenhagen&lang=en"}
     stations:
@@ -936,7 +949,7 @@ cities:
       - {name: "Creteil Pompadour", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Creteil&limit=20"}
   croydon:
     country: "GB"
-    names: ["Croydon", "克罗伊登", "克羅伊登"]
+    names: ["Croydon", "克羅伊登"]
     omio: {name: "Croydon", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Croydon&limit=20"}
   czestochowa:
     country: "PL"
@@ -957,7 +970,7 @@ cities:
       - {name: "Dagenham Dock", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Dagenham&limit=20"}
   darlington:
     country: "GB"
-    names: ["Darlington", "达林顿"]
+    names: ["Darlington"]
     omio: {name: "Darlington", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Darlington&limit=20"}
     flixbus: {id: "b3a1f60b-a70a-416d-90b5-e5fb5ae37983", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Darlington&lang=en"}
   darmstadt:
@@ -992,7 +1005,7 @@ cities:
       - {name: "Dijon-Porte-Neuve", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Dijon&limit=20"}
   dnipro:
     country: "UA"
-    names: ["Dnipro", "第聂伯罗", "Dniepr", "Dnyipro"]
+    names: ["Dnipro", "Dniepr", "Dnyipro"]
     omio: {name: "Dnipro", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Dnipro&limit=20"}
     flixbus: {id: "ad0b2c05-ab24-439c-91e8-a199e2f86286", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Dnipro&lang=en"}
     stations:
@@ -1011,12 +1024,12 @@ cities:
       - {name: "Donetsk 2nd", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Donetsk&limit=20"}
   donostia-san-sebastian:
     country: "ES"
-    names: ["Donostia-San Sebastian", "San Sebastian", "多诺斯蒂亚-圣塞巴斯提安", "Saint-Sébastien", "聖塞巴斯提安"]
+    names: ["Donostia-San Sebastian", "San Sebastian", "Saint-Sébastien"]
     omio: {name: "Donostia-San Sebastian", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=San%20Sebastian&limit=20"}
     flixbus: {id: "40e08d7a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Donostia-San%20Sebastian&lang=en"}
   dordrecht:
     country: "NL"
-    names: ["Dordrecht", "多德雷赫特"]
+    names: ["Dordrecht"]
     omio: {name: "Dordrecht", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Dordrecht&limit=20"}
     flixbus: {id: "40e26674-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Dordrecht&lang=en"}
     stations:
@@ -1040,7 +1053,7 @@ cities:
     omio: {name: "Drammen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Drammen&limit=20"}
   dresden:
     country: "DE"
-    names: ["Dresden", "德累斯顿", "Dresde", "Dresda", "Drezno", "Drážďany", "Drezda", "德勒斯登"]
+    names: ["Dresden", "德累斯顿", "Dresde", "Dresda", "Drezno", "Drážďany", "Drezda"]
     omio: {name: "Dresden", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Dresden&limit=20"}
     flixbus: {id: "40db219f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Dresden&lang=en"}
     stations:
@@ -1065,7 +1078,7 @@ cities:
       - {name: "Dublin Heuston", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Dublin&limit=20"}
   dudley:
     country: "GB"
-    names: ["Dudley", "杜德利"]
+    names: ["Dudley"]
     omio: {name: "Dudley", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Dudley&limit=20"}
     stations:
       - {name: "Dudley Port", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Dudley&limit=20"}
@@ -1088,7 +1101,7 @@ cities:
     flixbus: {id: "f01ea263-40d3-4817-b908-32b6b83828ea", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Durr%C3%ABs&lang=en"}
   dusseldorf:
     country: "DE"
-    names: ["Düsseldorf", "Duesseldorf", "杜塞尔多夫", "杜塞爾多夫"]
+    names: ["Düsseldorf", "Duesseldorf", "杜塞尔多夫"]
     omio: {name: "Düsseldorf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Duesseldorf&limit=20"}
     flixbus: {id: "40d911c7-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=D%C3%BCsseldorf&lang=en"}
     stations:
@@ -1108,7 +1121,7 @@ cities:
       - {name: "Edinburgh Gateway", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Edinburgh&limit=20"}
   eindhoven:
     country: "NL"
-    names: ["Eindhoven", "埃因霍温", "埃因霍溫"]
+    names: ["Eindhoven", "埃因霍温"]
     omio: {name: "Eindhoven", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Eindhoven&limit=20"}
     flixbus: {id: "40e07fbc-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Eindhoven&lang=en"}
     stations:
@@ -1120,12 +1133,12 @@ cities:
     flixbus: {id: "cfbd000e-e82e-4b43-94d4-1f57493f236d", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Elbasan&lang=en"}
   elblag:
     country: "PL"
-    names: ["Elblag", "埃尔布隆格", "Elbing"]
+    names: ["Elblag", "Elbing"]
     omio: {name: "Elblag", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Elblag&limit=20"}
     flixbus: {id: "ef688f18-0861-4f86-9714-4ad79d1b0fe2", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Elblag&lang=en"}
   elche:
     country: "ES"
-    names: ["Elche", "埃尔切", "Elx", "埃爾切"]
+    names: ["Elche", "Elx", "埃爾切"]
     omio: {name: "Elche", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Elche&limit=20"}
     flixbus: {id: "112f389f-1738-4181-8b02-cfc7219697c4", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Elche&lang=en"}
     stations:
@@ -1139,7 +1152,7 @@ cities:
       - {name: "Enschede De Eschmarke", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Enschede&limit=20"}
   erfurt:
     country: "DE"
-    names: ["Erfurt", "埃尔富特", "艾爾福特"]
+    names: ["Erfurt"]
     omio: {name: "Erfurt", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Erfurt&limit=20"}
     flixbus: {id: "40db4593-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Erfurt&lang=en"}
     stations:
@@ -1173,7 +1186,7 @@ cities:
       - {name: "Exeter Central", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Exeter&limit=20"}
   ferrara:
     country: "IT"
-    names: ["Ferrara", "费拉拉"]
+    names: ["Ferrara"]
     omio: {name: "Ferrara", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ferrara&limit=20"}
     flixbus: {id: "40e09774-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ferrara&lang=en"}
     stations:
@@ -1181,7 +1194,8 @@ cities:
       - {name: "Ferrara Via Boschetto station", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ferrara&limit=20"}
   florence:
     country: "IT"
-    names: ["Florence", "Firenze", "Florenz", "佛罗伦萨", "Florencja", "Florencie", "Florença", "Florens", "Firenca", "Florența", "佛羅倫斯"]
+    names: ["Florence", "Firenze", "Florenz", "佛罗伦萨", "Florencja", "Florencie", "Florença", "Florens", "Firenca", "Florența"]
+    prefix_names: ["Florence", "Firenze", "Florenz", "佛罗伦萨"]
     omio: {name: "Florence", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Florence&limit=20"}
     flixbus: {id: "40de71c6-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Florence&lang=en"}
     stations:
@@ -1196,17 +1210,18 @@ cities:
     hostelworld: {id: 32, source: "https://www.hostelworld.com/hostels/europe/italy/florence/"}
   foggia:
     country: "IT"
-    names: ["Foggia", "福贾", "福賈"]
+    names: ["Foggia"]
     omio: {name: "Foggia", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Foggia&limit=20"}
     flixbus: {id: "40df3a5e-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Foggia&lang=en"}
   forli:
     country: "IT"
-    names: ["Forlì", "福尔里"]
+    names: ["Forlì"]
     omio: {name: "Forlì", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Forli&limit=20"}
     flixbus: {id: "40e26d03-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Forl%C3%AC&lang=en"}
   frankfurt:
     country: "DE"
-    names: ["Frankfurt am Main", "Frankfurt", "法兰克福", "美因河畔法兰克福", "Francfort-sur-le-Main", "Francoforte sul Meno", "Fráncfort del Meno", "Frankfurt nad Menem", "Frankfurt nad Mohanem", "Frankfurt na Majni", "法蘭克福"]
+    names: ["Frankfurt am Main", "Frankfurt", "法兰克福", "Francfort-sur-le-Main", "Francoforte sul Meno", "Fráncfort del Meno", "Frankfurt nad Menem", "Frankfurt nad Mohanem", "Frankfurt na Majni", "法蘭克福"]
+    prefix_names: ["Frankfurt am Main", "Frankfurt", "法兰克福"]
     omio: {name: "Frankfurt am Main", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Frankfurt&limit=20"}
     flixbus: {id: "40d90407-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Frankfurt&lang=en"}
     stations:
@@ -1219,7 +1234,7 @@ cities:
     hostelworld: {id: 746, source: "https://www.hostelworld.com/hostels/europe/germany/frankfurt/"}
   frederiksberg:
     country: "DK"
-    names: ["Frederiksberg", "腓特烈斯贝", "腓特烈堡"]
+    names: ["Frederiksberg", "腓特烈斯贝"]
     omio: {name: "Frederiksberg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Frederiksberg&limit=20"}
   fredrikstad:
     country: "NO"
@@ -1227,7 +1242,7 @@ cities:
     omio: {name: "Fredrikstad", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Fredrikstad&limit=20"}
   freiburg-im-breisgau:
     country: "DE"
-    names: ["Freiburg im Breisgau", "Freiburg", "弗赖堡", "Fribourg-en-Brisgau", "Friburgo in Brisgovia", "Friburgo de Brisgovia", "Fryburg Bryzgowijski", "弗萊堡"]
+    names: ["Freiburg im Breisgau", "Freiburg", "Fribourg-en-Brisgau", "Friburgo in Brisgovia", "Friburgo de Brisgovia", "Fryburg Bryzgowijski"]
     omio: {name: "Freiburg im Breisgau", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Freiburg&limit=20"}
     flixbus: {id: "40d8ff3b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Freiburg%20im%20Breisgau&lang=en"}
     stations:
@@ -1244,11 +1259,11 @@ cities:
     flixbus: {id: "2ccf4f9d-0866-4c25-b417-22be8ee8a873", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Gala%C5%A3i&lang=en"}
   galway:
     country: "IE"
-    names: ["Galway", "高威", "戈爾韋"]
+    names: ["Galway"]
     omio: {name: "Galway", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Galway&limit=20"}
   gateshead:
     country: "GB"
-    names: ["Gateshead", "盖茨黑德"]
+    names: ["Gateshead"]
     omio: {name: "Gateshead", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gateshead&limit=20"}
     stations:
       - {name: "Gateshead Stadium", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gateshead&limit=20"}
@@ -1276,7 +1291,8 @@ cities:
       - {name: "Gelsenkirchen Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gelsenkirchen&limit=20"}
   geneva:
     country: "CH"
-    names: ["Geneva", "Genève", "Genf", "Ginevra", "日内瓦", "Ginebra", "Genewa", "Ženeva", "Genebra", "日內瓦"]
+    names: ["Geneva", "Genève", "Genf", "Ginevra", "日内瓦", "Ginebra", "Genewa", "Ženeva", "Genebra"]
+    prefix_names: ["Geneva", "Genève", "Genf", "Ginevra", "日内瓦"]
     omio: {name: "Geneva", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Geneva&limit=20"}
     flixbus: {id: "40df585b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Geneva&lang=en"}
     stations:
@@ -1284,7 +1300,7 @@ cities:
     hostelworld: {id: 82, source: "https://www.hostelworld.com/hostels/europe/switzerland/geneva"}
   genova:
     country: "IT"
-    names: ["Genova", "Genoa", "热那亚", "Genua", "Gênes", "Janov", "熱那亞"]
+    names: ["Genova", "Genoa", "热那亚", "Genua", "Gênes", "Janov"]
     omio: {name: "Genova", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Genoa&limit=20"}
     flixbus: {id: "40df4521-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Genova&lang=en"}
     stations:
@@ -1331,13 +1347,13 @@ cities:
     flixbus: {id: "395ae126-0899-4e7f-8ae7-bda150ecaaf5", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Gij%C3%B3n&lang=en"}
   gillingham:
     country: "GB"
-    names: ["Gillingham", "吉灵厄姆"]
+    names: ["Gillingham"]
     omio: {name: "Gillingham", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gillingham&limit=20"}
     stations:
       - {name: "Gillingham (Kent)", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gillingham&limit=20"}
   girona:
     country: "ES"
-    names: ["Girona", "赫罗纳", "吉隆納"]
+    names: ["Girona"]
     omio: {name: "Girona", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Girona&limit=20"}
     flixbus: {id: "40e08a85-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Girona&lang=en"}
   gjakova:
@@ -1354,7 +1370,7 @@ cities:
       - {name: "Glasgow Central", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Glasgow&limit=20"}
   gliwice:
     country: "PL"
-    names: ["Gliwice", "格利维策"]
+    names: ["Gliwice"]
     omio: {name: "Gliwice", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gliwice&limit=20"}
     flixbus: {id: "40e19f49-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Gliwice&lang=en"}
   gloucester:
@@ -1364,14 +1380,14 @@ cities:
     flixbus: {id: "73c522dc-1a25-407a-925e-e1be3c94c001", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Gloucester&lang=en"}
   gorzow-wielkopolski:
     country: "PL"
-    names: ["Gorzów Wielkopolski", "戈尔佐夫-韦尔科波利斯基"]
+    names: ["Gorzów Wielkopolski"]
     omio: {name: "Gorzów Wielkopolski", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gorzow%20Wielkopolski&limit=20"}
     flixbus: {id: "40ae1cad-804f-4bd3-9fbc-ffd88c0c8d89", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Gorz%C3%B3w%20Wielkopolski&lang=en"}
     stations:
       - {name: "Gorzów Wielkopolski Wschodni", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gorzow%20Wielkopolski&limit=20"}
   gothenburg:
     country: "SE"
-    names: ["Gothenburg", "哥德堡", "Göteborg", "Gotemburgo", "Gøteborg", "哥特堡"]
+    names: ["Gothenburg", "哥德堡", "Göteborg", "Gotemburgo", "Gøteborg"]
     omio: {name: "Gothenburg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gothenburg&limit=20"}
     flixbus: {id: "40e13cde-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Gothenburg&lang=en"}
     stations:
@@ -1385,7 +1401,7 @@ cities:
     flixbus: {id: "40da325f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=G%C3%B6ttingen&lang=en"}
   granada:
     country: "ES"
-    names: ["Granada", "格拉纳达", "Grenade", "格拉納達"]
+    names: ["Granada", "格拉纳达", "Grenade"]
     omio: {name: "Granada", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Granada&limit=20"}
     flixbus: {id: "246101b8-2880-4b2f-a71a-171c927c442d", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Granada&lang=en"}
   grays:
@@ -1394,7 +1410,7 @@ cities:
     omio: {name: "Grays", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Grays&limit=20"}
   graz:
     country: "AT"
-    names: ["Graz", "格拉茨", "Štýrský Hradec", "格拉茲"]
+    names: ["Graz", "格拉茨", "Štýrský Hradec"]
     omio: {name: "Graz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Graz&limit=20"}
     flixbus: {id: "40de3c97-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Graz&lang=en"}
     stations:
@@ -1403,7 +1419,8 @@ cities:
       - {name: "Graz Don Bosco", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Graz&limit=20"}
   grenoble:
     country: "FR"
-    names: ["Grenoble", "格勒诺布尔", "格勒諾布爾"]
+    names: ["Grenoble", "格勒诺布尔"]
+    prefix_names: ["Grenoble", "格勒诺布尔"]
     omio: {name: "Grenoble", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Grenoble&limit=20"}
     flixbus: {id: "40dfef30-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Grenoble&lang=en"}
     stations:
@@ -1411,20 +1428,20 @@ cities:
     hostelworld: {id: 1542, source: "https://www.hostelworld.com/hostels/europe/france/grenoble"}
   grimsby:
     country: "GB"
-    names: ["Grimsby", "格林斯比"]
+    names: ["Grimsby"]
     omio: {name: "Grimsby", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Grimsby&limit=20"}
     stations:
       - {name: "Grimsby Town", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Grimsby&limit=20"}
   groningen:
     country: "NL"
-    names: ["Groningen", "格罗宁根", "Groningue", "Groninga", "格羅寧根"]
+    names: ["Groningen", "格罗宁根", "Groningue", "Groninga"]
     omio: {name: "Groningen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Groningen&limit=20"}
     flixbus: {id: "40de21d3-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Groningen&lang=en"}
     stations:
       - {name: "Groningen Noord", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Groningen&limit=20"}
   gyor:
     country: "HU"
-    names: ["Győr", "焦尔"]
+    names: ["Győr"]
     omio: {name: "Győr", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gyor&limit=20"}
     flixbus: {id: "40de7a73-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Gy%C5%91r&lang=en"}
     stations:
@@ -1437,7 +1454,7 @@ cities:
       - {name: "Haarlem Spaarnwoude", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Haarlem&limit=20"}
   hagen:
     country: "DE"
-    names: ["Hagen", "哈根"]
+    names: ["Hagen"]
     omio: {name: "Hagen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Hagen&limit=20"}
     flixbus: {id: "40db8000-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Hagen&lang=en"}
     stations:
@@ -1445,6 +1462,7 @@ cities:
   hamburg:
     country: "DE"
     names: ["Hamburg", "汉堡", "Hambourg", "Amburgo", "Hamburgo", "Hamburk", "Hamborg", "Hampuri", "漢堡"]
+    prefix_names: ["Hamburg", "汉堡"]
     omio: {name: "Hamburg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Hamburg&limit=20"}
     flixbus: {id: "40d91e53-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Hamburg&lang=en"}
     stations:
@@ -1456,7 +1474,7 @@ cities:
     hostelworld: {id: 1168, source: "https://www.hostelworld.com/hostels/europe/germany/hamburg/"}
   hamm:
     country: "DE"
-    names: ["Hamm", "汉姆"]
+    names: ["Hamm"]
     omio: {name: "Hamm", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Hamm&limit=20"}
     flixbus: {id: "40db852a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Hamm&lang=en"}
     stations:
@@ -1472,13 +1490,13 @@ cities:
       - {name: "Hanover Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Hannover&limit=20"}
   harrow:
     country: "GB"
-    names: ["Harrow", "哈罗"]
+    names: ["Harrow"]
     omio: {name: "Harrow", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Harrow&limit=20"}
     stations:
       - {name: "Harrow-on-the-Hill", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Harrow&limit=20"}
   hartlepool:
     country: "GB"
-    names: ["Hartlepool", "哈特尔普尔"]
+    names: ["Hartlepool"]
     omio: {name: "Hartlepool", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Hartlepool&limit=20"}
   heidelberg:
     country: "DE"
@@ -1498,7 +1516,7 @@ cities:
       - {name: "Heilbronn Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Heilbronn&limit=20"}
   helsingborg:
     country: "SE"
-    names: ["Helsingborg", "赫尔辛堡", "赫爾辛堡"]
+    names: ["Helsingborg", "赫尔辛堡"]
     omio: {name: "Helsingborg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Helsingborg&limit=20"}
     flixbus: {id: "40e147d6-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Helsingborg&lang=en"}
     stations:
@@ -1512,7 +1530,7 @@ cities:
       - {name: "Helsinki Central", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Helsinki&limit=20"}
   hengelo:
     country: "NL"
-    names: ["Hengelo", "亨格罗"]
+    names: ["Hengelo"]
     omio: {name: "Hengelo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Hengelo&limit=20"}
     flixbus: {id: "40e0806f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Hengelo&lang=en"}
     stations:
@@ -1526,7 +1544,7 @@ cities:
       - {name: "Herne-Börnig", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Herne&limit=20"}
   high-wycombe:
     country: "GB"
-    names: ["High Wycombe", "高威科姆"]
+    names: ["High Wycombe"]
     omio: {name: "High Wycombe", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=High%20Wycombe&limit=20"}
     flixbus: {id: "f79b1b30-d1bd-4675-9008-0c31599b708b", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=High%20Wycombe&lang=en"}
   hildesheim:
@@ -1553,7 +1571,7 @@ cities:
       - {name: "Hradec Králové-Kukleny nádraží", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Hradec%20Kralove&limit=20"}
   huddersfield:
     country: "GB"
-    names: ["Huddersfield", "哈德斯菲尔德", "哈德斯菲爾德"]
+    names: ["Huddersfield", "哈德斯菲爾德"]
     omio: {name: "Huddersfield", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Huddersfield&limit=20"}
     flixbus: {id: "698ba8bd-134c-4159-9af1-41d6f623520c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Huddersfield&lang=en"}
   huddinge:
@@ -1562,7 +1580,7 @@ cities:
     omio: {name: "Huddinge", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Huddinge&limit=20"}
   huelva:
     country: "ES"
-    names: ["Huelva", "韦尔瓦", "韋爾瓦"]
+    names: ["Huelva"]
     omio: {name: "Huelva", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Huelva&limit=20"}
     flixbus: {id: "8bbee57d-3786-4b69-8635-2479864d7274", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Huelva&lang=en"}
   iasi:
@@ -1572,11 +1590,11 @@ cities:
     flixbus: {id: "d84e6724-a0af-43a2-836e-751f2aee37b6", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ia%C5%9Fi&lang=en"}
   ilford:
     country: "GB"
-    names: ["Ilford", "伊尔福特", "伊爾福德"]
+    names: ["Ilford", "伊爾福德"]
     omio: {name: "Ilford", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ilford&limit=20"}
   ingolstadt:
     country: "DE"
-    names: ["Ingolstadt", "英戈尔斯塔特"]
+    names: ["Ingolstadt"]
     omio: {name: "Ingolstadt", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ingolstadt&limit=20"}
     flixbus: {id: "40dbd358-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ingolstadt&lang=en"}
     stations:
@@ -1584,7 +1602,8 @@ cities:
       - {name: "Ingolstadt Nord", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ingolstadt&limit=20"}
   innsbruck:
     country: "AT"
-    names: ["Innsbruck", "因斯布鲁克", "因斯布魯克"]
+    names: ["Innsbruck", "因斯布鲁克"]
+    prefix_names: ["Innsbruck", "因斯布鲁克"]
     omio: {name: "Innsbruck", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Innsbruck&limit=20"}
     flixbus: {id: "40dd9a2a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Innsbruck&lang=en"}
     stations:
@@ -1593,12 +1612,12 @@ cities:
     hostelworld: {id: 807, source: "https://www.hostelworld.com/hostels/europe/austria/innsbruck/"}
   ipswich:
     country: "GB"
-    names: ["Ipswich", "伊普斯维奇"]
+    names: ["Ipswich"]
     omio: {name: "Ipswich", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ipswich&limit=20"}
     flixbus: {id: "058611a8-1ee7-454f-80bd-fb4e56d469df", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ipswich&lang=en"}
   ivano-frankivsk:
     country: "UA"
-    names: ["Ivano-Frankivsk", "伊万诺-弗兰科夫斯克", "Iwano-Frankiwsk"]
+    names: ["Ivano-Frankivsk", "Iwano-Frankiwsk"]
     omio: {name: "Ivano-Frankivsk", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ivano-Frankivsk&limit=20"}
     flixbus: {id: "aee69816-ecec-43fe-a613-162d0af009a1", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ivano-Frankivsk&lang=en"}
   jastrzebie-zdroj:
@@ -1624,7 +1643,7 @@ cities:
       - {name: "Jena Paradies station", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Jena&limit=20"}
   jerez-de-la-frontera:
     country: "ES"
-    names: ["Jerez de la Frontera", "赫雷斯-德拉弗龙特拉", "赫雷斯"]
+    names: ["Jerez de la Frontera", "赫雷斯-德拉弗龙特拉"]
     omio: {name: "Jerez de la Frontera", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Jerez%20de%20la%20Frontera&limit=20"}
     flixbus: {id: "7d098a54-5cf0-40fb-8eb6-26cebb93dab4", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Jerez%20de%20la%20Frontera&lang=en"}
   joensuu:
@@ -1650,7 +1669,7 @@ cities:
     omio: {name: "Kalisz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kalisz&limit=20"}
   karlsruhe:
     country: "DE"
-    names: ["Karlsruhe", "卡尔斯鲁厄", "卡爾斯魯爾"]
+    names: ["Karlsruhe", "卡尔斯鲁厄"]
     omio: {name: "Karlsruhe", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Karlsruhe&limit=20"}
     flixbus: {id: "40d912c2-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Karlsruhe&lang=en"}
     stations:
@@ -1665,14 +1684,14 @@ cities:
       - {name: "Kassel Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kassel&limit=20"}
   katowice:
     country: "PL"
-    names: ["Katowice", "卡托维兹", "Kattowitz", "Katovice", "卡托維茲"]
+    names: ["Katowice", "卡托维兹", "Kattowitz", "Katovice"]
     omio: {name: "Katowice", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Katowice&limit=20"}
     flixbus: {id: "40de7b94-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Katowice&lang=en"}
     stations:
       - {name: "Katowice Ligota", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Katowice&limit=20"}
   kaunas:
     country: "LT"
-    names: ["Kaunas", "考纳斯", "Kowno", "考那斯"]
+    names: ["Kaunas", "Kowno", "考那斯"]
     omio: {name: "Kaunas", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kaunas&limit=20"}
     flixbus: {id: "f7e1362a-a1d8-42c8-a9e4-f0b1ab784983", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Kaunas&lang=en"}
     stations:
@@ -1688,21 +1707,21 @@ cities:
     omio: {name: "Kerch", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kerch&limit=20"}
   kharkiv:
     country: "UA"
-    names: ["Kharkiv", "哈尔科夫", "Charkiw", "Charkiv", "Jarkov", "Charków", "Charkov", "Kharkov", "Harkova", "Harkov", "Harkiv", "哈爾科夫"]
+    names: ["Kharkiv", "Charkiw", "Charkiv", "Jarkov", "Charków", "Charkov", "Kharkov", "Harkova", "Harkov", "Harkiv", "哈爾科夫"]
     omio: {name: "Kharkiv", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kharkiv&limit=20"}
     flixbus: {id: "0a0a941a-cc80-4d27-a79e-9b224e720b4f", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Kharkiv&lang=en"}
     stations:
       - {name: "Kharkiv-Levada", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kharkiv&limit=20"}
   khmelnytskyi:
     country: "UA"
-    names: ["Khmelnytskyi", "赫梅利尼茨基", "Chmelnyzkyj", "Chmel'nyc'kyj"]
+    names: ["Khmelnytskyi", "Chmelnyzkyj", "Chmel'nyc'kyj"]
     omio: {name: "Khmelnytskyi", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Khmelnytskyi&limit=20"}
     flixbus: {id: "7a56d8c5-6aff-4655-a3e8-08752ebbbe35", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Khmelnytskyi&lang=en"}
     stations:
       - {name: "Khmelnytskyi Mist", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Khmelnytskyi&limit=20"}
   kiel:
     country: "DE"
-    names: ["Kiel", "基尔", "Kilonia", "基爾"]
+    names: ["Kiel", "基尔", "Kilonia"]
     omio: {name: "Kiel", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kiel&limit=20"}
     flixbus: {id: "40dbe253-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Kiel&lang=en"}
     stations:
@@ -1714,7 +1733,7 @@ cities:
     flixbus: {id: "f178aeb8-413b-4f71-9d23-75ad27db4926", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Kielce&lang=en"}
   kingston-upon-hull:
     country: "GB"
-    names: ["Kingston upon Hull", "赫尔河畔的金斯敦", "赫爾河畔京斯頓"]
+    names: ["Kingston upon Hull"]
     omio: {name: "Kingston upon Hull", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kingston%20upon%20Hull&limit=20"}
   klagenfurt-am-worthersee:
     country: "AT"
@@ -1728,7 +1747,7 @@ cities:
     flixbus: {id: "b7bf5e05-739d-4c6e-abee-9ed74e7016d0", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Klaip%C4%97da&lang=en"}
   koblenz:
     country: "DE"
-    names: ["Koblenz", "科布伦茨", "Coblence", "Coblenza", "Koblencja", "科布倫茲"]
+    names: ["Koblenz", "Coblence", "Coblenza", "Koblencja"]
     omio: {name: "Koblenz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Koblenz&limit=20"}
     flixbus: {id: "40da3e44-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Koblenz&lang=en"}
     stations:
@@ -1773,14 +1792,14 @@ cities:
     flixbus: {id: "ccfe95f2-b89d-4faa-a7ef-5178b9415aaf", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Kraljevo&lang=en"}
   krefeld:
     country: "DE"
-    names: ["Krefeld", "克雷菲尔德"]
+    names: ["Krefeld"]
     omio: {name: "Krefeld", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Krefeld&limit=20"}
     flixbus: {id: "40dbe90d-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Krefeld&lang=en"}
     stations:
       - {name: "Krefeld Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Krefeld&limit=20"}
   kremenchuk:
     country: "UA"
-    names: ["Kremenchuk", "克雷门楚克", "Krementschuk", "Kremenčuk", "Krzemieńczuk", "Krementjuk", "Krementšuk"]
+    names: ["Kremenchuk", "Krementschuk", "Kremenčuk", "Krzemieńczuk", "Krementjuk", "Krementšuk"]
     omio: {name: "Kremenchuk", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kremenchuk&limit=20"}
     flixbus: {id: "9ed63160-9c0a-46a6-a3b9-3618e4ebe75d", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Kremenchuk&lang=en"}
   kristiansand:
@@ -1810,7 +1829,7 @@ cities:
     flixbus: {id: "dcdc6b92-4f53-49f9-8789-a6bda068abbd", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Kuopio&lang=en"}
   kyiv:
     country: "UA"
-    names: ["Kyiv", "基辅", "Kiew", "Kiev", "Kijów", "Kyjev", "Kijev", "Kiova", "基輔"]
+    names: ["Kyiv", "Kiew", "Kiev", "Kijów", "Kyjev", "Kijev", "Kiova", "基輔"]
     omio: {name: "Kyiv", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kyiv&limit=20"}
     flixbus: {id: "183cda51-3912-4707-95af-05238cd58ab8", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Kyiv&lang=en"}
     stations:
@@ -1818,18 +1837,18 @@ cities:
       - {name: "Kyiv-Pasazhyrsky", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Kyiv&limit=20"}
   l-hospitalet-de-llobregat:
     country: "ES"
-    names: ["L'Hospitalet de Llobregat", "略夫雷加特河畔奥斯皮塔莱特"]
+    names: ["L'Hospitalet de Llobregat"]
     omio: {name: "L'Hospitalet de Llobregat", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=L%27Hospitalet%20de%20Llobregat&limit=20"}
   la-rochelle:
     country: "FR"
-    names: ["La Rochelle", "拉罗谢尔", "拉羅謝爾"]
+    names: ["La Rochelle"]
     omio: {name: "La Rochelle", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=La%20Rochelle&limit=20"}
     flixbus: {id: "40df7e89-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=La%20Rochelle&lang=en"}
     stations:
       - {name: "La Rochelle Porte Dauphine", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=La%20Rochelle&limit=20"}
   la-spezia:
     country: "IT"
-    names: ["La Spezia", "拉斯佩齐亚", "拉斯佩齊亞"]
+    names: ["La Spezia"]
     omio: {name: "La Spezia", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=La%20Spezia&limit=20"}
     flixbus: {id: "40e1b626-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=La%20Spezia&lang=en"}
     stations:
@@ -1847,11 +1866,11 @@ cities:
     flixbus: {id: "ef45ffac-cae9-4e45-8a3f-32c4e0fa61ba", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Larissa&lang=en"}
   las-palmas-de-gran-canaria:
     country: "ES"
-    names: ["Las Palmas de Gran Canaria", "大加那利岛拉斯帕尔马斯", "Las Palmas"]
+    names: ["Las Palmas de Gran Canaria", "Las Palmas"]
     omio: {name: "Las Palmas de Gran Canaria", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Las%20Palmas%20de%20Gran%20Canaria&limit=20"}
   latina:
     country: "IT"
-    names: ["Latina", "拉蒂纳"]
+    names: ["Latina"]
     omio: {name: "Latina", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Latina&limit=20"}
   lausanne:
     country: "CH"
@@ -1867,12 +1886,12 @@ cities:
     flixbus: {id: "40e01b89-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Le%20Mans&lang=en"}
   lecce:
     country: "IT"
-    names: ["Lecce", "莱切", "萊切"]
+    names: ["Lecce", "萊切"]
     omio: {name: "Lecce", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lecce&limit=20"}
     flixbus: {id: "40e09d39-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lecce&lang=en"}
   leeds:
     country: "GB"
-    names: ["Leeds", "利兹", "里茲"]
+    names: ["Leeds", "利兹"]
     omio: {name: "Leeds", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Leeds&limit=20"}
     flixbus: {id: "52e0bf1d-25e5-49d0-888e-da8fbc0a25b5", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Leeds&lang=en"}
   leeuwarden:
@@ -1884,16 +1903,16 @@ cities:
       - {name: "Leeuwarden Camminghaburen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Leeuwarden&limit=20"}
   leganes:
     country: "ES"
-    names: ["Leganés", "莱加内斯"]
+    names: ["Leganés"]
     omio: {name: "Leganés", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Leganes&limit=20"}
   legnica:
     country: "PL"
-    names: ["Legnica", "莱格尼察", "Lehnice"]
+    names: ["Legnica", "Lehnice"]
     omio: {name: "Legnica", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Legnica&limit=20"}
     flixbus: {id: "40e1a218-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Legnica&lang=en"}
   leicester:
     country: "GB"
-    names: ["Leicester", "莱斯特", "萊斯特"]
+    names: ["Leicester", "莱斯特"]
     omio: {name: "Leicester", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Leicester&limit=20"}
     flixbus: {id: "d39c1c34-5ba0-467b-93f5-daf35b98ede4", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Leicester&lang=en"}
   leiden:
@@ -1912,7 +1931,7 @@ cities:
       - {name: "Leipzig Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Leipzig&limit=20"}
   leiria:
     country: "PT"
-    names: ["Leiria", "莱里亚"]
+    names: ["Leiria"]
     omio: {name: "Leiria", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Leiria&limit=20"}
     flixbus: {id: "b827b9f0-7a91-4c4a-a438-615dee1b55ef", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Leiria&lang=en"}
   lelystad:
@@ -1923,7 +1942,7 @@ cities:
       - {name: "Lelystad Centrum", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lelystad&limit=20"}
   leon:
     country: "ES"
-    names: ["León", "莱昂", "萊昂"]
+    names: ["León"]
     omio: {name: "León", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Leon&limit=20"}
     flixbus: {id: "d89fb17b-b410-427f-9549-fa62177e0524", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Le%C3%B3n&lang=en"}
     stations:
@@ -1976,26 +1995,26 @@ cities:
     omio: {name: "Lillestrøm", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lillestrom&limit=20"}
   limerick:
     country: "IE"
-    names: ["Limerick", "利默里克"]
+    names: ["Limerick"]
     omio: {name: "Limerick", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Limerick&limit=20"}
     flixbus: {id: "cd0137b1-7a14-4c83-9387-39c07d7d6ee5", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Limerick&lang=en"}
   limoges:
     country: "FR"
-    names: ["Limoges", "利莫吉", "利摩日"]
+    names: ["Limoges", "利摩日"]
     omio: {name: "Limoges", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Limoges&limit=20"}
     flixbus: {id: "40e01d5a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Limoges&lang=en"}
     stations:
       - {name: "Limoges-Benedictins", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Limoges&limit=20"}
   linkoping:
     country: "SE"
-    names: ["Linköping", "Linkoeping", "林雪坪", "林雪平"]
+    names: ["Linköping", "Linkoeping", "林雪平"]
     omio: {name: "Linköping", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Linkoeping&limit=20"}
     flixbus: {id: "40e15439-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Link%C3%B6ping&lang=en"}
     stations:
       - {name: "Linköping Centralstation", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Linkoeping&limit=20"}
   linz:
     country: "AT"
-    names: ["Linz", "林茨", "Linec", "林茲"]
+    names: ["Linz", "林茨", "Linec"]
     omio: {name: "Linz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Linz&limit=20"}
     flixbus: {id: "40dbff67-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Linz&lang=en"}
     stations:
@@ -2028,14 +2047,15 @@ cities:
       - {name: "Liverpool James Street", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Liverpool&limit=20"}
   livorno:
     country: "IT"
-    names: ["Livorno", "利沃诺", "Livourne", "利沃諾"]
+    names: ["Livorno", "Livourne"]
     omio: {name: "Livorno", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Livorno&limit=20"}
     flixbus: {id: "40e09b0a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Livorno&lang=en"}
     stations:
       - {name: "Livorno Centrale", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Livorno&limit=20"}
   ljubljana:
     country: "SI"
-    names: ["Ljubljana", "卢布尔雅那", "Lubiana", "Liubliana", "Lublana", "Lublaň", "盧比安納"]
+    names: ["Ljubljana", "卢布尔雅那", "Lubiana", "Liubliana", "Lublana", "Lublaň"]
+    prefix_names: ["Ljubljana", "卢布尔雅那"]
     omio: {name: "Ljubljana", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ljubljana&limit=20"}
     flixbus: {id: "40de8044-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ljubljana&lang=en"}
     stations:
@@ -2043,7 +2063,7 @@ cities:
     hostelworld: {id: 306, source: "https://www.hostelworld.com/hostels/europe/slovenia/ljubljana/"}
   lleida:
     country: "ES"
-    names: ["Lleida", "莱里达", "Lérida", "萊里達"]
+    names: ["Lleida"]
     omio: {name: "Lleida", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lleida&limit=20"}
     flixbus: {id: "9c356807-325e-4246-a2d8-161be55d2c4a", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lleida&lang=en"}
   lodz:
@@ -2056,12 +2076,13 @@ cities:
       - {name: "Łódź Kaliska", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lodz&limit=20"}
   logrono:
     country: "ES"
-    names: ["Logroño", "洛格罗尼奥", "洛格羅尼奧"]
+    names: ["Logroño", "洛格罗尼奥"]
     omio: {name: "Logroño", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Logrono&limit=20"}
     flixbus: {id: "599e2aeb-633f-40c2-94ff-75cb25179796", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Logro%C3%B1o&lang=en"}
   london:
     country: "GB"
     names: ["London", "伦敦", "Londres", "Londra", "Londen", "Londyn", "Lontoo", "倫敦"]
+    prefix_names: ["London", "伦敦"]
     omio: {name: "London", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=London&limit=20"}
     flixbus: {id: "40dfdfd8-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=London&lang=en"}
     stations:
@@ -2074,14 +2095,14 @@ cities:
     vio: {id: 158584, source: "https://www.vio.com/p/158584/en/united-kingdom/london"}
   lubeck:
     country: "DE"
-    names: ["Lübeck", "Luebeck", "吕贝克", "Lubecca", "Lubeka", "Lyypekki", "呂貝克"]
+    names: ["Lübeck", "Luebeck", "吕贝克", "Lubecca", "Lubeka", "Lyypekki"]
     omio: {name: "Lübeck", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=L%C3%BCbeck&limit=20"}
     flixbus: {id: "40dc0389-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=L%C3%BCbeck&lang=en"}
     stations:
       - {name: "Lübeck Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=L%C3%BCbeck&limit=20"}
   lubin:
     country: "PL"
-    names: ["Lubin", "卢宾"]
+    names: ["Lubin"]
     omio: {name: "Lubin", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lubin&limit=20"}
     flixbus: {id: "c0fed705-d26d-4e89-9f7e-f054fecbc914", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lubin&lang=en"}
   lublin:
@@ -2091,12 +2112,12 @@ cities:
     flixbus: {id: "d7687a0f-488f-49c7-821e-5a26640c5f86", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lublin&lang=en"}
   lucca:
     country: "IT"
-    names: ["Lucca", "卢卡", "Lucques", "Lukka", "盧卡"]
+    names: ["Lucca", "卢卡", "Lucques", "Lukka"]
     omio: {name: "Lucca", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lucca&limit=20"}
     flixbus: {id: "40e1b850-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lucca&lang=en"}
   lucerne:
     country: "CH"
-    names: ["Lucerne", "Luzern", "卢塞恩", "Lucerna", "Lucern", "盧塞恩"]
+    names: ["Lucerne", "Luzern", "卢塞恩", "Lucerna", "Lucern"]
     omio: {name: "Lucerne", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Luzern&limit=20"}
     flixbus: {id: "bbc09524-5732-4539-b1ea-49fc1e36e90e", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lucerne&lang=en"}
     stations:
@@ -2109,7 +2130,7 @@ cities:
     flixbus: {id: "40d90b51-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ludwigshafen%20am%20Rhein&lang=en"}
   lugo:
     country: "ES"
-    names: ["Lugo", "卢戈", "盧戈"]
+    names: ["Lugo"]
     omio: {name: "Lugo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lugo&limit=20"}
     flixbus: {id: "b4764693-d1bc-4772-8510-b3f6fa77b312", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lugo&lang=en"}
   luhansk:
@@ -2124,19 +2145,19 @@ cities:
     omio: {name: "Luleå", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lulea&limit=20"}
   lund:
     country: "SE"
-    names: ["Lund", "伦德", "隆德"]
+    names: ["Lund", "隆德"]
     omio: {name: "Lund", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lund&limit=20"}
     flixbus: {id: "40e15aa9-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lund&lang=en"}
     stations:
       - {name: "Lund Centralstation", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lund&limit=20"}
   luton:
     country: "GB"
-    names: ["Luton", "卢顿", "盧頓"]
+    names: ["Luton", "卢顿"]
     omio: {name: "Luton", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Luton&limit=20"}
     flixbus: {id: "918cb5cf-40ce-4159-bbde-52253d6c2631", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Luton&lang=en"}
   lutsk:
     country: "UA"
-    names: ["Lutsk", "卢茨克", "Luzk", "Luc'k", "Łuck", "盧茨克"]
+    names: ["Lutsk", "Luzk", "Luc'k", "Łuck", "盧茨克"]
     omio: {name: "Lutsk", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lutsk&limit=20"}
     flixbus: {id: "7612ff41-60dc-402b-a648-2b062b092e0e", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lutsk&lang=en"}
   luxembourg:
@@ -2152,6 +2173,7 @@ cities:
   lyon:
     country: "FR"
     names: ["Lyon", "里昂", "Lione"]
+    prefix_names: ["Lyon", "里昂"]
     omio: {name: "Lyon", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lyon&limit=20"}
     flixbus: {id: "40df89c1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Lyon&lang=en"}
     stations:
@@ -2161,7 +2183,7 @@ cities:
     hostelworld: {id: 1180, source: "https://www.hostelworld.com/hostels/europe/france/lyon"}
   maastricht:
     country: "NL"
-    names: ["Maastricht", "马斯特里赫特", "馬斯垂克"]
+    names: ["Maastricht", "马斯特里赫特"]
     omio: {name: "Maastricht", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Maastricht&limit=20"}
     flixbus: {id: "40de8268-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Maastricht&lang=en"}
     stations:
@@ -2169,6 +2191,7 @@ cities:
   madrid:
     country: "ES"
     names: ["Madrid", "马德里", "Madryt", "馬德里"]
+    prefix_names: ["Madrid", "马德里"]
     omio: {name: "Madrid", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Madrid&limit=20"}
     flixbus: {id: "9a07bb38-3596-48eb-a857-18fd01199c62", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Madrid&lang=en"}
     stations:
@@ -2195,7 +2218,7 @@ cities:
       - {name: "Maidstone Barracks", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Maidstone&limit=20"}
   mainz:
     country: "DE"
-    names: ["Mainz", "美因茨", "Mayence", "Magonza", "Moguncja", "Mohuč", "美茵茲"]
+    names: ["Mainz", "美因茨", "Mayence", "Magonza", "Moguncja", "Mohuč"]
     omio: {name: "Mainz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mainz&limit=20"}
     flixbus: {id: "40dc0e9e-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Mainz&lang=en"}
     stations:
@@ -2210,7 +2233,7 @@ cities:
       - {name: "Malaga Centro Alameda", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Malaga&limit=20"}
   malmo:
     country: "SE"
-    names: ["Malmö", "Malmoe", "马尔默", "Malmø", "馬爾默"]
+    names: ["Malmö", "Malmoe", "马尔默", "Malmø"]
     omio: {name: "Malmö", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Malmoe&limit=20"}
     flixbus: {id: "40dda2b5-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Malm%C3%B6&lang=en"}
     stations:
@@ -2235,13 +2258,13 @@ cities:
       - {name: "Mannheim Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mannheim&limit=20"}
   mansfield:
     country: "GB"
-    names: ["Mansfield", "曼斯菲尔德"]
+    names: ["Mansfield"]
     omio: {name: "Mansfield", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mansfield&limit=20"}
     stations:
       - {name: "Mansfield Woodhouse", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mansfield&limit=20"}
   marbella:
     country: "ES"
-    names: ["Marbella", "马贝拉", "馬貝拉"]
+    names: ["Marbella", "马贝拉"]
     omio: {name: "Marbella", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Marbella&limit=20"}
     flixbus: {id: "1e862079-9cc7-4d9e-b370-984778d317e8", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Marbella&lang=en"}
   maribor:
@@ -2261,7 +2284,8 @@ cities:
     omio: {name: "Marne-la-Vallée", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Marne%20La%20Vallee&limit=20"}
   marseille:
     country: "FR"
-    names: ["Marseille", "马赛", "Marsiglia", "Marsella", "Marsylia", "Marselha", "Marsilia", "馬賽"]
+    names: ["Marseille", "马赛", "Marsiglia", "Marsylia", "Marselha", "Marsilia"]
+    prefix_names: ["Marseille", "马赛"]
     omio: {name: "Marseille", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Marseille&limit=20"}
     flixbus: {id: "40df8e99-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Marseille&lang=en"}
     stations:
@@ -2278,14 +2302,14 @@ cities:
     omio: {name: "Melitopol", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Melitopol&limit=20"}
   messina:
     country: "IT"
-    names: ["Messina", "梅西纳", "Messine", "Mesyna", "墨西拿"]
+    names: ["Messina", "Messine", "Mesyna", "墨西拿"]
     omio: {name: "Messina", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Messina&limit=20"}
     flixbus: {id: "a61f616b-8ab8-402b-9163-9eb7b2effad4", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Messina&lang=en"}
     stations:
       - {name: "Messina Centrale", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Messina&limit=20"}
   mestre:
     country: "IT"
-    names: ["Mestre", "姆斯特雷", "梅斯特"]
+    names: ["Mestre"]
     omio: {name: "Mestre", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mestre&limit=20"}
   metz:
     country: "FR"
@@ -2296,12 +2320,13 @@ cities:
       - {name: "Metz-Ville", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Metz&limit=20"}
   middlesbrough:
     country: "GB"
-    names: ["Middlesbrough", "米德尔斯堡", "米德斯堡"]
+    names: ["Middlesbrough"]
     omio: {name: "Middlesbrough", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Middlesbrough&limit=20"}
     flixbus: {id: "f265c70c-907f-47c6-8210-35f38e336163", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Middlesbrough&lang=en"}
   milan:
     country: "IT"
     names: ["Milan", "Milano", "Mailand", "米兰", "Milaan", "Mediolan", "Milão", "米蘭"]
+    prefix_names: ["Milan", "Milano", "Mailand", "米兰"]
     omio: {name: "Milan", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Milan&limit=20"}
     flixbus: {id: "40ddcc6e-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Milan&lang=en"}
     stations:
@@ -2317,7 +2342,7 @@ cities:
     hostelworld: {id: 649, source: "https://www.hostelworld.com/hostels/europe/italy/milan"}
   milton-keynes:
     country: "GB"
-    names: ["Milton Keynes", "米尔顿凯恩斯", "米爾頓凱恩斯"]
+    names: ["Milton Keynes", "米尔顿凯恩斯"]
     omio: {name: "Milton Keynes", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Milton%20Keynes&limit=20"}
     flixbus: {id: "9690b65a-0c3c-46d2-8d57-a940f1d4f08a", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Milton%20Keynes&lang=en"}
     stations:
@@ -2336,7 +2361,7 @@ cities:
     omio: {name: "Mitrovica", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mitrovice&limit=20"}
   modena:
     country: "IT"
-    names: ["Modena", "摩德纳", "Modène", "摩德納"]
+    names: ["Modena", "Modène"]
     omio: {name: "Modena", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Modena&limit=20"}
     flixbus: {id: "40e09e0a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Modena&lang=en"}
     stations:
@@ -2355,7 +2380,7 @@ cities:
       - {name: "Mönchengladbach Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Moenchengladbach&limit=20"}
   montpellier:
     country: "FR"
-    names: ["Montpellier", "蒙彼利埃", "蒙佩利爾"]
+    names: ["Montpellier", "蒙彼利埃"]
     omio: {name: "Montpellier", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Montpellier&limit=20"}
     flixbus: {id: "40df980f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Montpellier&lang=en"}
     stations:
@@ -2381,7 +2406,7 @@ cities:
       - {name: "Móstoles - El Soto", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mostoles&limit=20"}
   mukachevo:
     country: "UA"
-    names: ["Mukachevo", "穆卡切沃", "Mukatschewo", "Mukačevo", "Mukaczewo", "Munkács"]
+    names: ["Mukachevo", "Mukatschewo", "Mukačevo", "Mukaczewo", "Munkács"]
     omio: {name: "Mukachevo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mukachevo&limit=20"}
     flixbus: {id: "40e27828-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Mukachevo&lang=en"}
   mulheim-an-der-ruhr:
@@ -2393,7 +2418,7 @@ cities:
       - {name: "Mülheim(Ruhr) Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Muelheim&limit=20"}
   mulhouse:
     country: "FR"
-    names: ["Mulhouse", "米卢斯", "Mülhausen", "Miluza", "Mylhúzy", "米盧斯"]
+    names: ["Mulhouse", "米卢斯", "Mülhausen", "Miluza", "Mylhúzy"]
     omio: {name: "Mulhouse", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Mulhouse&limit=20"}
     flixbus: {id: "40dff026-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Mulhouse&lang=en"}
     stations:
@@ -2401,6 +2426,7 @@ cities:
   munich:
     country: "DE"
     names: ["Munich", "München", "Monaco di Baviera", "慕尼黑", "Monachium", "Mnichov", "Munique"]
+    prefix_names: ["Munich", "München", "Monaco di Baviera", "慕尼黑"]
     omio: {name: "Munich", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Munich&limit=20"}
     flixbus: {id: "40d901a5-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Munich&lang=en"}
     stations:
@@ -2424,19 +2450,19 @@ cities:
       - {name: "Münster(Westf) Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Muenster&limit=20"}
   murcia:
     country: "ES"
-    names: ["Murcia", "穆尔西亚", "Murcie", "Murcja", "莫夕亞"]
+    names: ["Murcia", "穆尔西亚", "Murcie", "Murcja"]
     omio: {name: "Murcia", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Murcia&limit=20"}
     flixbus: {id: "4b945693-eae0-41a7-b6ac-4ba648d2b838", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Murcia&lang=en"}
     stations:
       - {name: "Murcia Del Carmen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Murcia&limit=20"}
   namur:
     country: "BE"
-    names: ["Namur", "那慕尔", "Namen"]
+    names: ["Namur", "Namen"]
     omio: {name: "Namur", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Namur&limit=20"}
     flixbus: {id: "40df9ab2-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Namur&lang=en"}
   nancy:
     country: "FR"
-    names: ["Nancy", "南希", "南錫"]
+    names: ["Nancy", "南希"]
     omio: {name: "Nancy", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Nancy&limit=20"}
     flixbus: {id: "40e02b29-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Nancy&lang=en"}
     stations:
@@ -2479,6 +2505,7 @@ cities:
   nice:
     country: "FR"
     names: ["Nice", "尼斯", "Nizza", "Niza", "Nicea", "Nica", "Nisa"]
+    prefix_names: ["Nice", "尼斯"]
     omio: {name: "Nice", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Nice&limit=20"}
     flixbus: {id: "40e13a46-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Nice&lang=en"}
     stations:
@@ -2504,7 +2531,7 @@ cities:
     flixbus: {id: "40dfdf03-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=N%C3%AEmes&lang=en"}
   nis:
     country: "RS"
-    names: ["Niš", "尼什", "Nisz"]
+    names: ["Niš", "Nisz"]
     omio: {name: "Niš", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Nis&limit=20"}
     flixbus: {id: "104463c0-b499-43fe-9a8d-a1deaaedb0fc", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ni%C5%A1&lang=en"}
   nitra:
@@ -2516,41 +2543,41 @@ cities:
       - {name: "Nitra zastávka", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Nitra&limit=20"}
   norrkoping:
     country: "SE"
-    names: ["Norrköping", "Norrkoeping", "诺尔雪平"]
+    names: ["Norrköping", "Norrkoeping"]
     omio: {name: "Norrköping", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Norrkoeping&limit=20"}
     flixbus: {id: "40e15c34-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Norrk%C3%B6ping&lang=en"}
     stations:
       - {name: "Norrköping Centralstation", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Norrkoeping&limit=20"}
   northampton:
     country: "GB"
-    names: ["Northampton", "北安普顿", "北安普頓"]
+    names: ["Northampton", "北安普顿"]
     omio: {name: "Northampton", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Northampton&limit=20"}
     flixbus: {id: "dde12416-2886-4022-ae89-20122a7ecb1d", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Northampton&lang=en"}
   norwich:
     country: "GB"
-    names: ["Norwich", "诺维奇", "諾維奇"]
+    names: ["Norwich"]
     omio: {name: "Norwich", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Norwich&limit=20"}
     flixbus: {id: "157e5017-6b42-4d76-bb31-d5bfc1d51bf9", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Norwich&lang=en"}
   nottingham:
     country: "GB"
-    names: ["Nottingham", "诺丁汉", "諾丁漢"]
+    names: ["Nottingham", "诺丁汉"]
     omio: {name: "Nottingham", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Nottingham&limit=20"}
     flixbus: {id: "f1d39e6c-8e93-4987-b662-0a962140eae8", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Nottingham&lang=en"}
   novara:
     country: "IT"
-    names: ["Novara", "诺瓦拉"]
+    names: ["Novara"]
     omio: {name: "Novara", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Novara&limit=20"}
     flixbus: {id: "40e0982a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Novara&lang=en"}
     stations:
       - {name: "Novara Nord", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Novara&limit=20"}
   novi-sad:
     country: "RS"
-    names: ["Novi Sad", "诺维萨德", "Nowy Sad", "Újvidék"]
+    names: ["Novi Sad", "Nowy Sad", "Újvidék"]
     omio: {name: "Novi Sad", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Novi%20Sad&limit=20"}
     flixbus: {id: "62e6ac45-558a-4036-8c8e-7a11046003c3", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Novi%20Sad&lang=en"}
   nuremberg:
     country: "DE"
-    names: ["Nuremberg", "纽伦堡", "Nürnberg", "Norimberga", "Neurenberg", "Norymberga", "Norimberk", "Nuremberga", "紐倫堡"]
+    names: ["Nuremberg", "纽伦堡", "Nürnberg", "Norimberga", "Neurenberg", "Norymberga", "Norimberk", "Nuremberga"]
     omio: {name: "Nuremberg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Nuremberg&limit=20"}
     flixbus: {id: "40d90d0f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Nuremberg&lang=en"}
     stations:
@@ -2576,12 +2603,12 @@ cities:
       - {name: "Odense sygehus st", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Odense&limit=20"}
   odesa:
     country: "UA"
-    names: ["Odesa", "敖德萨", "Odessa", "Odessza", "敖得薩"]
+    names: ["Odesa", "Odessza"]
     omio: {name: "Odesa", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Odesa&limit=20"}
     flixbus: {id: "32469f5c-f2ff-402e-be1c-0a96b26ba401", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Odesa&lang=en"}
   offenbach:
     country: "DE"
-    names: ["Offenbach", "美因河畔奥芬巴赫", "Offenbach am Main"]
+    names: ["Offenbach", "Offenbach am Main"]
     omio: {name: "Offenbach", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Offenbach&limit=20"}
     flixbus: {id: "12b91d6c-e281-4cac-9e96-28c6e792c3a6", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Offenbach&lang=en"}
     stations:
@@ -2597,7 +2624,7 @@ cities:
       - {name: "Oldenburg(Oldb)", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Oldenburg&limit=20"}
   oldham:
     country: "GB"
-    names: ["Oldham", "奥尔德姆"]
+    names: ["Oldham"]
     omio: {name: "Oldham", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Oldham&limit=20"}
   oleksandriya:
     country: "UA"
@@ -2605,14 +2632,14 @@ cities:
     omio: {name: "Oleksandriya", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Oleksandriya&limit=20"}
   olomouc:
     country: "CZ"
-    names: ["Olomouc", "奥洛穆茨", "Ołomuniec", "Olmütz"]
+    names: ["Olomouc", "Ołomuniec", "Olmütz"]
     omio: {name: "Olomouc", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Olomouc&limit=20"}
     flixbus: {id: "40e0c29f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Olomouc&lang=en"}
     stations:
       - {name: "Olomouc hlavní nádraží", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Olomouc&limit=20"}
   olsztyn:
     country: "PL"
-    names: ["Olsztyn", "奥尔什蒂恩"]
+    names: ["Olsztyn"]
     omio: {name: "Olsztyn", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Olsztyn&limit=20"}
     flixbus: {id: "0265a586-96f6-4a71-8db6-71925d5b32cb", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Olsztyn&lang=en"}
     stations:
@@ -2631,7 +2658,7 @@ cities:
     flixbus: {id: "90805912-40f3-4c45-b288-15146d54689d", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Oradea&lang=en"}
   orebro:
     country: "SE"
-    names: ["Örebro", "厄勒布鲁", "厄勒布魯"]
+    names: ["Örebro", "厄勒布鲁"]
     omio: {name: "Örebro", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=OErebro&limit=20"}
     flixbus: {id: "40e15d10-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=%C3%96rebro&lang=en"}
     stations:
@@ -2651,7 +2678,7 @@ cities:
     flixbus: {id: "40e02f29-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Orl%C3%A9ans&lang=en"}
   osijek:
     country: "HR"
-    names: ["Osijek", "奥西耶克"]
+    names: ["Osijek"]
     omio: {name: "Osijek", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Osijek&limit=20"}
     flixbus: {id: "40e2ecb1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Osijek&lang=en"}
     stations:
@@ -2674,7 +2701,7 @@ cities:
       - {name: "Osnabrück Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Osnabrueck&limit=20"}
   ostrava:
     country: "CZ"
-    names: ["Ostrava", "奥斯特拉瓦", "Ostrawa", "奧斯特拉瓦"]
+    names: ["Ostrava", "奥斯特拉瓦", "Ostrawa"]
     omio: {name: "Ostrava", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ostrava&limit=20"}
     flixbus: {id: "40e0eb79-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ostrava&lang=en"}
     stations:
@@ -2688,7 +2715,7 @@ cities:
     flixbus: {id: "27f6e2e2-f679-45d6-95a3-2277a78c70fd", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Oulu&lang=en"}
   ourense:
     country: "ES"
-    names: ["Ourense", "奥伦斯", "Orense", "奧倫塞"]
+    names: ["Ourense", "Orense"]
     omio: {name: "Ourense", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ourense&limit=20"}
     flixbus: {id: "dc661f4b-73f5-43c0-bd20-5687bbbc9f3a", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ourense&lang=en"}
     stations:
@@ -2697,7 +2724,7 @@ cities:
       - {name: "Ourense-San Fransisco", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ourense&limit=20"}
   oviedo:
     country: "ES"
-    names: ["Oviedo", "奥维耶多", "奧維多"]
+    names: ["Oviedo", "奥维耶多"]
     omio: {name: "Oviedo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Oviedo&limit=20"}
     flixbus: {id: "82f7da8e-7788-40c6-91e0-db193539d486", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Oviedo&lang=en"}
     stations:
@@ -2723,18 +2750,18 @@ cities:
     flixbus: {id: "40de8868-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Padua&lang=en"}
   paisley:
     country: "GB"
-    names: ["Paisley", "派斯利"]
+    names: ["Paisley"]
     omio: {name: "Paisley", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Paisley&limit=20"}
     stations:
       - {name: "Paisley Gilmour Street", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Paisley&limit=20"}
   palencia:
     country: "ES"
-    names: ["Palencia", "帕伦西亚", "帕倫西亞"]
+    names: ["Palencia", "帕伦西亚"]
     omio: {name: "Palencia", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Palencia&limit=20"}
     flixbus: {id: "fde05c4c-67f5-4097-8fec-feeed502ee81", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Palencia&lang=en"}
   palermo:
     country: "IT"
-    names: ["Palermo", "巴勒莫", "Palerme", "巴勒摩"]
+    names: ["Palermo", "巴勒莫", "Palerme"]
     omio: {name: "Palermo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Palermo&limit=20"}
     flixbus: {id: "40e2af46-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Palermo&lang=en"}
     stations:
@@ -2745,7 +2772,7 @@ cities:
       - {name: "Palermo Politeama", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Palermo&limit=20"}
   palma-de-mallorca:
     country: "ES"
-    names: ["Palma de Mallorca", "Palma", "Palma di Maiorca", "Palma de Maiorca", "帕爾馬-馬略卡島"]
+    names: ["Palma de Mallorca", "Palma", "Palma di Maiorca", "Palma de Maiorca"]
     omio: {name: "Palma de Mallorca", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Palma&limit=20"}
   pamplona:
     country: "ES"
@@ -2776,6 +2803,7 @@ cities:
   paris:
     country: "FR"
     names: ["Paris", "巴黎", "Parigi", "Parijs", "Paryż", "Paříž", "Pariisi", "Párizs"]
+    prefix_names: ["Paris", "巴黎"]
     omio: {name: "Paris", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Paris&limit=20"}
     flixbus: {id: "40de8964-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Paris&lang=en"}
     stations:
@@ -2801,7 +2829,7 @@ cities:
     omio: {name: "Patras", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Patra&limit=20"}
   pau:
     country: "FR"
-    names: ["Pau", "帕乌", "保羅"]
+    names: ["Pau"]
     omio: {name: "Pau", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pau&limit=20"}
     flixbus: {id: "40dfa444-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Pau&lang=en"}
   pavlohrad:
@@ -2833,7 +2861,7 @@ cities:
     flixbus: {id: "40dfa505-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Perpignan&lang=en"}
   perugia:
     country: "IT"
-    names: ["Perugia", "佩鲁贾", "Pérouse", "佩魯賈"]
+    names: ["Perugia", "佩鲁贾", "Pérouse"]
     omio: {name: "Perugia", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Perugia&limit=20"}
     flixbus: {id: "40e2814b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Perugia&lang=en"}
     stations:
@@ -2841,12 +2869,12 @@ cities:
       - {name: "Perugia Ponte San Giovanni", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Perugia&limit=20"}
   pesaro:
     country: "IT"
-    names: ["Pesaro", "佩萨罗"]
+    names: ["Pesaro"]
     omio: {name: "Pesaro", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pesaro&limit=20"}
     flixbus: {id: "40e28408-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Pesaro&lang=en"}
   pescara:
     country: "IT"
-    names: ["Pescara", "佩斯卡拉"]
+    names: ["Pescara"]
     omio: {name: "Pescara", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pescara&limit=20"}
     flixbus: {id: "40df3966-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Pescara&lang=en"}
     stations:
@@ -2878,7 +2906,7 @@ cities:
       - {name: "Piła Główna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pila&limit=20"}
   piotrkow-trybunalski:
     country: "PL"
-    names: ["Piotrków Trybunalski", "彼得库夫特雷布纳尔斯基"]
+    names: ["Piotrków Trybunalski"]
     omio: {name: "Piotrków Trybunalski", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Piotrkow%20Trybunalski&limit=20"}
     flixbus: {id: "89a3b09b-b233-4d66-9013-952cb6e6abfd", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Piotrk%C3%B3w%20Trybunalski&lang=en"}
   piraeus:
@@ -2888,7 +2916,7 @@ cities:
     flixbus: {id: "fc1b24bc-47b6-4be6-b879-a12fa7039458", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Piraeus&lang=en"}
   pisa:
     country: "IT"
-    names: ["Pisa", "比萨", "Pise", "Piza", "比薩"]
+    names: ["Pisa", "比萨", "Pise", "Piza"]
     omio: {name: "Pisa", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pisa&limit=20"}
     flixbus: {id: "40e09bc2-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Pisa&lang=en"}
     stations:
@@ -2906,7 +2934,7 @@ cities:
     flixbus: {id: "a09d0f3a-212e-40cb-8487-95a8498544d8", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Pleven&lang=en"}
   plock:
     country: "PL"
-    names: ["Płock", "Plock", "普沃克"]
+    names: ["Płock", "Plock"]
     omio: {name: "Płock", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Plock&limit=20"}
     flixbus: {id: "d0980c4f-5dbe-4e02-9478-abeef75d3fbe", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=P%C5%82ock&lang=en"}
   ploiesti:
@@ -2916,7 +2944,7 @@ cities:
     flixbus: {id: "40e1179e-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ploie%C5%9Fti&lang=en"}
   plovdiv:
     country: "BG"
-    names: ["Plovdiv", "普罗夫迪夫", "Plowdiw", "Płowdiw", "普羅夫迪夫"]
+    names: ["Plovdiv", "普罗夫迪夫", "Plowdiw", "Płowdiw"]
     omio: {name: "Plovdiv", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Plovdiv&limit=20"}
     flixbus: {id: "d6b30b96-7d0c-419b-9cdc-95d2963fa603", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Plovdiv&lang=en"}
   plymouth:
@@ -2926,7 +2954,7 @@ cities:
     flixbus: {id: "8e6f0212-5248-441d-8a3f-9bd653fa54c5", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Plymouth&lang=en"}
   plzen:
     country: "CZ"
-    names: ["Plzeň", "Pilsen", "皮尔森", "Pilzno"]
+    names: ["Plzeň", "Pilsen", "Pilzno"]
     omio: {name: "Plzeň", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pilsen&limit=20"}
     flixbus: {id: "40de8a5a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Plze%C5%88&lang=en"}
     stations:
@@ -2938,7 +2966,7 @@ cities:
     flixbus: {id: "bb79b225-237f-45d1-a0d1-20831c2ef2be", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Podgorica&lang=en"}
   poitiers:
     country: "FR"
-    names: ["Poitiers", "普瓦提埃", "普瓦捷"]
+    names: ["Poitiers", "普瓦捷"]
     omio: {name: "Poitiers", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Poitiers&limit=20"}
     flixbus: {id: "40dfa5c7-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Poitiers&lang=en"}
   poltava:
@@ -2950,7 +2978,7 @@ cities:
       - {name: "Poltava Kyivska", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Poltava&limit=20"}
   pontevedra:
     country: "ES"
-    names: ["Pontevedra", "庞特韦德拉", "龐特維德拉"]
+    names: ["Pontevedra"]
     omio: {name: "Pontevedra", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pontevedra&limit=20"}
     flixbus: {id: "ebdf0f05-cf68-4fe3-94a7-bbe58cf7d6be", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Pontevedra&lang=en"}
     stations:
@@ -2958,7 +2986,7 @@ cities:
       - {name: "Pontevedra-Universidad Station", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pontevedra&limit=20"}
   poole:
     country: "GB"
-    names: ["Poole", "普尔"]
+    names: ["Poole"]
     omio: {name: "Poole", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Poole&limit=20"}
     flixbus: {id: "35ee962f-d934-4eac-9e7d-3f16799051ed", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Poole&lang=en"}
   pori:
@@ -2968,7 +2996,7 @@ cities:
     flixbus: {id: "219b9a97-1b94-42fe-95f6-642dd41c9773", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Pori&lang=en"}
   porto:
     country: "PT"
-    names: ["Porto", "波尔图", "波多"]
+    names: ["Porto", "波尔图"]
     omio: {name: "Porto", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Porto&limit=20"}
     flixbus: {id: "74923e7b-3ace-43d2-8278-41ee00193a85", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Porto&lang=en"}
     stations:
@@ -2991,6 +3019,7 @@ cities:
   prague:
     country: "CZ"
     names: ["Prague", "Praha", "Prag", "布拉格", "Praga", "Praag"]
+    prefix_names: ["Prague", "Praha", "Prag", "布拉格"]
     omio: {name: "Prague", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Prague&limit=20"}
     flixbus: {id: "40de1ad1-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Prague&lang=en"}
     stations:
@@ -3011,12 +3040,12 @@ cities:
       - {name: "Prato Porta Al Serraglio", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Prato&limit=20"}
   presov:
     country: "SK"
-    names: ["Prešov", "普雷绍夫", "Preszów", "Eperjes"]
+    names: ["Prešov", "Preszów", "Eperjes"]
     omio: {name: "Prešov", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Presov&limit=20"}
     flixbus: {id: "40e0fc2a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Pre%C5%A1ov&lang=en"}
   prishtine:
     country: "XK"
-    names: ["Prishtinë", "Pristina", "普里斯蒂纳", "Prisztina", "普里斯提納"]
+    names: ["Prishtinë", "Pristina", "Prisztina"]
     omio: {name: "Prishtinë", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Pristina&limit=20"}
   prizren:
     country: "XK"
@@ -3040,7 +3069,7 @@ cities:
     flixbus: {id: "e448e4bc-2484-472b-bb07-ccec00b312cf", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=R%C3%A2mnicu%20V%C3%A2lcea&lang=en"}
   ravenna:
     country: "IT"
-    names: ["Ravenna", "拉文纳", "Ravenne", "Rawenna", "Ravena", "拉文納"]
+    names: ["Ravenna", "Ravenne", "Rawenna", "Ravena", "拉文納"]
     omio: {name: "Ravenna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ravenna&limit=20"}
     flixbus: {id: "40e1ac4c-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ravenna&lang=en"}
   reading:
@@ -3067,7 +3096,7 @@ cities:
       - {name: "Regensburg Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Regensburg&limit=20"}
   reggio-calabria:
     country: "IT"
-    names: ["Reggio Calabria", "雷焦卡拉布里亚", "Reggio di Calabria", "雷焦卡拉布裡亞"]
+    names: ["Reggio Calabria", "雷焦卡拉布里亚", "Reggio di Calabria"]
     omio: {name: "Reggio Calabria", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Reggio%20Calabria&limit=20"}
     flixbus: {id: "bb36045d-982a-4f70-98c2-ce105499a2a7", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Reggio%20Calabria&lang=en"}
     stations:
@@ -3075,7 +3104,7 @@ cities:
       - {name: "Reggio di Calabria Lido", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Reggio%20Calabria&limit=20"}
   reims:
     country: "FR"
-    names: ["Reims", "兰斯", "Remeš", "蘭斯"]
+    names: ["Reims", "兰斯", "Remeš"]
     omio: {name: "Reims", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Reims&limit=20"}
     flixbus: {id: "40deed19-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Reims&lang=en"}
     stations:
@@ -3101,7 +3130,7 @@ cities:
     flixbus: {id: "47aa5c6a-5d9f-4c12-ac70-13aa1176b092", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Re%C5%9Fi%C5%A3a&lang=en"}
   reus:
     country: "ES"
-    names: ["Reus", "雷乌斯"]
+    names: ["Reus"]
     omio: {name: "Reus", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Reus&limit=20"}
   reutlingen:
     country: "DE"
@@ -3124,28 +3153,29 @@ cities:
       - {name: "Riga Coach Station", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Riga&limit=20"}
   rijeka:
     country: "HR"
-    names: ["Rijeka", "里耶卡", "Fiume"]
+    names: ["Rijeka", "Fiume"]
     omio: {name: "Rijeka", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rijeka&limit=20"}
     flixbus: {id: "40e11860-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Rijeka&lang=en"}
   rimini:
     country: "IT"
-    names: ["Rimini", "里米尼"]
+    names: ["Rimini"]
     omio: {name: "Rimini", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rimini&limit=20"}
     flixbus: {id: "40df3776-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Rimini&lang=en"}
     stations:
       - {name: "Rimini Miramare", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rimini&limit=20"}
   rivne:
     country: "UA"
-    names: ["Rivne", "罗夫尼", "Równe"]
+    names: ["Rivne", "Równe"]
     omio: {name: "Rivne", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rivne&limit=20"}
     flixbus: {id: "063312f0-9a03-4d0f-88d4-22f848b5889f", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Rivne&lang=en"}
   rochdale:
     country: "GB"
-    names: ["Rochdale", "罗奇代尔", "羅奇代爾"]
+    names: ["Rochdale", "羅奇代爾"]
     omio: {name: "Rochdale", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rochdale&limit=20"}
   rome:
     country: "IT"
     names: ["Rome", "Roma", "罗马", "Rom", "Rzym", "Řím", "Rooma", "羅馬"]
+    prefix_names: ["Rome", "Roma", "罗马"]
     omio: {name: "Rome", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rome&limit=20"}
     flixbus: {id: "40de90ff-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Rome&lang=en"}
     stations:
@@ -3163,14 +3193,14 @@ cities:
     vio: {id: 47182, source: "https://www.vio.com/p/47182/en/italy/rome"}
   rostock:
     country: "DE"
-    names: ["Rostock", "罗斯托克", "羅斯托克"]
+    names: ["Rostock", "罗斯托克"]
     omio: {name: "Rostock", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rostock&limit=20"}
     flixbus: {id: "40da4248-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Rostock&lang=en"}
     stations:
       - {name: "Rostock Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rostock&limit=20"}
   rotherham:
     country: "GB"
-    names: ["Rotherham", "罗瑟汉姆"]
+    names: ["Rotherham"]
     omio: {name: "Rotherham", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rotherham&limit=20"}
     stations:
       - {name: "Rotherham Central", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rotherham&limit=20"}
@@ -3205,32 +3235,32 @@ cities:
     omio: {name: "Rybnik", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rybnik&limit=20"}
   rzeszow:
     country: "PL"
-    names: ["Rzeszów", "热舒夫", "Řešov", "熱舒夫"]
+    names: ["Rzeszów", "热舒夫", "Řešov"]
     omio: {name: "Rzeszów", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rzeszow&limit=20"}
     flixbus: {id: "40e279fe-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Rzesz%C3%B3w&lang=en"}
     stations:
       - {name: "Rzeszów Główny", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Rzeszow&limit=20"}
   s-hertogenbosch:
     country: "NL"
-    names: ["s-Hertogenbosch", "斯海尔托亨博斯", "Hertogenbosch"]
+    names: ["s-Hertogenbosch", "Hertogenbosch"]
     omio: {name: "'s-Hertogenbosch", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=%27s-Hertogenbosch&limit=20"}
     flixbus: {id: "40e07cbe-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=%27s-Hertogenbosch&lang=en"}
   saarbrucken:
     country: "DE"
-    names: ["Saarbrücken", "Saarbruecken", "萨尔布吕肯", "Sarrebruck", "薩爾布魯根"]
+    names: ["Saarbrücken", "Saarbruecken", "萨尔布吕肯", "Sarrebruck"]
     omio: {name: "Saarbrücken", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Saarbruecken&limit=20"}
     flixbus: {id: "40dcbfdd-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Saarbr%C3%BCcken&lang=en"}
     stations:
       - {name: "Saarbrücken Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Saarbruecken&limit=20"}
   sabadell:
     country: "ES"
-    names: ["Sabadell", "萨巴德尔"]
+    names: ["Sabadell"]
     omio: {name: "Sabadell", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sabadell&limit=20"}
     stations:
       - {name: "Sabadell Nord", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sabadell&limit=20"}
   saint-etienne:
     country: "FR"
-    names: ["Saint-Étienne", "圣埃蒂安"]
+    names: ["Saint-Étienne"]
     omio: {name: "Saint-Étienne", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Saint-Etienne&limit=20"}
     flixbus: {id: "40e046c8-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Saint-%C3%89tienne&lang=en"}
     stations:
@@ -3244,14 +3274,14 @@ cities:
       - {name: "Salamanca - La Alamedilla", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Salamanca&limit=20"}
   salerno:
     country: "IT"
-    names: ["Salerno", "萨勒诺", "Salerne", "薩雷諾"]
+    names: ["Salerno", "Salerne"]
     omio: {name: "Salerno", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Salerno&limit=20"}
     flixbus: {id: "40e1c543-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Salerno&lang=en"}
     stations:
       - {name: "Salerno Irno", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Salerno&limit=20"}
   salford:
     country: "GB"
-    names: ["Salford", "索尔福德", "索爾福德"]
+    names: ["Salford", "索爾福德"]
     omio: {name: "Salford", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Salford&limit=20"}
     stations:
       - {name: "Salford Crescent", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Salford&limit=20"}
@@ -3259,6 +3289,7 @@ cities:
   salzburg:
     country: "AT"
     names: ["Salzburg", "萨尔茨堡", "Salzbourg", "Salisburgo", "Salzburgo", "薩爾斯堡"]
+    prefix_names: ["Salzburg", "萨尔茨堡"]
     omio: {name: "Salzburg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Salzburg&limit=20"}
     flixbus: {id: "40de3471-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Salzburg&lang=en"}
     stations:
@@ -3276,7 +3307,7 @@ cities:
       - {name: "Salzgitter-Bad station", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Salzgitter&limit=20"}
   san-cristobal-de-la-laguna:
     country: "ES"
-    names: ["San Cristóbal de La Laguna", "拉古纳的圣克里斯托瓦尔"]
+    names: ["San Cristóbal de La Laguna"]
     omio: {name: "San Cristóbal de La Laguna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=La%20Laguna&limit=20"}
   sandnes:
     country: "NO"
@@ -3285,7 +3316,7 @@ cities:
     flixbus: {id: "f822de69-e477-4c96-bfa0-9de2b99e3a97", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sandnes&lang=en"}
   sankt-gallen:
     country: "CH"
-    names: ["Sankt Gallen", "圣加仑", "San Gallo", "St. Gallen"]
+    names: ["Sankt Gallen", "San Gallo", "St. Gallen"]
     omio: {name: "Sankt Gallen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sankt%20Gallen&limit=20"}
     flixbus: {id: "40de956d-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sankt%20Gallen&lang=en"}
     stations:
@@ -3305,7 +3336,7 @@ cities:
     flixbus: {id: "654f7fe1-b4d6-4110-9c91-b70ab8748153", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Santander&lang=en"}
   santiago-de-compostela:
     country: "ES"
-    names: ["Santiago de Compostela", "圣地亚哥-德孔波斯特拉", "Saint-Jacques-de-Compostelle", "聖地亞哥德孔波斯特拉"]
+    names: ["Santiago de Compostela", "Saint-Jacques-de-Compostelle", "聖地亞哥德孔波斯特拉"]
     omio: {name: "Santiago de Compostela", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Santiago%20de%20Compostela&limit=20"}
     flixbus: {id: "99215c48-4197-4562-a51c-143cad4fa0be", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Santiago%20de%20Compostela&lang=en"}
     stations:
@@ -3317,7 +3348,7 @@ cities:
     flixbus: {id: "b4b1c3c9-608f-4920-9dfc-85762cef4b04", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sarajevo&lang=en"}
   sassari:
     country: "IT"
-    names: ["Sassari", "萨萨里"]
+    names: ["Sassari"]
     omio: {name: "Sassari", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sassari&limit=20"}
   satu-mare:
     country: "RO"
@@ -3326,11 +3357,11 @@ cities:
     flixbus: {id: "2d432e53-a456-4a10-8c53-ae61f04b8431", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Satu%20Mare&lang=en"}
   schaerbeek:
     country: "BE"
-    names: ["Schaerbeek", "沙尔贝克", "Schaarbeek"]
+    names: ["Schaerbeek", "Schaarbeek"]
     omio: {name: "Schaerbeek", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Schaerbeek&limit=20"}
   schwerin:
     country: "DE"
-    names: ["Schwerin", "什维林"]
+    names: ["Schwerin"]
     omio: {name: "Schwerin", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Schwerin&limit=20"}
     flixbus: {id: "40dce8bd-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Schwerin&lang=en"}
     stations:
@@ -3341,7 +3372,7 @@ cities:
     omio: {name: "Scunthorpe", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Scunthorpe&limit=20"}
   setubal:
     country: "PT"
-    names: ["Setúbal", "塞图巴尔", "塞圖巴爾"]
+    names: ["Setúbal", "塞图巴尔"]
     omio: {name: "Setúbal", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Setubal&limit=20"}
     flixbus: {id: "d9080dd5-e3a9-4516-9056-98fc5014df24", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Set%C3%BAbal&lang=en"}
   sevastopol:
@@ -3362,7 +3393,7 @@ cities:
       - {name: "Seville Virgen Del Rocío", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sevilla&limit=20"}
   sheffield:
     country: "GB"
-    names: ["Sheffield", "谢菲尔德", "雪菲爾"]
+    names: ["Sheffield", "谢菲尔德"]
     omio: {name: "Sheffield", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sheffield&limit=20"}
     flixbus: {id: "7e720125-5f82-450f-b4cc-ac68935a5b62", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sheffield&lang=en"}
   shkoder:
@@ -3372,7 +3403,7 @@ cities:
     flixbus: {id: "13a1d003-c454-47ff-810d-a4e07586c605", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Shkoder&lang=en"}
   shrewsbury:
     country: "GB"
-    names: ["Shrewsbury", "什鲁斯伯里"]
+    names: ["Shrewsbury"]
     omio: {name: "Shrewsbury", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Shrewsbury&limit=20"}
   siauliai:
     country: "LT"
@@ -3381,12 +3412,12 @@ cities:
     flixbus: {id: "99c5025a-3ecb-11ea-8017-02437075395e", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=%C5%A0iauliai&lang=en"}
   sibiu:
     country: "RO"
-    names: ["Sibiu", "西比乌", "Sybin", "Nagyszeben"]
+    names: ["Sibiu", "Sybin", "Nagyszeben"]
     omio: {name: "Sibiu", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sibiu&limit=20"}
     flixbus: {id: "40e1232b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sibiu&lang=en"}
   siegen:
     country: "DE"
-    names: ["Siegen", "锡根"]
+    names: ["Siegen"]
     omio: {name: "Siegen", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Siegen&limit=20"}
     flixbus: {id: "40dced52-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Siegen&lang=en"}
     stations:
@@ -3408,7 +3439,7 @@ cities:
     flixbus: {id: "efe18f9d-59d9-4538-80de-a5d81c920b38", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sliven&lang=en"}
   slough:
     country: "GB"
-    names: ["Slough", "斯罗夫"]
+    names: ["Slough"]
     omio: {name: "Slough", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Slough&limit=20"}
   slupsk:
     country: "PL"
@@ -3422,7 +3453,7 @@ cities:
     flixbus: {id: "40e09335-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sofia&lang=en"}
   solihull:
     country: "GB"
-    names: ["Solihull", "索里赫尔"]
+    names: ["Solihull"]
     omio: {name: "Solihull", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Solihull&limit=20"}
   solingen:
     country: "DE"
@@ -3437,7 +3468,7 @@ cities:
     omio: {name: "Sollentuna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sollentuna&limit=20"}
   sosnowiec:
     country: "PL"
-    names: ["Sosnowiec", "索斯诺维茨"]
+    names: ["Sosnowiec"]
     omio: {name: "Sosnowiec", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sosnowiec&limit=20"}
     flixbus: {id: "5ad18049-cfbf-40e7-90a8-04b0c0d882aa", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sosnowiec&lang=en"}
     stations:
@@ -3455,11 +3486,11 @@ cities:
       - {name: "Southampton Central", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Southampton&limit=20"}
   southend-on-sea:
     country: "GB"
-    names: ["Southend-on-Sea", "滨海绍森德"]
+    names: ["Southend-on-Sea"]
     omio: {name: "Southend-on-Sea", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Southend-on-Sea&limit=20"}
   southport:
     country: "GB"
-    names: ["Southport", "绍斯波特"]
+    names: ["Southport"]
     omio: {name: "Southport", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Southport&limit=20"}
   split:
     country: "HR"
@@ -3470,24 +3501,25 @@ cities:
       - {name: "Split Predgrađe", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Split&limit=20"}
   st-helens:
     country: "GB"
-    names: ["St Helens", "圣赫伦斯"]
+    names: ["St Helens"]
     omio: {name: "St Helens", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=St%20Helens&limit=20"}
     stations:
       - {name: "St Helens Central", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=St%20Helens&limit=20"}
       - {name: "St Helens Junction", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=St%20Helens&limit=20"}
   stara-zagora:
     country: "BG"
-    names: ["Stara Zagora", "斯塔拉扎古拉", "Stara Sagora"]
+    names: ["Stara Zagora", "Stara Sagora"]
     omio: {name: "Stara Zagora", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stara%20Zagora&limit=20"}
     flixbus: {id: "6a7747ad-bb8f-41d7-b4b6-26e818c65a87", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Stara%20Zagora&lang=en"}
   stavanger:
     country: "NO"
-    names: ["Stavanger", "斯塔万格", "斯塔萬格"]
+    names: ["Stavanger"]
     omio: {name: "Stavanger", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stavanger&limit=20"}
     flixbus: {id: "40e19522-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Stavanger&lang=en"}
   stockholm:
     country: "SE"
     names: ["Stockholm", "斯德哥尔摩", "Stoccolma", "Estocolmo", "Sztokholm", "Tukholma", "斯德哥爾摩"]
+    prefix_names: ["Stockholm", "斯德哥尔摩"]
     omio: {name: "Stockholm", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stockholm&limit=20"}
     flixbus: {id: "40dfdbe7-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Stockholm&lang=en"}
     stations:
@@ -3500,21 +3532,21 @@ cities:
     omio: {name: "Stockport", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stockport&limit=20"}
   stockton-on-tees:
     country: "GB"
-    names: ["Stockton-on-Tees", "斯托克顿-提斯"]
+    names: ["Stockton-on-Tees"]
     omio: {name: "Stockton-on-Tees", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stockton-on-Tees&limit=20"}
   stoke-on-trent:
     country: "GB"
-    names: ["Stoke-on-Trent", "斯托克-特伦特", "特倫特河畔斯托克"]
+    names: ["Stoke-on-Trent", "特倫特河畔斯托克"]
     omio: {name: "Stoke-on-Trent", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stoke-on-Trent&limit=20"}
     flixbus: {id: "bb5ef6e6-5b68-4197-8677-383db31c1dc3", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Stoke-on-Trent&lang=en"}
   strasbourg:
     country: "FR"
-    names: ["Strasbourg", "斯特拉斯堡", "Straßburg", "Strasburgo", "Estrasburgo", "Straatsburg", "Strasburg", "Štrasburk", "史特拉斯堡"]
+    names: ["Strasbourg", "斯特拉斯堡", "Straßburg", "Strasburgo", "Estrasburgo", "Straatsburg", "Strasburg", "Štrasburk"]
     omio: {name: "Strasbourg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Strasbourg&limit=20"}
     flixbus: {id: "40d90f52-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Strasbourg&lang=en"}
   stuttgart:
     country: "DE"
-    names: ["Stuttgart", "斯图加特", "Stoccarda", "Estugarda", "斯圖加特"]
+    names: ["Stuttgart", "斯图加特", "Stoccarda", "Estugarda"]
     omio: {name: "Stuttgart", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stuttgart&limit=20"}
     flixbus: {id: "40d90995-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Stuttgart&lang=en"}
     stations:
@@ -3522,17 +3554,17 @@ cities:
       - {name: "Stuttgart Hbf (tief)", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Stuttgart&limit=20"}
   subotica:
     country: "RS"
-    names: ["Subotica", "苏博蒂卡"]
+    names: ["Subotica"]
     omio: {name: "Subotica", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Subotica&limit=20"}
     flixbus: {id: "e8eab274-aa79-4c65-b012-efea3d941701", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Subotica&lang=en"}
   suceava:
     country: "RO"
-    names: ["Suceava", "苏塞瓦", "Suczawa"]
+    names: ["Suceava", "Suczawa"]
     omio: {name: "Suceava", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Suceava&limit=20"}
     flixbus: {id: "e3eacdb6-f5d3-42a7-bcb8-a7f80d848631", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Suceava&lang=en"}
   sumy:
     country: "UA"
-    names: ["Sumy", "苏米"]
+    names: ["Sumy"]
     omio: {name: "Sumy", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sumy&limit=20"}
     stations:
       - {name: "SUMY TOVARNAYA", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sumy&limit=20"}
@@ -3543,21 +3575,21 @@ cities:
     flixbus: {id: "b3528d56-c5a5-40da-ab2a-dd834f4e9085", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Sunderland&lang=en"}
   sutton-coldfield:
     country: "GB"
-    names: ["Sutton Coldfield", "萨顿-科尔菲尔德"]
+    names: ["Sutton Coldfield"]
     omio: {name: "Sutton Coldfield", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Sutton%20Coldfield&limit=20"}
   swansea:
     country: "GB"
-    names: ["Swansea", "斯旺西", "斯萬西"]
+    names: ["Swansea", "斯旺西"]
     omio: {name: "Swansea", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Swansea&limit=20"}
     flixbus: {id: "1dc7ccd2-5228-40b0-8520-0d86bd764b44", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Swansea&lang=en"}
   swindon:
     country: "GB"
-    names: ["Swindon", "斯温顿", "斯溫頓"]
+    names: ["Swindon", "斯温顿"]
     omio: {name: "Swindon", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Swindon&limit=20"}
     flixbus: {id: "5805c9fc-51a1-47a3-95f6-fbb2f75cd943", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Swindon&lang=en"}
   szczecin:
     country: "PL"
-    names: ["Szczecin", "什切青", "Stettin", "Stettino", "Štětín", "斯塞新"]
+    names: ["Szczecin", "什切青", "Stettin", "Stettino", "Štětín"]
     omio: {name: "Szczecin", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Szczecin&limit=20"}
     flixbus: {id: "40de9afa-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Szczecin&lang=en"}
     stations:
@@ -3593,7 +3625,7 @@ cities:
     omio: {name: "Tampere", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Tampere&limit=20"}
   taranto:
     country: "IT"
-    names: ["Taranto", "塔兰托", "Tarent", "Tarente", "Tarento", "塔蘭托"]
+    names: ["Taranto", "Tarent", "Tarente", "Tarento"]
     omio: {name: "Taranto", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Taranto&limit=20"}
     flixbus: {id: "40e2a822-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Taranto&lang=en"}
     stations:
@@ -3605,17 +3637,17 @@ cities:
     flixbus: {id: "13b42224-f6db-4515-af1b-531dcbb81c60", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=T%C3%A2rgu%20Mure%C5%9F&lang=en"}
   tarnow:
     country: "PL"
-    names: ["Tarnów", "塔尔努夫"]
+    names: ["Tarnów"]
     omio: {name: "Tarnów", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Tarnow&limit=20"}
     flixbus: {id: "66e1315a-d762-4ee8-9e31-e903d79efec9", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Tarn%C3%B3w&lang=en"}
   tarragona:
     country: "ES"
-    names: ["Tarragona", "塔拉戈纳", "Tarragone", "塔拉戈納"]
+    names: ["Tarragona", "Tarragone"]
     omio: {name: "Tarragona", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Tarragona&limit=20"}
     flixbus: {id: "40e08e2a-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Tarragona&lang=en"}
   tartu:
     country: "EE"
-    names: ["Tartu", "塔尔图", "Tartto"]
+    names: ["Tartu", "Tartto"]
     omio: {name: "Tartu", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Tartu&limit=20"}
     flixbus: {id: "99c4ff7c-3ecb-11ea-8017-02437075395e", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Tartu&lang=en"}
   telde:
@@ -3624,23 +3656,23 @@ cities:
     omio: {name: "Telde", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Telde&limit=20"}
   telford:
     country: "GB"
-    names: ["Telford", "特尔福德"]
+    names: ["Telford"]
     omio: {name: "Telford", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Telford&limit=20"}
     stations:
       - {name: "Telford Central", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Telford&limit=20"}
   terni:
     country: "IT"
-    names: ["Terni", "特尔尼"]
+    names: ["Terni"]
     omio: {name: "Terni", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Terni&limit=20"}
     flixbus: {id: "40e2bf3f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Terni&lang=en"}
   ternopil:
     country: "UA"
-    names: ["Ternopil", "特尔诺皮尔", "Tarnopol", "Ternopilj"]
+    names: ["Ternopil", "Tarnopol", "Ternopilj"]
     omio: {name: "Ternopil", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ternopil&limit=20"}
     flixbus: {id: "de6f5398-6bbf-45e8-9362-1f9009bd0a10", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ternopil&lang=en"}
   terrassa:
     country: "ES"
-    names: ["Terrassa", "特拉萨"]
+    names: ["Terrassa"]
     omio: {name: "Terrassa", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Terrassa&limit=20"}
     stations:
       - {name: "Terrassa Estació del Nord", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Terrassa&limit=20"}
@@ -3657,7 +3689,7 @@ cities:
       - {name: "Den Haag Laan van NOI", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Den%20Haag&limit=20"}
   thessaloniki:
     country: "GR"
-    names: ["Thessaloniki", "塞萨洛尼基", "Thessalonique", "Salonicco", "Tesalónica", "Saloniki", "Soluň", "Tessalonica", "Salonic", "塞薩洛尼基"]
+    names: ["Thessaloniki", "塞萨洛尼基", "Thessalonique", "Salonicco", "Tesalónica", "Saloniki", "Soluň", "Tessalonica", "Salonic"]
     omio: {name: "Thessaloniki", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Thessaloniki&limit=20"}
     flixbus: {id: "ab6b59e0-0ea1-4783-833f-070f79f1a2ca", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Thessaloniki&lang=en"}
   tilburg:
@@ -3669,7 +3701,7 @@ cities:
       - {name: "Tilburg Universiteit", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Tilburg&limit=20"}
   timisoara:
     country: "RO"
-    names: ["Timişoara", "蒂米什奥拉", "Temešvár", "Temišvar"]
+    names: ["Timişoara", "Temešvár", "Temišvar"]
     omio: {name: "Timişoara", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Timisoara&limit=20"}
     flixbus: {id: "40e123e4-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Timi%C5%9Foara&lang=en"}
   tiraspol:
@@ -3682,7 +3714,7 @@ cities:
     omio: {name: "Torrejón de Ardoz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Torrejon%20de%20Ardoz&limit=20"}
   torun:
     country: "PL"
-    names: ["Toruń", "托林"]
+    names: ["Toruń"]
     omio: {name: "Toruń", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Torun&limit=20"}
     flixbus: {id: "40e19e98-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Toru%C5%84&lang=en"}
     stations:
@@ -3696,26 +3728,26 @@ cities:
       - {name: "Toulon Sainte-Musse", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Toulon&limit=20"}
   toulouse:
     country: "FR"
-    names: ["Toulouse", "图卢兹", "Tolosa", "Tuluza", "土魯斯"]
+    names: ["Toulouse", "图卢兹", "Tuluza"]
     omio: {name: "Toulouse", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Toulouse&limit=20"}
     flixbus: {id: "40dfd612-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Toulouse&lang=en"}
     stations:
       - {name: "Toulouse Matabiau", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Toulouse&limit=20"}
   tours:
     country: "FR"
-    names: ["Tours", "图尔", "都爾"]
+    names: ["Tours", "图尔"]
     omio: {name: "Tours", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Tours&limit=20"}
     flixbus: {id: "40e07389-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Tours&lang=en"}
   trento:
     country: "IT"
-    names: ["Trento", "特伦托", "Trient", "Trydent", "特倫托"]
+    names: ["Trento", "特伦托", "Trient", "Trydent"]
     omio: {name: "Trento", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Trento&limit=20"}
     flixbus: {id: "40dfd6cf-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Trento&lang=en"}
     stations:
       - {name: "Trento San Bartolameo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Trento&limit=20"}
   treviso:
     country: "IT"
-    names: ["Treviso", "特雷维索", "Trévise"]
+    names: ["Treviso", "Trévise"]
     omio: {name: "Treviso", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Treviso&limit=20"}
     flixbus: {id: "40e309f0-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Treviso&lang=en"}
     stations:
@@ -3749,7 +3781,8 @@ cities:
       - {name: "Tübingen Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Tuebingen&limit=20"}
   turin:
     country: "IT"
-    names: ["Turin", "Torino", "都灵", "Turijn", "Turyn", "Turim", "杜林"]
+    names: ["Turin", "Torino", "都灵", "Turijn", "Turyn", "Turim"]
+    prefix_names: ["Turin", "Torino", "都灵"]
     omio: {name: "Turin", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Turin&limit=20"}
     flixbus: {id: "40deee02-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Turin&lang=en"}
     stations:
@@ -3780,12 +3813,12 @@ cities:
     omio: {name: "Tychy", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Tychy&limit=20"}
   udine:
     country: "IT"
-    names: ["Udine", "乌迪内", "烏迪內"]
+    names: ["Udine"]
     omio: {name: "Udine", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Udine&limit=20"}
     flixbus: {id: "40e2a317-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Udine&lang=en"}
   ulm:
     country: "DE"
-    names: ["Ulm", "乌尔姆", "Ulma", "烏爾姆"]
+    names: ["Ulm", "乌尔姆", "Ulma"]
     omio: {name: "Ulm", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Ulm&limit=20"}
     flixbus: {id: "40dd1618-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Ulm&lang=en"}
     stations:
@@ -3806,7 +3839,7 @@ cities:
       - {name: "Umeå östra station", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Umea&limit=20"}
   uppsala:
     country: "SE"
-    names: ["Uppsala", "乌普萨拉", "烏普薩拉"]
+    names: ["Uppsala", "乌普萨拉"]
     omio: {name: "Uppsala", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Uppsala&limit=20"}
     flixbus: {id: "40e15f4d-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Uppsala&lang=en"}
     stations:
@@ -3819,7 +3852,7 @@ cities:
       - {name: "Ústí nad Labem hlavní nádraží", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Usti%20nad%20Labem&limit=20"}
   utrecht:
     country: "NL"
-    names: ["Utrecht", "乌得勒支", "Utreque", "烏特勒支"]
+    names: ["Utrecht", "乌得勒支", "Utreque"]
     omio: {name: "Utrecht", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Utrecht&limit=20"}
     flixbus: {id: "40dde129-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Utrecht&lang=en"}
     stations:
@@ -3832,7 +3865,7 @@ cities:
     flixbus: {id: "40e2773c-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Uzhhorod&lang=en"}
   valencia:
     country: "ES"
-    names: ["Valencia", "瓦伦西亚", "Valence", "Walencja", "Valencie", "瓦倫西亞"]
+    names: ["Valencia", "瓦伦西亚", "Walencja", "Valencie", "瓦倫西亞"]
     omio: {name: "Valencia", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Valencia&limit=20"}
     flixbus: {id: "fe6bf6e1-6198-4eec-8843-ab6001133840", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Valencia&lang=en"}
     stations:
@@ -3841,7 +3874,7 @@ cities:
       - {name: "València Cabanyal", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Valencia&limit=20"}
   valladolid:
     country: "ES"
-    names: ["Valladolid", "巴亚多利德", "巴利亞多利德"]
+    names: ["Valladolid"]
     omio: {name: "Valladolid", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Valladolid&limit=20"}
     flixbus: {id: "26ae65e8-b1a6-4619-9630-a94719318f98", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Valladolid&lang=en"}
     stations:
@@ -3854,7 +3887,7 @@ cities:
     flixbus: {id: "38a0c927-fb5b-47d8-969c-6b8c5862f976", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Vantaa&lang=en"}
   varese:
     country: "IT"
-    names: ["Varese", "瓦雷泽"]
+    names: ["Varese"]
     omio: {name: "Varese", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Varese&limit=20"}
     flixbus: {id: "4806bfd7-0124-4080-92c2-d9d7e17c663b", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Varese&lang=en"}
     stations:
@@ -3866,7 +3899,7 @@ cities:
     flixbus: {id: "2538d4dd-0fd6-4c31-8938-0487bfd461fa", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Varna&lang=en"}
   vasteras:
     country: "SE"
-    names: ["Västerås", "Vaesteras", "薇斯特罗斯", "韋斯特羅斯"]
+    names: ["Västerås", "Vaesteras"]
     omio: {name: "Västerås", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Vaesteras&limit=20"}
     flixbus: {id: "40e16007-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=V%C3%A4ster%C3%A5s&lang=en"}
     stations:
@@ -3874,6 +3907,7 @@ cities:
   venice:
     country: "IT"
     names: ["Venice", "Venezia", "Venedig", "威尼斯", "Venise", "Venecia", "Venetië", "Wenecja", "Benátky", "Veneza", "Venetsia", "Velence"]
+    prefix_names: ["Venice", "Venezia", "Venedig", "威尼斯"]
     omio: {name: "Venice", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Venice&limit=20"}
     flixbus: {id: "40dea03b-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Venice&lang=en"}
     stations:
@@ -3890,7 +3924,7 @@ cities:
     flixbus: {id: "40e084c9-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Venlo&lang=en"}
   verona:
     country: "IT"
-    names: ["Verona", "维罗纳", "Vérone", "Werona", "維羅納"]
+    names: ["Verona", "维罗纳", "Vérone", "Werona"]
     omio: {name: "Verona", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Verona&limit=20"}
     flixbus: {id: "40dea1ff-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Verona&lang=en"}
     stations:
@@ -3898,19 +3932,20 @@ cities:
       - {name: "Verona Porta Vescovo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Verona&limit=20"}
   versailles:
     country: "FR"
-    names: ["Versailles", "凡尔赛", "Versalles", "Wersal", "Versalhes"]
+    names: ["Versailles", "Versalles", "Wersal", "Versalhes"]
     omio: {name: "Versailles", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Versailles&limit=20"}
     flixbus: {id: "06cfbf68-d9e2-4bfa-ad8b-7f4c52601fdb", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Versailles&lang=en"}
     stations:
       - {name: "Versailles Chantiers", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Versailles&limit=20"}
   vicenza:
     country: "IT"
-    names: ["Vicenza", "维琴察", "Vicence", "維琴察"]
+    names: ["Vicenza", "Vicence"]
     omio: {name: "Vicenza", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Vicenza&limit=20"}
     flixbus: {id: "40e1b082-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Vicenza&lang=en"}
   vienna:
     country: "AT"
-    names: ["Vienna", "Wien", "维也纳", "Vienne", "Viena", "Wenen", "Wiedeń", "Vídeň", "Bécs", "Beč", "維也納"]
+    names: ["Vienna", "Wien", "维也纳", "Viena", "Wenen", "Wiedeń", "Vídeň", "Bécs", "Beč", "維也納"]
+    prefix_names: ["Vienna", "Wien", "维也纳"]
     omio: {name: "Vienna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Vienna&limit=20"}
     flixbus: {id: "40de1f31-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Vienna&lang=en"}
     stations:
@@ -3927,7 +3962,7 @@ cities:
     vio: {id: 25007, source: "https://www.vio.com/p/25007/en/austria/vienna"}
   vigo:
     country: "ES"
-    names: ["Vigo", "维哥", "維哥"]
+    names: ["Vigo"]
     omio: {name: "Vigo", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Vigo&limit=20"}
     flixbus: {id: "00e56dc7-0158-47f0-bc17-5692f9aac595", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Vigo&lang=en"}
     stations:
@@ -3935,7 +3970,7 @@ cities:
       - {name: "Vigo Urzáiz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Vigo&limit=20"}
   vilnius:
     country: "LT"
-    names: ["Vilnius", "维尔纽斯", "Vilna", "Wilno", "維爾紐斯"]
+    names: ["Vilnius", "维尔纽斯", "Vilna", "Wilno"]
     omio: {name: "Vilnius", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Vilnius&limit=20"}
     flixbus: {id: "4f05a96a-0043-4215-bcac-8c35c081056e", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Vilnius&lang=en"}
     stations:
@@ -3949,12 +3984,12 @@ cities:
       - {name: "Vinnytsia Vantazhna", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Vinnytsya&limit=20"}
   viseu:
     country: "PT"
-    names: ["Viseu", "维塞乌", "維塞烏"]
+    names: ["Viseu"]
     omio: {name: "Viseu", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Viseu&limit=20"}
     flixbus: {id: "219d6bc8-e9a6-4cef-a40f-20011f772c4e", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Viseu&lang=en"}
   vitoria-gasteiz:
     country: "ES"
-    names: ["Vitoria-Gasteiz", "維多利亞-加斯泰茲"]
+    names: ["Vitoria-Gasteiz"]
     omio: {name: "Vitoria - Gasteiz", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Gasteiz%20/%20Vitoria&limit=20"}
     flixbus: {id: "9ffd9628-44cf-4cd3-bedb-455e23ac2b3d", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Vitoria%20-%20Gasteiz&lang=en"}
   vlore:
@@ -3969,7 +4004,7 @@ cities:
     flixbus: {id: "b3d75654-0297-4796-ae16-55c74cf4e51f", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Volos&lang=en"}
   wakefield:
     country: "GB"
-    names: ["Wakefield", "威克菲尔德", "韋克菲爾德"]
+    names: ["Wakefield"]
     omio: {name: "Wakefield", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wakefield&limit=20"}
     stations:
       - {name: "Wakefield Westgate", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wakefield&limit=20"}
@@ -3983,7 +4018,7 @@ cities:
       - {name: "Wałbrzych Miasto", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Walbrzych&limit=20"}
   walsall:
     country: "GB"
-    names: ["Walsall", "沃尔索尔", "沃爾索爾"]
+    names: ["Walsall", "沃爾索爾"]
     omio: {name: "Walsall", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Walsall&limit=20"}
   warrington:
     country: "GB"
@@ -4015,11 +4050,11 @@ cities:
       - {name: "Watford Junction", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Watford&limit=20"}
   west-bromwich:
     country: "GB"
-    names: ["West Bromwich", "西布罗姆维奇"]
+    names: ["West Bromwich"]
     omio: {name: "West Bromwich", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=West%20Bromwich&limit=20"}
   weston-super-mare:
     country: "GB"
-    names: ["Weston-super-Mare", "韦斯顿-苏珀玛"]
+    names: ["Weston-super-Mare"]
     omio: {name: "Weston-super-Mare", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Weston-super-Mare&limit=20"}
     flixbus: {id: "0c253fac-3868-4b93-817b-87a7b9f4bbf7", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Weston-super-Mare&lang=en"}
   wiesbaden:
@@ -4031,7 +4066,7 @@ cities:
       - {name: "Wiesbaden Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wiesbaden&limit=20"}
   wigan:
     country: "GB"
-    names: ["Wigan", "维根"]
+    names: ["Wigan"]
     omio: {name: "Wigan", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wigan&limit=20"}
     stations:
       - {name: "Wigan North Western", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wigan&limit=20"}
@@ -4062,16 +4097,16 @@ cities:
       - {name: "Wolfsburg Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wolfsburg&limit=20"}
   wolverhampton:
     country: "GB"
-    names: ["Wolverhampton", "沃尔弗汉普顿", "伍爾弗漢普頓"]
+    names: ["Wolverhampton", "伍爾弗漢普頓"]
     omio: {name: "Wolverhampton", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wolverhampton&limit=20"}
     flixbus: {id: "52306a26-fb91-428b-bafb-6a0106994ac6", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Wolverhampton&lang=en"}
   worthing:
     country: "GB"
-    names: ["Worthing", "沃辛"]
+    names: ["Worthing"]
     omio: {name: "Worthing", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Worthing&limit=20"}
   wroclaw:
     country: "PL"
-    names: ["Wrocław", "Wroclaw", "弗罗茨瓦夫", "Breslau", "Breslavia", "Vratislav", "弗羅茨瓦夫"]
+    names: ["Wrocław", "Wroclaw", "弗罗茨瓦夫", "Breslau", "Breslavia", "Vratislav"]
     omio: {name: "Wrocław", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wroclaw&limit=20"}
     flixbus: {id: "40de575f-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Wroc%C5%82aw&lang=en"}
     stations:
@@ -4086,7 +4121,7 @@ cities:
       - {name: "Wuppertal Hbf", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wuppertal&limit=20"}
   wurzburg:
     country: "DE"
-    names: ["Würzburg", "Wuerzburg", "伍兹堡", "維爾茲堡"]
+    names: ["Würzburg", "Wuerzburg"]
     omio: {name: "Würzburg", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Wuerzburg&limit=20"}
     flixbus: {id: "40d915ac-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=W%C3%BCrzburg&lang=en"}
     stations:
@@ -4097,7 +4132,7 @@ cities:
     omio: {name: "Yevpatoriya", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Yevpatoriya&limit=20"}
   york:
     country: "GB"
-    names: ["York", "约克", "約克"]
+    names: ["York", "約克"]
     omio: {name: "York", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=York&limit=20"}
     flixbus: {id: "dbc7cffa-ebe0-4ffc-b855-e94a8869b2c0", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=York&lang=en"}
   zaanstad:
@@ -4111,7 +4146,8 @@ cities:
     flixbus: {id: "4be551d5-2a29-4fec-a077-a21324b58465", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Zabrze&lang=en"}
   zagreb:
     country: "HR"
-    names: ["Zagreb", "萨格勒布", "Zagabria", "Zagrzeb", "Záhřeb", "Zágráb", "札格瑞布"]
+    names: ["Zagreb", "萨格勒布", "Zagabria", "Zagrzeb", "Záhřeb", "Zágráb"]
+    prefix_names: ["Zagreb", "萨格勒布"]
     omio: {name: "Zagreb", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Zagreb&limit=20"}
     flixbus: {id: "40dea87d-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Zagreb&lang=en"}
     stations:
@@ -4120,7 +4156,7 @@ cities:
     hostelworld: {id: 1023, source: "https://www.hostelworld.com/hostels/europe/croatia/zagreb/"}
   zaragoza:
     country: "ES"
-    names: ["Zaragoza", "萨拉戈萨", "Saragossa", "Saragosse", "Saragozza", "Saragoça", "沙拉哥薩"]
+    names: ["Zaragoza", "萨拉戈萨", "Saragossa", "Saragosse", "Saragozza", "Saragoça"]
     omio: {name: "Zaragoza", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Zaragoza&limit=20"}
     flixbus: {id: "885a9019-ff58-4229-ad2c-4b63a5baf6a2", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Zaragoza&lang=en"}
     stations:
@@ -4145,12 +4181,12 @@ cities:
     flixbus: {id: "a771eda7-a0ce-4294-bae6-bce61c7b3bba", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Zhytomyr&lang=en"}
   zielona-gora:
     country: "PL"
-    names: ["Zielona Góra", "泽罗纳戈拉"]
+    names: ["Zielona Góra"]
     omio: {name: "Zielona Góra", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Zielona%20Gora&limit=20"}
     flixbus: {id: "40e19ff9-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Zielona%20G%C3%B3ra&lang=en"}
   zilina:
     country: "SK"
-    names: ["Žilina", "日利纳", "Żylina"]
+    names: ["Žilina", "Żylina"]
     omio: {name: "Žilina", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Zilina&limit=20"}
     flixbus: {id: "40e0f550-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=%C5%BDilina&lang=en"}
     stations:
@@ -4168,6 +4204,7 @@ cities:
   zurich:
     country: "CH"
     names: ["Zurich", "苏黎世", "Zuerich", "Zurigo", "Zurych", "Curych", "Zurique", "蘇黎世"]
+    prefix_names: ["Zurich", "Zürich", "苏黎世"]
     omio: {name: "Zurich", source: "https://api.omio.com/nemo/positions/suggest/?locale=en&term=Zurich&limit=20"}
     flixbus: {id: "40d8fa3c-8646-11e6-9066-549f350fcb0c", source: "https://global.api.flixbus.com/search/autocomplete/cities?q=Zurich&lang=en"}
     stations:

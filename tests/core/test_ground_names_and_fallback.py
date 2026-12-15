@@ -428,6 +428,124 @@ def test_main_34_seed_cities_ground_stations_preserved(make, monkeypatch):
     assert checked >= 150
 
 
+def test_seed_prefix_names_exact_main_90_boundary_and_verdict2_probe1(make, monkeypatch):
+    """P2 blocker + D-54: `_seed_prefix_names()` equals `main`'s exact 90 folded spellings of the 34 seed cities
+    (neither wider with the 159 newly added 20-language translations nor narrower), and every VERDICT2 Probe 1 foreign
+    multi-word name returns None / unlinked with zero phantom stays."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+
+    gc = links.ground_cities()
+    seeds = {k: c for k, c in gc.items() if "hostelworld" in c or "vio" in c}
+    assert len(seeds) == 34
+    for key, city in gc.items():
+        if key in seeds:
+            assert city.get("prefix_names"), f"seed {key} missing prefix_names"
+            assert {links.folded(n) for n in city["prefix_names"]} <= {links.folded(n) for n in city["names"]}
+        else:
+            assert "prefix_names" not in city, f"non-seed {key} unexpectedly carries prefix_names"
+
+    prefix_map = links._seed_prefix_names()
+    assert len(prefix_map) == 90
+    digest = hashlib.sha256(json.dumps(sorted(prefix_map.items()), ensure_ascii=False).encode("utf-8")).hexdigest()
+    assert digest == "66b106b0391fe8bd8a5121338a54c345399f0e17307c527cf8ed52164c29584a"
+
+    # None of the newly added 20-language translations on the 34 seed cities may enter `_seed_prefix_names()`.
+    for foreign_exonym in (
+        "Barcellona", "Barcelone", "Colonia", "Kolonia", "Praga", "Nizza", "Nisa", "Vienne",
+        "Londres", "Londra", "Florença", "Rim", "Rom", "Beč", "Ginebra", "Bazel", "Venecia",
+        "Wiedeń", "Vídeň",
+    ):
+        assert links.folded(foreign_exonym) not in prefix_map, foreign_exonym
+
+    # VERDICT2 Probe 1: all 19 real foreign multi-word names return None in ground_city_lookup.
+    verdict2_probes = (
+        "Barcellona Pozzo di Gotto", "Colonia del Sacramento", "Colonia del Valle",
+        "Praga Północ", "Praga Południe", "Nizza Monferrato", "Nizza Millefonti",
+        "Nisa Portugal", "Vienne Gare", "Vienne France", "Londres Ontario",
+        "Barcelone Venezuela", "Florença US", "Rim Village", "Rom France",
+        "Bec d'Ambès", "Ginebra Colombia", "Bazel Belgium", "Kolonia Micronesia",
+    )
+    for place in verdict2_probes:
+        assert links.ground_city_lookup(place) is None, place
+
+    # VERDICT2 Probe 1 E2E: all 3 itineraries leave the foreign leg unlinked and invent zero phantom nights.
+    for legs in (
+        [
+            {"from": "Palermo", "to": "Barcellona Pozzo di Gotto", "date": "2027-06-10", "by": "train"},
+            {"from": "BCN", "to": "MAD", "date": "2027-06-11"},
+        ],
+        [
+            {"from": "Lyon", "to": "Vienne Gare", "date": "2027-06-10", "by": "train"},
+            {"from": "VIE", "to": "PRG", "date": "2027-06-11"},
+        ],
+        [
+            {"from": "Milan", "to": "Nizza Monferrato", "date": "2027-06-10", "by": "train"},
+            {"from": "NCE", "to": "PAR", "date": "2027-06-11"},
+        ],
+    ):
+        svc = make(None, router=offline)
+        res = query(svc, "links", legs=legs)
+        assert [row for row in res["links"] if row["site"] == "omio"] == []
+        assert len(res.get("unlinked") or []) == 1
+        assert (res.get("stay") or {}).get("nights", []) == []
+
+
+def test_stays_sourced_station_displays_city_and_uses_city_coords(make, monkeypatch):
+    """Overnights landing on any sourced station in ground_cities.yaml display the city name (e.g. 'Basel SBB' ->
+    'Basel', 'Antwerp-Central' -> 'Antwerp') and look up coordinates by city, never leaking station words."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
+
+    # 1. Basel SBB (city without IATA city code in city_coords.tsv): shows 'Basel', asks for Basel city coords,
+    #    and produces Basel's Hostelworld stay link.
+    svc_bs = make(None, router=offline)
+    res_bs = query(
+        svc_bs, "links",
+        legs=[
+            {"from": "Zurich", "to": "Basel SBB", "date": "2027-06-10", "by": "train"},
+            {"from": "Basel", "to": "Paris", "date": "2027-06-11", "by": "train"},
+        ],
+    )
+    nights_bs = res_bs["stay"]["nights"]
+    assert len(nights_bs) == 1 and nights_bs[0]["place"] == "Basel"
+    assert nights_bs[0]["trivago"]["arguments"]["latitude"] == "<Basel 市中心的纬度>"
+    assert nights_bs[0]["trivago"]["arguments"]["longitude"] == "<Basel 市中心的经度>"
+    assert any(row["site"] == "hostelworld" for row in nights_bs[0]["links"])
+
+    # 2. Antwerp-Central & Berlin-Gesundbrunnen station (hyphenated stations whose cities have city_coords.tsv entries):
+    #    display city name AND fill numeric city coordinates.
+    for origin, station, city_name, onward, want_coords in (
+        ("Brussels", "Antwerp-Central", "Antwerp", "Amsterdam", (51.22, 4.403)),
+        ("Munich", "Berlin-Gesundbrunnen station", "Berlin", "Hamburg", (52.524, 13.411)),
+    ):
+        svc = make(None, router=offline)
+        res = query(
+            svc, "links",
+            legs=[
+                {"from": origin, "to": station, "date": "2027-06-10", "by": "train"},
+                {"from": city_name, "to": onward, "date": "2027-06-11", "by": "train"},
+            ],
+        )
+        night = res["stay"]["nights"][0]
+        assert night["place"] == city_name
+        assert (night["trivago"]["arguments"]["latitude"], night["trivago"]["arguments"]["longitude"]) == want_coords
+        assert stays.point(station) == want_coords
+
+    # 3. Multi-word station names whose trailing words happen to match foreign airports must never hijack stays.
+    assert stays.shown("Alcobendas-San Sebastian De Los Reyes", "ground") == "Alcobendas"
+    assert stays.point("Alcobendas-San Sebastian De Los Reyes") is None
+    assert stays.shown("Barking Riverside", "ground") == "Barking"
+    assert stays.point("Barking Riverside") is None
+
+    # 4. Whole-table invariant: every sourced station resolves via fare_place and displays its city name in stays.shown.
+    fp = links.flight_places()
+    for key, city in links.ground_cities().items():
+        canon = links._ground_canonical(city)
+        want_shown = fp["spellings"][("city", canon)][0] if ("city", canon) in fp["places"] else city["names"][0]
+        for stn in city.get("stations") or ():
+            assert links.fare_place(stn["name"], field="from") == canon, (key, stn["name"])
+            assert stays.shown(stn["name"], "ground") == want_shown, (key, stn["name"])
+
+
 def test_full_scan_all_non_european_flight_places_plus_one_word_never_match_ground():
     # PR #34 / D-47 three-letter European towns and station forms must never match expanded ground table
     for town in ("Wil", "Eze", "Dal", "Lin", "Wil SG", "Eze Village", "Dal Station", "Lin Bus",
@@ -499,6 +617,22 @@ def test_probe2_ground_cities_table_hygiene_and_flixbus_fixes(make, monkeypatch)
     assert "OErebro" not in gc["orebro"]["names"]
     assert "parma" in gc and gc["parma"]["names"] == ["Parma"]
     assert "aachen" not in gc and "preston" not in gc  # cross-country conflicts with flight_places.tsv (MST/NL, US airports)
+
+    # Cross-country homonym city aliases (matching another country's city in GeoNames cities15000.txt) excluded:
+    for city_key, homonym in (
+        ("valencia", "Valence"),
+        ("vienna", "Vienne"),
+        ("toulouse", "Tolosa"),
+        ("cologne", "Colonia"),
+        ("odesa", "Odessa"),
+    ):
+        assert homonym not in gc[city_key]["names"], (city_key, homonym)
+        assert links.ground_city_lookup(homonym) is None, homonym
+
+    # Uncorroborated Omio zh/zh_TW machine translations excluded (e.g. Pau != Paul '保羅', Angers != Angus '安格斯'):
+    assert "保羅" not in gc["pau"]["names"] and links.ground_city_lookup("保羅") is None
+    assert "安格斯" not in gc["angers"]["names"] and links.ground_city_lookup("安格斯") is None
+    assert "巴勒莫" in gc["palermo"]["names"]
 
     # Specific Probe 2 FlixBus UUID fixes (6 mismatches + Drammen/Marne-la-Vallée)
     assert gc["freiburg-im-breisgau"]["flixbus"]["id"] == "40d8ff3b-8646-11e6-9066-549f350fcb0c"
@@ -592,6 +726,10 @@ def test_build_ground_cities_script_offline_filters_and_check_negatives(tmp_path
     # 7) Guadalajara (ES, PPLA2, 93470) -> collides with non-EU GDL (MX), excluded
     # 8) Aachen (DE, PPL, 249000) -> collides with NL MST in flight_places.tsv, excluded
     # 9) Wola (PL, PPL, 140000) -> Omio name doesn't match GeoNames, excluded
+    # 10) Valencia (ES, PPLA, 794000) + Valence (FR, PPL, 63864) -> 'Valence' alias on Valencia dropped (cross-country homonym)
+    # 11) Pau (FR, PPLA2, 82697) -> uncorroborated Omio zh_TW '保羅' dropped
+    # 12) Angers (FR, PPLA2, 168279, GeoNames '昂热') -> uncorroborated Omio zh '安格斯' dropped
+    # 13) Lyon (FR, seed with hostelworld + 2 original names) -> prefix_names stays exact 2 originals even when 'Lione' is added
     geo_txt = tmp_path / "cities15000.txt"
     geo_txt.write_text("\n".join([
         "\t".join(["2964180", "Galway", "Galway", "Gaillimh", "53.2719", "-9.0489", "P", "PPLA", "IE", "", "", "", "", "", "85910"]),
@@ -604,6 +742,11 @@ def test_build_ground_cities_script_offline_filters_and_check_negatives(tmp_path
         "\t".join(["3121070", "Guadalajara", "Guadalajara", "", "40.6286", "-3.1618", "P", "PPLA2", "ES", "", "", "", "", "", "93470"]),
         "\t".join(["3247449", "Aachen", "Aachen", "Aix-la-Chapelle", "50.7766", "6.0834", "P", "PPL", "DE", "", "", "", "", "", "249000"]),
         "\t".join(["9990002", "Wola", "Wola", "", "52.239", "20.978", "P", "PPL", "PL", "", "", "", "", "", "140000"]),
+        "\t".join(["2509954", "Valencia", "Valencia", "València,Valence,瓦伦西亚", "39.4697", "-0.3774", "P", "PPLA", "ES", "", "", "", "", "", "794000"]),
+        "\t".join(["2971090", "Valence", "Valence", "", "44.9334", "4.8924", "P", "PPLA2", "FR", "", "", "", "", "", "63864"]),
+        "\t".join(["2988358", "Pau", "Pau", "", "43.2951", "-0.3708", "P", "PPLA2", "FR", "", "", "", "", "", "82697"]),
+        "\t".join(["3037656", "Angers", "Angers", "昂热", "47.4736", "-0.5542", "P", "PPLA2", "FR", "", "", "", "", "", "168279"]),
+        "\t".join(["2996944", "Lyon", "Lyon", "Lione,里昂", "45.7485", "4.8467", "P", "PPLA", "FR", "", "", "", "", "", "522250"]),
     ]) + "\n", encoding="utf-8")
 
     cache = tmp_path / "cache"
@@ -721,20 +864,57 @@ def test_build_ground_cities_script_offline_filters_and_check_negatives(tmp_path
         "searchVolume": 100, "locationDetails": {"trainStations": 0, "busStations": 2},
         "translatedCityNames": {"en": "Wola Kosowska"},
     }])
+    put_cache(builder.omio_url("Valencia"), [{
+        "type": "location", "positionId": 901, "inEurope": True, "countryCode": "ES",
+        "latitude": 39.4697, "longitude": -0.3774, "defaultCityName": "Valencia", "defaultName": "Valencia",
+        "searchVolume": 15000, "locationDetails": {"trainStations": 5, "busStations": 5},
+        "translatedCityNames": {"en": "Valencia", "fr": "Valence", "zh": "瓦伦西亚"},
+    }])
+    put_cache("https://global.api.flixbus.com/search/autocomplete/cities?q=Valencia&lang=en", [])
+    put_cache(builder.omio_url("Pau"), [{
+        "type": "location", "positionId": 902, "inEurope": True, "countryCode": "FR",
+        "latitude": 43.2951, "longitude": -0.3708, "defaultCityName": "Pau", "defaultName": "Pau",
+        "searchVolume": 500, "locationDetails": {"trainStations": 1, "busStations": 2},
+        "translatedCityNames": {"en": "Pau", "zh_TW": "保羅"},
+    }])
+    put_cache("https://global.api.flixbus.com/search/autocomplete/cities?q=Pau&lang=en", [])
+    put_cache(builder.omio_url("Angers"), [{
+        "type": "location", "positionId": 903, "inEurope": True, "countryCode": "FR",
+        "latitude": 47.4736, "longitude": -0.5542, "defaultCityName": "Angers", "defaultName": "Angers",
+        "searchVolume": 1500, "locationDetails": {"trainStations": 2, "busStations": 2},
+        "translatedCityNames": {"en": "Angers", "zh": "安格斯"},
+    }])
+    put_cache("https://global.api.flixbus.com/search/autocomplete/cities?q=Angers&lang=en", [])
+    put_cache(builder.omio_url("Lyon"), [{
+        "type": "location", "positionId": 904, "inEurope": True, "countryCode": "FR",
+        "latitude": 45.7485, "longitude": 4.8467, "defaultCityName": "Lyon", "defaultName": "Lyon",
+        "searchVolume": 30000, "locationDetails": {"trainStations": 4, "busStations": 5},
+        "translatedCityNames": {"en": "Lyon", "it": "Lione", "zh": "里昂"},
+    }])
+
+    seed_yaml = tmp_path / "seed.yaml"
+    seed_yaml.write_text(
+        "cities:\n"
+        "  lyon:\n"
+        "    names: [Lyon, 里昂]\n"
+        "    omio: {name: Lyon, source: \"https://api.omio.com/nemo/positions/suggest/?locale=en&term=Lyon&limit=20\"}\n"
+        "    hostelworld: {id: 196, source: \"https://www.hostelworld.com/st/hostels/europe/france/lyon/\"}\n",
+        encoding="utf-8",
+    )
 
     out_yaml = tmp_path / "out.yaml"
-    rc = builder.main(["--cities", str(geo_txt), "--existing", str(tmp_path / "none.yaml"),
+    rc = builder.main(["--cities", str(geo_txt), "--existing", str(seed_yaml),
                        "--cache", str(cache), "--read", "2027-01-01", "--out", str(out_yaml), "--workers", "1"])
     assert rc == 0
-    # Idempotent --check passes
+    # Idempotent --check passes against built output (preserving seed prefix_names verbatim)
     assert builder.main(["--cities", str(geo_txt), "--existing", str(out_yaml),
                          "--cache", str(cache), "--read", "2027-01-01", "--out", str(out_yaml),
                          "--workers", "1", "--check"]) == 0
 
     built = builder.yaml.safe_load(out_yaml.read_text(encoding="utf-8"))["cities"]
-    assert set(built) == {"galway", "palermo", "freiburg-im-breisgau", "lisbon", "amadora"}
+    assert set(built) == {"galway", "palermo", "freiburg-im-breisgau", "lisbon", "amadora", "valencia", "pau", "angers", "lyon"}
     assert "flixbus" not in built["galway"] and "stations" not in built["galway"]
-    assert "高威" in built["galway"]["names"]
+    assert "高威" not in built["galway"]["names"]  # uncorroborated Omio Han dropped
     assert built["palermo"]["flixbus"]["id"] == "40e2af46-8646-11e6-9066-549f350fcb0c"
     assert built["palermo"]["names"] == ["Palermo", "巴勒莫", "Palerme"]
     assert [s["name"] for s in built["palermo"]["stations"]] == ["Palermo Centrale"]
@@ -743,10 +923,15 @@ def test_build_ground_cities_script_offline_filters_and_check_negatives(tmp_path
     assert built["lisbon"]["flixbus"]["id"] == "14eefc82-b630-4aea-88dc-eb91e0b9d482"
     assert [s["name"] for s in built["lisbon"]["stations"]] == ["Lisboa - Santa Apolonia"]
     assert "flixbus" not in built["amadora"]
+    assert "Valence" not in built["valencia"]["names"] and "瓦伦西亚" in built["valencia"]["names"]
+    assert "保羅" not in built["pau"]["names"]
+    assert "安格斯" not in built["angers"]["names"]
+    assert built["lyon"]["prefix_names"] == ["Lyon", "里昂"]
+    assert "Lione" in built["lyon"]["names"] and "Lione" not in built["lyon"]["prefix_names"]
 
     # Negative --check #1: hand-editing the output YAML makes --check exit non-zero (1).
     original_text = out_yaml.read_text(encoding="utf-8")
-    out_yaml.write_text(original_text.replace("高威", "高威-tampered"), encoding="utf-8")
+    out_yaml.write_text(original_text.replace("巴勒莫", "巴勒莫-tampered"), encoding="utf-8")
     assert builder.main(["--cities", str(geo_txt), "--existing", str(out_yaml),
                          "--cache", str(cache), "--read", "2027-01-01", "--out", str(out_yaml),
                          "--workers", "1", "--check"]) == 1

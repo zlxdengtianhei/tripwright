@@ -258,10 +258,6 @@ def fare_place(value: str, *, field: str = "place") -> str:
         if result or (result := _ground(text)):
             return result
         _refuse_fare_place(value, refused(text), field=field)
-    # Exact sourced rail station names (e.g. "Basel SBB", "Amsterdam Centraal", "Lisboa Santa Apolónia") resolve
-    # directly before WRITTEN_CODE so a 3-letter station token never collides with a foreign IATA airport code.
-    if field != "place" and (station_key := ground_station_names().get(folded(text))):
-        return _ground_canonical(ground_cities()[station_key])
     capitals = not any(char.islower() for char in text)
     if capitals and (result := _from_table(text)):
         return result
@@ -571,15 +567,15 @@ def _known_countries() -> frozenset[str]:
 
 @cache
 def _seed_prefix_names() -> dict[str, str]:
-    """Folded names of the original 34 hand-curated seed cities (those carrying Hostelworld or Vio IDs).
-    Used only by `ground_city_lookup`'s legacy first-word fallback so every ground-leg station spelling that `main`
-    recognized (e.g. 'London St Pancras', 'London Victoria Coach Station', 'Wien Hbf', 'Firenze SMN') continues to
-    resolve to the exact same city without widening prefix matching to the 623 added cities."""
+    """Exact folded spellings of `main`'s original 34 hand-curated seed cities (each seed's key plus `prefix_names`
+    preserved verbatim from `main`). Used only by `ground_city_lookup`'s legacy first-word fallback so ground legs keep
+    100% of `main`'s 34-city station recognition (e.g. 'London St Pancras', 'London Victoria Coach Station', 'Wien Hbf',
+    'Firenze SMN') without widening prefix matching to newly added cities or newly added 20-language translations."""
     return {
         folded(name): key
         for key, city in ground_cities().items()
-        if "hostelworld" in city or "vio" in city
-        for name in (key, *city["names"])
+        if "prefix_names" in city
+        for name in (key, *city["prefix_names"])
     }
 
 
@@ -619,8 +615,9 @@ def ground_city_lookup(value: str) -> dict | None:
 
 
 def ground_city(value: str) -> dict:
-    """The city a ground leg names, from ground_cities.yaml (city names and Omio-sourced rail stations, exact folded
-    match only); empty input or any other place is refused."""
+    """The city a ground leg names, from ground_cities.yaml (exact folded match across all cities and Omio-sourced
+    rail/bus stations, plus `main`'s original 34-city legacy first-word fallback via `ground_city_lookup`); empty
+    input or any other place is refused."""
     if not str(value or "").strip():
         raise ValueError("A link needs a non-empty place")
     found = ground_city_lookup(value)

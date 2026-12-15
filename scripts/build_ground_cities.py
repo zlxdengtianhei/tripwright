@@ -17,20 +17,26 @@ Scope and selection rules:
   city-level (`type == "location"`), `inEurope == true` entry matches the country code, lies within 35 km of the
   GeoNames coordinates, has at least one train or bus station (`locationDetails`), and matches a GeoNames name.
 - Omio station lookup: from the same Omio suggest endpoint (queried by the city's Omio name and, when different, its
-  local-language name or short seed name), collect top rail stations (`type == "station"`, `inEurope == true`, country
-  matched, belonging to the city's `locationPositionId` or within 10 km with a city-prefixed name), excluding airports,
-  bare station names without city prefix, and generic `<City> Station` labels. Every station carries its Omio `source`.
+  local-language name or short seed name), collect top rail/bus stations (`type == "station"`, `inEurope == true`,
+  country matched, belonging to the city's `locationPositionId` or within 10 km with a city-prefixed name), excluding
+  airports, bare station names without city prefix, and generic `<City> Station` labels. Every station carries its Omio
+  `source`.
 - FlixBus lookup: `https://global.api.flixbus.com/search/autocomplete/cities?q=<name>&lang=en` — optional; kept only
   when `is_flixbus_city == true`, country matches, coordinates lie within 35 km, the entry is not an airport stop, and
   the returned FlixBus city name (ignoring a parenthetical qualifier such as `Freiburg (i.Br.)` or `Offenbach (Main)`)
   matches one of this city's known GeoNames/Omio names. Each FlixBus UUID is assigned to at most one city.
-- alias hygiene: Latin translations from Omio's `translatedCityNames` are accepted only when corroborated by GeoNames
-  `alternateNames` (preventing noisy machine-translated or wrong-city labels such as `Tweed Heads` or `Tšernobyl`).
-  Administrative-unit suffixes/prefixes (`kommune`, `község`, `Municipality`, `Comune`, `Municipalité`, etc.),
-  landmark/venue names, mixed Han+Latin or broken spellings (`OErebro`, trailing apostrophes, corrupted 1-char-prefixed
-  Han copies) are filtered out. Any name that `flight_places.tsv` resolves to a different country (city, airport, or
-  `by_words` candidates) or any 3-letter Latin name colliding with a foreign IATA code is dropped. Every folded city or
-  station name in the table maps to at most one city.
+- alias hygiene: translations in all 20 Omio languages (Latin and `zh`/`zh_TW`) from Omio's `translatedCityNames` are
+  accepted only when corroborated by GeoNames `alternateNames` (with trailing Han administrative suffixes stripped) or
+  same-country `flight_places.tsv` city names (preventing machine-translated or wrong-city labels such as `Tweed Heads`,
+  `Tšernobyl`, `保羅`, or `安格斯`). Any non-own alias that is the primary/ASCII name of a city (non-`PPLX`, population
+  >= 15,000 in GeoNames `cities15000.txt`) in another country (e.g. `Valence` FR on `valencia` ES, `Vienne` FR on
+  `vienna` AT, `Tolosa` ES on `toulouse` FR) is dropped. Administrative-unit suffixes/prefixes (`kommune`, `község`,
+  `Municipality`, `Comune`, `Municipalité`, etc.), landmark/venue names, mixed Han+Latin or broken spellings (`OErebro`,
+  trailing apostrophes, corrupted 1-char-prefixed Han copies) are filtered out. Any name that `flight_places.tsv`
+  resolves to a different country (city, airport, or `by_words` candidates) or any 3-letter Latin name colliding with a
+  foreign IATA code is dropped. Every folded city or station name in the table maps to at most one city. The original
+  34 seed cities also preserve `main`'s exact `prefix_names` list verbatim so `ground_city_lookup`'s legacy first-word
+  fallback stays neither wider nor narrower than `main`.
 
 Sources (download GeoNames `cities15000.zip`, then run the script; the YAML output is checked in, the service fetches
 nothing at runtime):
@@ -130,12 +136,15 @@ HEADER = """\
 # for PPLC/PPLA/PPLA2 seats, plus the original 34 cities).
 # country: ISO 3166-1 alpha-2 country code (used to prevent cross-country matches such as "Florence, US").
 # names: how a host may write the city (any of them or the key; case, accents, spaces and hyphens do not matter);
-#        Latin translations from Omio are kept only when corroborated by GeoNames alternateNames; admin suffixes,
-#        landmarks, broken strings and cross-country flight_places.tsv conflicts are excluded.
+#        Omio translations (Latin and zh/zh_TW) are kept only when corroborated by GeoNames alternateNames or
+#        same-country flight_places.tsv city names; aliases matching another country's city name in cities15000.txt,
+#        admin suffixes, landmarks, broken strings and cross-country flight_places.tsv conflicts are excluded.
+# prefix_names: on the original 34 seed cities only, `main`'s exact pre-expansion spelling list used solely by
+#               ground_city_lookup's legacy first-word fallback (neither wider nor narrower than `main`).
 # omio: the city name Omio's documented link searches by (departurePosTerm); read from Omio's own place lookup.
 # flixbus: optional city ID (UUID) its search page takes; city level, country, distance and city-name checked, unique.
-# stations: optional rail stations returned by Omio's positions suggest API for this city (exact folded match, each with
-#           source; airports, bare station words and generic "<City> Station" names are excluded).
+# stations: optional rail/bus stations returned by Omio's positions suggest API for this city (exact folded match, each
+#           with source; airports, bare station words and generic "<City> Station" names are excluded).
 # hostelworld: optional city ID its search page needs; read from the search link on that city's own page.
 # vio: optional place ID Vio's hotel search needs; read from the city's own page listed in Vio's public sitemap.
 # Read {read}. Each `source` is the address the entry was read from.
@@ -210,6 +219,50 @@ def load_geonames(path: Path) -> list[dict]:
                 alts=alts, country=cc, feature=fc, lat=lat, lon=lon, pop=pop,
             ))
     return rows
+
+
+def load_world_city_countries(path: Path) -> dict[str, set[str]]:
+    """Map folded primary/ASCII name -> set of ISO-2 country codes across all worldwide non-PPLX cities in
+    GeoNames `cities15000.txt` (pop >= 15,000), used to reject translated aliases that match a real city in another
+    country (e.g. Valence FR on valencia ES, Vienne FR on vienna AT, Tolosa ES on toulouse FR)."""
+    by_name: dict[str, set[str]] = {}
+    with path.open(encoding="utf-8", newline="") as handle:
+        for line in handle:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 15 or parts[7] == "PPLX":
+                continue
+            cc = parts[8].strip()
+            if not cc:
+                continue
+            for label in (parts[1].strip(), parts[2].strip()):
+                f = folded(label)
+                if f:
+                    by_name.setdefault(f, set()).add(cc)
+    return by_name
+
+
+def flight_city_han(candidates: list[str], cc: str) -> set[str]:
+    """Folded Han spellings attested for this same-country city in `flight_places.tsv` (which already includes
+    OpenCC-simplified GeoNames + OpenTravelData spellings)."""
+    from tripwright.render import links
+
+    table = links.flight_places()
+    places, spellings = table["places"], table["spellings"]
+    han: set[str] = set()
+    for name in candidates:
+        if not name:
+            continue
+        found = links.placed(name, cc) if cc else links.flight_place(name)
+        if found is not None and not isinstance(found, links.Unsure) and ("city", found) in places:
+            if not cc or places[("city", found)][0] == cc:
+                for spelling in spellings.get(("city", found), ()):
+                    if HAN_NAME.fullmatch(spelling):
+                        han.add(folded(spelling))
+                        stripped = HAN_ADMIN_END.sub("", spelling)
+                        if stripped:
+                            han.add(folded(stripped))
+                break
+    return han
 
 
 def load_flight_guards() -> tuple[dict[str, set[str]], set[str]]:
@@ -319,9 +372,10 @@ def query_flixbus(term: str, cc: str, lat: float, lon: float, city_names: set[st
 
 
 def safe_name(name: str, cc: str, code_countries: dict[str, set[str]], non_eu_own_names: set[str],
-              *, is_own: bool = False, geo_han: list[str] | None = None) -> bool:
-    """True when `name` is a clean city name without admin suffixes, landmarks, broken/mixed scripts, or cross-country
-    conflicts with `flight_places.tsv`."""
+              *, is_own: bool = False, geo_han: list[str] | None = None,
+              world_city_countries: dict[str, set[str]] | None = None) -> bool:
+    """True when `name` is a clean city name without admin suffixes, landmarks, broken/mixed scripts, cross-country
+    city homonyms in GeoNames `cities15000.txt`, or cross-country conflicts with `flight_places.tsv`."""
     from tripwright.render import links
 
     name = " ".join(str(name or "").split())
@@ -359,6 +413,12 @@ def safe_name(name: str, cc: str, code_countries: dict[str, set[str]], non_eu_ow
     # Never claim a foreign translation alias that is a non-European city's own name (e.g. Augusta, Grenada, Cordova, Florencia).
     if not is_own and key in non_eu_own_names:
         return False
+    # Never accept a translated alias that is the primary/ASCII name of a city in another country in GeoNames
+    # cities15000.txt (e.g. Valence FR on valencia ES, Vienne FR on vienna AT, Tolosa ES on toulouse FR).
+    if not is_own and world_city_countries:
+        other_ccs = world_city_countries.get(key)
+        if other_ccs and any(other_cc != cc for other_cc in other_ccs):
+            return False
     fp = links.flight_place(name)
     if isinstance(fp, links.Unsure):
         hits = (
@@ -378,11 +438,13 @@ def safe_name(name: str, cc: str, code_countries: dict[str, set[str]], non_eu_ow
 def collect_names(primary: str, extra: list[str], omio_item: dict | None, cc: str,
                   code_countries: dict[str, set[str]], non_eu_own_names: set[str],
                   *, geo_names: set[str] | None = None, geo_han: list[str] | None = None,
-                  preserve: list[str] | None = None) -> list[str]:
+                  preserve: list[str] | None = None,
+                  world_city_countries: dict[str, set[str]] | None = None) -> list[str]:
     """Build deduplicated list of clean city names from Omio, GeoNames and preserved base names.
 
-    Non-Han translations from Omio's `translatedCityNames` are kept only when corroborated by `geo_names`
-    (GeoNames `alternateNames`), preventing machine-translated or wrong-city labels from entering the table."""
+    All translations from Omio's `translatedCityNames` (both Latin and `zh`/`zh_TW`) are kept only when corroborated
+    by `geo_names` (GeoNames `alternateNames` plus same-country `flight_places.tsv` Han spellings), preventing
+    machine-translated or wrong-city labels such as `Tweed Heads`, `Tšernobyl`, `保羅`, or `安格斯` from entering."""
     own_folded = {folded(primary), *(folded(x) for x in extra if x)}
     preserved_folded = {folded(n) for n in (preserve or [])}
 
@@ -402,13 +464,10 @@ def collect_names(primary: str, extra: list[str], omio_item: dict | None, cc: st
             if not val:
                 continue
             val_str = str(val).strip()
-            if lang in ("zh", "zh_TW"):
-                raw.append((val_str, True))
-            else:
-                # Latin exonym from Omio: keep only when GeoNames also attests it (or it matches own/preserved names).
-                f = folded(val_str)
-                corroborated = (geo_names is None) or (f in geo_names) or (f in own_folded) or (f in preserved_folded)
-                raw.append((val_str, corroborated))
+            # Keep Omio exonyms (Latin and zh/zh_TW) only when GeoNames/flight_places also attests them (or own/seed).
+            f = folded(val_str)
+            corroborated = (geo_names is None) or (f in geo_names) or (f in own_folded) or (f in preserved_folded)
+            raw.append((val_str, corroborated))
 
     out: list[str] = []
     seen: set[str] = set()
@@ -425,7 +484,8 @@ def collect_names(primary: str, extra: list[str], omio_item: dict | None, cc: st
             if not corroborated:
                 continue
             if not safe_name(clean, cc, code_countries, non_eu_own_names,
-                             is_own=f in own_folded, geo_han=geo_han):
+                             is_own=f in own_folded, geo_han=geo_han,
+                             world_city_countries=world_city_countries):
                 continue
         seen.add(f)
         out.append(clean)
@@ -550,6 +610,9 @@ def format_yaml(cities: dict[str, dict], read_date: str) -> str:
         lines.append(f"    country: {json.dumps(city['country'], ensure_ascii=False)}\n")
         names_json = ", ".join(json.dumps(n, ensure_ascii=False) for n in city["names"])
         lines.append(f"    names: [{names_json}]\n")
+        if "prefix_names" in city:
+            pnames_json = ", ".join(json.dumps(n, ensure_ascii=False) for n in city["prefix_names"])
+            lines.append(f"    prefix_names: [{pnames_json}]\n")
         omio = city["omio"]
         lines.append(f"    omio: {{name: {json.dumps(omio['name'], ensure_ascii=False)}, "
                      f"source: {json.dumps(omio['source'], ensure_ascii=False)}}}\n")
@@ -583,6 +646,7 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
     existing = {k: v for k, v in existing_all.items() if "hostelworld" in v or "vio" in v}
 
     geo_rows = load_geonames(cities_txt)
+    world_city_countries = load_world_city_countries(cities_txt)
     code_countries, non_eu_own_names = load_flight_guards()
 
     # Index GeoNames rows by folded name/ascii/alts to attach coordinates & country to existing 34 cities.
@@ -647,13 +711,20 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
         cc, lat, lon = item["country"], item["lat"], item["lon"]
         geo_names = {folded(x) for x in (item["name"], item["ascii"], *item["alts"]) if x}
         geo_han = [x for x in item["alts"] if HAN_NAME.fullmatch(x) and not HAN_ADMIN_END.search(x)]
+        for x in item["alts"]:
+            if HAN_NAME.fullmatch(x):
+                stripped = HAN_ADMIN_END.sub("", x)
+                if stripped:
+                    geo_names.add(folded(stripped))
         if item["existing_entry"] is not None:
             base = item["existing_entry"]
+            prefix_names = list(base.get("prefix_names") or base["names"])
+            geo_names |= flight_city_han([base["omio"]["name"], *prefix_names, item["name"], item["ascii"]], cc)
             omio_item, omio_source, omio_data = query_omio(base["omio"]["name"], cc, lat, lon, set(), cache_dir)
             names = collect_names(
                 base["omio"]["name"], [item["name"], item["ascii"]], omio_item, cc,
                 code_countries, non_eu_own_names, geo_names=geo_names, geo_han=geo_han,
-                preserve=list(base["names"]),
+                preserve=prefix_names, world_city_countries=world_city_countries,
             )
             stations: list[dict] = []
             if omio_item is not None:
@@ -661,7 +732,7 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
                 # For multi-word seed names (e.g. "Frankfurt am Main"), also query shorter seed name ("Frankfurt")
                 # so Omio returns main rail stations such as "Frankfurt (Main) Hbf".
                 if len(base["omio"]["name"].split()) >= 2:
-                    for seed_name in base["names"]:
+                    for seed_name in prefix_names:
                         if len(seed_name.split()) == 1 and LATIN_NAME.fullmatch(seed_name):
                             extra_terms.append(seed_name)
                             break
@@ -670,6 +741,7 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
             out = {
                 "country": cc,
                 "names": names,
+                "prefix_names": prefix_names,
                 "omio": dict(base["omio"]),
                 "_rank": (1, (omio_item or {}).get("searchVolume") or 0, item["pop"]),
             }
@@ -693,13 +765,16 @@ def build(cities_txt: Path, existing_yaml: Path | None, *, cache_dir: Path | Non
         # Normalize spaced hyphen ("Vitoria - Gasteiz") and trailing apostrophe ("Mariupol'") for display/validation
         # while keeping Omio's exact `omio_name` in `omio.name`.
         primary_display = re.sub(r"\s+-\s+", "-", omio_name).strip("'’")
-        if not safe_name(primary_display, cc, code_countries, non_eu_own_names, is_own=True, geo_han=geo_han):
+        if not safe_name(primary_display, cc, code_countries, non_eu_own_names, is_own=True, geo_han=geo_han,
+                         world_city_countries=world_city_countries):
             # Primary name belongs to another country in flight_places.tsv or collides with a foreign 3-letter IATA code.
             return None
 
+        geo_names |= flight_city_han([primary_display, omio_name, item["name"], item["ascii"]], cc)
         names = collect_names(
             primary_display, [item["name"], item["ascii"]], omio_item, cc,
             code_countries, non_eu_own_names, geo_names=geo_names, geo_han=geo_han,
+            world_city_countries=world_city_countries,
         )
         if not names:
             return None
