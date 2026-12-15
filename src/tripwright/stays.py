@@ -10,7 +10,8 @@ sends to `query(kind="links")`, and the leg each recorded fare's claim names ("V
 overnight questions (second round) no host stored a plan, every host recorded its flight fares and sent only the
 ground leg to links, so neither alone showed the night; the session's legs together do. A recorded fare's answer
 tells a night until a room price for it is recorded; links tells the nights its legs make or that were not told yet.
-The links legs are kept in the service's memory for 12 hours, like a fare, and never stored.
+The links legs are kept in the service's memory per trip for 12 hours, like a fare, and never stored; legs far outside
+the current trip's dates are left out so reminders never cross between trips.
 
 Only dates and places: no clock times (a links leg has none), no model (principle 8). So a night here is a night the
 dates put somewhere; whether the user sleeps there (an arrival after midnight, a night on a bus or at an airport needs no
@@ -31,6 +32,7 @@ from datetime import date as Date, timedelta
 from functools import cache
 
 MAX_NIGHTS = 2
+TRIP_GAP_DAYS = 14
 STAY_KINDS = {"stay", "hotel", "hostel", "lodging", "accommodation", "room", "apartment", "airbnb", "住宿", "酒店", "民宿", "青旅",
               "旅馆"}
 
@@ -399,6 +401,68 @@ def day(value) -> Date | None:
         return Date.fromisoformat(str(value))
     except ValueError:
         return None  # YYYY-MM, a month of prices: no night to read
+
+
+def _leg_span(leg: tuple) -> tuple[Date, Date] | None:
+    start = day(leg[2]) if len(leg) > 2 else None
+    if start is None:
+        return None
+    end = day(leg[4]) if len(leg) > 4 and leg[4] else start
+    return (start, end if end and end >= start else start)
+
+
+def _plan_span(plan: dict | None) -> tuple[Date, Date] | None:
+    if not isinstance(plan, dict):
+        return None
+    start = day(plan.get("start"))
+    end = day(plan.get("end")) or start
+    if start and end and end >= start:
+        return start, end
+    dates = [d for entry in plan.get("days") or [] if isinstance(entry, dict) and (d := day(entry.get("date")))]
+    return (min(dates), max(dates)) if dates else None
+
+
+def _within_gap(first: tuple[Date, Date], second: tuple[Date, Date], gap_days: int) -> bool:
+    return first[0] <= second[1] + timedelta(days=gap_days) and second[0] <= first[1] + timedelta(days=gap_days)
+
+
+def relevant_legs(legs: list[tuple], anchor_dates: list[Date], *, plan: dict | None = None,
+                  gap_days: int = TRIP_GAP_DAYS) -> list[tuple]:
+    """Filter session legs to those belonging to the current trip's date window.
+
+    When `plan` has a date span and every date in `anchor_dates` falls inside `[start - MAX_NIGHTS, end + MAX_NIGHTS]`
+    (keeping room for an extra stopover day on either end), keep only legs overlapping that window. Otherwise, when
+    `anchor_dates` is non-empty, keep legs in the date-connected component(s) reachable from `anchor_dates` with
+    step <= `gap_days` (bridging across `plan`'s span when present). Undated legs are dropped only when a window is
+    known; without any anchor date or plan span, return `legs` unchanged."""
+    if not legs:
+        return []
+    anchors = [d for d in anchor_dates if isinstance(d, Date)]
+    span = _plan_span(plan)
+    if span is not None:
+        plan_window = (span[0] - timedelta(days=MAX_NIGHTS), span[1] + timedelta(days=MAX_NIGHTS))
+        if not anchors or all(plan_window[0] <= d <= plan_window[1] for d in anchors):
+            return [leg for leg in legs if (ls := _leg_span(leg)) is not None and _within_gap(ls, plan_window, 0)]
+    if not anchors:
+        return list(legs)
+    intervals: list[tuple[Date, Date]] = [(d, d) for d in anchors]
+    leg_spans = [(leg, _leg_span(leg)) for leg in legs]
+    pool = [ls for _, ls in leg_spans if ls is not None]
+    if span is not None:
+        pool.append(span)
+    # Fixed-point expansion over date intervals within `gap_days` (at most a few dozen legs per session).
+    changed = True
+    while changed:
+        changed = False
+        next_pool = []
+        for item in pool:
+            if any(_within_gap(item, kept, gap_days) for kept in intervals):
+                intervals.append(item)
+                changed = True
+            else:
+                next_pool.append(item)
+        pool = next_pool
+    return [leg for leg, ls in leg_spans if ls is not None and any(_within_gap(ls, kept, gap_days) for kept in intervals)]
 
 
 def nights(legs: list[tuple], *, booked: set[str] | None = None) -> list[dict]:

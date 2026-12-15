@@ -1,0 +1,594 @@
+"""User-trial fixes (PR A):
+1. Overnight stay reminders stay scoped to the active trip (never leak across trips).
+2. Custom setting keys (e.g. snowboard_level) are collected as canonical note:<slug> immediately,
+   with clear receipt guidance, while fixed setting keys and typos keep existing guards.
+3. query(kind="weather") and query(kind="opening") accept city/place names via QueryRouter.geocode
+   with caching, Nominatim pacing/User-Agent, and clear disambiguation for ambiguous names.
+
+All tests use invented 2027 trips offline.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from tripwright import fares
+from tripwright.providers.base import Place, ProviderUnavailable, Sourced
+from tripwright.providers.nominatim import NominatimProvider
+from tripwright.providers.openmeteo import OpenMeteoProvider
+from tripwright.query import DemoWeather, QueryRouter
+from tripwright.repo.workspace import init as init_repo
+from tripwright.service import Tripwright
+from tripwright.storage import Store
+
+
+# --- helpers ----------------------------------------------------------------------------------------------------------
+
+def _paris_plan() -> dict:
+    return dict(
+        id="2027-03-paris",
+        title="Vienna to London via Paris",
+        start="2027-03-10",
+        end="2027-03-12",
+        timezone="Europe/Paris",
+        areas=["paris"],
+        people=[dict(id="p1", name="Alex")],
+        places=[dict(id="paris-hotel", name="Hotel Example", name_local="Hôtel Exemple", area="paris",
+                     coords=[48.8566, 2.3522])],
+        days=[
+            dict(date="2027-03-10", title="Arrive Paris", area="paris", notes="Train"),
+            dict(date="2027-03-11", title="Paris", area="paris", notes="Stay"),
+            dict(date="2027-03-12", title="Fly home", area="paris", notes="Flight"),
+        ],
+    )
+
+
+def _vienna_plan(tid: str = "2027-05-vienna", start: str = "2027-05-14", end: str = "2027-05-16") -> dict:
+    return dict(
+        id=tid,
+        title="Berlin to Munich via Vienna",
+        start=start,
+        end=end,
+        timezone="Europe/Vienna",
+        areas=["vienna"],
+        people=[dict(id="p1", name="Alex")],
+        days=[
+            dict(date=start, title="Arrive Vienna", area="vienna", notes="Outbound"),
+            dict(date=end, title="Leave Vienna", area="vienna", notes="Return"),
+        ],
+    )
+
+
+def _seed_trip(service: Tripwright, plan: dict) -> None:
+    turn = service.turn("local", f"打开行程 {plan['id']}", new_trip=plan["id"], scenario="plan")
+    draft = service.propose("local", ctx_id=turn["ctx_id"], base_version=turn["base_version"], plan=plan)
+    service.commit("local", draft["draft_id"], accept_unverified=True)
+    service.committer.flush(push=False)
+
+
+def _fare(service: Tripwright, owner: str, claim: str, *, quote: str = "110 EUR", **extra) -> dict:
+    url = f"https://www.kiwi.com/u/{abs(hash((claim, quote, tuple(sorted(extra.items()))))) % 10 ** 8}"
+    args = dict(fares.RECORD["en"]["arguments"], url=url, quote=quote, claim=claim, **extra)
+    return asyncio.run(service.query(owner, "web_evidence", args))
+
+
+@pytest.fixture
+def repo_service(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-02-01T10:00:00+01:00")
+    repo = init_repo(tmp_path / "repo", timezone="UTC")
+    store = Store(repo.state_path)
+    service = Tripwright(store, repository=repo)
+    yield service
+    service.committer.flush(push=False)
+    service.jobs.stop()
+    store.close()
+
+
+@pytest.fixture
+def plain_service(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-02-01T10:00:00+01:00")
+    store = Store(tmp_path / "plain.sqlite3")
+    service = Tripwright(store)
+    yield service
+    service.jobs.stop()
+    store.close()
+
+
+# --- Fix 1: overnight stay reminders stay scoped to the current trip -------------------------------------------------
+
+def test_fix1_repro_stay_reminder_does_not_leak_across_switched_trips(repo_service):
+    """Two trips alternate links and web_evidence; reminders stay strictly within their own trip."""
+    service = repo_service
+    _seed_trip(service, _paris_plan())
+    _seed_trip(service, _vienna_plan())
+
+    # Trip A (Paris): links create an overnight stay in Paris (2027-03-10 -> 03-11)
+    service.turn("local", "查巴黎行程的链接", trip="2027-03-paris", scenario="plan")
+    links_a = asyncio.run(service.query("local", "links", dict(legs=[
+        {"from": "Vienna", "to": "Paris", "date": "2027-03-10", "by": "train"},
+        {"from": "CDG", "to": "LHR", "date": "2027-03-11"},
+    ])))
+    assert [(n["place"], n["checkin"]) for n in links_a["stay"]["nights"]] == [("Paris", "2027-03-10")]
+
+    # Switch to Trip B (Vienna): recording a fare for Trip B must NOT carry Paris's stay reminder
+    service.turn("local", "切到维也纳行程记价", trip="2027-05-vienna", scenario="plan")
+    fare_b = _fare(service, "local", "BER→VIE 2027-05-14 08:30, 1 adult",
+                   date="2027-05-14", **{"from": "BER", "to": "VIE"})
+    assert "stay" not in fare_b, fare_b.get("stay")
+
+    # Trip B calls links creating nights in Vienna (05-14 -> 05-15) and Munich (05-15 -> 05-16), never Paris
+    links_b = asyncio.run(service.query("local", "links", dict(legs=[
+        {"from": "Vienna", "to": "Munich", "date": "2027-05-15", "by": "train"},
+        {"from": "MUC", "to": "BER", "date": "2027-05-16"},
+    ])))
+    assert [(n["place"], n["checkin"]) for n in links_b["stay"]["nights"]] == [
+        ("Vienna", "2027-05-14"), ("Munich", "2027-05-15")]
+
+    # Switch back to Trip A: recording a fare for Trip A reminds ONLY of Paris (not Vienna or Munich)
+    service.turn("local", "回到巴黎行程记机票价", trip="2027-03-paris", scenario="plan")
+    fare_a = _fare(service, "local", "CDG→LHR 2027-03-11 09:00, 1 adult",
+                   date="2027-03-11", **{"from": "CDG", "to": "LHR"})
+    assert [(n["place"], n["checkin"]) for n in fare_a["stay"]["nights"]] == [("Paris", "2027-03-10")]
+
+    # Switch back to Trip B: recording a fare for Trip B reminds ONLY of Trip B's nights (not Paris)
+    service.turn("local", "再切回维也纳行程记价", trip="2027-05-vienna", scenario="plan")
+    fare_b2 = _fare(service, "local", "MUC→BER 2027-05-16 14:00, 1 adult",
+                    date="2027-05-16", **{"from": "MUC", "to": "BER"})
+    assert [(n["place"], n["checkin"]) for n in fare_b2["stay"]["nights"]] == [
+        ("Vienna", "2027-05-14"), ("Munich", "2027-05-15")]
+
+
+def test_fix1_overlapping_dates_in_two_trip_folders_stay_isolated(repo_service):
+    """Two trip folders covering the exact same dates still isolate their links_legs and told sets."""
+    service = repo_service
+    _seed_trip(service, _paris_plan())
+    _seed_trip(service, _vienna_plan(tid="2027-03-alt", start="2027-03-10", end="2027-03-12"))
+
+    service.turn("local", "巴黎备选", trip="2027-03-paris", scenario="plan")
+    asyncio.run(service.query("local", "links", dict(legs=[
+        {"from": "Vienna", "to": "Paris", "date": "2027-03-10", "by": "train"},
+        {"from": "CDG", "to": "LHR", "date": "2027-03-11"},
+    ])))
+
+    service.turn("local", "另一备选", trip="2027-03-alt", scenario="plan")
+    fare_alt = _fare(service, "local", "BER→VIE 2027-03-10 09:00, 1 adult",
+                     date="2027-03-10", **{"from": "BER", "to": "VIE"})
+    assert "stay" not in fare_alt
+
+
+def test_fix1_same_trip_split_links_still_combines_across_trip_switch(repo_service):
+    """Within one trip, calling links once for air and once for ground still combines into the overnight stay,
+    even if the user checked another trip in between."""
+    service = repo_service
+    _seed_trip(service, _paris_plan())
+    _seed_trip(service, _vienna_plan())
+
+    service.turn("local", "先查巴黎机票链接", trip="2027-03-paris", scenario="plan")
+    part1 = asyncio.run(service.query("local", "links", dict(legs=[
+        {"from": "CDG", "to": "LHR", "date": "2027-03-11"},
+    ])))
+    assert "stay" not in part1
+
+    # Detour to Trip B
+    service.turn("local", "中间查一下维也纳", trip="2027-05-vienna", scenario="plan")
+    asyncio.run(service.query("local", "links", dict(legs=[
+        {"from": "BER", "to": "VIE", "date": "2027-05-14"},
+        {"from": "VIE", "to": "MUC", "date": "2027-05-15", "by": "train"},
+    ])))
+
+    # Back to Trip A for the ground leg: combines with Trip A's earlier flight leg, ignores Trip B
+    service.turn("local", "继续查巴黎地面段", trip="2027-03-paris", scenario="plan")
+    part2 = asyncio.run(service.query("local", "links", dict(legs=[
+        {"from": "Vienna", "to": "Paris", "date": "2027-03-10", "by": "train"},
+    ])))
+    assert [(n["place"], n["checkin"]) for n in part2["stay"]["nights"]] == [("Paris", "2027-03-10")]
+
+
+def test_fix1_without_repo_distant_trips_do_not_bleed_and_alternating_still_works(plain_service):
+    """Even without a repository (trip_id=None), legs from a March inquiry do not bleed into a June fare,
+    and alternating back to March still finds the March stay."""
+    service = plain_service
+    asyncio.run(service.query("alice", "links", dict(legs=[
+        {"from": "Vienna", "to": "Paris", "date": "2027-03-10", "by": "train"},
+        {"from": "CDG", "to": "LHR", "date": "2027-03-11"},
+    ])))
+    june_fare = _fare(service, "alice", "BER→MAD 2027-06-15 10:00, 1 adult",
+                      date="2027-06-15", **{"from": "BER", "to": "MAD"})
+    assert "stay" not in june_fare
+
+    # Same trip split across two links calls in June still combines
+    asyncio.run(service.query("alice", "links", dict(legs=[
+        {"from": "Madrid", "to": "Barcelona", "date": "2027-06-16", "by": "train"},
+    ])))
+    june_fare2 = _fare(service, "alice", "BCN→BER 2027-06-17 14:00, 1 adult",
+                       date="2027-06-17", **{"from": "BCN", "to": "BER"})
+    assert [(n["place"], n["checkin"]) for n in june_fare2["stay"]["nights"]] == [
+        ("Madrid", "2027-06-15"), ("Barcelona", "2027-06-16")]
+
+    # Going back to March still finds Paris 2027-03-10
+    march_fare = _fare(service, "alice", "CDG→LHR 2027-03-11 08:00, 1 adult",
+                       date="2027-03-11", **{"from": "CDG", "to": "LHR"})
+    assert [(n["place"], n["checkin"]) for n in march_fare["stay"]["nights"]] == [("Paris", "2027-03-10")]
+
+
+def test_fix1_same_trip_ten_day_span_still_reminds_on_outbound_fare(plain_service):
+    """A single 10-day trip (outbound 04-01, return overnight 04-10 -> 04-11) still reminds on the outbound fare."""
+    service = plain_service
+    asyncio.run(service.query("alice", "links", dict(legs=[
+        {"from": "Lyon", "to": "Paris", "date": "2027-04-10", "by": "train"},
+        {"from": "CDG", "to": "LHR", "date": "2027-04-11"},
+    ])))
+    outbound = _fare(service, "alice", "LHR→LYS 2027-04-01 09:00, 1 adult",
+                     date="2027-04-01", **{"from": "LHR", "to": "LYS"})
+    assert [(n["place"], n["checkin"]) for n in outbound["stay"]["nights"]] == [("Paris", "2027-04-10")]
+
+
+def test_fix1_pre_commit_links_bind_to_first_committed_trip(plain_service):
+    """Legs sent to links before the very first plan is committed remain available right after commit."""
+    service = plain_service
+    asyncio.run(service.query("alice", "links", dict(legs=[
+        {"from": "Vienna", "to": "Paris", "date": "2027-03-10", "by": "train"},
+    ])))
+    turn = service.turn("alice", "建立巴黎行程", scenario="plan")
+    draft = service.propose("alice", ctx_id=turn["ctx_id"], base_version=0, plan=_paris_plan())
+    service.commit("alice", draft["draft_id"], accept_unverified=True)
+    fare_after = _fare(service, "alice", "CDG→LHR 2027-03-11 11:00, 1 adult",
+                       date="2027-03-11", **{"from": "CDG", "to": "LHR"})
+    assert [(n["place"], n["checkin"]) for n in fare_after["stay"]["nights"]] == [("Paris", "2027-03-10")]
+
+
+# --- Fix 2: custom setting keys auto-collected as note:<slug> with clear receipt --------------------------------------
+
+def test_fix2_repro_custom_setting_key_is_collected_as_note_and_appears_in_consider(plain_service):
+    """Recording kind=setting, key=snowboard_level works immediately without not_in_effect and shows up in consider."""
+    service = plain_service
+    words = "我是单板初学者，需要有平缓绿道的雪场。"
+    turn = service.turn("alice", words, "s1", scenario="plan", record=dict(items=[dict(
+        kind="setting", key="snowboard_level", value="beginner", subject=["*"], strength="prefer",
+        quote="我是单板初学者", text="单板初学者，需要有平缓绿道的雪场",
+        source={"event": "this", "basis": "user_explicit"},
+    )]))
+    assert "not_in_effect" not in turn["recorded"], turn["recorded"]
+    assert not turn["next"].startswith("刚记的设置没生效")
+    [noted] = turn["recorded"]["noted"]
+    assert noted["original_key"] == "snowboard_level"
+    assert noted["key"] == "note:snowboard_level"
+    assert "note:snowboard_level" in noted["note"] and "preference" in noted["note"]
+
+    # Stored under canonical note:snowboard_level and immediately present in consider.entries
+    stored = service.store.get("items", "alice", noted["id"])
+    assert stored["key"] == "note:snowboard_level"
+    assert any(e["id"] == noted["id"] and e["kind"] == "note" and "单板初学者" in e["text"]
+               for e in turn["consider"]["entries"])
+
+    # Subsequent turn carries it automatically in consider.entries
+    follow = service.turn("alice", "帮我挑雪场", "s2", scenario="plan")
+    assert any(e["id"] == noted["id"] and "单板初学者" in e["text"] for e in follow["consider"]["entries"])
+
+    # Updating later via either snowboard_level or note:snowboard_level supersedes cleanly
+    updated = service.turn("alice", "现在单板能滑蓝道了", "s3", scenario="plan", record=dict(items=[dict(
+        kind="setting", key="note:snowboard_level", value="intermediate", subject=["*"], strength="prefer",
+        quote="现在单板能滑蓝道了", text="单板中级，可滑蓝道",
+        source={"event": "this", "basis": "user_explicit"},
+    )]))
+    assert "not_in_effect" not in updated["recorded"]
+    assert "noted" not in updated["recorded"]
+    notes = [e for e in updated["consider"]["entries"] if e["kind"] == "note" and "单板" in e["text"]]
+    assert len(notes) == 1 and "蓝道" in notes[0]["text"]
+
+
+def test_fix2_english_custom_setting_key_and_propose_commit_path(plain_service):
+    service = plain_service
+    turn = service.turn("alice", "I am a beginner snowboarder.", "e1", scenario="plan", record=dict(items=[dict(
+        kind="setting", key="snowboard_level", value="beginner", subject=["*"], strength="prefer",
+        quote="I am a beginner snowboarder", text="Beginner snowboarder",
+        source={"event": "this", "basis": "user_explicit"},
+    )]))
+    assert "not_in_effect" not in turn["recorded"]
+    [noted] = turn["recorded"]["noted"]
+    assert noted["key"] == "note:snowboard_level"
+    assert "note:snowboard_level" in noted["note"] and "preference" in noted["note"]
+
+    # Also works through propose + commit (once a plan exists)
+    seed = service.turn("alice", "Create plan", "e-seed", scenario="plan")
+    seed_draft = service.propose("alice", ctx_id=seed["ctx_id"], base_version=0, plan=_paris_plan())
+    service.commit("alice", seed_draft["draft_id"], accept_unverified=True)
+    turn2 = service.turn("alice", "I prefer quiet hotels.", "e2", scenario="plan")
+    draft = service.propose("alice", ctx_id=turn2["ctx_id"], changes=dict(items=[dict(
+        kind="setting", key="hotel_vibe", value="quiet", subject=["*"], strength="prefer",
+        quote="I prefer quiet hotels", text="Prefer quiet hotels",
+        source={"event": turn2["receipt"]["event_id"], "basis": "user_explicit"},
+    )]))
+    assert draft["settings_noted"][0]["key"] == "note:hotel_vibe"
+    receipt = service.commit("alice", draft["draft_id"])
+    assert "settings_not_in_effect" not in receipt
+    assert receipt["settings_noted"][0]["key"] == "note:hotel_vibe"
+
+
+def test_fix2_fixed_setting_keys_and_typos_keep_existing_behavior(plain_service, monkeypatch):
+    """Fixed setting keys, share_page, typos (setting:save_mode, languages), and bare prefixes (note, source)
+    are NOT silently turned into notes."""
+    monkeypatch.setenv("TRIPWRIGHT_SAVE_UNVERIFIED", "ask")
+    service = plain_service
+    # Seed plan with p1 so speaker admission works
+    t0 = service.turn("alice", "建立行程", "init", scenario="plan")
+    d0 = service.propose("alice", ctx_id=t0["ctx_id"], base_version=0, plan=_paris_plan())
+    service.commit("alice", d0["draft_id"], accept_unverified=True)
+
+    # Typo of fixed key -> still not_in_effect (not auto-noted)
+    typo = service.turn("alice", "以后直接改", "typo", scenario="replan", speaker="p1", record=dict(items=[dict(
+        kind="setting", key="setting:save_mode", value="proactive", subject=["*"], strength="prefer",
+        quote="以后直接改", text="主动模式", source={"event": "this", "basis": "user_explicit"},
+    )]))
+    assert "not_in_effect" in typo["recorded"] and "noted" not in typo["recorded"]
+    assert "save_mode" in typo["recorded"]["not_in_effect"][0]["why"]
+
+    # Bare prefix "note" -> still not_in_effect, with clear guidance naming preference and note:<slug>
+    bare = service.turn("alice", "记个备注", "bare", scenario="plan", speaker="p1", record=dict(items=[dict(
+        kind="setting", key="note", value="x", subject=["*"], strength="prefer",
+        quote="记个备注", text="备注", source={"event": "this", "basis": "user_explicit"},
+    )]))
+    [entry] = bare["recorded"]["not_in_effect"]
+    assert "不是服务会读的设置" in entry["why"]
+    assert "note:" in entry["how"] and "preference" in entry["how"]
+
+    # Valid fixed keys including share_page stay untouched (no noted, no not_in_effect)
+    for idx, (key, val) in enumerate((
+        ("save_mode", "proactive"),
+        ("ask_languages", ["fr"]),
+        ("note:gear", "租雪板"),
+        ("stability:want_to_go", "changing"),
+        ("share_page", "no"),
+    )):
+        res = service.turn("alice", f"设置 {key}", f"ok-{idx}", scenario="replan", speaker="p1", record=dict(items=[dict(
+            kind="setting", key=key, value=val, subject=["*"], strength="prefer",
+            quote=f"设置 {key}", text=f"设置 {key}", source={"event": "this", "basis": "user_explicit"},
+        )]))
+        assert "not_in_effect" not in res["recorded"], (key, res["recorded"])
+        assert "noted" not in res["recorded"], (key, res["recorded"])
+        stored = service.store.get("items", "alice", res["recorded"]["changed"][0])
+        assert stored["key"] == key
+
+
+def test_fix2_long_term_custom_setting_carries_to_new_trip(repo_service):
+    service = repo_service
+    _seed_trip(service, _paris_plan())
+    service.turn("local", "我是单板初学者", "lt1", scenario="plan", record=dict(items=[dict(
+        kind="setting", key="snowboard_level", value="beginner", long_term=True,
+        subject=["*"], strength="prefer", quote="我是单板初学者", text="单板初学者",
+        source={"event": "this", "basis": "user_explicit"},
+    )]))
+    service.committer.flush(push=False)
+    t_new = service.turn("local", "开一趟新滑雪行程", new_trip="2027-06-alps", scenario="plan")
+    assert any(e["kind"] == "note" and "单板初学者" in e["text"] for e in t_new["consider"]["entries"])
+
+
+# --- Fix 3: weather & opening accept city names via QueryRouter.geocode ----------------------------------------------
+
+class FakeGeocode:
+    def __init__(self, mapping: dict[str, list[Place] | Exception]):
+        self.mapping = mapping
+        self.calls: list[tuple[str, int]] = []
+
+    async def search(self, text: str, *, limit: int = 5):
+        self.calls.append((text, limit))
+        result = self.mapping.get(text.strip().casefold(), [])
+        if isinstance(result, Exception):
+            raise result
+        stamp = datetime(2027, 2, 1, 10, 0, tzinfo=timezone.utc)
+        return Sourced(list(result)[:limit], "fake-nominatim", stamp, stamp + timedelta(days=7),
+                       notes=["Geocoding: fake"])
+
+
+class CountingWeather(DemoWeather):
+    def __init__(self):
+        self.calls: list[tuple[Place, str]] = []
+
+    async def day(self, place: Place, date: str):
+        self.calls.append((place, date))
+        stamp = datetime(2027, 2, 1, 10, 0, tzinfo=timezone.utc)
+        return Sourced({"date": date, "place": place.name, "latitude": place.lat, "longitude": place.lon,
+                        "summary": "Dry and clear", "temperature_c": 11},
+                       "open-meteo", stamp, stamp + timedelta(hours=12), notes=["Weather: fake"])
+
+
+def _geo_service(tmp_path, mapping, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-02-01T10:00:00+01:00")
+    store = Store(tmp_path / "geo.sqlite3")
+    geo = FakeGeocode(mapping)
+    weather = CountingWeather()
+    router = QueryRouter(store, weather=weather, geocode=geo)
+    service = Tripwright(store, query_router=router)
+    return service, geo, weather, store
+
+
+def test_fix3_repro_weather_and_opening_accept_city_name_and_cache(tmp_path, monkeypatch):
+    """City name works directly for both weather and opening, and geocode results are cached."""
+    service, geo, weather, store = _geo_service(tmp_path, {
+        "lyon": [
+            Place("Lyon, Métropole de Lyon, Auvergne-Rhône-Alpes, France", 45.7578, 4.8320, "101"),
+            # Nearby metro duplicate (~1.5 km): must collapse into one place, not trigger ambiguity
+            Place("Arrondissement de Lyon, Rhône, Auvergne-Rhône-Alpes, France", 45.7620, 4.8410, "102"),
+        ],
+    }, monkeypatch)
+    try:
+        res_w = asyncio.run(service.query("alice", "weather", dict(place="Lyon", date="2027-05-10")))
+        assert res_w["status"] == "sourced"
+        assert res_w["evidence"]["value"]["latitude"] == pytest.approx(45.7578)
+        assert res_w["resolved_place"]["name"].startswith("Lyon")
+        assert res_w["resolved_place"]["said"] == "Lyon"
+        assert "ambiguous" not in res_w and "candidates" not in res_w
+
+        # Second call with different case/whitespace hits cache (0 extra geocode calls)
+        res_w2 = asyncio.run(service.query("alice", "weather", dict(place="  lyon  ", date="2027-05-11")))
+        assert res_w2["status"] == "sourced"
+        assert len(geo.calls) == 1
+
+        # opening with the same city name also hits cache and returns resolved_place
+        res_o = asyncio.run(service.query("alice", "opening", dict(place="Lyon")))
+        assert res_o["status"] == "unverified"
+        assert "No opening-hours provider" in res_o["reason"]
+        assert res_o["resolved_place"]["name"].startswith("Lyon")
+        assert len(geo.calls) == 1
+
+        # fresh=True bypasses the geocode cache
+        asyncio.run(service.query("alice", "weather", dict(place="Lyon", date="2027-05-12", fresh=True)))
+        assert len(geo.calls) == 2
+    finally:
+        service.jobs.stop()
+        store.close()
+
+
+def test_fix3_ambiguous_city_name_reports_used_place_and_candidates(tmp_path, monkeypatch):
+    """Ambiguous place names (>50 km apart) state which place was used and list candidates with coords."""
+    service, geo, _, store = _geo_service(tmp_path, {
+        "springfield": [
+            Place("Springfield, Sangamon County, Illinois, United States", 39.7990, -89.6440, "201"),
+            Place("Springfield, Greene County, Missouri, United States", 37.2153, -93.2982, "202"),
+            Place("Springfield, Hampden County, Massachusetts, United States", 42.1015, -72.5898, "203"),
+        ],
+    }, monkeypatch)
+    try:
+        # Chinese context (default)
+        res = asyncio.run(service.query("alice", "weather", dict(place="Springfield", date="2027-05-10")))
+        assert res["status"] == "sourced"
+        assert res["ambiguous"] is True
+        assert res["resolved_place"]["name"].startswith("Springfield, Sangamon County")
+        assert len(res["candidates"]) == 3
+        assert all({"name", "lat", "lon"} <= set(c) for c in res["candidates"])
+        assert "Illinois" in res["summary"] and "Missouri" in res["summary"]
+
+        # Opening also surfaces used place + candidates
+        res_open = asyncio.run(service.query("alice", "opening", dict(place="Springfield")))
+        assert res_open["status"] == "unverified"
+        assert res_open["ambiguous"] is True
+        assert len(res_open["candidates"]) == 3
+        assert "Illinois" in res_open["summary"]
+
+        # English context
+        service.turn("alice", "Check Springfield weather", "en-w")
+        res_en = asyncio.run(service.query("alice", "weather", dict(place="Springfield", date="2027-05-10")))
+        assert res_en["ambiguous"] is True
+        assert "Illinois" in res_en["summary"] and "Missouri" in res_en["summary"]
+        assert "Candidates" in res_en["summary"] or "candidates" in res_en["summary"].lower()
+    finally:
+        service.jobs.stop()
+        store.close()
+
+
+def test_fix3_not_found_and_provider_unavailable_return_unverified(tmp_path, monkeypatch):
+    service, _, _, store = _geo_service(tmp_path, {
+        "nowhereville": [],
+        "flakycity": ProviderUnavailable("nominatim", "[UPSTREAM_TIMEOUT] Upstream timed out"),
+    }, monkeypatch)
+    try:
+        miss_w = asyncio.run(service.query("alice", "weather", dict(place="Nowhereville", date="2027-05-10")))
+        assert miss_w["status"] == "unverified"
+        assert "Nowhereville" in miss_w["reason"]
+        assert "{name, lat, lon}" in miss_w["alternative"]
+
+        miss_o = asyncio.run(service.query("alice", "opening", dict(place="Nowhereville")))
+        assert miss_o["status"] == "unverified"
+        assert "Nowhereville" in miss_o["reason"]
+
+        down = asyncio.run(service.query("alice", "weather", dict(place="Flakycity", date="2027-05-10")))
+        assert down["status"] == "unverified" and down["provider"] == "nominatim"
+    finally:
+        service.jobs.stop()
+        store.close()
+
+
+def test_fix3_stored_place_and_coords_dict_stay_unchanged_without_geocoding(tmp_path, monkeypatch):
+    service, geo, _, store = _geo_service(tmp_path, {}, monkeypatch)
+    try:
+        t0 = service.turn("alice", "Create", "seed")
+        d0 = service.propose("alice", ctx_id=t0["ctx_id"], base_version=0, plan=_paris_plan())
+        service.commit("alice", d0["draft_id"], accept_unverified=True)
+
+        # Stored place by ID and name: 0 geocode calls, exact original shape (no resolved_place/ambiguous)
+        for val in ("paris-hotel", "Hotel Example", "Hôtel Exemple"):
+            res = asyncio.run(service.query("alice", "weather", dict(place=val, date="2027-03-10")))
+            assert res["status"] == "sourced"
+            assert "resolved_place" not in res and "ambiguous" not in res and "candidates" not in res
+        res_open_stored = asyncio.run(service.query("alice", "opening", dict(place="paris-hotel")))
+        assert res_open_stored["status"] == "unverified"
+        assert "resolved_place" not in res_open_stored
+
+        # Explicit {name, lat, lon}: 0 geocode calls, exact original shape
+        res_coords = asyncio.run(service.query("alice", "weather", dict(
+            place=dict(name="Custom Point", lat=47.2692, lon=11.4041), date="2027-03-10")))
+        assert res_coords["status"] == "sourced"
+        assert "resolved_place" not in res_coords and "ambiguous" not in res_coords
+        res_open_coords = asyncio.run(service.query("alice", "opening", dict(
+            place=dict(name="Custom Point", lat=47.2692, lon=11.4041))))
+        assert "resolved_place" not in res_open_coords
+        assert geo.calls == []
+
+        # Empty/whitespace place string is still refused
+        for bad in ("", "   "):
+            with pytest.raises(ValueError, match="Invalid query arguments"):
+                asyncio.run(service.query("alice", "weather", dict(place=bad, date="2027-03-10")))
+            with pytest.raises(ValueError, match="Invalid query arguments"):
+                asyncio.run(service.query("alice", "opening", dict(place=bad)))
+    finally:
+        service.jobs.stop()
+        store.close()
+
+
+def test_fix3_live_nominatim_respects_user_agent_rate_limit_and_cache(tmp_path, monkeypatch):
+    """End-to-end with real NominatimProvider + OpenMeteoProvider over MockTransport."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-02-01T10:00:00+01:00")
+    nom_requests = []
+    nom_times = []
+
+    async def handle(request: httpx.Request):
+        if "nominatim" in str(request.url):
+            nom_requests.append(request)
+            nom_times.append(asyncio.get_running_loop().time())
+            q = request.url.params["q"].casefold()
+            if q == "innsbruck":
+                return httpx.Response(200, json=[
+                    {"display_name": "Innsbruck, Tirol, Austria", "lat": "47.2692", "lon": "11.4041", "place_id": 501},
+                ])
+            if q == "salzburg":
+                return httpx.Response(200, json=[
+                    {"display_name": "Salzburg, Austria", "lat": "47.8095", "lon": "13.0550", "place_id": 502},
+                ])
+            return httpx.Response(200, json=[])
+        day = request.url.params["start_date"]
+        return httpx.Response(200, json={
+            "timezone": "Europe/Vienna",
+            "hourly_units": {"temperature_2m": "°C", "wind_speed_10m": "km/h", "precipitation_probability": "%"},
+            "hourly": {"time": [f"{day}T09:00"], "precipitation_probability": [10],
+                       "temperature_2m": [8.5], "wind_speed_10m": [5.0]},
+        })
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            nom = NominatimProvider(client=client, clock=lambda: datetime(2027, 2, 1, 10, 0, tzinfo=timezone.utc))
+            meteo = OpenMeteoProvider(client=client, min_interval=0,
+                                      clock=lambda: datetime(2027, 2, 1, 10, 0, tzinfo=timezone.utc))
+            store = Store(tmp_path / "live.sqlite3")
+            router = QueryRouter(store, weather=meteo, geocode=nom, mode="live")
+            service = Tripwright(store, query_router=router)
+            try:
+                assert nom.min_interval >= 1.0 and nom.gate.free == 1
+                r1 = await service.query("alice", "weather", dict(place="Innsbruck", date="2027-02-02"))
+                assert r1["status"] == "sourced" and r1["resolved_place"]["name"] == "Innsbruck, Tirol, Austria"
+                # Repeat same city: cached, no second Nominatim call
+                r1_cached = await service.query("alice", "weather", dict(place="innsbruck", date="2027-02-03"))
+                assert r1_cached["status"] == "sourced" and len(nom_requests) == 1
+                # Second distinct city: respects >= 1s Nominatim interval and User-Agent
+                r2 = await service.query("alice", "weather", dict(place="Salzburg", date="2027-02-02"))
+                assert r2["status"] == "sourced" and r2["resolved_place"]["name"] == "Salzburg, Austria"
+                assert len(nom_requests) == 2
+                assert nom_times[1] - nom_times[0] >= 0.95
+                assert all(req.headers["user-agent"].startswith("tripwright/") for req in nom_requests)
+            finally:
+                service.jobs.stop()
+                store.close()
+
+    asyncio.run(run())
