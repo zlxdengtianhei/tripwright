@@ -42,14 +42,15 @@ RECORD = dict(
                                                 "deepLink); for a results page you read, its address, with read_from page>",
         quote="<the line with the price and its currency, as given>", claim="<which ticket or room, which day, for how many>")))
 
-# Virail's connector (https://virail.ai/mcp) prices trains and buses; three things it did in tries on 2026-12-15 with
-# invented 2027 trips, which a host must know so as not to record a wrong price: a German city name became another town
-# ("Wien" → Wiener Neustadt), four of five first searches broke off after about 10 s and came back when sent again, and
-# some options carry price 0. The service calls none of it (it calls no fare tool for the host).
+# Virail's connector (https://virail.ai/mcp) prices trains and buses. In tries on 2026-12-15 with invented 2027 trips,
+# four of five first searches broke off after about 10 s and came back when sent again; in a replay with this line,
+# 3 of 4 broken searches were sent again and answered. Two more traps seen in those tries (a German city name read as
+# another town, options with price 0) are left out (principle 4): in the replay arm without any hint, hosts recorded no
+# price-0 option and three German names were read right. docs/DATA_SOURCES.md keeps all three. The service calls none
+# of it (it calls no fare tool for the host).
 VIRAIL = dict(
-    zh="用 Virail 时：城名用英文（例：Vienna），拿不准先用它的 resolve_place 核对；第一次查询断了，等 15—20 秒原样重试一次；price 为 0 的条目算没价。",
-    en="With Virail: give city names in English (e.g. Vienna), or check one with its resolve_place first; if the first "
-       "search breaks off, wait 15–20 seconds and send it again unchanged; an option with price 0 has no price.")
+    zh="用 Virail 时：第一次查询断了，等 15—20 秒原样重试一次。",
+    en="With Virail: if the first search breaks off, wait 15–20 seconds and send it again unchanged.")
 
 # What a ground leg of `links` adds: the host knows its own tools, so the hint names the tool and holds only when it is
 # there; a host without Virail reads it as not about it and opens the pages.

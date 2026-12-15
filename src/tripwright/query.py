@@ -416,6 +416,13 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                     f"arguments.date must be YYYY-MM-DD (e.g. '2027-04-02': departure date for a flight/train/bus, "
                     f"check-in date for a stay), got {parsed.date!r}"
                 )
+        # a fare tool's tracking link: the seller's page inside a whole one is stored, a cut one is refused (2026-12-15)
+        if parsed.url is not None and parsed.type == "fare" and parsed.url.startswith(("http://", "https://")):
+            from tripwright import booking_links
+            try:
+                parsed.url = booking_links.kept(parsed.url, day=parsed.date)
+            except booking_links.Unusable as error:
+                problems.append(f"arguments.url {error}")
         if has_web_place:
             if parsed.type is not None and parsed.type != "fare":
                 problems.append(

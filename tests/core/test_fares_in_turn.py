@@ -118,20 +118,16 @@ def test_the_server_instructions_carry_the_price_rule_within_claude_codes_cap():
     assert "Look each price up with a connected fare tool" in agents
 
 
-def test_the_steps_send_trains_and_buses_to_virail_and_name_its_three_traps():
-    # 2026-12-15: hosts gave no ground fare in 9 of 9 replays; Virail's connector prices trains and buses. With invented
-    # 2027 trips it took a German city name for another town, broke off on four of five first searches, and gave some
-    # options price 0; the steps say each, so a host does not record a wrong price. The service calls none of it.
-    for words, tool, english, retry, zero in (("zh", "Virail 的 search_transport", "城名用英文", "等 15—20 秒原样重试一次", "price 为 0 的条目算没价"),
-                                              ("en", "Virail's search_transport", "city names in English", "wait 15–20 seconds and send it again unchanged",
-                                               "an option with price 0 has no price")):
+def test_the_steps_send_trains_and_buses_to_virail_and_say_to_send_a_broken_search_again():
+    # 2026-12-15: hosts gave no ground fare in 9 of 9 replays; Virail's connector prices trains and buses. Its first
+    # search often breaks off and answers when sent again; the steps say so. The service calls none of it.
+    for words, tool, retry in (("zh", "Virail 的 search_transport", "等 15—20 秒原样重试一次"),
+                               ("en", "Virail's search_transport", "wait 15–20 seconds and send it again unchanged")):
         first = fares.STEPS[words][0]
         assert tool in first and "OUIGO" in first and "journey_search" in first
         # only where the host has it: "已连的 Virail" / "when it is connected", not an order to use it
         assert ("已连的 Virail 的 search_transport" if words == "zh" else "Virail's search_transport when it is connected") in first
-        assert first.endswith(fares.VIRAIL[words]) and "resolve_place" in fares.VIRAIL[words]
-        for trap in (english, retry, zero):
-            assert fares.VIRAIL[words].count(trap) == 1
+        assert first.endswith(fares.VIRAIL[words]) and fares.VIRAIL[words].count(retry) == 1
         url = fares.RECORD[words]["arguments"]["url"]
         assert "bookingUrl" in url and "deepLink" in url and fares.RECORD[words]["arguments"]["read_from"] == "connector"
     assert fares.block("en")["do"][0] == fares.STEPS["en"][0]

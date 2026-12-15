@@ -198,7 +198,7 @@ For trains and buses, two connectors that need no sign-in and no key answered a 
 | Virail | `https://virail.ai/mcp` | Trains and buses (also flights, ferries, car sharing), mostly in Europe, many operators compared: `search_transport` gives fares, times and a `bookingUrl` |
 | OUIGO | `https://mcp.ouigo.com` | OUIGO's own high-speed trains in France: `journey_search` gives fares and a `deepLink` |
 
-With Virail, give city names in English (`Vienna`; `Wien` was once read as Wiener Neustadt), or check one with its `resolve_place`; if the first search breaks off after about 10 seconds, send it again unchanged 15–20 seconds later; an option with `price: 0` has no price. The fare steps of `turn` say the same. Neither connector has been added inside an AI app yet (not tested); the tries above were MCP calls from our server.
+With Virail, give city names in English (`Vienna`; `Wien` was once read as Wiener Neustadt), or check one with its `resolve_place`; if the first search breaks off after about 10 seconds, send it again unchanged 15–20 seconds later; an option with `price: 0` has no price. The fare steps of `turn` and the researcher role say the second (send it again); the other two did not go wrong in a replay without any hint. Neither connector has been added inside an AI app yet (not tested); the tries above were MCP calls from our server.
 
 Which to add, by app:
 
