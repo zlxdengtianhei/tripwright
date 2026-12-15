@@ -155,6 +155,11 @@ class RoutedTransit:
         return await (home.provider if home else self.default).resolve(location, fresh=fresh)
 
     @budgeted
+    async def resolve_pair(self, origin, destination, *, fresh=False):
+        provider = await self._pick(origin, destination, fresh)
+        return await provider.resolve_pair(origin, destination, fresh=fresh)
+
+    @budgeted
     async def walk_minutes(self, origin: Place, destinations: list[Place], *, fresh=False, max_min=60):
         home = next((local for local in self.sources if all(local.holds(place.lat, place.lon) for place in [origin, *destinations])), None)
         return await (home.provider if home else self.default).walk_minutes(origin, destinations, fresh=fresh, max_min=max_min)

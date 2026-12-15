@@ -431,6 +431,8 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                 try:
                     links.fare_place(fare_place_raw)
                     fare_place_val = fare_place_raw.strip()
+                except links.UnmatchedPlace:
+                    fare_place_val = fare_place_raw.strip()
                 except ValueError as error:
                     problems.append(str(error))
         if has_web_from or has_web_to:
@@ -1881,13 +1883,13 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
 
 
 def _unmatched_fare_places(evidence: dict) -> list[dict]:
-    """Return any `from`/`to` ends on a recorded fare that did not match the service's place table."""
+    """Return any `place`/`from`/`to` values on a recorded fare that did not match the service's place table."""
     if evidence.get("type") != "fare":
         return []
     from tripwright.render import links
 
     unmatched = []
-    for field in ("from", "to"):
+    for field in ("place", "from", "to"):
         value = evidence.get(field)
         if not isinstance(value, str) or not value.strip():
             continue
@@ -1896,6 +1898,131 @@ def _unmatched_fare_places(evidence: dict) -> list[dict]:
         except links.UnmatchedPlace as error:
             unmatched.append({"field": field, "value": value, "reason": error.reason})
     return unmatched
+
+
+_NAIVE_ISO = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
+_OFFSET_EXAMPLE = "2027-03-18T18:00+01:00"
+
+
+def _naive_iso_keys(arguments: dict, keys: tuple[str, ...]) -> list[str]:
+    found = []
+    for key in keys:
+        value = arguments.get(key)
+        if not isinstance(value, str) or not _NAIVE_ISO.match(value):
+            continue
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            found.append(key)
+    return found
+
+
+def _localize_keys(arguments: dict, keys: tuple[str, ...], tz_name: str) -> dict:
+    localized = dict(arguments)
+    for key in _naive_iso_keys(localized, keys):
+        parsed = datetime.fromisoformat(localized[key])
+        instant = local_instant(parsed.date().isoformat(), parsed.time().isoformat(), tz_name)
+        if instant is None:
+            raise ValueError(f"Invalid query arguments: arguments.{key} is not a unique local time in {tz_name}; "
+                             "add a timezone offset")
+        localized[key] = instant.isoformat()
+    return localized
+
+
+def _utc_offset_label(moment_at: datetime) -> str:
+    raw = moment_at.strftime("%z")
+    return f"{raw[:3]}:{raw[3:]}" if len(raw) == 5 else raw
+
+
+def _assumed_timezone_note(tz_name: str, origin_label: str, when: datetime, dest_tz: str | None,
+                           dest_label: str | None, language: str) -> dict:
+    origin_instant = when.astimezone(ZoneInfo(tz_name))
+    origin_off = _utc_offset_label(origin_instant)
+    dest_diff = False
+    dest_off = None
+    if dest_tz and dest_tz != tz_name:
+        dest_instant = when.astimezone(ZoneInfo(dest_tz))
+        if dest_instant.utcoffset() != origin_instant.utcoffset():
+            dest_diff = True
+            dest_off = _utc_offset_label(dest_instant)
+    if language == "zh":
+        text = f"未提供时区，按起点 {origin_label} 当地时间（{tz_name}）理解；以下时刻均按 {tz_name} 显示"
+        if dest_diff:
+            text += f"（终点 {dest_label or '终点'} 当地时区为 {dest_tz}，{dest_off}，与起点 {origin_off} 不同）"
+        text += "。"
+    else:
+        text = f"No timezone given; interpreted in the origin's local time ({origin_label}, {tz_name}). Times below are in {tz_name}"
+        if dest_diff:
+            text += f" (destination {dest_label or 'destination'} is in {dest_tz}, {dest_off} vs origin {origin_off})"
+        text += "."
+    info = {"timezone": tz_name, "place": origin_label, "text": text}
+    if dest_diff:
+        info["destination_timezone"] = dest_tz
+    return info
+
+
+def _ambiguous_stop_response(ambiguous: dict[str, dict], language: str) -> dict:
+    end_labels = {"origin": "起点" if language == "zh" else "origin",
+                  "destination": "终点" if language == "zh" else "destination"}
+    why_templates = {
+        "zh": {
+            "multiple_countries": "同名站点分布在多个国家，未能确定哪一国",
+            "cross_country": "落到了与另一端不同的国家（{matched}，{cc}），未能确认",
+            "closest_name": "仅按相近名称落到 {matched}（{cc}），未找到确定站点",
+            "weak_match": "只对上 {matched}（{cc}），不像所写城市的车站",
+            "multiple_stations": "只写了城市名，按 {matched} 查未找到班次；该城有多个大站",
+        },
+        "en": {
+            "multiple_countries": "matching stops exist in multiple countries",
+            "cross_country": "resolved to a different country from the other end ({matched}, {cc})",
+            "closest_name": "matched only by closest name ({matched}, {cc})",
+            "weak_match": "only matched {matched} ({cc}), not a station in that city",
+            "multiple_stations": "bare city name matched {matched} with no connections found; this city has several main stations",
+        },
+    }
+    said_why = why_templates["zh" if language == "zh" else "en"]
+    sentences = []
+    named_ends = []
+    for end_name in ("origin", "destination"):
+        if end_name not in ambiguous:
+            continue
+        info = ambiguous[end_name]
+        label = end_labels[end_name]
+        named_ends.append(f"{label} {info['said']!r}")
+        cc = info.get("matched_country") or ("未知国家" if language == "zh" else "unknown")
+        why_text = said_why[info["why"]].format(matched=info["matched"], cc=cc)
+        cands = []
+        for cand in info["candidates"]:
+            c_cc = cand.get("country") or ("未知国家" if language == "zh" else "unknown")
+            meta = f"{c_cc}，{cand['area']}" if language == "zh" and cand.get("area") else (
+                f"{c_cc}, {cand['area']}" if cand.get("area") else c_cc)
+            if language == "zh":
+                cands.append(f"{cand['name']}（{meta}，站号 {cand['stop_id']}）")
+            else:
+                cands.append(f"{cand['name']} ({meta}, stop_id: {cand['stop_id']})")
+        if language == "zh":
+            sentences.append(f"{label} {info['said']!r} 地名没认准（{why_text}）。候选：{'；'.join(cands)}")
+        else:
+            sentences.append(f"{label.capitalize()} {info['said']!r} was not clearly identified ({why_text}). Candidates: {'; '.join(cands)}")
+    retry = ("请改用更具体的站名（如城市＋车站名）或直接将候选里的站号（stop_id）传入 origin/destination 重查。" if language == "zh"
+             else "Re-query with a specific station name (e.g. city + station) or pass one of the candidate stop_id values directly as origin/destination.")
+    sentences.append(retry)
+    if language == "zh":
+        reason = f"地名没认准：{'、'.join(named_ends)} 没对上确定站点"
+    else:
+        reason = f"Stop not clearly identified: {', '.join(named_ends)} did not match a single stop"
+    return {
+        "status": "unverified",
+        "kind": "transit",
+        "reason": reason,
+        "ambiguous": ambiguous,
+        "connections": [],
+        "sentences": sentences,
+        "summary": " ".join(sentences) if language != "zh" else "。".join(s.rstrip("。") for s in sentences) + "。",
+        "alternative": retry,
+    }
 
 
 def fare_cite(evidence: dict, language: str, zone: str | None) -> dict:
@@ -1942,7 +2069,10 @@ class QueryRouter:
                     at: str | None = None, language: str = "zh", defer_trip_mismatch: dict | None = None) -> dict:
         """`zone` is the trip's time zone (the service's; `arguments.timezone` overrides it); `at` is now."""
         with request_scope(client=owner):
-            arguments = self._local_times(arguments, plan, zone)
+            arguments = self._local_times(
+                arguments, plan, zone,
+                defer_missing_zone=(kind == "transit" and arguments.get("action") is None),
+            )
             if kind == "latest_departure":
                 return await self._latest(owner, arguments, plan, zone, at, language)
             if kind == "web_evidence":
@@ -2045,12 +2175,18 @@ class QueryRouter:
             fare_date = record.get("date")
             claim = str(record.get("claim") or "")
             if place:
+                from tripwright.render import links
+                try:
+                    links.fare_place(place)
+                    priced_place = place
+                except ValueError:
+                    priced_place = stays.unmatched_end(place)
                 if fare_date:
-                    priced.append((fare_date, place))
+                    priced.append((fare_date, priced_place))
                 else:
                     found = stays.first_date(claim, now_day)
                     if found is not None:
-                        priced.append((found.isoformat(), place))
+                        priced.append((found.isoformat(), priced_place))
                 continue
             if record.get("from") and record.get("to"):
                 continue
@@ -2070,29 +2206,22 @@ class QueryRouter:
     def _zone(self, arguments: dict, plan: dict | None, zone: str | None) -> str | None:
         return arguments.get("timezone") or (plan or {}).get("timezone") or zone
 
-    def _local_times(self, arguments: dict, plan: dict | None, zone: str | None) -> dict:
+    def _local_times(self, arguments: dict, plan: dict | None, zone: str | None, *,
+                     defer_missing_zone: bool = False) -> dict:
         """Give naive ISO date-times the query's zone; clock-only and already aware values stay untouched."""
-        localized = dict(arguments)
-        for key in ("when", "by", "board_at", "after", "until", "at", "external_deadline"):
-            value = localized.get(key)
-            if not isinstance(value, str) or not re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", value):
-                continue
-            try:
-                parsed = datetime.fromisoformat(value)
-            except ValueError:
-                continue  # the parameter's existing parser reports malformed values
-            if parsed.tzinfo is not None:
-                continue
-            name = self._zone(arguments, plan, zone)
-            if not name:
-                raise ValueError(f"Invalid query arguments: arguments.{key} needs a timezone: include a timezone offset "
-                                 "or pass arguments.timezone")
-            found = local_instant(parsed.date().isoformat(), parsed.time().isoformat(), name)
-            if found is None:
-                raise ValueError(f"Invalid query arguments: arguments.{key} is not a unique local time in {name}; "
-                                 "add a timezone offset")
-            localized[key] = found.isoformat()
-        return localized
+        keys = ("when", "by", "board_at", "after", "until", "at", "external_deadline")
+        naive = _naive_iso_keys(arguments, keys)
+        if not naive:
+            return dict(arguments)
+        name = self._zone(arguments, plan, zone)
+        if not name:
+            if defer_missing_zone:
+                return dict(arguments)
+            raise ValueError(
+                f"Invalid query arguments: arguments.{naive[0]} needs a timezone: include a timezone offset "
+                f"(e.g. {_OFFSET_EXAMPLE}) or pass arguments.timezone"
+            )
+        return _localize_keys(arguments, keys, name)
 
     async def _latest(self, owner: str, arguments: dict, plan: dict | None, zone: str | None, at: str | None, language: str,
                       *, compare: bool = True) -> dict:
@@ -2883,12 +3012,57 @@ class QueryRouter:
             arguments = dict(derived, target=target, fresh=arguments.get("fresh", False))
         try:
             until_info = None
+            pair = None
+            assumed_tz = None
             if kind == "transit":
                 if arguments.get("action") == "stops":
                     sourced = await self.transit.stops(arguments["text"], limit=min(20, max(1, arguments.get("limit", 8))))
                 else:
+                    from tripwright.providers.transitous import ambiguous_ends, coords_timezone, origin_timezone
+
                     name = self._zone(arguments, plan, zone)
                     live = isinstance(self.transit, LIVE)
+                    naive_keys = _naive_iso_keys(arguments, ("when", "until")) if name is None else []
+
+                    if naive_keys:
+                        origin_where = await self._where(plan, arguments, "origin")
+                        dest_where = await self._where(plan, arguments, "destination")
+                        if live:
+                            pair = await self.transit.resolve_pair(origin_where, dest_where, fresh=bool(arguments.get("fresh")))
+                            flagged = ambiguous_ends(pair, empty_results=False)
+                            if flagged:
+                                return _ambiguous_stop_response(flagged, language)
+                            tz_info = origin_timezone(pair.origin.sourced.value)
+                        else:
+                            coords = coordinates(plan, origin_where)
+                            found_tz = coords_timezone(coords[0], coords[1]) if coords else None
+                            tz_info = (found_tz, "origin_coords") if found_tz else None
+                        if tz_info is None:
+                            raise ValueError(
+                                f"Invalid query arguments: arguments.{naive_keys[0]} needs a timezone "
+                                f"(could not determine origin's timezone): include a timezone offset "
+                                f"(e.g. {_OFFSET_EXAMPLE}) or pass arguments.timezone"
+                            )
+                        inferred_tz, tz_source = tz_info
+                        arguments = _localize_keys(arguments, ("when", "until"), inferred_tz)
+                        name = inferred_tz
+                        when_dt = aware(arguments["when"])
+                        origin_label = (pair.origin.sourced.value.get("label") if pair else None) or origin_where
+                        dest_label = (pair.destination.sourced.value.get("label") if pair else None) or dest_where
+                        dest_tz_info = origin_timezone(pair.destination.sourced.value) if pair else None
+                        if dest_tz_info is None and not live:
+                            dest_coords = coordinates(plan, dest_where)
+                            dest_found = coords_timezone(dest_coords[0], dest_coords[1]) if dest_coords else None
+                            dest_tz_info = (dest_found, "origin_coords") if dest_found else None
+                        assumed_tz = _assumed_timezone_note(
+                            inferred_tz, origin_label, when_dt,
+                            dest_tz_info[0] if dest_tz_info else None, dest_label, language,
+                        )
+                        assumed_tz["source"] = tz_source
+                    else:
+                        origin_where = None
+                        dest_where = None
+
                     extra = {"timezone_name": name} if name and live else {}
                     if arguments.get("until") is not None:
                         when = aware(arguments["when"])
@@ -2902,9 +3076,17 @@ class QueryRouter:
                             else:
                                 raise ValueError(f"Invalid query arguments: arguments.until must come after arguments.when, got "
                                                  f"{arguments['until']!r} (when is {views.clock(when, tz_until)})")
-                        found, sources, limited = await self._window(await self._where(plan, arguments, "origin"),
-                                                                     await self._where(plan, arguments, "destination"),
-                                                                     when, until_at, extra)
+                        if origin_where is None:
+                            origin_where = await self._where(plan, arguments, "origin")
+                            dest_where = await self._where(plan, arguments, "destination")
+                        if live and pair is None:
+                            pair = await self.transit.resolve_pair(origin_where, dest_where, fresh=bool(arguments.get("fresh")))
+                            flagged = ambiguous_ends(pair, empty_results=False)
+                            if flagged:
+                                return _ambiguous_stop_response(flagged, language)
+                        if live and pair is not None:
+                            extra["resolved_ends"] = (pair.origin.sourced, pair.destination.sourced)
+                        found, sources, limited = await self._window(origin_where, dest_where, when, until_at, extra)
                         expiring = [item.valid_until for item in sources if item.valid_until is not None]
                         sourced = Sourced(found, sources[0].source, min(item.fetched_at for item in sources),
                                           min(expiring) if expiring else None, stale=any(item.stale for item in sources),
@@ -2912,9 +3094,19 @@ class QueryRouter:
                                           meta=self._meta(sources[0], sources))
                         until_info = dict(at=until_at, limited=limited, pages=len(sources))
                     else:
-                        sourced = await self.transit.plan(await self._where(plan, arguments, "origin"),
-                                                          await self._where(plan, arguments, "destination"),
-                                                          aware(arguments["when"]), arrive_by=arguments.get("arrive_by", False),
+                        when = aware(arguments["when"])
+                        if origin_where is None:
+                            origin_where = await self._where(plan, arguments, "origin")
+                            dest_where = await self._where(plan, arguments, "destination")
+                        if live and pair is None:
+                            pair = await self.transit.resolve_pair(origin_where, dest_where, fresh=bool(arguments.get("fresh")))
+                            flagged = ambiguous_ends(pair, empty_results=False)
+                            if flagged:
+                                return _ambiguous_stop_response(flagged, language)
+                        if live and pair is not None:
+                            extra["resolved_ends"] = (pair.origin.sourced, pair.destination.sourced)
+                        sourced = await self.transit.plan(origin_where, dest_where,
+                                                          when, arrive_by=arguments.get("arrive_by", False),
                                                           limit=min(10, max(1, arguments.get("limit", 5))),
                                                           **({"fresh": True} if arguments.get("fresh") and live else {}),
                                                           **extra)
@@ -2991,17 +3183,23 @@ class QueryRouter:
         if kind == "transit" and arguments.get("action") != "stops":
             # Per leg, in the trip's zone, with the span searched (A5): an answer never reads a UTC clock time or a
             # door-to-door start as a vehicle's departure, and says "the only" or "the last" only inside the window.
-            name = self._zone(arguments, plan, zone) or str(aware(arguments["when"]).tzinfo)
+            name = (assumed_tz["timezone"] if assumed_tz else None) or self._zone(arguments, plan, zone) or str(aware(arguments["when"]).tzinfo)
             tz = ZoneInfo(name) if "/" in name or name == "UTC" else aware(arguments["when"]).tzinfo
             when = aware(arguments["when"])
             arrive_by = bool(arguments.get("arrive_by"))
             itineraries = sorted(sourced.value, key=lambda itinerary: itinerary.depart)
+            meta = self._meta(sourced, [sourced])
+            notes = self._coverage(meta, language)
+            if pair is not None and not itineraries and not any(note["kind"] in ("not_yet", "too_old") for note in notes):
+                from tripwright.providers.transitous import ambiguous_ends
+
+                flagged = ambiguous_ends(pair, empty_results=True)
+                if flagged:
+                    return _ambiguous_stop_response(flagged, language)
             span = views.window(itineraries, tz, start=None if arrive_by else when, end=when if arrive_by else None,
                                 arrive_by=arrive_by, language=language)
             if until_info is not None:
                 span = window_until(itineraries, when, until_info["at"], until_info["limited"], until_info["pages"], tz, language)
-            meta = self._meta(sourced, [sourced])
-            notes = self._coverage(meta, language)
             if not itineraries and any(note["kind"] in ("not_yet", "too_old") for note in notes):
                 span = dict(span, text=next(note["text"] for note in notes if note["kind"] in ("not_yet", "too_old")))
             region = feed_region(self._feeds(meta))
@@ -3010,15 +3208,17 @@ class QueryRouter:
             told = [views.sentence(view, language) for view in (connections if until_info is not None else connections[:TOLD])]
             ends = (end_name(plan, arguments["origin"], meta.get("origin")), end_name(plan, arguments["destination"], meta.get("destination")))
             reports, offer = trip_sources(self.store, owner, plan, region, language)
+            prefix = ([assumed_tz["text"]] if assumed_tz else []) + head_sentences(meta, notes, language)
             shown = dict(timezone=name, connections=connections, window=span, coverage=notes, offer=offer,
                          how_to_check=how_to_check(connections[0] if connections else None, ends, region, notes, language, reports),
                          searched=searched(meta), note=views.result_note(connections, language),
-                         sentences=head_sentences(meta, notes, language) + told + [span["text"]])
+                         sentences=prefix + told + [span["text"]],
+                         **({"timezone_assumed": assumed_tz} if assumed_tz else {}))
             shown["summary"] = (window_summary(shown["connections"], span, language) if until_info is not None
                                 else transit_summary(shown["connections"], span, language))
             if until_info is not None:
                 shown["sentences"].append(shown["summary"])
-                until_info["told_from"] = len(head_sentences(meta, notes, language))
+                until_info["told_from"] = len(prefix)
             if sourced.source.startswith("demo:"):
                 demo_marked(shown, language)
             evidence.update(value=json_value(views.localized(sourced.value, tz)), window=span, coverage=notes, sentences=shown["sentences"])

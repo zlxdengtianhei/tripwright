@@ -170,7 +170,7 @@ def test_web_evidence_fare_cli_date_and_place_flags(tmp_path, capsys, monkeypatc
     payload_bud = json.loads(capsys.readouterr().out)
     assert payload_bud["evidence"]["place"] == "bud"
 
-    # Out-of-table town via --place returns exit 1 with both guidance paths on stderr.
+    # Out-of-table town via --place records the fare and lists `unmatched`, while empty/multi-code still fails.
     assert main([
         "--db", str(database), "query", "web_evidence",
         "--type", "fare", "--read-from", "connector",
@@ -178,10 +178,21 @@ def test_web_evidence_fare_cli_date_and_place_flags(tmp_path, capsys, monkeypatc
         "--quote", "160 EUR", "--claim", "Gasthof Hallstatt 2027-04-09",
         "--date", "2027-04-09", "--place", "Hallstatt",
         "--providers", "synthetic",
+    ]) == 0
+    unmatched_place = json.loads(capsys.readouterr().out)
+    assert unmatched_place["status"] == "sourced" and unmatched_place["evidence"]["place"] == "Hallstatt"
+    assert [(u["field"], u["value"]) for u in unmatched_place["unmatched"]] == [("place", "Hallstatt")]
+
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.trivago.com/bad-place-cli",
+        "--quote", "160 EUR", "--claim", "Hotel 2027-04-09",
+        "--date", "2027-04-09", "--place", "MUC / FCO",
+        "--providers", "synthetic",
     ]) == 1
     refused = capsys.readouterr()
-    assert refused.out == ""
-    assert "omit place" in refused.err and "3-letter IATA city code" in refused.err
+    assert refused.out == "" and "more than one code" in refused.err
 
     # CLI `--from` and `--to` on `query web_evidence` store structured leg fields and refuse out-of-table places with both paths.
     assert main([

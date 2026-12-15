@@ -11,6 +11,7 @@ dependencies = [
   "httpx>=0.28",
   "pydantic>=2.14",
   "pyyaml>=6.0",
+  "tzfpy>=2.2",  # offline lat/lon -> IANA timezone fallback (MIT code, ODbL data; no model, no network)
   "uvicorn>=0.54",
   "jinja2>=3.1",
 ]

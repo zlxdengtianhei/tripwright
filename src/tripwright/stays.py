@@ -303,6 +303,8 @@ def _place_tokens(name: str, by: str | None = None) -> frozenset[str]:
     text = str(name or "").strip()
     if not text:
         return frozenset()
+    if isinstance(name, _UnmatchedEnd):
+        return frozenset({"name:" + links.folded(text)})
     try:
         code = links.fare_place(text)
     except ValueError:
