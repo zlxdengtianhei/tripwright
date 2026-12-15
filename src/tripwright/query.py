@@ -1771,14 +1771,20 @@ def _same_web_record(record: dict, new: dict) -> bool:
     letters = lambda text: re.sub(r"\s+", " ", str(text or "")).strip().casefold()
     if record.get("kind") != "web" or page(record.get("url")) != page(new["url"]):
         return False
-    if not page(new.get("url")) and (
-        letters(record.get("source")) != letters(new.get("source"))
-        or letters(record.get("claim")) != letters(new.get("claim"))
-    ):
-        return False
     quote = letters(new["quote"])
     old = letters(record.get("quote"))
-    if not old or not (old == quote or old in quote or quote in old):
+    if not old:
+        return False
+    if not page(new.get("url")):
+        # Unlinked records (url=None) have no page address to separate price updates: require exact
+        # normalized source, claim, and quote so e.g. "24.99 EUR" never collapses "124.99 EUR".
+        if (
+            letters(record.get("source")) != letters(new.get("source"))
+            or letters(record.get("claim")) != letters(new.get("claim"))
+            or old != quote
+        ):
+            return False
+    elif not (old == quote or old in quote or quote in old):
         return False
     if record.get("valid_until") and aware(record["valid_until"]) <= aware(new["fetched_at"]):
         return False
@@ -1812,8 +1818,9 @@ def _same_web_record(record: dict, new: dict) -> bool:
 
 
 def stored_web(store: Store, owner: str, new: dict) -> dict | None:
-    """An earlier web record of the same page whose quote is the new one's (or contains it, or is contained in it),
-    still valid, and that counts as checked whenever the new one does; None when there is none."""
+    """An earlier web record of the same page whose quote is the new one's (or contains it, or is contained in it;
+    for url=None records, matching source, claim, and exact normalized quote), still valid, and that counts as checked
+    whenever the new one does; None when there is none."""
     for record in store.all("evidence", owner):
         if _same_web_record(record, new):
             return record

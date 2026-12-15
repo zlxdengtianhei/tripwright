@@ -443,6 +443,135 @@ def test_repro_bad_link_missing_date_or_route_or_unlisted_city_accepts_fare_with
     assert found["evidence"]["value"]
 
 
+def test_repro_unlinked_fare_dedupe_does_not_collapse_different_quotes(service):
+    """Review 2 blocking probe (`review2_dedupe_numeric_prefix_probe`): for url=None fares with the same source
+    and claim, quotes must match exactly after whitespace/case normalization — never via substring containment."""
+    # Exact judge probe: 24.99 EUR followed by 124.99 EUR on the same source+claim must store two distinct records
+    first = record(service, fare(LINKS["omio_impact_token_cut"], quote="24.99 EUR",
+                                 claim="Train Salzburg → Venice, 1 adult"))
+    second = record(service, fare(LINKS["omio_impact_token_cut"], quote="124.99 EUR",
+                                  claim="Train Salzburg → Venice, 1 adult"))
+    assert first["evidence"]["url"] is None and not first.get("reused")
+    assert second["evidence"]["url"] is None and not second.get("reused")
+    assert second["evidence"]["id"] != first["evidence"]["id"]
+    assert second["evidence"]["quote"] == "124.99 EUR"
+
+    # Re-recording either quote (with whitespace/case variation) reuses its own record
+    first_again = record(service, fare(LINKS["omio_impact_token_cut"], quote="  24.99  eur ",
+                                       claim="Train Salzburg → Venice, 1 adult"))
+    assert first_again.get("reused") is True and first_again["evidence"]["id"] == first["evidence"]["id"]
+    second_again = record(service, fare(LINKS["omio_impact_token_cut"], quote="124.99 EUR",
+                                        claim="Train Salzburg → Venice, 1 adult"))
+    assert second_again.get("reused") is True and second_again["evidence"]["id"] == second["evidence"]["id"]
+
+    # Reverse direction (price drop: 124.99 EUR -> 24.99 EUR) must also store separately
+    high = record(service, fare(LINKS["omio_impact_token_cut"], quote="124.99 EUR",
+                                claim="Train Vienna → Graz, 1 adult"))
+    low = record(service, fare(LINKS["omio_impact_token_cut"], quote="24.99 EUR",
+                               claim="Train Vienna → Graz, 1 adult"))
+    assert not low.get("reused") and low["evidence"]["id"] != high["evidence"]["id"]
+    assert low["evidence"]["quote"] == "24.99 EUR"
+
+    # Prefix containment (EUR 24 vs EUR 240) and extra quote words (24.99 EUR vs price 24.99 EUR) stay distinct
+    p_short = record(service, fare(LINKS["omio_impact_token_cut"], quote="EUR 24",
+                                   claim="Bus Prague → Brno, 1 adult"))
+    p_long = record(service, fare(LINKS["omio_impact_token_cut"], quote="EUR 240",
+                                  claim="Bus Prague → Brno, 1 adult"))
+    assert not p_long.get("reused") and p_long["evidence"]["id"] != p_short["evidence"]["id"]
+    p_worded = record(service, fare(LINKS["omio_impact_token_cut"], quote="price 24.99 EUR",
+                                    claim="Train Salzburg → Venice, 1 adult"))
+    assert not p_worded.get("reused") and p_worded["evidence"]["id"] not in {first["evidence"]["id"], second["evidence"]["id"]}
+
+    # Linked records keep main's existing substring dedupe behavior unchanged
+    linked_a = record(service, dict(type="price", read_from="page", url="https://example.org/ferry",
+                                    quote="Single ticket 4 EUR, cash only", claim="Ferry single 4 EUR"))
+    linked_b = record(service, dict(type="price", read_from="page", url="https://www.example.org/ferry/",
+                                    quote="Single ticket 4 EUR", claim="Ferry single"))
+    assert linked_b.get("reused") is True and linked_b["evidence"]["id"] == linked_a["evidence"]["id"]
+
+
+def test_repro_structured_station_suffix_whitelist_and_boundaries(service):
+    """Review 2 station alias probes: exact table misses strip one fixed-whitelist European station suffix from
+    structured `from`/`to` (never from `claim` and never restoring first-word fallback)."""
+    # Judge `review2_station_alias_service_probe`: Wien Hbf, Vienna Hbf, Wien Hauptbahnhof all build Vienna -> Munich
+    expected_vie_muc = render_links.omio_trip("Vienna", "Munich", "2027-04-09")
+    for origin in ("Wien Hbf", "Vienna Hbf", "Wien Hauptbahnhof", "Wien Hbf.", "Wien Hbf, AT"):
+        res = record(service, fare(LINKS["omio_links_made_up"], date="2027-04-09",
+                                   claim=f"Train {origin} → Munich 2027-04-09, 1 adult",
+                                   **{"from": origin, "to": "Munich"}))
+        assert res["status"] == "sourced", origin
+        assert res["link_note"]["action"] == "replaced", (origin, res)
+        assert res["evidence"]["url"] == expected_vie_muc, (origin, res["evidence"]["url"])
+
+    # Judge `review2_station_alias_additional`: Berlin Ostbahnhof recognized; London St Pancras stays dropped
+    expected_ber_prg = render_links.omio_trip("Berlin", "Prague", "2027-06-11")
+    for origin in ("Berlin Ostbahnhof", "Berlin-Ostbahnhof", "Berlin Hauptbahnhof"):
+        res = record(service, fare(LINKS["omio_links_made_up"], date="2027-06-11",
+                                   claim=f"Train {origin} → Prague 2027-06-11, 1 adult",
+                                   **{"from": origin, "to": "Prague"}))
+        assert res["link_note"]["action"] == "replaced", (origin, res)
+        assert res["evidence"]["url"] == expected_ber_prg, origin
+
+    res_stp = record(service, fare(LINKS["omio_links_made_up"], date="2027-06-11",
+                                   claim="Train London St Pancras → Paris 2027-06-11, 1 adult",
+                                   **{"from": "London St Pancras", "to": "Paris"}))
+    assert res_stp["status"] == "sourced" and res_stp["evidence"]["url"] is None
+    assert res_stp["link_note"]["action"] == "dropped"
+
+    # Full official station name in ground_cities.yaml still matches directly
+    res_stp_intl = record(service, fare(LINKS["omio_links_made_up"], date="2027-06-11",
+                                        claim="Train London St Pancras International → Paris 2027-06-11, 1 adult",
+                                        **{"from": "London St Pancras International", "to": "Paris"}))
+    assert res_stp_intl["link_note"]["action"] == "replaced"
+    assert res_stp_intl["evidence"]["url"] == render_links.omio_trip("London", "Paris", "2027-06-11")
+
+    # Whitelist coverage across all documented European station suffix forms
+    for raw, expected_city in (
+        ("Wien Hbf", "Vienna, AT"),
+        ("Berlin Hauptbahnhof", "Berlin, DE"),
+        ("Basel Bahnhof", "Basel, CH"),
+        ("Berlin Ostbahnhof", "Berlin, DE"),
+        ("Wien Westbahnhof", "Vienna, AT"),
+        ("Milano Centrale", "Milan, IT"),
+        ("Oslo Central", "Oslo, NO"),
+        ("Rotterdam Centraal", "Rotterdam, NL"),
+        ("London Station", "London, GB"),
+        ("Paris Gare", "Paris, FR"),
+        ("Roma Termini", "Rome, IT"),
+        ("Venezia Stazione", "Venice, IT"),
+        ("Madrid Estación", "Madrid, ES"),
+        ("Madrid Estacion", "Madrid, ES"),
+        ("Munich Central Station", "Munich, DE"),
+        ("Milano Stazione Centrale", "Milan, IT"),
+        ("Paris Gare Centrale", "Paris, FR"),
+        ("Bern HB", "Bern, CH"),
+        ("Frankfurt am Main Station", "Frankfurt am Main, DE"),
+        ("Aix-en-Provence Gare", "Aix-en-Provence, FR"),
+        ("London Central, GB", "London, GB"),
+    ):
+        assert booking_links._ground_place_name(raw) == expected_city, raw
+
+    # Strict boundaries: no first-word fallback, no non-whitelist suffix, country mismatch rejected, bare suffix rejected
+    for rejected in (
+        "London Ontario",
+        "London St Pancras",
+        "Frankfurt (Oder) Hbf",
+        "Smallville Hbf",
+        "Hbf",
+        "Station",
+        "Central Station",
+        "Wien, Hbf",
+        "Wien Hbf, DE",
+        "London Central, CA",
+    ):
+        assert booking_links._ground_place_name(rejected) is None, rejected
+
+    # D-70: still never parses station names from claim when structured fields are omitted
+    no_struct = record(service, fare(LINKS["omio_links_made_up"],
+                                     claim="Train Wien Hbf → Berlin Ostbahnhof 2027-06-11, 1 adult"))
+    assert no_struct["evidence"]["url"] is None and no_struct["link_note"]["action"] == "dropped"
+
+
 def test_english_receipts_for_replaced_and_dropped_links(service):
     service.turn("alice", "Compare train prices from Paris to Lyon", "en-1")
     replaced = record(service, fare(LINKS["omio_links_made_up"], date="2027-05-10",
@@ -502,6 +631,19 @@ def test_deferred_other_trip_fare_with_bad_link_still_replaces_and_notes(tmp_pat
         assert res["trip_mismatch"]["target"] == "2027-05-venice"
         assert res["evidence"]["url"] == expected and res["link_note"]["action"] == "replaced"
         assert "prefilled search page" in res["summary"]
+
+        # Unlinked deferred fares with numeric-prefix quotes (24.99 EUR vs 124.99 EUR) stay distinct too
+        hold_a = asyncio.run(svc.query("local", "web_evidence", fare(
+            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="24.99 EUR",
+            claim="Train Salzburg → Venice 2027-05-12, 1 adult",
+        )))
+        hold_b = asyncio.run(svc.query("local", "web_evidence", fare(
+            LINKS["omio_impact_token_cut"], date="2027-05-12", quote="124.99 EUR",
+            claim="Train Salzburg → Venice 2027-05-12, 1 adult",
+        )))
+        assert hold_a["evidence"]["url"] is None and not hold_a.get("reused")
+        assert hold_b["evidence"]["url"] is None and not hold_b.get("reused")
+        assert hold_b["evidence"]["id"] != hold_a["evidence"]["id"]
     finally:
         svc.committer.flush(push=False)
         svc.jobs.stop()

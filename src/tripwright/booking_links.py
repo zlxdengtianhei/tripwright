@@ -16,10 +16,12 @@ So a fare's `url` is inspected here before it is stored:
 - a cut Awin link (missing `ued`, truncated before a complete FlixBus `/search` page, or missing a city/real date),
   an incomplete Omio widget link (missing `departurePosTerm`, `arrivalPosTerm`, or valid `departureDate`), or an Omio
   link with a cut/incomplete token or recognizable made-up path is NOT stored and does NOT refuse the fare: when
-  structured `from`, `to`, and `date` are all provided and match the service's ground-city table, the service builds
-  its own prefilled search page (`render.links.flixbus_trip` / `omio_trip`) (`action="replaced"`). It never guesses
-  origin, destination, or date from free-text `claim` (D-70): when structured `from`, `to`, or `date` is missing (or
-  a city is outside the ground-city table), the fare is still accepted without a link (`url=None`, `action="dropped"`).
+  structured `from`, `to`, and `date` are all provided and match the service's ground-city table (exact city/station
+  name, a known city name followed by a fixed whitelist station suffix such as `Hbf` or `Ostbahnhof`, or a
+  country-checked IATA city/airport code — never first-word fallback), the service builds its own prefilled search page
+  (`render.links.flixbus_trip` / `omio_trip`) (`action="replaced"`). It never guesses origin, destination, or date from
+  free-text `claim` (D-70): when structured `from`, `to`, or `date` is missing (or a city/station is not recognized),
+  the fare is still accepted without a link (`url=None`, `action="dropped"`).
 
 The caller still validates any non-None returned address with `public_url` (http or https, with a host). Offline: no
 network call is made.
@@ -30,6 +32,7 @@ import base64
 import binascii
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date as Date
 from urllib.parse import parse_qs, urlsplit
@@ -251,10 +254,70 @@ def _json_part(piece: str):
         return None
 
 
+def _ascii_fold(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)).casefold()
+
+
+# Fixed whitelist of unambiguous European station suffixes allowed after a known ground city name
+# (matched case- and accent-insensitively at a whitespace/hyphen boundary, with optional trailing dot).
+# Multi-word suffixes come first; non-whitelisted suffixes such as "London Ontario" or "London St Pancras" stay None.
+STATION_SUFFIXES: tuple[str, ...] = (
+    "Stazione Centrale",
+    "Central Station",
+    "Main Station",
+    "Train Station",
+    "Railway Station",
+    "Bus Station",
+    "Gare Centrale",
+    "Hauptbahnhof",
+    "Ostbahnhof",
+    "Westbahnhof",
+    "Südbahnhof",
+    "Nordbahnhof",
+    "Centralstation",
+    "Bahnhof",
+    "Centrale",
+    "Centraal",
+    "Stazione",
+    "Estación",
+    "Central",
+    "Station",
+    "Termini",
+    "Gare",
+    "Hbf",
+    "Bhf",
+    "HB",
+)
+
+_STATION_SUFFIX_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(
+        r"^(?P<city>.+?)[\s\-]+"
+        + r"[\s\-]+".join(re.escape(part) for part in _ascii_fold(suffix).split())
+        + r"\.?$"
+    )
+    for suffix in STATION_SUFFIXES
+)
+
+
+def _lookup_ground_key(text: str, names: dict[str, str], stations: dict[str, str], folded) -> str | None:
+    """Match an exact folded ground city/station name, or a known ground city name followed by one fixed-whitelist
+    station suffix (never falling back to arbitrary first-word prefixes)."""
+    f = folded(text)
+    if key := names.get(f) or stations.get(f):
+        return key
+    plain = _ascii_fold(text.strip())
+    for pattern in _STATION_SUFFIX_PATTERNS:
+        match = pattern.match(plain)
+        if match and (key := names.get(folded(match["city"]))):
+            return key
+    return None
+
+
 def _ground_place_name(text: str) -> str | None:
     """Resolve a structured city/station name or 3-letter IATA city/airport code strictly against
-    `ground_cities.yaml` (exact folded city or station name, optional `City, CC` qualifier, or country-checked
-    IATA city mapping — never using the 34-city first-word prefix fallback)."""
+    `ground_cities.yaml` (exact folded city or station name, a known city name followed by one fixed-whitelist
+    station suffix such as `Hbf` or `Ostbahnhof`, optional `City, CC` qualifier, or country-checked IATA city
+    mapping — never using the 34-city first-word prefix fallback)."""
     from tripwright.render import links
 
     cleaned = str(text or "").strip()
@@ -266,13 +329,11 @@ def _ground_place_name(text: str) -> str | None:
     qualified = links.GROUND_QUALIFIED.match(cleaned)
     if qualified and qualified["country"].upper() in links._known_countries():
         cc = qualified["country"].upper()
-        f_inner = links.folded(qualified["name"].strip())
-        key = names.get(f_inner) or stations.get(f_inner)
+        key = _lookup_ground_key(qualified["name"].strip(), names, stations, links.folded)
         if key and cities[key].get("country") == cc:
             return f"{cities[key]['names'][0]}, {cc}"
         return None
-    f = links.folded(cleaned)
-    if key := names.get(f) or stations.get(f):
+    if key := _lookup_ground_key(cleaned, names, stations, links.folded):
         city = cities[key]
         return f"{city['names'][0]}, {city['country']}" if city.get("country") else city["names"][0]
     if re.fullmatch(r"[A-Za-z]{3}", cleaned):
