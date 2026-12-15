@@ -252,6 +252,15 @@ def _write_settings(repository, trip: str, settings: dict, committer, message: s
     return revision, settings
 
 
+def choice_of(value) -> dict | None:
+    """The `share.yaml` choice a `share_page` setting's value names, or None when unrecognized."""
+    if isinstance(value, bool):
+        return dict(publish=value)
+    if isinstance(value, str):
+        return CHOICES.get(value.strip().casefold())
+    return None
+
+
 def answer(store, owner: str, *, at: str | None = None) -> dict | None:
     """The user's newest answer to "publish this trip?" for the current trip: the `share_page` setting the user's own
     message set (an agent's inference never publishes), as `{id, choice}` with choice a CHOICES value, else None."""
@@ -263,8 +272,7 @@ def answer(store, owner: str, *, at: str | None = None) -> dict | None:
     chosen = consider.best(found, SETTING)
     if chosen is None:
         return None
-    word = str(chosen.get("value")).strip().casefold()
-    choice = CHOICES.get(word) or (dict(publish=True) if chosen.get("value") is True else dict(publish=False) if chosen.get("value") is False else None)
+    choice = choice_of(chosen.get("value"))
     return dict(id=chosen["id"], choice=choice) if choice is not None else None
 
 

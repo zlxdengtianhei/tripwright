@@ -156,7 +156,7 @@ TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价�
 
 **天气：** [Open-Meteo](https://open-meteo.com/) 提供温度、降雨概率、风速等预报，按 CC BY 4.0 署名；免费 API 的用途与限额见[服务条款](https://open-meteo.com/en/terms)。本实现给今天／明天的预报设 3 小时缓存有效期、后天 6 小时、更远日期 12 小时。这是本地刷新策略，不是天气在这些时段内必定不变；官方预警仍应看当地气象机构。
 
-**地名：** Nominatim 使用 OpenStreetMap 数据，保留 © OpenStreetMap contributors 与 [ODbL 署名](https://www.openstreetmap.org/copyright)。公共接口要求识别用的 User-Agent、缓存与不超过每秒一次请求；本实现单实例串行并至少间隔一秒。多实例部署还需控制合计用量。详见 [Nominatim 使用政策](https://operations.osmfoundation.org/policies/nominatim/)。它用于地名解析，不是自动补全或批量抓取入口。`query(kind="weather")` 与 `query(kind="opening")` 传城市或地名且未命中行程已存地点时，经此处解析坐标并按规范化地名缓存；仅合并真重复项（相距 ≤5 km，或名称与上级行政区完全相同且相距 ≤25 km），其余同名多处按首位查询，并在返回里标明所用地点与候选坐标。
+**地名：** Nominatim 使用 OpenStreetMap 数据，保留 © OpenStreetMap contributors 与 [ODbL 署名](https://www.openstreetmap.org/copyright)。公共接口要求识别用的 User-Agent、缓存与不超过每秒一次请求；本实现单实例串行并至少间隔一秒。多实例部署还需控制合计用量。详见 [Nominatim 使用政策](https://operations.osmfoundation.org/policies/nominatim/)。它用于地名解析，不是自动补全或批量抓取入口。`query(kind="weather")` 与 `query(kind="opening")` 传城市或地名且未命中行程已存地点时，经此处解析坐标并按规范化地名缓存；仅在指向同一物理地点时合并重复命中（相同 `place_id` 或 OSM 对象、100 米内地址完全相同的同一点，以及非门店/场馆类的同名行政区重复项：25 km 内完整层级相同或仅多出一级从属行政层，或 5—15 km 内同区域城市中心与其行政区辖名），不再仅凭距离合并同城不同分店或站点，其余同名多处按首位查询并在返回里标明所用地点与候选坐标。
 
 **地名别名表：** `src/tripwright/place_aliases.yaml` 由 [GeoNames](https://www.geonames.org/) 的 cities500 数据生成，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用；数据下载自 <https://download.geonames.org/export/dump/cities500.zip>，生成脚本是 `scripts/build_place_aliases.py`。改动：只保留全球人口 10 万以上、以及生成时指定地区（默认 `AT`）500 人以上且带中文别名的地点；每种拼法最多保留 8 条；去掉地区前缀与行政后缀、德文名的修饰语；剔除示例行程自己的地名（`example_trip.reserved_names()`）。生成结果随代码签入，运行时不联网、不建表。许可证全文见 <https://creativecommons.org/licenses/by/4.0/legalcode>。
 

@@ -410,6 +410,106 @@ def test_fix2_repro_preference_keys_like_travel_mode_are_not_mistaken_for_save_m
     assert receipt["settings_noted"][0]["key"] == "note:rail_mode"
 
 
+def test_fix2_repro_save_mode_typo_uses_effective_recognizers_and_aliases(tmp_path, monkeypatch):
+    """D2-1 regression: setting typo detection reuses each fixed key's effective parser (e.g. mode_of for
+    save_mode, publish.choice_of for share_page, regions tools for app:timetable) so aliases like 'ask'/'agent'
+    and natural-language mode phrases are never silently swallowed into note:<typo>, while custom preference keys
+    (including compound keys like budget_mode/rail_mode/share_car) still collect as notes."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-02-01T10:00:00+01:00")
+
+    def make_service(name: str):
+        store = Store(tmp_path / f"{name}.sqlite3")
+        svc = Tripwright(store)
+        t0 = svc.turn("alice", "Create plan", "seed", scenario="plan")
+        d0 = svc.propose("alice", ctx_id=t0["ctx_id"], base_version=0, plan=_paris_plan())
+        svc.commit("alice", d0["draft_id"], accept_unverified=True)
+        return svc, store
+
+    # Judge probe_typo_cautious_with_speaker + counterfactual on correct key save_mode
+    svc_typo, st_typo = make_service("typo_phrase")
+    svc_ok, st_ok = make_service("ok_phrase")
+    try:
+        phrase = "Use cautious mode for future changes"
+        res_typo = svc_typo.turn("alice", phrase, "t1", scenario="plan", speaker="p1", record=dict(items=[dict(
+            kind="setting", key="save_mod", value="cautious mode", subject=["*"], strength="prefer", long_term=True,
+            quote=phrase, text=phrase, source={"event": "this", "basis": "user_explicit"},
+        )]))
+        assert "not_in_effect" in res_typo["recorded"] and "noted" not in res_typo["recorded"], res_typo["recorded"]
+        assert "save_mode" in res_typo["recorded"]["not_in_effect"][0]["why"]
+        assert res_typo["save_mode"]["mode"] == "proactive" and res_typo["save_mode"]["by"] == "default"
+
+        res_ok = svc_ok.turn("alice", phrase, "t1", scenario="plan", speaker="p1", record=dict(items=[dict(
+            kind="setting", key="save_mode", value="cautious mode", subject=["*"], strength="prefer", long_term=True,
+            quote=phrase, text=phrase, source={"event": "this", "basis": "user_explicit"},
+        )]))
+        assert "not_in_effect" not in res_ok["recorded"] and "noted" not in res_ok["recorded"]
+        assert res_ok["save_mode"]["mode"] == "cautious" and res_ok["save_mode"]["by"] == "user"
+    finally:
+        svc_typo.jobs.stop(); st_typo.close()
+        svc_ok.jobs.stop(); st_ok.close()
+
+    # Judge probe_typo_exact_alias_ask + counterfactual on correct key save_mode
+    svc_ask_typo, st_ask_typo = make_service("typo_ask")
+    svc_ask_ok, st_ask_ok = make_service("ok_ask")
+    try:
+        ask_words = "Ask me before saving unverified changes"
+        res_ask_typo = svc_ask_typo.turn("alice", ask_words, "t1", scenario="plan", speaker="p1", record=dict(items=[dict(
+            kind="setting", key="save_mod", value="ask", subject=["*"], strength="prefer", long_term=True,
+            quote=ask_words, text=ask_words, source={"event": "this", "basis": "user_explicit"},
+        )]))
+        assert "not_in_effect" in res_ask_typo["recorded"] and "noted" not in res_ask_typo["recorded"], res_ask_typo["recorded"]
+        assert "save_mode" in res_ask_typo["recorded"]["not_in_effect"][0]["why"]
+        assert res_ask_typo["save_mode"]["mode"] == "proactive" and res_ask_typo["save_mode"]["by"] == "default"
+
+        res_ask_ok = svc_ask_ok.turn("alice", ask_words, "t1", scenario="plan", speaker="p1", record=dict(items=[dict(
+            kind="setting", key="save_mode", value="ask", subject=["*"], strength="prefer", long_term=True,
+            quote=ask_words, text=ask_words, source={"event": "this", "basis": "user_explicit"},
+        )]))
+        assert "not_in_effect" not in res_ask_ok["recorded"] and "noted" not in res_ask_ok["recorded"]
+        assert res_ask_ok["save_mode"]["mode"] == "cautious" and res_ask_ok["save_mode"]["by"] == "user"
+    finally:
+        svc_ask_typo.jobs.stop(); st_ask_typo.close()
+        svc_ask_ok.jobs.stop(); st_ask_ok.close()
+
+    # Additional effective aliases/phrases across fixed keys vs custom preference keys
+    svc, st = make_service("extra")
+    try:
+        for idx, (bad_key, bad_val, bad_text, expected_like) in enumerate((
+            ("save_mod", "agent", "Let agent save directly", "save_mode"),
+            ("save_mod", "proactive mode", "Use proactive mode", "save_mode"),
+            ("save_mod", None, "主动模式：直接存", "save_mode"),
+            ("save_mod", None, "以后先问我，用谨慎模式", "save_mode"),
+            ("share_pages", "yes", "Yes publish the page", "share_page"),
+            ("share_pages", True, "Publish the page", "share_page"),
+            ("share_pages", "remove", "Remove the public page", "share_page"),
+            ("timetable", "oebb-scotty", "Use ÖBB Scotty", "app:timetable"),
+        )):
+            res = svc.turn("alice", bad_text, f"et-{idx}", scenario="replan", speaker="p1", record=dict(items=[dict(
+                kind="setting", key=bad_key, value=bad_val, subject=["*"], strength="prefer",
+                quote=bad_text, text=bad_text, source={"event": "this", "basis": "user_explicit"},
+            )]))
+            assert "not_in_effect" in res["recorded"] and "noted" not in res["recorded"], (bad_key, bad_val, res["recorded"])
+            assert expected_like in res["recorded"]["not_in_effect"][0]["why"], (bad_key, res["recorded"])
+
+        # Custom preference keys still collect as note:<slug> even with overlapping words/values
+        for idx, (pref_key, pref_val, pref_text) in enumerate((
+            ("travel_mode", "prefers trains", "Prefers trains over flights"),
+            ("rail_mode", "daytime", "User is cautious about overnight trains"),
+            ("budget_mode", "tight", "Be cautious with budget"),
+            ("share_car", "yes", "Willing to share rental car"),
+            ("share_room", "no", "Does not want to share a room"),
+            ("timetable", "morning trains", "Prefer morning departures"),
+        )):
+            res = svc.turn("alice", pref_text, f"cp-{idx}", scenario="plan", speaker="p1", record=dict(items=[dict(
+                kind="setting", key=pref_key, value=pref_val, subject=["*"], strength="prefer",
+                quote=pref_text, text=pref_text, source={"event": "this", "basis": "user_explicit"},
+            )]))
+            assert "not_in_effect" not in res["recorded"], (pref_key, res["recorded"])
+            assert res["recorded"]["noted"][0]["key"] == f"note:{pref_key}"
+    finally:
+        svc.jobs.stop(); st.close()
+
+
 def test_fix2_long_term_custom_setting_carries_to_new_trip(repo_service):
     service = repo_service
     _seed_trip(service, _paris_plan())
@@ -467,7 +567,7 @@ def test_fix3_repro_weather_and_opening_accept_city_name_and_cache(tmp_path, mon
     service, geo, weather, store = _geo_service(tmp_path, {
         "lyon": [
             Place("Lyon, Métropole de Lyon, Auvergne-Rhône-Alpes, France", 45.7578, 4.8320, "101"),
-            # Nearby metro duplicate (~1.5 km): must collapse into one place, not trigger ambiguity
+            # Same-city administrative wrapper (~0.84 km): collapses into one place, not ambiguity
             Place("Arrondissement de Lyon, Rhône, Auvergne-Rhône-Alpes, France", 45.7620, 4.8410, "102"),
         ],
     }, monkeypatch)
@@ -500,8 +600,8 @@ def test_fix3_repro_weather_and_opening_accept_city_name_and_cache(tmp_path, mon
 
 
 def test_fix3_ambiguous_city_name_reports_used_place_and_candidates(tmp_path, monkeypatch):
-    """Ambiguous place names (including distinct nearby places >5 km apart) state which place was used and list
-    candidates with coords, while true duplicates (<=5 km or exact same name + upper region within 25 km) collapse."""
+    """Ambiguous place names (including distinct nearby places) state which place was used and list
+    candidates with coords, while true same-place duplicates (identical name + upper region within 25 km) collapse."""
     service, geo, _, store = _geo_service(tmp_path, {
         "springfield": [
             Place("Springfield, Sangamon County, Illinois, United States", 39.7990, -89.6440, "201"),
@@ -682,3 +782,138 @@ def test_fix3_live_nominatim_respects_user_agent_rate_limit_and_cache(tmp_path, 
                 store.close()
 
     asyncio.run(run())
+
+
+def test_fix3_repro_billa_real_hits_and_distinct_close_branches_not_merged(tmp_path, monkeypatch):
+    """D2-2 regression: distinct physical venues/branches (such as 5 real Nominatim hits for 'Billa, Wien'
+    where branches are 2.6 km and 4.3 km apart, or same-name branches 400 m / 2 km apart) must NOT be collapsed
+    by distance alone, while true same-place duplicates (identical OSM object, same address <=100 m, or
+    administrative/city boundary duplicates) still collapse."""
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-02-01T10:00:00+01:00")
+    billa_jsonv2 = [
+        {"place_id": 186631529, "osm_type": "node", "osm_id": 334498258, "category": "shop", "type": "supermarket",
+         "lat": "48.2553024", "lon": "16.3655114",
+         "display_name": "Billa, 161, Heiligenstädter Straße, Katastralgemeinde Nußdorf, Döbling, Wien, 1190, Österreich"},
+        {"place_id": 187542324, "osm_type": "node", "osm_id": 409168047, "category": "shop", "type": "supermarket",
+         "lat": "48.1676438", "lon": "16.2837972",
+         "display_name": "Billa, 57-59, Speisinger Straße, Katastralgemeinde Speising, Hietzing, Wien, 1130, Österreich"},
+        {"place_id": 186717707, "osm_type": "node", "osm_id": 2447881323, "category": "shop", "type": "supermarket",
+         "lat": "48.2728065", "lon": "16.4462412",
+         "display_name": "Billa, 9, Kürschnergasse, Großfeldsiedlung, Katastralgemeinde Leopoldau, Floridsdorf, Wien, 1210, Österreich"},
+        {"place_id": 186954833, "osm_type": "node", "osm_id": 13266128102, "category": "shop", "type": "supermarket",
+         "lat": "48.2500322", "lon": "16.4550207",
+         "display_name": "Billa, Breitenleer Straße, Katastralgemeinde Kagran, Donaustadt, Wien, 1220, Österreich"},
+        {"place_id": 187262805, "osm_type": "node", "osm_id": 11364496742, "category": "shop", "type": "supermarket",
+         "lat": "48.2126679", "lon": "16.4408174",
+         "display_name": "Billa, 1, Effenbergplatz, Katastralgemeinde Stadlau, Donaustadt, Wien, 1220, Österreich"},
+    ]
+    billa_plain = [Place(h["display_name"], float(h["lat"]), float(h["lon"]), str(h["place_id"])) for h in billa_jsonv2]
+    expected_ids = [str(h["place_id"]) for h in billa_jsonv2]
+
+    # 1. Plain Place hits (no OSM category metadata, e.g. fake geocode)
+    service, _, _, store = _geo_service(tmp_path / "plain", {
+        "billa, wien": billa_plain,
+        "billa close": [
+            Place("Billa, 12, Mariahilfer Straße, Neubau, Wien, 1070, Österreich", 48.1990, 16.3500, "bc1"),
+            Place("Billa, 88, Mariahilfer Straße, Neubau, Wien, 1070, Österreich", 48.1970, 16.3450, "bc2"),
+        ],
+        "newtown library": [
+            Place("Newtown Library, North Street, Exampleland", 50.0000, 8.0000, "lib-n"),
+            Place("Newtown Library, South Street, Exampleland", 50.0180, 8.0000, "lib-s"),
+        ],
+        "innsbruck extra": [
+            Place("Innsbruck, Tirol, Austria", 47.2692, 11.4041, "i1"),
+            Place("Innsbruck, Innsbruck Stadt, Tirol, Austria", 47.3400, 11.4041, "i2"),
+        ],
+    }, monkeypatch)
+    try:
+        for kind, args in (("opening", dict(place="Billa, Wien")),
+                           ("weather", dict(place="Billa, Wien", date="2027-05-10"))):
+            res = asyncio.run(service.query("alice", kind, args))
+            assert res["ambiguous"] is True, (kind, res)
+            assert [c["id"] for c in res["candidates"]] == expected_ids, (kind, res["candidates"])
+            assert "Breitenleer Straße" in res["summary"]
+
+        res_close = asyncio.run(service.query("alice", "opening", dict(place="Billa close")))
+        assert res_close["ambiguous"] is True and len(res_close["candidates"]) == 2
+
+        res_lib = asyncio.run(service.query("alice", "opening", dict(place="Newtown Library")))
+        assert res_lib["ambiguous"] is True and len(res_lib["candidates"]) == 2
+
+        # True city/admin duplicate with extra subordinate hierarchy level collapses cleanly
+        res_extra = asyncio.run(service.query("alice", "weather", dict(place="Innsbruck extra", date="2027-05-10")))
+        assert res_extra["status"] == "sourced"
+        assert "ambiguous" not in res_extra and "candidates" not in res_extra
+    finally:
+        service.jobs.stop()
+        store.close()
+
+    # 2. Live NominatimProvider over MockTransport (verifies OSM metadata for shops, same-building dedup, and city admin dedup)
+    paris_jsonv2 = [
+        {"place_id": 98127969, "osm_type": "relation", "osm_id": 7444, "category": "boundary", "type": "administrative",
+         "lat": "48.8588897", "lon": "2.3200410", "display_name": "Paris, Île-de-France, France métropolitaine, France"},
+        {"place_id": 97620444, "osm_type": "relation", "osm_id": 71525, "category": "boundary", "type": "administrative",
+         "lat": "48.8534951", "lon": "2.3483915", "display_name": "Paris, Île-de-France, France métropolitaine, France"},
+        {"place_id": 98007102, "osm_type": "relation", "osm_id": 1641193, "category": "boundary", "type": "administrative",
+         "lat": "48.8588897", "lon": "2.3200410", "display_name": "Paris, Île-de-France, France métropolitaine, France"},
+    ]
+    lyon_jsonv2 = [
+        {"place_id": 90160981, "osm_type": "relation", "osm_id": 120965, "category": "boundary", "type": "administrative",
+         "lat": "45.7578137", "lon": "4.8320114",
+         "display_name": "Lyon, Métropole de Lyon, Rhône, Auvergne-Rhône-Alpes, France métropolitaine, France"},
+        {"place_id": 90279431, "osm_type": "relation", "osm_id": 1663048, "category": "boundary", "type": "administrative",
+         "lat": "45.6963425", "lon": "4.7359480",
+         "display_name": "Lyon, Rhône, Auvergne-Rhône-Alpes, France métropolitaine, France"},
+    ]
+    same_shop_jsonv2 = [
+        {"place_id": 7001, "osm_type": "way", "osm_id": 50001, "category": "shop", "type": "supermarket",
+         "lat": "48.20000", "lon": "16.37000", "display_name": "Billa, 1, Beispielgasse, Wien, 1010, Österreich"},
+        {"place_id": 7002, "osm_type": "node", "osm_id": 50002, "category": "shop", "type": "supermarket",
+         "lat": "48.20015", "lon": "16.37000", "display_name": "Billa, 1, Beispielgasse, Wien, 1010, Österreich"},
+    ]
+    same_osm_jsonv2 = [
+        {"place_id": 8001, "osm_type": "node", "osm_id": 334498258, "category": "shop", "type": "supermarket",
+         "lat": "48.25530", "lon": "16.36551", "display_name": "Billa, 161, Heiligenstädter Straße, Wien, 1190, Österreich"},
+        {"place_id": 8002, "osm_type": "node", "osm_id": 334498258, "category": "shop", "type": "supermarket",
+         "lat": "48.25530", "lon": "16.36551", "display_name": "Billa Supermarket, 161, Heiligenstädter Straße, Wien, 1190, Österreich"},
+    ]
+
+    async def handle(request: httpx.Request):
+        q = request.url.params["q"].casefold()
+        payload = {
+            "billa, wien": billa_jsonv2,
+            "paris, france": paris_jsonv2,
+            "lyon, france": lyon_jsonv2,
+            "billa same building": same_shop_jsonv2,
+            "billa same osm": same_osm_jsonv2,
+        }.get(q, [])
+        return httpx.Response(200, json=payload)
+
+    async def run_live():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            nom = NominatimProvider(client=client, clock=lambda: datetime(2027, 2, 1, 10, 0, tzinfo=timezone.utc))
+            nom.min_interval = 0  # avoid sleeping 5s in unit test; rate-limit test is separate
+            store_live = Store(tmp_path / "live_billa.sqlite3")
+            router = QueryRouter(store_live, weather=CountingWeather(), geocode=nom, mode="live")
+            svc_live = Tripwright(store_live, query_router=router)
+            try:
+                r_billa = await svc_live.query("alice", "opening", dict(place="Billa, Wien"))
+                assert r_billa["ambiguous"] is True
+                assert [c["id"] for c in r_billa["candidates"]] == expected_ids
+
+                r_paris = await svc_live.query("alice", "weather", dict(place="Paris, France", date="2027-05-10"))
+                assert r_paris["status"] == "sourced" and "ambiguous" not in r_paris
+
+                r_lyon = await svc_live.query("alice", "weather", dict(place="Lyon, France", date="2027-05-10"))
+                assert r_lyon["status"] == "sourced" and "ambiguous" not in r_lyon
+
+                r_same_bldg = await svc_live.query("alice", "opening", dict(place="Billa same building"))
+                assert "ambiguous" not in r_same_bldg
+
+                r_same_osm = await svc_live.query("alice", "opening", dict(place="Billa same osm"))
+                assert "ambiguous" not in r_same_osm
+            finally:
+                svc_live.jobs.stop()
+                store_live.close()
+
+    asyncio.run(run_live())

@@ -231,9 +231,10 @@ def sources(store, owner: str, plan: dict | None, *, at: str, language: str = "z
     apps, reports = {}, []
     for row in rows:
         chosen = best(entries, "app:timetable", row["id"])
-        if chosen and chosen.get("value") in regions()["tools"]:
-            apps[row["id"]] = chosen["value"]
-            reports.append(dict(kind="user_said", region=row["id"], timetable=chosen["value"], why=chosen["text"], source_event=chosen["id"]))
+        tool_name = timetable_tool_of(chosen) if chosen else None
+        if tool_name is not None:
+            apps[row["id"]] = tool_name
+            reports.append(dict(kind="user_said", region=row["id"], timetable=tool_name, why=chosen["text"], source_event=chosen["id"]))
             add(chosen["id"], "app", chosen["text"], origin(chosen), region=row["id"], **status_of(chosen, store, owner))
         else:
             apps[row["id"]] = row["timetable"]
@@ -242,8 +243,9 @@ def sources(store, owner: str, plan: dict | None, *, at: str, language: str = "z
                 else f"{row['name']}: {tool.app(language)} ({row['why'][key]})",
                 {"table": "regions.yaml", "row": row["id"]}, region=row["id"], status=row["status"])
     chosen = best(entries, "ask_languages")
-    if chosen and isinstance(chosen.get("value"), list) and chosen["value"]:
-        codes = list(dict.fromkeys(["en", *chosen["value"]]))
+    chosen_codes = ask_languages_of(chosen) if chosen else None
+    if chosen_codes:
+        codes = list(dict.fromkeys(["en", *chosen_codes]))
         source = origin(chosen)
     else:
         codes = list(dict.fromkeys(["en", *(code for row in rows for code in row.get("languages") or [])]))
@@ -574,31 +576,57 @@ VALUE_NEEDS = {"save_mode": ("proactive or cautious", "value=proactive 或 cauti
                "app:timetable": ("a timetable tool from regions.yaml", "value=regions.yaml 里的时刻表工具，")}
 
 
-LANG_CODE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")
-SAVE_MODE_LITERAL = ("proactive", "cautious", "主动", "谨慎")
+MUST_GO_VALUES = ("none", "named")
+
+
+def ask_languages_of(item: dict) -> list[str] | None:
+    """The language codes an `ask_languages` setting names: a non-empty list of non-empty strings."""
+    value = item.get("value")
+    if isinstance(value, list) and value and all(isinstance(code, str) and code.strip() for code in value):
+        return [code.strip() for code in value]
+    return None
+
+
+def timetable_tool_of(item: dict) -> str | None:
+    """The timetable tool an `app:timetable` setting names when it exists in regions.yaml."""
+    from tripwright.render.regions import table as regions
+
+    value = item.get("value")
+    return value if isinstance(value, str) and value in regions()["tools"] else None
 
 
 def _value_fits_setting(fixed: str, value, *, text: str | None = None) -> bool:
-    """Whether a setting item's value actually belongs to the fixed setting key `fixed`. Prevents custom preference
-    keys that happen to share a suffix (like `travel_mode` or `rail_mode` sharing `_mode` with `save_mode`) from
-    being misclassified as typos of built-in keys."""
-    from tripwright.render.regions import table as regions
-
+    """Whether a setting item's value/text would actually take effect under the fixed setting key `fixed`.
+    Reuses each built-in key's effective parser (e.g. `mode_of`, `ask_languages_of`, `timetable_tool_of`,
+    `publish.choice_of`) so typo detection and runtime handling never diverge."""
+    item = {"value": value, "text": text}
     if fixed == "save_mode":
-        if value is not None:
-            return isinstance(value, str) and value.strip().lower() in SAVE_MODE_LITERAL
-        return isinstance(text, str) and text.strip().lower() in SAVE_MODE_LITERAL
+        return mode_of(item) is not None
     if fixed == "ask_languages":
-        return isinstance(value, list) and bool(value) and all(
-            isinstance(code, str) and bool(LANG_CODE.fullmatch(code.strip())) for code in value
-        )
+        return ask_languages_of(item) is not None
     if fixed == "must_go":
-        return isinstance(value, str) and value.strip().lower() in ("none", "named")
+        return isinstance(value, str) and value.strip().lower() in MUST_GO_VALUES
     if fixed == "app:timetable":
-        return isinstance(value, str) and value in regions()["tools"]
+        return timetable_tool_of(item) is not None
     if fixed == "share_page":
-        return isinstance(value, str) and value.strip().lower() in ("on", "no", "off")
+        from tripwright.site import publish
+
+        return publish.choice_of(value) is not None
     return False
+
+
+def _key_close_to(probe: str, candidate: str) -> bool:
+    """Reject two-word custom keys (such as `rail_mode`, `budget_mode`, `share_car`, `must_see`) that only
+    hit the fuzzy cutoff because they share one generic `_`-separated word with a built-in key."""
+    from difflib import SequenceMatcher
+
+    p_parts, c_parts = probe.split("_"), candidate.split("_")
+    if len(p_parts) == len(c_parts) == 2:
+        if p_parts[0] == c_parts[0]:
+            return SequenceMatcher(None, p_parts[1], c_parts[1]).ratio() >= 0.6
+        if p_parts[1] == c_parts[1]:
+            return SequenceMatcher(None, p_parts[0], c_parts[0]).ratio() >= 0.6
+    return True
 
 
 def _setting_like(key: str, *, value=None, text: str | None = None) -> str | None:
@@ -609,7 +637,7 @@ def _setting_like(key: str, *, value=None, text: str | None = None) -> str | Non
         return tail
     for probe in (key, tail) if tail != key else (key,):
         for candidate in get_close_matches(probe, SETTING_KEYS, n=len(SETTING_KEYS), cutoff=0.6):
-            if _value_fits_setting(candidate, value, text=text):
+            if _key_close_to(probe, candidate) and _value_fits_setting(candidate, value, text=text):
                 return candidate
     return None
 
@@ -646,8 +674,6 @@ def setting_not_in_effect(store, owner: str, item: dict, *, at: str, language: s
     setting: a key the service reads, a value it can use, for `save_mode` the user's own words with a speaker of the
     trip, and no other entry of the same key in force. Returned in turn's `recorded` and in commit's receipt
     (2026-11-13: two of six proactive runs never switched and the model did not know)."""
-    from tripwright.render.regions import table as regions
-
     w = NOT_IN_EFFECT["en" if language == "en" else "zh"]
     en = language == "en"
     key = str(item.get("key") or "")
@@ -665,8 +691,8 @@ def setting_not_in_effect(store, owner: str, item: dict, *, at: str, language: s
         value = item.get("value")
         bad = (key == "save_mode" and mode_of(item) is None
                or key.startswith("stability:") and value not in ("stable", "changing")
-               or key == "ask_languages" and not (isinstance(value, list) and value)
-               or key == "app:timetable" and value not in regions()["tools"])
+               or key == "ask_languages" and ask_languages_of(item) is None
+               or key == "app:timetable" and timetable_tool_of(item) is None)
         if bad:
             why = w["value"].format(need=rule[0])
         elif key == "save_mode" and (item.get("source") or {}).get("basis") == "agent_inference":
