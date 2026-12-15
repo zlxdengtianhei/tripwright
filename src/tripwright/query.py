@@ -1836,9 +1836,10 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
     except ValueError as error:
         raise ValueError(f"Invalid query arguments: {error}") from None
     if unlinked and language == "zh":
+        from tripwright import fares
         for gap in unlinked:
             listed = "、".join(repr(place) for place in gap["missing"])
-            gap["note"] = f"服务表里没有 {listed} 的 Omio/FlixBus 搜索号，请到运营方网站直接搜。"
+            gap["note"] = f"服务表里没有 {listed} 的 Omio/FlixBus 搜索号，请到运营方网站直接搜。" + fares.GROUND_FIRST["zh"]
     names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com", "omio": "Omio",
              "flixbus": "FlixBus", "airbnb": "Airbnb", "hostelworld": "Hostelworld", "vio": "Vio"}
     views = dict(zh=dict(day="当天结果", month="整月价格", multicity="多程", search="搜索结果"),

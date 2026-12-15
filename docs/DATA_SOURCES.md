@@ -90,6 +90,21 @@ Skyscanner、Omio、Booking.com、Google Flights 这类比价站的数据接口�
 | ALL Accor | `https://mcp.dams.aws.accor.com/green/v1/mcp/apps` | 只有雅高旗下酒店 | 调通：一家四星 1281 EUR（整个住期，含税） |
 | Super.com | `https://www.super.com/travel/mcp` | 酒店 | 调通，但没有人数参数，币种固定美元 |
 
+**火车、大巴（2026-12-15 加，不用登录、不用 key，实测调通）：**
+
+| 连接器 | 地址 | 查什么 | 实测（从服务器上，虚构行程 2027-03-17） |
+| --- | --- | --- | --- |
+| Virail | `https://virail.ai/mcp` | 火车、大巴，另有机票、轮渡、拼车；欧洲为主，多家运营方一起比。工具 `search_transport` 给价、时刻和订票链接 `bookingUrl` | 调通：维也纳→慕尼黑、巴黎→里昂、米兰→罗马都给了价和订票链接；一班 FlixBus 的价与 FlixBus 自己的查价一致，4 班 Frecciarossa 里 3 班与 Trenitalia 自己的查价一致 |
+| OUIGO | `https://mcp.ouigo.com` | 只有 OUIGO（法国低价高铁）。工具 `journey_search` 给价和预填车次的 `deepLink` | 调通：巴黎→里昂，一班 19 €，与 Virail 给的一致 |
+
+用 Virail 时有三点（2026-12-15 实测所见），查证员的查价步骤里也写了：城名用英文（例：`Vienna`；德语 `Wien` 曾被认成 Wiener Neustadt），拿不准先用它的 `resolve_place` 核对；第一次查询常在约 10 秒处断掉（5 对城市里 4 对），等 15—20 秒原样再发一次就回；有的条目 `price` 是 0，算没价。它一次只回最便宜的 10 条，要看全部，用它的 `open_full_results` 给用户链接。记价照上面的写法：`read_from="connector"`，`url` 填 `bookingUrl`（OUIGO 是 `deepLink`）。`links` 的火车大巴那几条也提一句：宿主工具里有 Virail 的 `search_transport` 时先用它查价。
+
+各 AI 应用怎样加（三家都没在 AI 应用里实测过加 Virail、OUIGO；上面的“调通”是从服务器上直接发 MCP 请求）：
+
+- **Claude Code：** `claude mcp add --transport http virail https://virail.ai/mcp`；OUIGO 同样，把名字和地址换成 `ouigo https://mcp.ouigo.com`。命令写法照 `claude mcp add --help` 核过，没实测连上。
+- **Claude 网页（claude.ai）：** 设置 → 连接器 → 添加自定义连接器，填地址，认证选“无”（Virail、OUIGO 各自的说明页都这样写：[Virail](https://virail.ai/mcp-setup)、[OUIGO](https://www.ouigo.com/fr-en/infos-pratiques/mcp-ouigo)）。没实测。
+- **Gemini CLI：** `gemini mcp add --transport http virail https://virail.ai/mcp`。命令写法照 `gemini mcp add --help` 核过，没实测连上。
+
 **官方、不用登录，从服务器上连不上、在 Claude 网页里能用的：** Booking.com（`https://demandapi-mcp.booking.com/v1/mcp/8132308`，它的文档写不支持 Claude Code）、Expedia（`https://www.expedia.com/mcp`）、eDreams、Rome2Rio（火车、大巴、路线）、Turo（租车）、Wyndham、Uber。2026-12-12 从我们的机房地址握手都被网站防火墙拦下（403 或 406）；在 Claude Code 或你自己服务器上的程序里，大概率连不上。2026-12-13 在 Claude 网页（claude.ai）实测：7 家都在连接器目录里，都不用登录、一键加上，由 Anthropic 那边去连。各家用虚构行程调一次的结果：
 
 | 连接器 | 在 claude.ai 实测（2026-12-13） |
