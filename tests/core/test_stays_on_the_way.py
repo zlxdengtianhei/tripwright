@@ -518,8 +518,11 @@ def test_air_leg_country_qualified_florence_us_and_basel_country_refusal(make, m
         {"from": "Paris", "to": "Zürich", "date": "2027-04-09", "by": "train"},
         {"from": "Zürich", "to": "Munich", "date": "2027-04-10", "by": "train"},
     ])
-    with pytest.raises(ValueError, match=r"no city or airport.*omit place"):
-        fare_with(service_ch, "US Basel Inn 110 USD", quote="110 USD", date="2027-04-09", place="Basel, US")
+    # Country-qualified Basel (including Basel, US) is not matched to Swiss Basel: the fare is recorded as unmatched
+    # and leaves both Swiss Basel and Zürich nights open, while plain Basel clears only the Swiss Basel ground night.
+    us_basel = fare_with(service_ch, "US Basel Inn 110 USD", quote="110 USD", date="2027-04-09", place="Basel, US")
+    assert us_basel["status"] == "sourced" and [u["field"] for u in us_basel["unmatched"]] == ["place"]
+    assert sorted(n["place"] for n in us_basel["stay"]["nights"]) == ["Basel", "Zürich"]
     after_basel = fare_with(service_ch, "Basel Hotel 140 CHF", quote="140 CHF", date="2027-04-09", place="Basel")
     assert [n["place"] for n in after_basel["stay"]["nights"]] == ["Zürich"]
 

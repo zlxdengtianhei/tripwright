@@ -46,6 +46,8 @@ class Place:
     id: str | None = None  # provider-specific stop or place id
     modes: tuple[str, ...] = ()  # transport modes that stop here, as the provider names them ("REGIONAL_RAIL", "BUS")
     areas: tuple[str, ...] = ()  # the place's municipality, district and state names, smallest last
+    country: str | None = None  # ISO-2 country code from the upstream provider, when given
+    tz: str | None = None  # IANA timezone name from the upstream provider, when given
 
 
 @dataclass(frozen=True)

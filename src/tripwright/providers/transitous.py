@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import replace
+import unicodedata
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import coverage
 from .base import Itinerary, Leg, Place, Sourced
@@ -52,6 +53,231 @@ def headsign(value) -> str | None:
 def words(text: str) -> set[str]:
     found = {word for word in re.split(r"[\W_]+", text.casefold()) if word}
     return {STATION_WORDS.get(word, word) for word in found}
+
+
+def _folded_words(text: str) -> set[str]:
+    folded = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    return words(folded)
+
+
+def _valid_iana(name: str | None) -> str | None:
+    if not name or not isinstance(name, str) or name.startswith("Etc/"):
+        return None
+    try:
+        ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        return None
+    return name
+
+
+def coords_timezone(lat: float, lon: float) -> str | None:
+    """Offline IANA timezone for land coordinates via tzfpy (MIT code, ODbL data); ocean Etc/* zones return None."""
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None
+    try:
+        import tzfpy
+    except (ImportError, OSError):
+        return None
+
+    return _valid_iana(tzfpy.get_tz(float(lon), float(lat)))
+
+
+def origin_timezone(resolved: dict) -> tuple[str, str] | None:
+    """Return `(iana_zone, source)` for a resolved stop, cross-checking upstream `tz` against coordinates.
+
+    When coordinates yield a valid land timezone that differs from the upstream stop's `tz`, the coordinate timezone
+    wins so a wrong feed `tz` cannot shift departure times. Falls back to upstream `tz` when coordinates are absent or
+    yield no land zone (e.g. ocean or unavailable `tzfpy`)."""
+    upstream_tz = _valid_iana(resolved.get("tz"))
+    lat, lon = resolved.get("lat"), resolved.get("lon")
+    coords_tz = coords_timezone(float(lat), float(lon)) if lat is not None and lon is not None else None
+    if coords_tz is not None:
+        if upstream_tz is not None and coords_tz == upstream_tz:
+            return upstream_tz, "origin_stop"
+        return coords_tz, "origin_coords"
+    if upstream_tz is not None:
+        return upstream_tz, "origin_stop"
+    return None
+
+
+@dataclass(frozen=True)
+class ResolvedEnd:
+    sourced: Sourced[dict]
+    hits: tuple[Place, ...] = ()
+    raw_hits: tuple[Place, ...] = ()
+    chosen: Place | None = None
+    constrained: bool = False
+
+
+@dataclass(frozen=True)
+class ResolvedPair:
+    origin: ResolvedEnd
+    destination: ResolvedEnd
+
+
+def _is_station(place: Place, *, has_modes: bool = False) -> bool:
+    if has_modes and not place.modes:
+        return False
+    return bool((RAIL_MODES | {"COACH"}) & set(place.modes)) or bool(HUB.search(place.name))
+
+
+def _is_local(text: str, place: Place) -> bool:
+    said = _folded_words(text)
+    return any(area_words and area_words <= said for area in place.areas for area_words in [_folded_words(area)])
+
+
+def _credible(text: str, place: Place, *, has_modes: bool = False) -> bool:
+    return _is_station(place, has_modes=has_modes) or (_is_local(text, place) and bool(place.modes))
+
+
+def _top_hits(text: str, hits: list[Place]) -> list[Place]:
+    said = words(text)
+    if not hits:
+        return []
+    best_overlap = max(len(words(place.name) & said) for place in hits)
+    return [place for place in hits if len(words(place.name) & said) == best_overlap]
+
+
+def _anchor_country(end: ResolvedEnd) -> str | None:
+    if end.chosen is None or not end.raw_hits:
+        return None
+    countries = {hit.country for hit in end.raw_hits}
+    if len(countries) != 1 or None in countries:
+        return None
+    said = end.sourced.value["said"]
+    has_modes = any(hit.modes for hit in end.raw_hits)
+    if _credible(said, end.chosen, has_modes=has_modes):
+        return next(iter(countries))
+    return None
+
+
+def _station_countries(hits: tuple[Place, ...]) -> set[str]:
+    has_modes = any(hit.modes for hit in hits)
+    return {hit.country for hit in hits if hit.country and _is_station(hit, has_modes=has_modes)}
+
+
+def _blocked_weak_constrain(end: ResolvedEnd, other: ResolvedEnd) -> bool:
+    """True when `end` is a weak/non-station pick that could match `other`'s country (or share a station country
+    with a multi-country `other`), but `other` was not used as an anchor because its upstream hits span multiple
+    countries or include unlocated stops."""
+    if end.chosen is None or other.chosen is None or not end.raw_hits or not other.raw_hits:
+        return False
+    other_cc = {hit.country for hit in other.raw_hits}
+    if len(other_cc) == 1 and None not in other_cc:
+        return False
+    said = end.sourced.value["said"]
+    has_modes = any(hit.modes for hit in end.raw_hits)
+    if _is_station(end.chosen, has_modes=has_modes) and end.sourced.value.get("how") != "closest name":
+        return False
+    if other.chosen.country and end.chosen.country != other.chosen.country:
+        same_cc = [hit for hit in end.raw_hits if hit.country == other.chosen.country]
+        if same_cc and _credible(said, ranked(said, same_cc)[0][0], has_modes=has_modes):
+            return True
+    other_top = _top_hits(other.sourced.value["said"], list(other.hits))
+    other_top_cc = {hit.country for hit in other_top if hit.country}
+    if len(other_top_cc) > 1 and (_station_countries(end.raw_hits) & _station_countries(other.raw_hits)):
+        return True
+    return False
+
+
+def stop_candidates(hits: list[Place], limit: int = 5) -> list[dict]:
+    """Candidate stops for an ambiguous end, rail/hub stops first while preserving upstream order within tier."""
+    has_modes = any(hit.modes for hit in hits)
+    ordered = sorted(enumerate(hits), key=lambda pair: (not _is_station(pair[1], has_modes=has_modes), pair[0]))
+    seen: set[str | None] = set()
+    output = []
+    for _, place in ordered:
+        if place.id in seen:
+            continue
+        seen.add(place.id)
+        item = {"name": place.name, "country": place.country, "stop_id": place.id}
+        if place.areas:
+            item["area"] = ", ".join(place.areas[:2])
+        if place.modes:
+            item["modes"] = list(place.modes)
+        output.append(item)
+        if len(output) >= limit:
+            break
+    return output
+
+
+def ambiguous_ends(pair: ResolvedPair, *, empty_results: bool = False) -> dict[str, dict]:
+    """Identify text ends whose stop resolution cannot be trusted.
+
+    Before routing (`empty_results=False`): flags multi-country collisions with weak/closest-name picks,
+    cross-country weak picks, and a multi-country peer when it could not anchor an ambiguous weak pick,
+    so the caller does not route to the wrong continent or pick a wrong timezone.
+    After an empty routing result (`empty_results=True`, excluding known coverage gaps): also flags `closest name`,
+    cross-country non-exact picks, non-credible stops, and multi-station cities where a bare city name matched one
+    terminus among several (e.g. Paris -> Paris-Est / Paris-Nord).
+    """
+    flagged: dict[str, dict] = {}
+    for end_name, end, other in (("origin", pair.origin, pair.destination), ("destination", pair.destination, pair.origin)):
+        if end.chosen is None or not end.raw_hits:
+            continue
+        said = end.sourced.value["said"]
+        how = end.sourced.value["how"]
+        chosen = end.chosen
+        other_cc = other.sourced.value.get("country")
+        has_countries = any(hit.country for hit in end.hits) or any(hit.country for hit in end.raw_hits)
+        has_modes = any(hit.modes for hit in end.raw_hits)
+        top = _top_hits(said, list(end.hits))
+        top_cc = {hit.country for hit in top if hit.country}
+        has_unlocated = any(hit.country is None for hit in top) and bool(top_cc)
+        multi_country = len(top_cc) > 1 or has_unlocated
+        cross_country = bool(other_cc and ((chosen.country and chosen.country != other_cc) or (chosen.country is None and has_unlocated)))
+        credible = _credible(said, chosen, has_modes=has_modes)
+        why: str | None = None
+        if not empty_results:
+            if has_countries:
+                if multi_country and (how == "closest name" or not credible):
+                    why = "multiple_countries"
+                elif cross_country and (not credible or (how == "closest name" and not _is_station(chosen, has_modes=has_modes))):
+                    why = "cross_country"
+        else:
+            distinct_rail = {
+                frozenset(_folded_words(hit.name))
+                for hit in top
+                if hit.country == chosen.country and (RAIL_MODES & set(hit.modes))
+            }
+            if how == "closest name":
+                why = "closest_name"
+            elif cross_country and (multi_country or not _is_station(chosen, has_modes=has_modes) or how != "first stop match"):
+                why = "cross_country"
+            elif has_countries and not credible:
+                why = "weak_match"
+            elif has_countries and _folded_words(chosen.name) != _folded_words(said) and len(distinct_rail) >= 2:
+                why = "multiple_stations"
+        if why:
+            cands = stop_candidates(list(end.raw_hits))
+            flagged[end_name] = {
+                "said": said,
+                "matched": chosen.name,
+                "matched_country": chosen.country,
+                "matched_stop_id": chosen.id,
+                "how": how,
+                "why": why,
+                "has_rail_candidate": any(RAIL_MODES & set(c.get("modes") or ()) for c in cands),
+                "candidates": cands,
+            }
+    if not empty_results:
+        for end_name, end, other_name, other in (
+            ("origin", pair.origin, "destination", pair.destination),
+            ("destination", pair.destination, "origin", pair.origin),
+        ):
+            if end_name in flagged and other_name not in flagged and _blocked_weak_constrain(end, other):
+                cands = stop_candidates(list(other.raw_hits))
+                flagged[other_name] = {
+                    "said": other.sourced.value["said"],
+                    "matched": other.chosen.name,
+                    "matched_country": other.chosen.country,
+                    "matched_stop_id": other.chosen.id,
+                    "how": other.sourced.value["how"],
+                    "why": "multiple_countries",
+                    "has_rail_candidate": any(RAIL_MODES & set(c.get("modes") or ()) for c in cands),
+                    "candidates": cands,
+                }
+    return flagged
 
 
 def ranked(text: str, hits: list[Place]) -> list[tuple[Place, str]]:
@@ -190,7 +416,8 @@ class TransitousProvider(HTTPProvider):
                     continue
                 areas = tuple(area["name"] for area in item.get("areas") or [] if area.get("name") and (area.get("adminLevel") or 0) > 2)
                 place = Place(item["name"], float(item["lat"]), float(item["lon"]), item["id"],
-                              modes=tuple(item.get("modes") or ()), areas=areas)
+                              modes=tuple(item.get("modes") or ()), areas=areas,
+                              country=item.get("country") or None, tz=item.get("tz") or None)
                 validate_place(place)
                 hits.append(place)
             return hits
@@ -198,14 +425,23 @@ class TransitousProvider(HTTPProvider):
         result = await self.cached("stops", params, fetch, ttl=timedelta(days=7), retention=timedelta(days=30), fresh=fresh)
         return replace(result, value=result.value[:limit])
 
-    @budgeted
-    async def resolve(self, location: Place | str, *, fresh=False):
-        """Resolve solver locations; raw stop IDs intentionally have unknown coordinates."""
+    def _pick_end(self, text: str, hits: Sourced[list[Place]], subset: list[Place], *, constrained: bool = False) -> ResolvedEnd:
+        order = ranked(text, subset)
+        chosen, why = order[0]
+        sourced = replace(hits, value={
+            "place": chosen.id, "label": chosen.name, "lat": chosen.lat, "lon": chosen.lon,
+            "how": why, "said": text, "alternatives": [place.name for place, _ in order[1:]],
+            "country": chosen.country, "tz": chosen.tz,
+        })
+        return ResolvedEnd(sourced=sourced, hits=tuple(subset), raw_hits=tuple(hits.value), chosen=chosen, constrained=constrained)
+
+    async def _resolve_end(self, location: Place | str, *, fresh=False) -> ResolvedEnd:
         stamp = self.clock()
         if isinstance(location, Place):
             validate_place(location)
             value = {"place": location.id or f"{location.lat},{location.lon}", "label": location.name,
-                     "lat": location.lat, "lon": location.lon, "how": "place"}
+                     "lat": location.lat, "lon": location.lon, "how": "place",
+                     "country": location.country, "tz": location.tz}
         else:
             text = str(location).strip()
             match = COORD.fullmatch(text)
@@ -219,12 +455,41 @@ class TransitousProvider(HTTPProvider):
                 hits = await self.stops(text, limit=5, fresh=fresh)
                 if not hits.value:
                     raise ProviderError(self.source, "PLACE_NOT_FOUND", f"No stop found for {text!r}", retryable=False)
-                order = ranked(text, hits.value)
-                chosen, why = order[0]
-                return replace(hits, value={"place": chosen.id, "label": chosen.name, "lat": chosen.lat, "lon": chosen.lon,
-                                            "how": why, "said": text, "alternatives": [place.name for place, _ in order[1:]]})
+                return self._pick_end(text, hits, hits.value)
         value.setdefault("said", str(location.name if isinstance(location, Place) else location).strip())
-        return Sourced(value, self.source, stamp, None, notes=[self.attribution])
+        return ResolvedEnd(sourced=Sourced(value, self.source, stamp, None, notes=[self.attribution]))
+
+    @budgeted
+    async def resolve(self, location: Place | str, *, fresh=False):
+        """Resolve solver locations; raw stop IDs intentionally have unknown coordinates."""
+        return (await self._resolve_end(location, fresh=fresh)).sourced
+
+    @budgeted
+    async def resolve_pair(self, origin: Place | str, destination: Place | str, *, fresh=False) -> ResolvedPair:
+        """Resolve origin and destination together, constraining a weak/non-station cross-country pick only when the
+        other end's upstream hits all belong to a single country and a credible stop exists there."""
+        first, second = await gather_cancel(self._resolve_end(origin, fresh=fresh), self._resolve_end(destination, fresh=fresh))
+        anchor_o, anchor_d = _anchor_country(first), _anchor_country(second)
+
+        def constrain(end: ResolvedEnd, target: str | None) -> ResolvedEnd:
+            if not target or end.chosen is None or end.chosen.country == target or not end.raw_hits:
+                return end
+            same_cc = [hit for hit in end.raw_hits if hit.country == target]
+            if not same_cc:
+                return end
+            said = end.sourced.value["said"]
+            has_modes = any(hit.modes for hit in end.raw_hits)
+            candidate = ranked(said, same_cc)[0][0]
+            if not _credible(said, candidate, has_modes=has_modes):
+                return end
+            # Keep any credible station picked cleanly (not closest name); only constrain weak/non-station picks,
+            # and only when the other end's upstream hits are all in one country.
+            if _is_station(end.chosen, has_modes=has_modes) and end.sourced.value.get("how") != "closest name":
+                return end
+            hits_sourced = replace(end.sourced, value=list(end.raw_hits))
+            return self._pick_end(said, hits_sourced, same_cc, constrained=True)
+
+        return ResolvedPair(origin=constrain(first, anchor_d), destination=constrain(second, anchor_o))
 
     @budgeted
     async def walk_minutes(self, origin: Place, destinations: list[Place], *, fresh=False, max_min=60):
@@ -252,11 +517,12 @@ class TransitousProvider(HTTPProvider):
             return Sourced([], self.source, stamp, None, notes=[self.attribution])
         return await self.cached("walk", params, fetch, ttl=timedelta(days=30), retention=timedelta(days=60), fresh=fresh)
 
-    async def _search(self, kind, origin, destination, when, *, arrive_by, limit, fresh, walk_min, extra, tz):
+    async def _search(self, kind, origin, destination, when, *, arrive_by, limit, fresh, walk_min, extra, tz, resolved_ends=None):
         tries = [walk_min] if walk_min is not None else [20, 60]
         if any(not 1 <= minutes <= 90 for minutes in tries):
             raise ValueError("walk_min must be between 1 and 90")
-        locations = await gather_cancel(self.resolve(origin, fresh=fresh), self.resolve(destination, fresh=fresh))
+        locations = list(resolved_ends) if resolved_ends is not None else await gather_cancel(
+            self.resolve(origin, fresh=fresh), self.resolve(destination, fresh=fresh))
         provenance = []
         for minutes in tries:
             params = {"fromPlace": locations[0].value["place"], "toPlace": locations[1].value["place"],
@@ -298,7 +564,7 @@ class TransitousProvider(HTTPProvider):
 
     @budgeted
     async def plan(self, origin, destination, when: datetime, *, arrive_by=False, limit=5,
-                   fresh=False, timezone_name=None, walk_min=None):
+                   fresh=False, timezone_name=None, walk_min=None, resolved_ends=None):
         validate_limit(limit)
         if not isinstance(when, datetime):
             raise ValueError("when must be a datetime")
@@ -308,7 +574,7 @@ class TransitousProvider(HTTPProvider):
             raise ValueError("Provide a timezone-aware datetime or timezone_name")
         when = when.replace(tzinfo=tz) if when.tzinfo is None else when.astimezone(tz)
         result = await self._search("plan", origin, destination, when, arrive_by=arrive_by, limit=limit,
-                                    fresh=fresh, walk_min=walk_min, extra={}, tz=tz)
+                                    fresh=fresh, walk_min=walk_min, extra={}, tz=tz, resolved_ends=resolved_ends)
         ordered = sorted(result.value, key=lambda itinerary: (itinerary.arrive if arrive_by else itinerary.depart).timestamp(), reverse=arrive_by)[:limit]
         return replace(result, value=sorted(ordered, key=lambda itinerary: itinerary.depart.timestamp()))
 

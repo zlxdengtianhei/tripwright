@@ -1040,6 +1040,7 @@ dependencies = [
     { name = "mcp" },
     { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "tzfpy" },
     { name = "uvicorn" },
 ]
 
@@ -1059,6 +1060,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "tzfpy", specifier = ">=2.2" },
     { name = "uvicorn", specifier = ">=0.54" },
 ]
 provides-extras = ["dev"]
@@ -1091,6 +1093,30 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a3/26/b09b8010994eccc3c09092e6b34058f36a460eea2d4c3e8b910c695975a0/typing_inspection-0.4.4.tar.gz", hash = "sha256:547274fa6b0a561ccf549cc9524b999a578e737d015d8709d021f9d0d13bea47", size = 76928, upload-time = "2026-08-12T12:37:25.997Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl", hash = "sha256:65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147", size = 14750, upload-time = "2026-08-12T12:37:24.648Z" },
+]
+
+[[package]]
+name = "tzfpy"
+version = "2.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1e/9b/56ccce41e41d2a271d0abae94af511a3d845739f22917afad669b0e31ed1/tzfpy-2.2.0.tar.gz", hash = "sha256:782a47224e987aab83e22680a2857fae6bb38a4e2721d939cc6309ef38657c05", size = 136601, upload-time = "2026-12-11T14:46:28.392Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/39/55/cbd62f8786f7191e4b6fcc9feb5f0b8d22d5020499476174ff07b5454de1/tzfpy-2.2.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:fcb6048c3615d3b074a97b2ac27154ac7eeafe6e32eb4f4289010d7a05bc9909", size = 2541192, upload-time = "2026-12-11T14:46:04Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/cb/ae47fb7399fcf12551dab29d5020e56c5b1f59fd5525ec2bc46017cd1a9f/tzfpy-2.2.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:45557bdc0d7ae668ffa3d5d80679ce746c49eb98190662cf0779ee97e303a18f", size = 2565775, upload-time = "2026-12-11T14:46:05.672Z" },
+    { url = "https://files.pythonhosted.org/packages/13/c5/3ba44a0ea7501dfc9fbbba13c1abb6de3c489c8634e70c42adb1c362b00a/tzfpy-2.2.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:8fa8a22541a3f123cbbb98f417ccbfe5e25bff1a3864f02a14bd0574af8bbeb7", size = 2578924, upload-time = "2026-12-11T14:46:07.033Z" },
+    { url = "https://files.pythonhosted.org/packages/30/31/6ad6643713f368dc46c4cf8e2748872d0db9ee75241aa71be5c0d2ab1ef3/tzfpy-2.2.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:0fe22e850869daecd82d351a1a3659eb4cf972ccbeffc3aa1b44389e37130b4d", size = 2590058, upload-time = "2026-12-11T14:46:08.409Z" },
+    { url = "https://files.pythonhosted.org/packages/34/b3/7908de3563be3ef6fda4e55d46b76804cb609a4d783858aeda6295eb96e3/tzfpy-2.2.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:973e84cb9438561fe12d52c885463f2fe3516b716fcff6c9d8c364853e5afc8c", size = 2756407, upload-time = "2026-12-11T14:46:09.803Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/f3/df1363dbc33d88320ff77ae48f336d7f3cba6e0ac4efb94527ea8bb43295/tzfpy-2.2.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:37c242268e38d3628a7181e264d17567590912db8e13c5483a5e32f3da105a46", size = 2789668, upload-time = "2026-12-11T14:46:11.436Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/a3/4882a87d2afe639a35a8444e4a80ed1c90a211aab28880019697526aaaa7/tzfpy-2.2.0-cp311-abi3-win_amd64.whl", hash = "sha256:d4f67609be2407d8e9a8767f3cd64ac744321977c0f066b23418d22352a3c296", size = 2424118, upload-time = "2026-12-11T14:46:13.043Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/b1/9adc915d8ffacafc2f847a190f283dca94243aebb51b692a4946bb460284/tzfpy-2.2.0-cp311-abi3-win_arm64.whl", hash = "sha256:ab273ded4bdc2fb61f37c7d8d6304b04903aad6b1ec23065c56426112e203ce5", size = 2420237, upload-time = "2026-12-11T14:46:14.398Z" },
+    { url = "https://files.pythonhosted.org/packages/63/88/4395091a2d4d7f1b6e510dca6606b93b22f043c8999d56bbf9c5b025021e/tzfpy-2.2.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:3b897da1b7489afb19850afc935e626da6cf7edecf4327ff9a30e26848c7dc18", size = 2540761, upload-time = "2026-12-11T14:46:16.031Z" },
+    { url = "https://files.pythonhosted.org/packages/22/05/3a604aca810a7db1030b2f0f79fd45efe52af7c8b01507f79c04a74972ec/tzfpy-2.2.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:93aa0132a3d56c76f2b3b4d1328e14bce81c55b1e644316472b6096cd35313cd", size = 2561913, upload-time = "2026-12-11T14:46:17.55Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/f0/a9e9e1513c20e54f3d42be1633a340b1b6105c45825283e3779b1e8f14bb/tzfpy-2.2.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:75a6215eeb952a2e79b51af4f5b6bf20e7f400b3d06a36a4ff5ce5becc1077d3", size = 2574978, upload-time = "2026-12-11T14:46:18.917Z" },
+    { url = "https://files.pythonhosted.org/packages/25/77/7f4b23d6ade95ae78f4530b2bb5a3d7e27ad19fa5cea15174230ceb589e6/tzfpy-2.2.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:908c0a960bd917ffccb2b20da4acae867e99437d8c48dbcfd804829397fad144", size = 2586387, upload-time = "2026-12-11T14:46:20.561Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/13/0d0757546dfa3adb73b94801919b0e548e0c8e3de6f7174979ea5d499f09/tzfpy-2.2.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:270826e538ceae590c6511e0c291318110e89afa3fc1b383c4aa079e3b27577a", size = 2752521, upload-time = "2026-12-11T14:46:22.463Z" },
+    { url = "https://files.pythonhosted.org/packages/44/89/3da30b9b5c0f8c8f9dd1391f203663cbcb35356a63e56079aff6bd950d87/tzfpy-2.2.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:180f67334d543635f863009881d84e23281e766fe6405ac8448020f492c5f262", size = 2786714, upload-time = "2026-12-11T14:46:23.82Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/d8/9ecb2134894f226bf670b978bdb3cc7ab4212d84adfff87c3f4aa3feabd4/tzfpy-2.2.0-cp314-cp314t-win_amd64.whl", hash = "sha256:a7db70eb8e7e51dcaa34198d87802d4af6faa88534ff562138ccaca39cb90a1b", size = 2422527, upload-time = "2026-12-11T14:46:25.207Z" },
+    { url = "https://files.pythonhosted.org/packages/92/ba/cc43d070f5c655b75ee0ec2e0ee17d2e365b99c1aa97bcc6924fa98ee9a6/tzfpy-2.2.0-cp314-cp314t-win_arm64.whl", hash = "sha256:c7ea1464bf5d9067da2e247f80617bd1668c1d3024cdc0183f12168c1f76dd6b", size = 2418747, upload-time = "2026-12-11T14:46:26.92Z" },
 ]
 
 [[package]]
