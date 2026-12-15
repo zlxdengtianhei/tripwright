@@ -6,15 +6,20 @@ token. They run to about 600 characters. Hosts cut, garble, or invent them; refu
 to drop the price instead of retrying.
 
 So a fare's `url` is inspected here before it is stored:
-- an Awin link whose target is an https FlixBus search page (no user part, no other port) with both cities and a full
-  date is stored silently as that page (`action="unwrapped"`); a target of another site or form keeps the Awin link as
-  given (`action="kept"`);
-- a whole Omio token link, Omio's own search widget link (`/links/<uuid>?departurePosTerm=…`, which `links` gives), and
-  any other non-tracking address are kept as given (`action="kept"`);
-- a cut Awin link, a FlixBus target missing a city or a real date, or a cut, garbled, or made-up Omio link is NOT
-  stored and does NOT refuse the fare: the service builds its own prefilled search page (`render.links.flixbus_trip` /
-  `omio_trip`) for that leg and date (`action="replaced"`). When origin, destination, date, or city IDs are unavailable,
-  the fare is still accepted without a link (`url=None`, `action="dropped"`).
+- an Awin link whose target is an https FlixBus `/search` page (no user part, no other port) with both cities and a
+  real date is stored silently as that page (`action="unwrapped"`); a complete non-FlixBus target or non-https/unsafe
+  target keeps the Awin link as given (`action="kept"`);
+- a whole Omio token link (three base64url parts, JSON header/payload naming a real departure date and both stations,
+  43-char signature), a complete Omio search widget link (`/links/<uuid>?departurePosTerm=...&arrivalPosTerm=...&departureDate=YYYY-MM-DD`,
+  which `links` gives), and any other non-tracking address are kept as given (`action="kept"`); note that a structurally
+  complete fake token cannot be cryptographically verified offline and is kept as given;
+- a cut Awin link (missing `ued`, truncated before a complete FlixBus `/search` page, or missing a city/real date),
+  an incomplete Omio widget link (missing `departurePosTerm`, `arrivalPosTerm`, or valid `departureDate`), or an Omio
+  link with a cut/incomplete token or recognizable made-up path is NOT stored and does NOT refuse the fare: when
+  structured `from`, `to`, and `date` are all provided and match the service's ground-city table, the service builds
+  its own prefilled search page (`render.links.flixbus_trip` / `omio_trip`) (`action="replaced"`). It never guesses
+  origin, destination, or date from free-text `claim` (D-70): when structured `from`, `to`, or `date` is missing (or
+  a city is outside the ground-city table), the fare is still accepted without a link (`url=None`, `action="dropped"`).
 
 The caller still validates any non-None returned address with `public_url` (http or https, with a host). Offline: no
 network call is made.
@@ -35,11 +40,11 @@ OMIO_HOST = re.compile(r"(?:www\.)?omio\.(?:[a-z]{2,3}|co\.uk|com\.[a-z]{2})")  
 OMIO_WIDGET = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 TOKEN_PART = re.compile(r"[A-Za-z0-9_-]+")
 SIGNATURE_LENGTH = 43  # an HS256 signature, base64url without padding
-ROUTE_SEP = re.compile(r"\s*(?:→|->|⇒|➝|⟶|\bto\b)\s*", re.IGNORECASE)
-RIGHT_STOP = re.compile(
-    r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}\s*年|\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b"
-    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?\s+\d{1,2}\b|\d{1,2}/\d{1,2}|[,，(（;；€£$]|$)",
-    re.IGNORECASE,
+_FLIXBUS_PREFIXES = (
+    "https://shop.global.flixbus.com/search",
+    "https://global.flixbus.com/search",
+    "https://www.flixbus.com/search",
+    "https://shop.flixbus.com/search",
 )
 
 
@@ -60,11 +65,10 @@ def resolve(
     day: str | None = None,
     origin: str | None = None,
     destination: str | None = None,
-    claim: str | None = None,
-    today: Date | None = None,
 ) -> LinkOutcome:
-    """Inspect a fare's `url`: unwrap whole Awin→FlixBus links, keep valid links unchanged, and replace cut/made-up
-    Awin or Omio links with the service's prefilled search page (or drop the link when no prefilled page can be built)."""
+    """Inspect a fare's `url`: unwrap whole Awin->FlixBus links, keep valid links unchanged, and replace cut or
+    recognizably malformed Awin/Omio links with the service's prefilled search page when structured `origin`,
+    `destination`, and `day` are present (or drop the link otherwise — never guessing from free text)."""
     parts = urlsplit(url)
     host = _host(parts)
     if parts.scheme not in ("http", "https"):
@@ -81,37 +85,34 @@ def resolve(
             origin=origin,
             destination=destination,
             day=day,
-            claim=claim,
-            today=today,
             reason_zh=reason_zh,
             reason_en=reason_en,
             fallback_source=fallback_source,
         )
     if host == "omio.sjv.io":
-        if not _omio_whole((parse_qs(parts.query).get("u") or [""])[0]):
+        problem = _inspect_omio((parse_qs(parts.query).get("u") or [""])[0])
+        if problem is not None:
             return _fallback(
                 prefer="omio",
                 origin=origin,
                 destination=destination,
                 day=day,
-                claim=claim,
-                today=today,
-                reason_zh="Omio 链接的签名串被截断、不完整或非比价工具生成",
-                reason_en="the Omio link's token is cut, garbled, or not one the fare tool gave",
+                reason_zh=problem[0],
+                reason_en=problem[1],
                 fallback_source="omio.com",
             )
-    elif OMIO_HOST.fullmatch(host) and parts.path.startswith("/links/") and not _omio_whole(url):
-        return _fallback(
-            prefer="omio",
-            origin=origin,
-            destination=destination,
-            day=day,
-            claim=claim,
-            today=today,
-            reason_zh="Omio 链接的签名串被截断、不完整或属于自编路径",
-            reason_en="the Omio /links/ address has a cut, garbled, or made-up token",
-            fallback_source="omio.com",
-        )
+    elif OMIO_HOST.fullmatch(host) and parts.path.startswith("/links/"):
+        problem = _inspect_omio(url)
+        if problem is not None:
+            return _fallback(
+                prefer="omio",
+                origin=origin,
+                destination=destination,
+                day=day,
+                reason_zh=problem[0],
+                reason_en=problem[1],
+                fallback_source="omio.com",
+            )
     return LinkOutcome(url=url, action="kept")
 
 
@@ -130,26 +131,47 @@ def _inspect_awin(query: dict) -> tuple[str, object]:
             "awin1.com",
         )
     parts = urlsplit(target)
-    host = _host(parts)
+    if parts.scheme == "":
+        if target.startswith("//"):
+            return "kept", None
+        return "bad", (
+            "Awin 链接里的目标页被截断，不是完整的 FlixBus 搜索页",
+            "the target inside the Awin link was cut before a complete FlixBus /search page",
+            "flixbus.com",
+        )
     try:
         port = parts.port
     except ValueError:
         return "kept", None
-    if (parts.scheme != "https" or parts.username is not None or port not in (None, 443) or parts.path != "/search"
-            or not (host == "flixbus.com" or host.endswith(".flixbus.com"))):
+    if parts.scheme != "https" or parts.username is not None or port not in (None, 443):
         return "kept", None
-    fields = {name: (values[0] if values else "") for name, values in parse_qs(parts.query).items()}
-    missing = [name for name in ("departureCity", "arrivalCity") if not fields.get(name)]
-    if not _ride_date(fields.get("rideDate", "")):
-        missing.append("rideDate (DD.MM.YYYY)")
-    if missing:
-        listed = ", ".join(missing)
+    host = _host(parts)
+    if host == "flixbus.com" or host.endswith(".flixbus.com"):
+        if parts.path != "/search":
+            return "bad", (
+                "Awin 链接里的目标不是完整的 FlixBus 搜索页（/search），复制时被截断",
+                "the target inside the Awin link is not a complete FlixBus /search page and was cut when copied",
+                host,
+            )
+        fields = {name: (values[0] if values else "") for name, values in parse_qs(parts.query).items()}
+        missing = [name for name in ("departureCity", "arrivalCity") if not fields.get(name)]
+        if not _ride_date(fields.get("rideDate", "")):
+            missing.append("rideDate (DD.MM.YYYY)")
+        if missing:
+            listed = ", ".join(missing)
+            return "bad", (
+                f"Awin 链接里的 FlixBus 搜索页缺少 {listed}，复制时被截断",
+                f"the FlixBus page inside the Awin link lacks {listed} and was cut when copied",
+                host,
+            )
+        return "unwrapped", target
+    if not host or "." not in host or "%" in host or any(p.startswith(target.lower()) for p in _FLIXBUS_PREFIXES):
         return "bad", (
-            f"Awin 链接里的 FlixBus 搜索页缺少 {listed}，复制时被截断",
-            f"the FlixBus page inside the Awin link lacks {listed} and was cut when copied",
-            host,
+            "Awin 链接里的目标页被截断，不是完整的 FlixBus 搜索页",
+            "the target inside the Awin link was cut before a complete FlixBus /search page",
+            "flixbus.com",
         )
-    return "unwrapped", target
+    return "kept", None
 
 
 def _calendar_day(year: str, month: str, day: str) -> bool:
@@ -160,31 +182,66 @@ def _calendar_day(year: str, month: str, day: str) -> bool:
     return True
 
 
+def _iso_day(text: str | None) -> str | None:
+    if not isinstance(text, str):
+        return None
+    cleaned = text.strip()
+    match = ISO_DAY.fullmatch(cleaned)
+    return cleaned if match and _calendar_day(*match.groups()) else None
+
+
 def _ride_date(text: str) -> bool:
     match = RIDE_DATE.fullmatch(text)
     return bool(match) and _calendar_day(match[3], match[2], match[1])
 
 
-def _omio_whole(link: str) -> bool:
-    """An https Omio `/links/` address that opens a search: Omio's widget link (a UUID), or a whole token: three
-    base64url parts, a JSON header, a JSON payload naming a real departure date and both stations, and a full-length
-    signature. A token copied wrong in the middle can still pass."""
+def _inspect_omio(link: str) -> tuple[str, str] | None:
+    """Return None when `link` is a complete https Omio `/links/` search page:
+    - Omio's search widget (`/links/<uuid>`) with non-empty `departurePosTerm`, `arrivalPosTerm`, and a real
+      `departureDate` (`YYYY-MM-DD`); or
+    - a structurally whole token: three base64url parts, JSON header, JSON payload naming a real departure date and
+      both stations, and a 43-char signature (a structurally valid fake token cannot be verified offline and passes).
+    Otherwise return `(reason_zh, reason_en)`."""
     parts = urlsplit(link)
-    if parts.scheme != "https" or parts.username is not None or not OMIO_HOST.fullmatch(_host(parts)) \
-            or not parts.path.startswith("/links/"):
-        return False
+    try:
+        port = parts.port
+    except ValueError:
+        port = -1
+    if (parts.scheme != "https" or parts.username is not None or port not in (None, 443)
+            or not OMIO_HOST.fullmatch(_host(parts)) or not parts.path.startswith("/links/")):
+        return (
+            "Omio 链接被截断、不完整或属于可识别的自编路径",
+            "the Omio link is cut, incomplete, or a recognizable made-up path",
+        )
     tail = parts.path[len("/links/"):]
     if OMIO_WIDGET.fullmatch(tail):
-        return True
+        fields = {name: (values[0] if values else "") for name, values in parse_qs(parts.query).items()}
+        if (fields.get("departurePosTerm", "").strip() and fields.get("arrivalPosTerm", "").strip()
+                and _iso_day(fields.get("departureDate", "")) is not None):
+            return None
+        return (
+            "Omio 预填链接缺少出发地、到达地或有效日期（departureDate），复制时被截断",
+            "the Omio prefilled search link lacks departurePosTerm, arrivalPosTerm, or a valid departureDate",
+        )
     pieces = tail.split(".")
     if len(pieces) != 3 or not all(TOKEN_PART.fullmatch(piece) for piece in pieces) or len(pieces[2]) != SIGNATURE_LENGTH:
-        return False
+        return (
+            "Omio 链接的签名串被截断、不完整或属于可识别的自编路径",
+            "the Omio /links/ address has a cut, incomplete, or recognizable made-up path/token",
+        )
     header, payload = _json_part(pieces[0]), _json_part(pieces[1])
     if not isinstance(header, dict) or not isinstance(payload, dict):
-        return False
-    day = ISO_DAY.fullmatch(str(payload.get("departureDate", "")))
-    return (bool(day) and _calendar_day(*day.groups())
-            and payload.get("departurePosition") not in (None, "") and payload.get("arrivalPosition") not in (None, ""))
+        return (
+            "Omio 链接的签名串被截断、不完整或属于可识别的自编路径",
+            "the Omio /links/ address has a cut, incomplete, or recognizable made-up path/token",
+        )
+    if (_iso_day(str(payload.get("departureDate", ""))) is not None
+            and payload.get("departurePosition") not in (None, "") and payload.get("arrivalPosition") not in (None, "")):
+        return None
+    return (
+        "Omio 链接的签名串缺少有效出发日期或两端车站",
+        "the Omio token lacks a valid departureDate or both stations",
+    )
 
 
 def _json_part(piece: str):
@@ -195,92 +252,43 @@ def _json_part(piece: str):
 
 
 def _ground_place_name(text: str) -> str | None:
-    """Resolve a city/station name or 3-letter IATA city/airport code to a name `ground_city_lookup` recognizes."""
+    """Resolve a structured city/station name or 3-letter IATA city/airport code strictly against
+    `ground_cities.yaml` (exact folded city or station name, optional `City, CC` qualifier, or country-checked
+    IATA city mapping — never using the 34-city first-word prefix fallback)."""
     from tripwright.render import links
 
     cleaned = str(text or "").strip()
     if not cleaned:
         return None
-    if links.ground_city_lookup(cleaned) is not None:
-        return cleaned
+    cities = links.ground_cities()
+    names = links.ground_names()
+    stations = links.ground_station_names()
+    qualified = links.GROUND_QUALIFIED.match(cleaned)
+    if qualified and qualified["country"].upper() in links._known_countries():
+        cc = qualified["country"].upper()
+        f_inner = links.folded(qualified["name"].strip())
+        key = names.get(f_inner) or stations.get(f_inner)
+        if key and cities[key].get("country") == cc:
+            return f"{cities[key]['names'][0]}, {cc}"
+        return None
+    f = links.folded(cleaned)
+    if key := names.get(f) or stations.get(f):
+        city = cities[key]
+        return f"{city['names'][0]}, {city['country']}" if city.get("country") else city["names"][0]
     if re.fullmatch(r"[A-Za-z]{3}", cleaned):
         table = links.flight_places()
         upper = cleaned.upper()
-        city_code = upper if ("city", upper) in table["places"] else (
-            table["places"][("airport", upper)][2] if ("airport", upper) in table["places"] else None
-        )
+        if ("city", upper) in table["places"]:
+            city_country, _, city_code, _ = table["places"][("city", upper)]
+        elif ("airport", upper) in table["places"]:
+            city_country, _, city_code, _ = table["places"][("airport", upper)]
+        else:
+            city_country, city_code = None, None
         if city_code:
             for spelling in table["spellings"].get(("city", city_code), ()):
-                if links.ground_city_lookup(spelling) is not None:
-                    return spelling
+                if (key := names.get(links.folded(spelling))) and cities[key].get("country") == city_country:
+                    return f"{cities[key]['names'][0]}, {city_country}"
     return None
-
-
-def _match_left_place(left: str) -> str | None:
-    """Find the longest trailing city/station/code name on the left of a route arrow (e.g. 'Bus Salzburg' -> 'Salzburg',
-    'TGV Paris Gare de Lyon' -> 'Paris Gare de Lyon', '火车 维也纳' -> '维也纳')."""
-    text = re.sub(r"[\s,，:：;；()（）\-–—]+$", "", left).strip()
-    if not text:
-        return None
-    # Split by whitespace first (handles Latin multi-word names and space-separated prefixes)
-    words = text.split()
-    for start in range(len(words)):
-        candidate = " ".join(words[start:])
-        if found := _ground_place_name(candidate):
-            return found
-    # Also scan trailing CJK/unspaced substrings (e.g. '维也纳' at end of '火车维也纳')
-    tail = words[-1]
-    for start in range(1, len(tail)):
-        if found := _ground_place_name(tail[start:]):
-            return found
-    return None
-
-
-def _match_right_place(right: str) -> str | None:
-    """Find the longest leading city/station/code name on the right of a route arrow."""
-    head = RIGHT_STOP.split(right.strip(), maxsplit=1)[0]
-    text = re.sub(r"[\s,，:：;；()（）\-–—]+$", "", head).strip()
-    if not text:
-        return None
-    words = text.split()
-    for end in range(len(words), 0, -1):
-        candidate = " ".join(words[:end])
-        if found := _ground_place_name(candidate):
-            return found
-    first = words[0]
-    for end in range(len(first) - 1, 0, -1):
-        if found := _ground_place_name(first[:end]):
-            return found
-    return None
-
-
-def _extract_leg(
-    origin: str | None,
-    destination: str | None,
-    day: str | None,
-    claim: str | None,
-    today: Date | None,
-) -> tuple[str | None, str | None, str | None]:
-    from tripwright import stays
-
-    resolved_day = day if (day and stays.day(day)) else None
-    outbound = stays.RETURN.split(str(claim or ""), maxsplit=1)[0]
-    if resolved_day is None and outbound:
-        found_day = stays.first_date(outbound, today or Date.today())
-        if found_day is not None:
-            resolved_day = found_day.isoformat()
-    o_name = origin.strip() if isinstance(origin, str) and origin.strip() else None
-    d_name = destination.strip() if isinstance(destination, str) and destination.strip() else None
-    if (o_name is None or d_name is None) and outbound:
-        plain = re.sub(r"\([^()]*\)", " ", outbound)
-        for match in ROUTE_SEP.finditer(plain):
-            left_part = _match_left_place(plain[:match.start()])
-            right_part = _match_right_place(plain[match.end():])
-            if left_part and right_part:
-                o_name = o_name or left_part
-                d_name = d_name or right_part
-                break
-    return o_name, d_name, resolved_day
 
 
 def _fallback(
@@ -289,15 +297,15 @@ def _fallback(
     origin: str | None,
     destination: str | None,
     day: str | None,
-    claim: str | None,
-    today: Date | None,
     reason_zh: str,
     reason_en: str,
     fallback_source: str,
 ) -> LinkOutcome:
     from tripwright.render import links
 
-    o_raw, d_raw, resolved_day = _extract_leg(origin, destination, day, claim, today)
+    o_raw = origin.strip() if isinstance(origin, str) and origin.strip() else None
+    d_raw = destination.strip() if isinstance(destination, str) and destination.strip() else None
+    resolved_day = _iso_day(day)
     missing_zh, missing_en = [], []
     if not (o_raw and d_raw):
         missing_zh.append("起终点")
@@ -306,13 +314,15 @@ def _fallback(
         missing_zh.append("日期")
         missing_en.append("date")
     if missing_zh:
+        joined_zh = "或".join(missing_zh) if len(missing_zh) == 2 else missing_zh[0]
+        joined_en = " and ".join(missing_en) if len(missing_en) == 2 else missing_en[0]
         return LinkOutcome(
             url=None,
             action="dropped",
             reason_zh=reason_zh,
             reason_en=reason_en,
-            why_no_prefill_zh=f"拿不到{'和'.join(missing_zh)}，造不出预填搜索页",
-            why_no_prefill_en=f"missing {' and '.join(missing_en)}, so no prefilled search page could be built",
+            why_no_prefill_zh=f"缺结构化{joined_zh}，没换预填页；要链接请调 query(kind=links)",
+            why_no_prefill_en=f"missing structured {joined_en}, so no prefilled page was built; call query(kind=links) if you need a link",
             source=fallback_source,
         )
     o_city = _ground_place_name(o_raw)
@@ -326,7 +336,7 @@ def _fallback(
             action="dropped",
             reason_zh=reason_zh,
             reason_en=reason_en,
-            why_no_prefill_zh=f"服务地面城市表里没有 {shown}，造不出预填搜索页",
+            why_no_prefill_zh=f"服务地面城市表里没有 {shown}，没换预填页；要链接请去运营方官网搜",
             why_no_prefill_en=f"{shown_en} is not in the service's ground-city table, so no prefilled search page could be built",
             source=fallback_source,
         )
@@ -348,7 +358,7 @@ def _fallback(
         action="dropped",
         reason_zh=reason_zh,
         reason_en=reason_en,
-        why_no_prefill_zh="服务城市表缺少对应站点的搜索号，造不出预填搜索页",
+        why_no_prefill_zh="服务城市表缺少对应站点的搜索号，没换预填页",
         why_no_prefill_en="the city table lacks search IDs for this site, so no prefilled search page could be built",
         source=fallback_source,
     )

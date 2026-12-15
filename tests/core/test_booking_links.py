@@ -187,8 +187,7 @@ def test_repro_cut_awin_link_is_accepted_and_replaced_with_prefilled_page(servic
                                   "omio_impact_made_up", "omio_links_made_up"])
 def test_repro_cut_or_made_up_omio_link_is_accepted_and_replaced_with_prefilled_page(service, name):
     expected = render_links.omio_trip("Salzburg", "Venice", "2027-05-12")
-    # Also works when origin/destination/date come only from `claim` (no structured from/to/date!)
-    res = record(service, fare(LINKS[name]))
+    res = record(service, fare(LINKS[name], date="2027-05-12", **{"from": "Salzburg", "to": "Venice"}))
     assert res["status"] == "sourced"
     assert res["evidence"]["url"] == expected
     assert res["evidence"]["source"] == "www.omio.com"
@@ -198,15 +197,153 @@ def test_repro_cut_or_made_up_omio_link_is_accepted_and_replaced_with_prefilled_
     assert "预填搜索页" in res["summary"]
 
 
-def test_repro_bad_link_with_chinese_claim_and_station_names_builds_prefilled_page(service):
+def test_repro_bad_link_with_chinese_and_station_structured_fields_builds_prefilled_page(service):
     expected_zh = render_links.omio_trip("Vienna", "Munich", "2027-04-09")
-    res_zh = record(service, fare(LINKS["omio_links_made_up"], claim="火车 维也纳→慕尼黑 2027-04-09，1 人"))
+    res_zh = record(service, fare(LINKS["omio_links_made_up"], date="2027-04-09",
+                                  claim="火车 维也纳→慕尼黑 2027-04-09，1 人", **{"from": "维也纳", "to": "慕尼黑"}))
     assert res_zh["status"] == "sourced" and res_zh["evidence"]["url"] == expected_zh
 
     expected_st = render_links.omio_trip("Paris", "Lyon", "2027-05-10")
-    res_st = record(service, fare(LINKS["omio_impact_token_cut"],
-                                  claim="TGV Paris Gare de Lyon → Lyon Part-Dieu 2027-05-10, 1 adult"))
+    res_st = record(service, fare(LINKS["omio_impact_token_cut"], date="2027-05-10",
+                                  claim="TGV Paris Gare de Lyon → Lyon Part-Dieu 2027-05-10, 1 adult",
+                                  **{"from": "Paris Gare de Lyon", "to": "Lyon Part-Dieu"}))
     assert res_st["status"] == "sourced" and res_st["evidence"]["url"] == expected_st
+
+
+def test_repro_r5_missing_structured_fields_never_guesses_from_claim(service):
+    """D-70 / R5: when structured from, to, or date is missing, never parse claim text — record fare with url=None,
+    action='dropped', and guide the host to query(kind=links)."""
+    # Judge counterexample C: 'London Ontario' in claim without structured fields must NOT build a London UK link
+    res_london = record(service, fare(LINKS["omio_links_made_up"],
+                                      claim="Bus Paris → London Ontario 2027-05-12, 1 adult"))
+    assert res_london["status"] == "sourced"
+    assert res_london["evidence"]["url"] is None
+    assert res_london["link_note"]["action"] == "dropped"
+    assert "query(kind=links)" in res_london["link_note"]["why_no_prefill"]
+    assert "结构化" in res_london["link_note"]["why_no_prefill"]
+    assert "query(kind=links)" in res_london["summary"]
+    assert "London" not in res_london["cite"] and "None" not in res_london["cite"]
+
+    # Even when passed as structured to='London Ontario', never use 34-city prefix fallback to London UK
+    res_london_struct = record(service, fare(LINKS["omio_links_made_up"], date="2027-05-12",
+                                             claim="Bus Paris → London Ontario 2027-05-12, 1 adult",
+                                             **{"from": "Paris", "to": "London Ontario"}))
+    assert res_london_struct["status"] == "sourced"
+    assert res_london_struct["evidence"]["url"] is None
+    assert res_london_struct["link_note"]["action"] == "dropped"
+
+    # Judge counterexample D: earlier date before route in claim without structured date must NOT use 2027-03-01
+    res_date = record(service, fare(LINKS["omio_links_made_up"],
+                                    claim="Booked 2027-03-01: Bus Salzburg → Venice 2027-05-12, 1 adult"))
+    assert res_date["status"] == "sourced"
+    assert res_date["evidence"]["url"] is None
+    assert res_date["link_note"]["action"] == "dropped"
+    assert "query(kind=links)" in res_date["link_note"]["why_no_prefill"]
+    assert "http" not in res_date["cite"] and "departureDate" not in res_date["cite"] and "None" not in res_date["cite"]
+
+    # Missing ONLY date (structured from/to given, route + date present in claim) -> still dropped
+    res_no_date = record(service, fare(LINKS["omio_impact_token_cut"],
+                                       claim="Booked 2027-03-01: Bus Salzburg → Venice 2027-05-12, 1 adult",
+                                       **{"from": "Salzburg", "to": "Venice"}))
+    assert res_no_date["status"] == "sourced"
+    assert res_no_date["evidence"]["url"] is None
+    assert res_no_date["link_note"]["action"] == "dropped"
+    assert "query(kind=links)" in res_no_date["link_note"]["why_no_prefill"]
+
+    # Missing route (structured date given, full route in claim, no from/to) -> still dropped
+    res_no_route = record(service, fare(LINKS["awin_without_target"], date="2027-05-12",
+                                        claim="Bus Salzburg → Venice 2027-05-12, 1 adult"))
+    assert res_no_route["status"] == "sourced"
+    assert res_no_route["evidence"]["url"] is None
+    assert res_no_route["link_note"]["action"] == "dropped"
+    assert "query(kind=links)" in res_no_route["link_note"]["why_no_prefill"]
+
+    # Direct booking_links.resolve with only one endpoint -> dropped
+    for partial in (dict(origin="Salzburg", destination=None), dict(origin=None, destination="Venice")):
+        out = booking_links.resolve(LINKS["awin_without_target"], day="2027-05-12", **partial)
+        assert out.action == "dropped" and out.url is None and "query(kind=links)" in (out.why_no_prefill_zh or "")
+
+
+def test_repro_r1_truncated_awin_target_is_replaced_or_dropped(service):
+    """R1 counterexample A: any Awin target that is not a complete FlixBus /search page (e.g. truncated to /sea or
+    mid-hostname) is treated as bad — replaced when structured fields exist, dropped otherwise."""
+    expected = render_links.flixbus_trip("Berlin", "Prague", "2027-06-11")
+    for truncated_target in (
+        "https://shop.global.flixbus.com/sea",
+        "https://shop.global.flixbus.com/searc",
+        "https://shop.global.flixbus.com/",
+        "https://shop.global.flixbus.com",
+        "https://shop.global.flixb",
+        "https://shop",
+        "https://",
+        "https:",
+    ):
+        bad_url = awin(truncated_target)
+        res = record(service, fare(bad_url, date="2027-06-11",
+                                   claim="Bus Berlin → Prague 2027-06-11, 1 adult",
+                                   **{"from": "Berlin", "to": "Prague"}))
+        assert res["status"] == "sourced", truncated_target
+        assert res["evidence"]["url"] == expected, (truncated_target, res["evidence"]["url"])
+        assert res["link_note"]["action"] == "replaced", truncated_target
+
+    # Without structured fields: price kept, truncated Awin link dropped (never stored raw)
+    res_drop = record(service, fare(awin("https://shop.global.flixbus.com/sea"),
+                                    claim="Bus Berlin → Prague 2027-06-11, 1 adult"))
+    assert res_drop["status"] == "sourced"
+    assert res_drop["evidence"]["url"] is None
+    assert res_drop["link_note"]["action"] == "dropped"
+
+    # Exhaustive prefix sweep on a full Awin->FlixBus URL up to before the complete rideDate:
+    # no truncated prefix is ever kept raw.
+    full_awin = LINKS["awin_trimmed_target_whole"]
+    date_marker = full_awin.index("rideDate%3D") + len("rideDate%3D12.05.2027")
+    start_after_cread = full_awin.index("?") + 1
+    for cut in range(start_after_cread, date_marker):
+        outcome = booking_links.resolve(full_awin[:cut], origin="Salzburg", destination="Venice", day="2027-05-12")
+        assert outcome.action == "replaced", f"prefix len {cut} ({full_awin[:cut]!r}) got {outcome}"
+        assert outcome.url == render_links.flixbus_trip("Salzburg", "Venice", "2027-05-12")
+
+
+def test_repro_r1_cut_omio_widget_link_is_replaced_or_dropped(service):
+    """R1 counterexample B: the service's own Omio /links/<uuid> prefilled page missing departureDate (or
+    departurePosTerm/arrivalPosTerm, or with an invalid date) is treated as bad and replaced/dropped."""
+    widget = "https://www.omio.com/links/626fa8a9-f982-43d0-ace9-9a13f6b14612"
+    expected = render_links.omio_trip("Berlin", "Prague", "2027-06-11")
+    for cut_widget in (
+        widget,
+        f"{widget}?departurePosTerm=Berlin",
+        f"{widget}?departurePosTerm=Berlin&arrivalPosTerm=Prague",
+        f"{widget}?departurePosTerm=Berlin&arrivalPosTerm=Prague&departureDate=2027-06-1",
+        f"{widget}?departurePosTerm=Berlin&arrivalPosTerm=Prague&departureDate=2027-02-31",
+    ):
+        res = record(service, fare(cut_widget, date="2027-06-11",
+                                   claim="Train Berlin → Prague 2027-06-11, 1 adult",
+                                   **{"from": "Berlin", "to": "Prague"}))
+        assert res["status"] == "sourced", cut_widget
+        assert res["evidence"]["url"] == expected, (cut_widget, res["evidence"]["url"])
+        assert res["link_note"]["action"] == "replaced", cut_widget
+
+    # Without structured fields: cut widget link is dropped (never stored raw)
+    res_drop = record(service, fare(f"{widget}?departurePosTerm=Berlin&arrivalPosTerm=Prague",
+                                    claim="Train Berlin → Prague 2027-06-11, 1 adult"))
+    assert res_drop["status"] == "sourced"
+    assert res_drop["evidence"]["url"] is None
+    assert res_drop["link_note"]["action"] == "dropped"
+
+    # Complete widget link stays kept unchanged
+    full_widget = f"{widget}?departurePosTerm=Berlin&arrivalPosTerm=Prague&departureDate=2027-06-11"
+    res_ok = record(service, fare(full_widget, date="2027-06-11",
+                                  claim="Train Berlin → Prague 2027-06-11, 1 adult",
+                                  **{"from": "Berlin", "to": "Prague"}))
+    assert res_ok["evidence"]["url"] == full_widget and "link_note" not in res_ok
+
+
+def test_well_formed_fake_omio_token_cannot_be_verified_offline_and_is_kept(service):
+    """Offline boundary: a structurally complete token (valid JSON header/payload + 43-char signature) cannot be
+    cryptographically verified offline and is kept as given."""
+    well_formed = f"https://www.omio.com/links/{token(TRIP, signature='A' * 43)}"
+    res = record(service, fare(well_formed))
+    assert res["evidence"]["url"] == well_formed and "link_note" not in res
 
 
 def test_awin_bad_link_falls_back_to_omio_when_city_has_no_flixbus_id(service):
@@ -232,7 +369,7 @@ def test_capital_letters_and_trailing_dot_still_detected_and_replaced(service):
         (LINKS["awin_without_target"].replace("www.awin1.com", "www.awin1.com."), expected_bus),
         (LINKS["omio_impact_token_cut"].replace("omio.sjv.io", "omio.sjv.io."), expected_omio),
     ):
-        res = record(service, fare(cut))
+        res = record(service, fare(cut, date="2027-05-12", **{"from": "Salzburg", "to": "Venice"}))
         assert res["status"] == "sourced"
         assert res["evidence"]["url"] == expected
         assert res["link_note"]["action"] == "replaced"
@@ -294,9 +431,12 @@ def test_repro_bad_link_missing_date_or_route_or_unlisted_city_accepts_fare_with
     assert "None" not in unlisted["cite"]
     assert unlisted["link_note"]["action"] == "dropped"
 
-    # 4. Recording the exact same dropped fare again deduplicates cleanly without crashing
+    # 4. Recording the exact same dropped fare again deduplicates cleanly without crashing,
+    #    while a different dropped fare with the same quote is stored separately (not collapsed).
     dup = record(service, fare(LINKS["omio_impact_token_cut"], claim="Train Salzburg → Venice, 1 adult"))
     assert dup["reused"] is True and dup["evidence"]["url"] is None and dup["link_note"]["action"] == "dropped"
+    other_unlinked = record(service, fare(LINKS["omio_impact_token_cut"], claim="Train Vienna → Prague, 1 adult"))
+    assert not other_unlinked.get("reused") and other_unlinked["evidence"]["id"] != no_date["evidence"]["id"]
 
     # 5. Saved recall finds a url=None fare cleanly
     found = asyncio.run(service.query("alice", "saved", dict(text="24.99")))
@@ -313,6 +453,7 @@ def test_english_receipts_for_replaced_and_dropped_links(service):
     dropped = record(service, fare(LINKS["omio_impact_token_cut"], claim="Train ticket, 1 adult"))
     assert dropped["link_note"]["action"] == "dropped" and dropped["evidence"]["url"] is None
     assert "without a link" in dropped["summary"] and "None" not in dropped["cite"]
+    assert "query(kind=links)" in dropped["link_note"]["why_no_prefill"]
 
 
 def test_invalid_date_argument_is_still_refused(service):
@@ -320,15 +461,18 @@ def test_invalid_date_argument_is_still_refused(service):
         record(service, fare(LINKS["awin_cut_in_date"], date="2027-02-31"))
 
 
-def test_iata_codes_and_round_trip_claim_build_prefilled_page(service):
+def test_iata_codes_build_prefilled_page_and_non_european_iata_drops_link(service):
     expected = render_links.omio_trip("Vienna", "Munich", "2027-04-09")
     res_iata = record(service, fare(LINKS["omio_links_made_up"], date="2027-04-09",
                                     claim="Train VIE → MUC 2027-04-09", **{"from": "VIE", "to": "MUC"}))
     assert res_iata["status"] == "sourced" and res_iata["evidence"]["url"] == expected
 
-    res_rt = record(service, fare(LINKS["omio_impact_token_cut"],
-                                  claim="Train Vienna → Munich 2027-04-09, return Munich → Vienna 2027-04-12"))
-    assert res_rt["status"] == "sourced" and res_rt["evidence"]["url"] == expected
+    # YXU is London, Ontario (CA) — must NOT resolve to London (GB)
+    res_yxu = record(service, fare(LINKS["omio_links_made_up"], date="2027-05-12",
+                                   claim="Flight PAR → YXU 2027-05-12", **{"from": "PAR", "to": "YXU"}))
+    assert res_yxu["status"] == "sourced"
+    assert res_yxu["evidence"]["url"] is None
+    assert res_yxu["link_note"]["action"] == "dropped"
 
 
 def test_deferred_other_trip_fare_with_bad_link_still_replaces_and_notes(tmp_path, monkeypatch):

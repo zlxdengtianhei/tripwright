@@ -1771,6 +1771,11 @@ def _same_web_record(record: dict, new: dict) -> bool:
     letters = lambda text: re.sub(r"\s+", " ", str(text or "")).strip().casefold()
     if record.get("kind") != "web" or page(record.get("url")) != page(new["url"]):
         return False
+    if not page(new.get("url")) and (
+        letters(record.get("source")) != letters(new.get("source"))
+        or letters(record.get("claim")) != letters(new.get("claim"))
+    ):
+        return False
     quote = letters(new["quote"])
     old = letters(record.get("quote"))
     if not old or not (old == quote or old in quote or quote in old):
@@ -2936,8 +2941,6 @@ class QueryRouter:
                 day=arguments.get("date"),
                 origin=arguments.get("from"),
                 destination=arguments.get("to"),
-                claim=arguments.get("claim"),
-                today=clock().date(),
             )
             if outcome.url is not None:
                 try:
@@ -2955,8 +2958,8 @@ class QueryRouter:
                 reason = outcome.reason_en if language == "en" else outcome.reason_zh
                 why_none = outcome.why_no_prefill_en if language == "en" else outcome.why_no_prefill_zh
                 link_note = dict(action="dropped", reason=reason, why_no_prefill=why_none)
-                link_summary = (f"; original link not stored ({reason}), and {why_none}; fare recorded without a link"
-                                if language == "en" else f"；原链接未存（{reason}），且{why_none}，票价已记下但不带链接")
+                link_summary = (f"; original link not stored ({reason}): {why_none}; fare recorded without a link"
+                                if language == "en" else f"；原链接未存（{reason}），{why_none}；票价已记下但不带链接")
                 link_evidence_note = (f"Original booking link dropped ({outcome.reason_en}; {outcome.why_no_prefill_en}).")
         evidence = web_record(arguments, quote_found=found, check=check)
         if link_evidence_note:
