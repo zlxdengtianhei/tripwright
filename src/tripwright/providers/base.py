@@ -48,6 +48,7 @@ class Place:
     areas: tuple[str, ...] = ()  # the place's municipality, district and state names, smallest last
     country: str | None = None  # ISO-2 country code from the upstream provider, when given
     tz: str | None = None  # IANA timezone name from the upstream provider, when given
+    osm_ref: str | None = None  # OSM "<type>/<id>" (e.g. "node/334498258") when given by Nominatim
 
 
 @dataclass(frozen=True)

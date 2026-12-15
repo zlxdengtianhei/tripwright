@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from functools import cache
 from importlib.resources import files
+import re
 
 import yaml
 
@@ -230,9 +231,10 @@ def sources(store, owner: str, plan: dict | None, *, at: str, language: str = "z
     apps, reports = {}, []
     for row in rows:
         chosen = best(entries, "app:timetable", row["id"])
-        if chosen and chosen.get("value") in regions()["tools"]:
-            apps[row["id"]] = chosen["value"]
-            reports.append(dict(kind="user_said", region=row["id"], timetable=chosen["value"], why=chosen["text"], source_event=chosen["id"]))
+        tool_name = timetable_tool_of(chosen) if chosen else None
+        if tool_name is not None:
+            apps[row["id"]] = tool_name
+            reports.append(dict(kind="user_said", region=row["id"], timetable=tool_name, why=chosen["text"], source_event=chosen["id"]))
             add(chosen["id"], "app", chosen["text"], origin(chosen), region=row["id"], **status_of(chosen, store, owner))
         else:
             apps[row["id"]] = row["timetable"]
@@ -241,8 +243,9 @@ def sources(store, owner: str, plan: dict | None, *, at: str, language: str = "z
                 else f"{row['name']}: {tool.app(language)} ({row['why'][key]})",
                 {"table": "regions.yaml", "row": row["id"]}, region=row["id"], status=row["status"])
     chosen = best(entries, "ask_languages")
-    if chosen and isinstance(chosen.get("value"), list) and chosen["value"]:
-        codes = list(dict.fromkeys(["en", *chosen["value"]]))
+    chosen_codes = ask_languages_of(chosen) if chosen else None
+    if chosen_codes:
+        codes = list(dict.fromkeys(["en", *chosen_codes]))
         source = origin(chosen)
     else:
         codes = list(dict.fromkeys(["en", *(code for row in rows for code in row.get("languages") or [])]))
@@ -533,28 +536,125 @@ def mode_of(item: dict) -> str | None:
     return said.pop() if len(said) == 1 else None
 
 
-# The setting keys the service reads (ledger.Item.kind's description), exact or by prefix. A setting under any other key
-# is stored and never read: the agent is told so (2026-11-13: GPT-6 Luna wrote key=setting:save_mode; the mode stayed
-# cautious and the model did not know).
-SETTING_KEYS = ("must_go", "save_mode", "ask_languages", "app:timetable")
+# The setting keys the service reads (ledger.Item.kind's description), exact or by prefix. An unrecognized custom key
+# is normalized into `note:<slug>` at ingest so it takes effect immediately (attaching a non-blocking hint when close
+# to a built-in key); exact mis-prefixed fixed keys (`setting:save_mode`) and bare prefixes stay in `setting_not_in_effect`
+# (2026-11-13: GPT-6 Luna wrote key=setting:save_mode; the mode stayed cautious and the model did not know).
+SETTING_KEYS = ("must_go", "save_mode", "ask_languages", "app:timetable", "share_page")
 SETTING_PREFIXES = ("source:", "note:", "stability:")
+SETTING_BARE_PREFIXES = ("source", "note", "stability", "app")
+SETTING_AS_NOTE = dict(
+    zh="key「{original}」不是固定设置键，已自动收成 {key} 并立即生效（之后会出现在行程的 consider 里）。"
+       "如属个人偏好、水平或习惯，以后也可用 kind=preference（key 自定，如 key={slug}）或 record.facts。",
+    en="key {original!r} is not a built-in setting key; saved as {key!r} and in effect now (it will appear in consider). "
+       "For personal preferences, skill levels or habits, you may also use kind=preference (with your own key, e.g. "
+       "key={slug!r}) or record.facts.",
+)
+SETTING_HINT_VALUES = {
+    "save_mode": ("proactive 或 cautious", "proactive or cautious"),
+    "ask_languages": ("语言代码列表", "a list of language codes"),
+    "app:timetable": ("regions.yaml 里的时刻表工具", "a timetable tool from regions.yaml"),
+    "must_go": ("none 或 named", "none or named"),
+    "share_page": ("on、no 或 off", "on, no or off"),
+}
 NOT_IN_EFFECT = dict(
     zh=dict(key="key「{key}」不是服务会读的设置", key_like="key「{key}」不是服务会读的设置，像是「{like}」",
             value="value 缺或不对：{need}", agent="来源是 agent 的推断（basis=agent_inference），这条设置只认用户自己的话",
             speaker="它引的那条消息没有行程里的说话人（turn 的 speaker 要填行程里的人的编号），这条设置只认用户本人说的",
             other="另有一条同 key 的设置在生效（{other}）",
             how="用户确实这样说了，就在下一次 turn 的 record 里重记：kind=setting，key={key}，{value}subject=[\"*\"]，source.event=\"this\"，turn 带 speaker；"
-                "用户没这样说就不用重记，回答里也别说已经改了。"),
+                "用户没这样说就不用重记，回答里也别说已经改了。",
+            how_custom="偏好、水平、习惯这类信息请改用 kind=preference（key 自定，如 key=snowboard_level，会进入每次行程的 consider 与 pack）或 record.facts；"
+                       "普通行程备注用 kind=setting、key=note:<主题>（如 note:snowboard_level）；"
+                       "固定系统设置键只认 save_mode、must_go、ask_languages、app:timetable、share_page、source:<id>、stability:<kind>。"),
     en=dict(key="key {key!r} is no setting the service reads", key_like="key {key!r} is no setting the service reads; it looks like {like!r}",
             value="the value is missing or wrong: {need}", agent="its basis is the agent's inference (agent_inference); this setting counts only from the user's own words",
             speaker="the message it cites has no speaker who is a person of the trip (pass speaker, a person ID, to turn); this setting counts only from the user",
             other="another setting with this key is in force ({other})",
             how="If the user did say so, record it again in the next turn's record: kind=setting, key={key}, {value}subject=[\"*\"], "
-                "source.event=\"this\", with the turn's speaker; if not, do not record it again, and do not say it was changed."))
+                "source.event=\"this\", with the turn's speaker; if not, do not record it again, and do not say it was changed.",
+            how_custom="For preferences, skill levels or habits, use kind=preference (with your own key, e.g. key=snowboard_level — "
+                       "it enters consider and pack) or record.facts; for a trip note use kind=setting with key=note:<slug> "
+                       "(e.g. note:snowboard_level); built-in setting keys are save_mode, must_go, ask_languages, app:timetable, "
+                       "share_page, source:<id>, stability:<kind>."))
 VALUE_NEEDS = {"save_mode": ("proactive or cautious", "value=proactive 或 cautious，"),
                "stability:": ("stable or changing", "value=stable 或 changing，"),
                "ask_languages": ("a list of language codes", "value=语言代码列表，"),
                "app:timetable": ("a timetable tool from regions.yaml", "value=regions.yaml 里的时刻表工具，")}
+
+
+def ask_languages_of(item: dict) -> list[str] | None:
+    """The language codes an `ask_languages` setting names: a non-empty list of non-empty strings."""
+    value = item.get("value")
+    if isinstance(value, list) and value and all(isinstance(code, str) and code.strip() for code in value):
+        return [code.strip() for code in value]
+    return None
+
+
+def timetable_tool_of(item: dict) -> str | None:
+    """The timetable tool an `app:timetable` setting names when it exists in regions.yaml."""
+    from tripwright.render.regions import table as regions
+
+    value = item.get("value")
+    return value if isinstance(value, str) and value in regions()["tools"] else None
+
+
+def _exact_setting_tail(key: str) -> str | None:
+    tail = key.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+    if tail in SETTING_KEYS:
+        return tail
+    if key.startswith("setting:"):
+        after = key[len("setting:"):].strip()
+        if after in SETTING_KEYS:
+            return after
+    return None
+
+
+def _setting_like(key: str) -> str | None:
+    """Built-in setting key that `key` has as an exact mis-prefixed tail or is close to (main's key-only matcher)."""
+    from difflib import get_close_matches
+
+    exact = _exact_setting_tail(key)
+    if exact is not None:
+        return exact
+    return next(iter(get_close_matches(key, SETTING_KEYS, n=1, cutoff=0.6)), None)
+
+
+def auto_note_key(key: str) -> str | None:
+    """Normalize any unrecognized custom `kind=setting` key (such as `snowboard_level`, `travel_mode`, or `save_mod`)
+    into canonical `note:<slug>` so it takes effect immediately in `consider`. Returns None for built-in keys,
+    valid prefixes, empty/bare built-in prefixes (`note`, `source`, `stability`, `app`), and exact mis-prefixed
+    built-in keys (`setting:save_mode`), which keep existing `setting_not_in_effect` behavior."""
+    raw = str(key or "").strip()
+    if not raw:
+        return None
+    if raw in SETTING_KEYS or any(raw.startswith(prefix) and len(raw) > len(prefix) for prefix in SETTING_PREFIXES):
+        return None
+    if raw.rstrip(":") in SETTING_BARE_PREFIXES:
+        return None
+    if _exact_setting_tail(raw) is not None:
+        return None
+    slug = raw[len("setting:"):].strip() if raw.startswith("setting:") else raw
+    if not slug or slug.rstrip(":") in SETTING_BARE_PREFIXES:
+        return None
+    return f"note:{slug}"
+
+
+def setting_as_note_receipt(item_id: str, original_key: str, new_key: str, *, language: str = "zh") -> dict:
+    slug = new_key.removeprefix("note:")
+    en = language == "en"
+    note = SETTING_AS_NOTE["en" if en else "zh"].format(original=original_key, key=new_key, slug=slug)
+    like = _setting_like(original_key)
+    if like:
+        val = SETTING_HINT_VALUES.get(like)
+        if en:
+            need = f" (value {val[1]})" if val else ""
+            note += f" If you meant {like!r}, record it again with key={like}{need}."
+        else:
+            need = f"（值 {val[0]}）" if val else ""
+            note += f"若你要的是 {like}，请改记 key={like}{need}。"
+    return dict(id=item_id, original_key=original_key, key=new_key, note=note,
+                **(dict(like=like) if like else {}))
 
 
 def setting_not_in_effect(store, owner: str, item: dict, *, at: str, language: str = "zh") -> dict | None:
@@ -562,26 +662,25 @@ def setting_not_in_effect(store, owner: str, item: dict, *, at: str, language: s
     setting: a key the service reads, a value it can use, for `save_mode` the user's own words with a speaker of the
     trip, and no other entry of the same key in force. Returned in turn's `recorded` and in commit's receipt
     (2026-11-13: two of six proactive runs never switched and the model did not know)."""
-    from difflib import get_close_matches
-    from tripwright.render.regions import table as regions
-
     w = NOT_IN_EFFECT["en" if language == "en" else "zh"]
     en = language == "en"
     key = str(item.get("key") or "")
     known = key in SETTING_KEYS or any(key.startswith(prefix) and len(key) > len(prefix) for prefix in SETTING_PREFIXES)
-    why, fixed = None, key
+    why, fixed, custom_help = None, key, False
     if not known:
-        tail = key.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
-        like = tail if tail in SETTING_KEYS else next(iter(get_close_matches(key, SETTING_KEYS, n=1, cutoff=0.6)), None)
+        like = _setting_like(key)
         why = w["key_like"].format(key=key, like=like) if like else w["key"].format(key=key)
-        fixed = like or "save_mode | must_go | ask_languages | app:timetable | source:<id> | note:<slug> | stability:<kind>"
+        if like:
+            fixed = like
+        else:
+            custom_help = True
     else:
         rule = VALUE_NEEDS.get(key) or (VALUE_NEEDS["stability:"] if key.startswith("stability:") else None)
         value = item.get("value")
         bad = (key == "save_mode" and mode_of(item) is None
                or key.startswith("stability:") and value not in ("stable", "changing")
-               or key == "ask_languages" and not (isinstance(value, list) and value)
-               or key == "app:timetable" and value not in regions()["tools"])
+               or key == "ask_languages" and ask_languages_of(item) is None
+               or key == "app:timetable" and timetable_tool_of(item) is None)
         if bad:
             why = w["value"].format(need=rule[0])
         elif key == "save_mode" and (item.get("source") or {}).get("basis") == "agent_inference":
@@ -596,6 +695,8 @@ def setting_not_in_effect(store, owner: str, item: dict, *, at: str, language: s
                 why = w["other"].format(other=chosen)
     if why is None:
         return None
+    if custom_help:
+        return dict(id=item["id"], key=key, why=why, how=w["how_custom"])
     rule = VALUE_NEEDS.get(fixed) or (VALUE_NEEDS["stability:"] if fixed.startswith("stability:") else None)
     value = (f"value {rule[0]}, " if en else rule[1]) if rule else ""
     return dict(id=item["id"], key=key, why=why, how=w["how"].format(key=fixed, value=value))

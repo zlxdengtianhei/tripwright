@@ -1447,6 +1447,15 @@ class Tripwright:
             for entry in [*changes.items, *changes.facts, *changes.pending_checks]:
                 if not set(entry.subject) <= people:
                     raise ValueError("Ledger subject is outside trip people")
+        noted = []
+        normalized_items = []
+        for item in changes.items:
+            if item.kind == consider.SETTING and (note_key := consider.auto_note_key(item.key)) is not None:
+                noted.append(consider.setting_as_note_receipt(item.id, item.key, note_key, language=language))
+                item = item.model_copy(update={"key": note_key})
+            normalized_items.append(item)
+        if noted:
+            changes = changes.model_copy(update={"items": normalized_items})
         not_recorded = []
         refused = [(item, self.ledger.stable_refusal(owner, item, Proposal(answered=event_id))) for item in changes.items]
         refused = [(item, reason) for item, reason in refused if reason]
@@ -1479,9 +1488,11 @@ class Tripwright:
                 replaced.append(dict(id=item.id, replaces=old_id, kind=kind, stability=consider.stability(kind), old=old["text"], new=item.text))
         alongside = [dict(id=entry["id"], alongside=entry["alongside"], note=ALONGSIDE[language].format(**entry))
                      for entry in applied.get("alongside", []) if entry["id"] in applied["changed"]]
+        kept_noted = [entry for entry in noted if entry["id"] in applied["changed"]]
         return dumped, dict(changed=applied["changed"], not_recorded=not_recorded, warnings=warnings, needs_replan=bool(warnings),
                             crowding=applied["crowding"], **(dict(replaced=replaced) if replaced else {}),
-                            **(dict(alongside=alongside) if alongside else {}))
+                            **(dict(alongside=alongside) if alongside else {}),
+                            **(dict(noted=kept_noted) if kept_noted else {}))
 
     def present_pack(self, owner: str, **arguments) -> dict:
         pack = packs.build(self.store, owner, trip_folder=self.trip_folder(owner), language=self._reply_language(owner), **arguments)
@@ -1564,10 +1575,12 @@ class Tripwright:
                 kind="fare", current_has_plan=bool(plan), language=language,
             )
 
+        current_trip_id = self.current_trip(owner)
+
         async def lookup():
             async with asyncio.timeout(self.query_timeout):
                 return await self.query_router.query(owner, kind, arguments, plan, zone=zone, at=now(), language=language,
-                                                     defer_trip_mismatch=defer_mismatch)
+                                                     defer_trip_mismatch=defer_mismatch, trip_id=current_trip_id)
 
         before = {record["id"] for record in self.store.all("evidence", owner)}
         try:
@@ -1863,7 +1876,7 @@ class Tripwright:
             return arguments, dict(committed=False, reason=str(error))
         return dict(arguments, changes=rest or None), dict(committed=True, draft_id=ledger["draft_id"], version=version["number"],
                                                             parts=sorted(records),
-                                                            **({k: version[k] for k in ("settings_not_in_effect",) if k in version}))
+                                                            **({k: version[k] for k in ("settings_not_in_effect", "settings_noted") if k in version}))
 
     def _propose_tool(self, owner: str, **arguments) -> dict:
         self.bound(owner)
@@ -1930,6 +1943,25 @@ class Tripwright:
                 problems.append(str(error))
         if problems:
             raise ValueError("Invalid proposal: " + " | ".join(problems))
+        settings_noted = []
+        if isinstance(arguments.get("changes"), dict) and isinstance(arguments["changes"].get("items"), list):
+            language_for_note = "en" if self._reply_language(owner) == "en" else "zh"
+            copied_items = []
+            for entry in arguments["changes"]["items"]:
+                if isinstance(entry, dict) and entry.get("kind") == consider.SETTING:
+                    note_key = consider.auto_note_key(entry.get("key", ""))
+                    if note_key is not None:
+                        updated_entry = dict(entry)
+                        updated_entry.setdefault("id", identifier("I"))
+                        settings_noted.append(consider.setting_as_note_receipt(
+                            updated_entry["id"], entry["key"], note_key, language=language_for_note
+                        ))
+                        updated_entry["key"] = note_key
+                        copied_items.append(updated_entry)
+                        continue
+                copied_items.append(entry)
+            if settings_noted:
+                arguments["changes"] = dict(arguments["changes"], items=copied_items)
         trip = self.current_trip(owner)
         if self.repository is not None and arguments.get("plan") is not None and trip and arguments["plan"].get("id") != trip:
             wanted = arguments["plan"].get("id")
@@ -1946,13 +1978,16 @@ class Tripwright:
                          refused=[*draft.get("refused", []),
                                   "Competing preferences need the user's option; commit preferences without a plan, then change the plan after the user chooses"])
             self.store.put("drafts", owner, draft)
-        if "verify" not in draft:
+        if "verify" not in draft or settings_noted:
             with self.store.transaction():
                 draft = self.store.get("drafts", owner, draft["id"])
-                pack_id = identifier("CTX")
-                shown = self.present_pack(owner, kind="wide", scenario=self.store.get("contexts", owner, draft["ctx_id"])["bundle"]["scenario"],
-                                          pack_id=pack_id, snapshot=draft["snapshot"], at=draft["snapshot"]["taken_at"], candidate=draft["id"])
-                draft["verify"] = dict(pack=shown["pack"], markdown=shown["markdown"], meta=shown["meta"], tokens=shown["tokens"])
+                if "verify" not in draft:
+                    pack_id = identifier("CTX")
+                    shown = self.present_pack(owner, kind="wide", scenario=self.store.get("contexts", owner, draft["ctx_id"])["bundle"]["scenario"],
+                                              pack_id=pack_id, snapshot=draft["snapshot"], at=draft["snapshot"]["taken_at"], candidate=draft["id"])
+                    draft["verify"] = dict(pack=shown["pack"], markdown=shown["markdown"], meta=shown["meta"], tokens=shown["tokens"])
+                if settings_noted and not draft.get("settings_noted"):
+                    draft["settings_noted"] = settings_noted
                 self.store.put("drafts", owner, draft)
         unchanged_plan = ledger_only(draft)
         notice = None
@@ -1985,6 +2020,7 @@ class Tripwright:
                     warnings=draft["checks"]["conflicts"] if unchanged_plan else [],
                     not_recorded=draft.get("not_recorded", []), notice=notice, crowding=draft["checks"].get("crowding", []),
                     possible_contradictions=draft["checks"].get("possible_contradictions", []),
+                    **(dict(settings_noted=draft["settings_noted"]) if draft.get("settings_noted") else {}),
                     verify=dict(pack_id=draft["verify"]["pack"]["pack_id"], tokens=draft["verify"]["tokens"],
                                 how=f"state(view='pack', draft_id='{draft['id']}') returns the wide pack and the complete candidate for the verifier"))
         return response
@@ -2010,6 +2046,7 @@ class Tripwright:
             undo = self._saved_say(owner, draft, version, ask_first, replay=True)
             return dict(version, accepted=True, write=self.write_ref(owner, self.outbox.find(owner, "commit", version["idempotency_key"])),
                         **(dict(tell_user=undo) if undo else {}))
+        prev_trip = self.current_trip(owner)
         idempotency_key = idempotency_key or commit_key(draft_id, accept_unverified)
         with self.store.transaction():
             prior = self.outbox.find(owner, "commit", idempotency_key)
@@ -2026,6 +2063,10 @@ class Tripwright:
                                                     **(dict(answered=version["answered"]) if version.get("answered") else {})),
                                         state="received" if self.committer else "effective")
                 notices.settle(self.store, owner, prior) if self.committer is None else None
+        if prev_trip is None:
+            new_trip = self.current_trip(owner) or (version.get("plan") or {}).get("id")
+            if new_trip is not None:
+                self.query_router.bind_trip(owner, new_trip)
         timeout = self.commit_wait if wait is None else wait
         if self.committer is not None and prior["state"] == "received" and timeout <= 0:
             self.committer.poke()  # the background loop commits and pushes it after its batch window
@@ -2054,8 +2095,10 @@ class Tripwright:
         ids = {item.get("id") for item in (draft.get("changes") or {}).get("items", [])}
         ineffective = self._settings_not_in_effect(owner, [item for item in self.store.all("items", owner) if item["id"] in ids],
                                                    self._reply_language(owner)) if ids else []
+        noted = [entry for entry in draft.get("settings_noted") or [] if entry["id"] in ids]
         return dict(version, accepted=True, write=self.write_ref(owner, prior), **(dict(lock_changes=locks) if locks else {}),
-                    **(dict(tell_user=undo) if undo else {}), **(dict(settings_not_in_effect=ineffective) if ineffective else {}))
+                    **(dict(tell_user=undo) if undo else {}), **(dict(settings_not_in_effect=ineffective) if ineffective else {}),
+                    **(dict(settings_noted=noted) if noted else {}))
 
     def _saved_say(self, owner: str, draft: dict, version: dict, ask_first: bool, *, replay: bool = False) -> dict | None:
         """The sentence the answer ends with after this commit (tell_user.say), or None. An undo: the version it went back

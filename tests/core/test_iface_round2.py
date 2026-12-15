@@ -115,8 +115,8 @@ def test_query_locations_accept_stored_ids_names_and_coordinate_objects(service,
     result = asyncio.run(service.query("alice", "transit", dict(origin=dict(name="Custom", lat=59.91, lon=10.75),
                                                                   destination=place["id"], when="2030-06-10T20:30:00+02:00")))
     assert result["connections"]
-    with pytest.raises(ValueError, match="unknown stored place.*oslo-art"):
-        asyncio.run(service.query("alice", "weather", dict(place="not-a-place", date="2030-06-10")))
+    with pytest.raises(ValueError, match="arguments.place must be a non-empty"):
+        asyncio.run(service.query("alice", "weather", dict(place="", date="2030-06-10")))
 
 
 def test_shape_refusal_collects_all_argument_groups(seeded):
