@@ -163,31 +163,62 @@ def _known_code(text: str) -> str | None:
     return None
 
 
-def _refuse_fare_place(value: str, why: str | None = None, *, field: str = "place") -> None:
+class UnmatchedPlace(ValueError):
+    """A place name or code not in the service's table, or matching more than one city (as opposed to malformed input)."""
+
+    def __init__(self, message: str, *, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _refuse_fare_place(value: str, why: str | None = None, *, field: str = "place", unmatched: bool = True) -> None:
     detail = f": {why}" if why else ""
     if field == "place":
-        raise ValueError(
+        msg = (
             f"arguments.place needs a city name (e.g. 'Munich', 'Paris') or a 3-letter IATA city code "
             f"(e.g. 'MUC', 'PAR'), got {value!r}{detail}; omit place to record the fare anyway "
             f"(reminders then clear by date), or pass a city name or 3-letter IATA city code in the table"
         )
-    raise ValueError(
-        f"arguments.{field} needs a city or airport name (e.g. 'Berlin', 'London Heathrow') or a 3-letter IATA code "
-        f"(e.g. 'BER', 'LHR'), got {value!r}{detail}; omit from/to to record the fare anyway, "
-        f"or pass a city or airport name or 3-letter IATA code in the table"
-    )
+    else:
+        msg = (
+            f"arguments.{field} needs a city or airport name (e.g. 'Berlin', 'London Heathrow') or a 3-letter IATA code "
+            f"(e.g. 'BER', 'LHR'), got {value!r}{detail}; omit from/to to record the fare anyway, "
+            f"or pass a city or airport name or 3-letter IATA code in the table"
+        )
+    if unmatched:
+        raise UnmatchedPlace(msg, reason=why or "empty or unrecognized place")
+    raise ValueError(msg)
+
+
+def _ground_canonical(city: dict) -> str:
+    """Normalize a ground_cities.yaml entry to its same-country flight_places city code when one exists
+    (e.g. Frankfurt am Main -> FRA, Prague -> PRG), else its primary ground city name (e.g. Basel, Galway)."""
+    places = flight_places()["places"]
+    cc = city.get("country")
+    omio_name = (city.get("omio") or {}).get("name")
+    candidates = ([omio_name] if omio_name else []) + list(city.get("names") or ())
+    for candidate in candidates:
+        found = placed(candidate, cc) if cc else flight_place(candidate)
+        if found is not None and not isinstance(found, Unsure) and ("city", found) in places:
+            if not cc or places[("city", found)][0] == cc:
+                return found
+    return city["names"][0]
 
 
 def fare_place(value: str, *, field: str = "place") -> str:
     """Resolve a fare's `place`, `from`, or `to` to a known IATA city/airport code (or a ground_cities.yaml city name
-    when the city only appears there, e.g. Basel), following `links`'s own place lookup. Unknown or ambiguous names
-    are refused with how to fix them (including omitting `place` or `from`/`to` for out-of-table towns)."""
+    when the city only appears there, e.g. Basel, Galway), using exact table lookup only (no first-word prefix
+    guessing). For `from`/`to`, exact sourced rail station names in `ground_cities.yaml` (e.g. "Amsterdam Centraal",
+    "Roma Termini", "Basel SBB") also resolve to their city's canonical code or ground name. Unknown or ambiguous names
+    raise `UnmatchedPlace` (a `ValueError` subclass); malformed inputs (empty or multiple codes) raise plain
+    `ValueError`."""
     def _refuse_unsure(why: str) -> None:
         if field == "place":
-            raise ValueError(f"arguments.place needs a city name or IATA city code, got {value!r}: {why}")
-        raise ValueError(
+            raise UnmatchedPlace(f"arguments.place needs a city name or IATA city code, got {value!r}: {why}", reason=why)
+        raise UnmatchedPlace(
             f"arguments.{field} needs a city or airport name or 3-letter IATA code, got {value!r}: {why}; "
-            f"or omit from/to to record the fare anyway"
+            f"or omit from/to to record the fare anyway",
+            reason=why,
         )
 
     def _from_table(name: str) -> str | None:
@@ -197,12 +228,20 @@ def fare_place(value: str, *, field: str = "place") -> str:
         return found
 
     def _ground(name: str) -> str | None:
-        key = ground_names().get(folded(name))
-        return ground_cities()[key]["names"][0] if key else None
+        f = folded(name)
+        key = ground_names().get(f)
+        if key:
+            city = ground_cities()[key]
+            return city["names"][0] if field == "place" else _ground_canonical(city)
+        if field != "place":
+            station_key = ground_station_names().get(f)
+            if station_key:
+                return _ground_canonical(ground_cities()[station_key])
+        return None
 
     text = str(value or "").strip()
     if not text:
-        _refuse_fare_place("", field=field)
+        _refuse_fare_place("", field=field, unmatched=False)
     if re.fullmatch(r"[A-Za-z]{3}", text):
         if text.isupper() or text.islower():
             result = _known_code(text) or _from_table(text)
@@ -493,9 +532,13 @@ def folded(text: str) -> str:
     return re.sub(r"[\s\-.'’]", "", plain.casefold())
 
 
+GROUND_QUALIFIED = re.compile(r"^(?P<name>.+?)\s*(?:,\s*|\(\s*)(?P<country>[A-Za-z]{2})\s*\)?$")
+
+
 @cache
 def ground_cities() -> dict[str, dict]:
-    return yaml.safe_load((files(__package__) / "ground_cities.yaml").read_text(encoding="utf-8"))["cities"]
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    return yaml.load((files(__package__) / "ground_cities.yaml").read_text(encoding="utf-8"), Loader=loader)["cities"]
 
 
 @cache
@@ -503,32 +546,110 @@ def ground_names() -> dict[str, str]:
     return {folded(name): key for key, city in ground_cities().items() for name in (key, *city["names"])}
 
 
+@cache
+def ground_station_names() -> dict[str, str]:
+    return {
+        folded(station["name"]): key
+        for key, city in ground_cities().items()
+        for station in city.get("stations") or ()
+    }
+
+
+@cache
+def _ground_countries() -> frozenset[str]:
+    return frozenset(city["country"] for city in ground_cities().values() if city.get("country"))
+
+
+@cache
+def _known_countries() -> frozenset[str]:
+    return _ground_countries() | frozenset(info[0] for info in flight_places()["places"].values() if info[0])
+
+
+@cache
+def _seed_prefix_names() -> dict[str, str]:
+    """Exact folded spellings of `main`'s original 34 hand-curated seed cities (each seed's key plus `prefix_names`
+    preserved verbatim from `main`). Used only by `ground_city_lookup`'s legacy first-word fallback so ground legs keep
+    100% of `main`'s 34-city station recognition (e.g. 'London St Pancras', 'London Victoria Coach Station', 'Wien Hbf',
+    'Firenze SMN') without widening prefix matching to newly added cities or newly added 20-language translations."""
+    return {
+        folded(name): key
+        for key, city in ground_cities().items()
+        if "prefix_names" in city
+        for name in (key, *city["prefix_names"])
+    }
+
+
+def ground_city_lookup(value: str) -> dict | None:
+    """The city a ground leg names from ground_cities.yaml:
+    1. exact folded city name or Omio-sourced rail station name across all cities (with optional ISO-2 country
+       qualifier such as 'Florence, IT'; mismatched countries return None);
+    2. for inputs without a comma or country qualifier, legacy first-word fallback restricted strictly to `main`'s
+       original 34 seed cities."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    cities = ground_cities()
+    names = ground_names()
+    stations = ground_station_names()
+    # Explicit ISO-2 country qualifier (", IT", "(US)"): country must match, never falls back across countries.
+    qualified = GROUND_QUALIFIED.match(text)
+    if qualified and qualified["country"].upper() in _known_countries():
+        cc = qualified["country"].upper()
+        inner = qualified["name"].strip()
+        f_inner = folded(inner)
+        key = names.get(f_inner) or stations.get(f_inner)
+        if key and cities[key].get("country") == cc:
+            return dict(cities[key], key=key)
+        return None
+    f = folded(text)
+    if key := names.get(f) or stations.get(f):
+        return dict(cities[key], key=key)
+    if "," in text:
+        return None
+    seed_names = _seed_prefix_names()
+    words = text.split()
+    for size in range(len(words) - 1, 0, -1):
+        if key := seed_names.get(folded(" ".join(words[:size]))):
+            return dict(cities[key], key=key)
+    return None
+
+
 def ground_city(value: str) -> dict:
-    """The city a ground leg names, from ground_cities.yaml; a station of one names its city by its first words
-    ("Paris Gare de Lyon", "Wien Hbf", 2026-12-13: refused in replays, and the host retried with the city); any other place
-    is refused, with the cities it knows."""
-    words = str(value or "").split()
-    key = next((found for size in range(len(words), 0, -1) if (found := ground_names().get(folded(" ".join(words[:size]))))),
-               None)
-    if key is None:
-        raise ValueError(f"No bus and train search city for {value!r}: the service has IDs only for "
-                         f"{', '.join(sorted(ground_cities()))}; for another place search the operator's site directly")
-    return dict(ground_cities()[key], key=key)
+    """The city a ground leg names, from ground_cities.yaml (exact folded match across all cities and Omio-sourced
+    rail/bus stations, plus `main`'s original 34-city legacy first-word fallback via `ground_city_lookup`); empty
+    input or any other place is refused."""
+    if not str(value or "").strip():
+        raise ValueError("A link needs a non-empty place")
+    found = ground_city_lookup(value)
+    if found is None:
+        total = len(ground_cities())
+        raise ValueError(
+            f"No bus and train search city for {value!r}: the service has IDs for {total} European cities "
+            f"(e.g. london, paris, vienna, rome, palermo, galway); for another place search the operator's site directly"
+        )
+    return found
 
 
-def omio_trip(origin: str, destination: str, day: str, *, currency: str | None = None) -> str:
+def omio_trip(origin: str, destination: str, day: str, *, currency: str | None = None) -> str | None:
     """Omio search results for one day, trains, buses and flights together (documented: OMIO_DOCS, read 2026-12-12, the
     link inside its tracked-link template, which opens without a partner ID). Cities by Omio's own names. Opened on
     2026-12-12 with an invented London → Paris search: "London > Paris | Omio", "Mon, Mar 15". Not opened on a phone."""
-    pairs = [("departurePosTerm", ground_city(origin)["omio"]["name"]), ("arrivalPosTerm", ground_city(destination)["omio"]["name"]),
+    start, end = ground_city(origin), ground_city(destination)
+    if "omio" not in start or "omio" not in end:
+        return None
+    pairs = [("departurePosTerm", start["omio"]["name"]), ("arrivalPosTerm", end["omio"]["name"]),
              ("departureDate", date.fromisoformat(day).isoformat()), ("currency", currency)]
     return checked(f"{OMIO}?{query_string(pairs)}")
 
 
-def flixbus_trip(origin: str, destination: str, day: str, *, adults: int = 1) -> str:
+def flixbus_trip(origin: str, destination: str, day: str, *, adults: int = 1) -> str | None:
     """FlixBus search results for one day (common format, not documented by FlixBus). Opened on 2026-12-12 with invented
-    searches: "Travel by bus from Zurich to Milan on Mon, 15 Mar", "2 Adults". Not opened on a phone."""
-    pairs = [("departureCity", ground_city(origin)["flixbus"]["id"]), ("arrivalCity", ground_city(destination)["flixbus"]["id"]),
+    searches: "Travel by bus from Zurich to Milan on Mon, 15 Mar", "2 Adults". Returns None when either known city has no
+    FlixBus city ID (e.g. Galway). Not opened on a phone."""
+    start, end = ground_city(origin), ground_city(destination)
+    if "flixbus" not in start or "flixbus" not in end:
+        return None
+    pairs = [("departureCity", start["flixbus"]["id"]), ("arrivalCity", end["flixbus"]["id"]),
              ("rideDate", date.fromisoformat(day).strftime("%d.%m.%Y")), ("adult", adults)]
     return checked(f"{FLIXBUS}?{query_string(pairs)}")
 
@@ -599,10 +720,12 @@ KINDS = {"booking": "stay", "airbnb": "stay", "hostelworld": "stay", "vio": "sta
 
 def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list[tuple[str, str, str]] | None = None,
                  place: str | None = None, checkin: str | None = None, checkout: str | None = None, adults: int = 1,
-                 rooms: int = 1, currency: str | None = None, partner: str | None = None) -> list[dict]:
+                 rooms: int = 1, currency: str | None = None, partner: str | None = None,
+                 gaps: list[dict] | None = None) -> list[dict]:
     """The fare search links for flights (`legs`, each (from, to, date)), buses and trains (`ground`, each (from, to,
     date), one search per leg) and a stay (`place`, `checkin`, `checkout`): one row per link with its site, what it
-    fills in and whether its format is documented. No network call."""
+    fills in and whether its format is documented. Ground legs with a place not in ground_cities.yaml are recorded in
+    `gaps` (when provided) instead of failing the whole call. No network call."""
     if currency is not None and not CURRENCY.fullmatch(currency):
         raise ValueError(f"currency is a three-letter ISO code such as SEK or EUR, got {currency!r}")
     rows = []
@@ -633,12 +756,37 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
             for origin, destination, outbound, back in pieces:
                 row("google-flights", "day", google_flights(origin, destination, outbound, back=back, currency=currency),
                     ["route", "dates"] + (["currency"] if currency else []), OBSERVED)
+    unlinked: list[dict] = []
     for origin, destination, day in ground or []:
         if MONTH.fullmatch(day):
             raise ValueError(f"A bus or train leg needs a full date (YYYY-MM-DD), got {day!r}")
-        row("omio", "day", omio_trip(origin, destination, day, currency=currency), ["route", "date"] + (["currency"] if currency else []),
-            DOCUMENTED)
-        row("flixbus", "day", flixbus_trip(origin, destination, day, adults=adults), ["route", "date", "adults"], OBSERVED)
+        if not str(origin or "").strip() or not str(destination or "").strip():
+            raise ValueError("A link needs a non-empty place")
+        iso_day = date.fromisoformat(day).isoformat()
+        start, end = ground_city_lookup(origin), ground_city_lookup(destination)
+        missing = [name for name, found in ((origin, start), (destination, end)) if found is None]
+        if missing:
+            listed_missing = ", ".join(repr(name) for name in missing)
+            unlinked.append({
+                "from": origin, "to": destination, "date": iso_day, "by": "ground", "missing": missing,
+                "note": (f"No Omio/FlixBus search ID for {listed_missing} in the service's table; "
+                         "search the operator's site directly."),
+            })
+            continue
+        omio_url = omio_trip(origin, destination, iso_day, currency=currency)
+        if omio_url:
+            row("omio", "day", omio_url, ["route", "date"] + (["currency"] if currency else []), DOCUMENTED)
+        flix_url = flixbus_trip(origin, destination, iso_day, adults=adults)
+        if flix_url:
+            row("flixbus", "day", flix_url, ["route", "date", "adults"], OBSERVED)
+        if not omio_url and not flix_url:
+            unlinked.append({
+                "from": origin, "to": destination, "date": iso_day, "by": "ground",
+                "missing": [origin, destination],
+                "note": "No Omio/FlixBus search ID covers both ends of this leg; search the operator's site directly.",
+            })
+    if gaps is not None:
+        gaps.extend(unlinked)
     if place is not None or checkin is not None or checkout is not None:
         if not (place and checkin and checkout):
             raise ValueError("A stay link needs place, checkin and checkout")
@@ -651,6 +799,6 @@ def search_links(*, legs: list[tuple[str, str, str]] | None = None, ground: list
         hotels = vio_stays(place, checkin, checkout, adults=adults, rooms=rooms, currency=currency) if rooms <= adults else None
         if hotels:
             row("vio", "search", hotels, ["place", "dates", "adults", "rooms"] + (["currency"] if currency else []), DOCUMENTED)
-    if not rows:
+    if not rows and not unlinked:
         raise ValueError("Give legs (flights or, with by=\"ground\", buses and trains) or place, checkin and checkout (a stay)")
     return rows

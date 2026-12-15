@@ -153,12 +153,25 @@ def test_ground_legs_and_a_stay_give_omio_flixbus_airbnb_and_hostelworld_offline
     assert service.store.all("evidence", "alice") == before
 
 
-def test_a_ground_city_without_an_id_is_refused_and_says_which_cities_it_knows(make):
+def test_a_ground_city_without_an_id_reports_unlinked_instead_of_failing_whole_call(make):
     service = make(anchored_plan(), router=offline)
-    with pytest.raises(ValueError, match="No bus and train search city for 'Atlantis'.*vienna"):
-        query(service, "links", legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-03-15", "by": "ground"}])
+    unlisted = query(service, "links", legs=[{"from": "Atlantis", "to": "Paris", "date": "2027-03-15", "by": "ground"}])
+    assert unlisted["status"] == "links" and unlisted["links"] == []
+    assert len(unlisted["unlinked"]) == 1
+    assert unlisted["unlinked"][0]["missing"] == ["Atlantis"] and "Atlantis" in unlisted["unlinked"][0]["note"]
     with pytest.raises(ValueError, match="full date"):
         query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03", "by": "ground"}])
+    # Empty or whitespace-only ground endpoints are malformed and must be refused, never swallowed into unlinked.
+    for bad_legs in (
+        [{"from": "", "to": "Paris", "date": "2027-05-10", "by": "ground"}],
+        [{"from": "Paris", "to": "   ", "date": "2027-05-10", "by": "ground"}],
+        [
+            {"from": "Paris", "to": "Vienna", "date": "2027-05-10", "by": "ground"},
+            {"from": "   ", "to": "Berlin", "date": "2027-05-11", "by": "ground"},
+        ],
+    ):
+        with pytest.raises(ValueError, match="non-empty place"):
+            query(service, "links", legs=bad_legs)
     with pytest.raises(ValueError, match="by"):
         query(service, "links", legs=[{"from": "Paris", "to": "Vienna", "date": "2027-03-15", "by": "sea"}])
     # a city written in words without by=ground is a flight leg between the two cities' codes (2026-12-12); a name

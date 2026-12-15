@@ -80,27 +80,49 @@ def test_search_links_gives_one_search_per_ground_leg_beside_the_flights():
 
 def test_every_city_in_the_table_has_names_an_omio_name_a_flixbus_id_and_sources():
     cities = links.ground_cities()
-    assert len(cities) >= 20
+    assert len(cities) >= 500
+    with_flixbus = 0
+    seen_flixbus: set[str] = set()
     for key, city in cities.items():
+        assert len(city.get("country", "")) == 2 and city["country"].isupper()
         assert city["names"] and city["omio"]["name"] and city["omio"]["source"].startswith("https://api.omio.com/")
-        assert len(city["flixbus"]["id"]) == 36 and city["flixbus"]["source"].startswith("https://global.api.flixbus.com/")
+        if "flixbus" in city:
+            with_flixbus += 1
+            fb_id = city["flixbus"]["id"]
+            assert len(fb_id) == 36 and city["flixbus"]["source"].startswith("https://global.api.flixbus.com/")
+            assert fb_id not in seen_flixbus, f"duplicate FlixBus ID {fb_id} on {key}"
+            seen_flixbus.add(fb_id)
+        for station in city.get("stations") or ():
+            assert station["name"] and station["source"].startswith("https://api.omio.com/")
         if "hostelworld" in city:
             assert isinstance(city["hostelworld"]["id"], int) and city["hostelworld"]["source"].startswith("https://www.hostelworld.com/")
         if "vio" in city:
             assert isinstance(city["vio"]["id"], int) and city["vio"]["source"] == f"https://www.vio.com/p/{city['vio']['id']}/en/" + \
                 city["vio"]["source"].split("/en/", 1)[1]
-    # no two cities answer to the same written name
-    written = [name for key, city in cities.items() for name in {links.folded(name) for name in (key, *city["names"])}]
+    assert with_flixbus >= 400
+    # no two cities answer to the same written city or station name
+    written = [name for key, city in cities.items()
+               for name in {links.folded(name) for name in (key, *city["names"], *(s["name"] for s in city.get("stations") or ()))}]
     assert len(written) == len(set(written))
 
 
-@pytest.mark.parametrize("station, city", [("Roma Termini", "rome"), ("Wien Hbf", "vienna"), ("Berlin Hbf", "berlin"),
-                                           ("Paris Gare de Lyon", "paris"), ("Venezia Santa Lucia", "venice")])
+@pytest.mark.parametrize("station, city", [("Roma Termini", "rome"), ("Wien Hbf", "vienna"),
+                                           ("Wien Hauptbahnhof", "vienna"), ("Berlin Hbf", "berlin"),
+                                           ("Paris Gare de Lyon", "paris"), ("Venezia Santa Lucia", "venice"),
+                                           ("London St Pancras", "london"), ("London Victoria Coach Station", "london"),
+                                           ("Firenze SMN", "florence"), ("Barcelona Sants", "barcelona"),
+                                           ("Palermo Centrale", "palermo"), ("Sevilla Santa Justa", "seville"),
+                                           ("Lisboa Santa Apolónia", "lisbon"), ("Porto Campanhã", "porto"),
+                                           ("Basel SBB", "basel"), ("Hamburg Hbf", "hamburg"),
+                                           ("Galway", "galway")])
 def test_a_station_named_by_its_city_first_is_that_city(station, city):
-    """Hosts send the station a timetable shows (2026-12-13: refused 24 times in replays, then retried with the city)."""
+    """Omio-sourced rail stations resolve verbatim across all cities; legacy first-word fallback stays on main's
+    original 34 seed cities verbatim (neither wider nor narrower than main)."""
     assert links.ground_city(station)["key"] == city
 
 
 def test_a_station_of_a_city_without_an_id_is_still_refused():
-    with pytest.raises(ValueError, match="No bus and train search city for 'Sevilla Santa Justa'"):
-        links.ground_city("Sevilla Santa Justa")
+    with pytest.raises(ValueError, match="No bus and train search city for 'Mittenwald Bahnhof'"):
+        links.ground_city("Mittenwald Bahnhof")
+    assert links.flixbus_trip("Galway", "Dublin", "2027-03-15") is None
+    assert "departurePosTerm=Galway" in links.omio_trip("Galway", "Dublin", "2027-03-15")

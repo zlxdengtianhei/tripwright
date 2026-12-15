@@ -55,6 +55,32 @@ def resolved(text: str) -> str | None:
     return None
 
 
+class _UnmatchedEnd(str):
+    """A leg endpoint that failed exact place lookup; stays matches it only by exact folded name, never by
+    word-prefix guessing (preventing e.g. 'Frankfurt (Oder)' or 'San Sebastián de los Reyes' from collapsing into
+    FRA or EAS)."""
+
+
+def unmatched_end(value: str) -> str:
+    return _UnmatchedEnd(str(value or "").strip())
+
+
+def ground_leg_end(value: str) -> str:
+    """Wrap a ground-leg endpoint in `_UnmatchedEnd` when neither `ground_cities.yaml` (cities or sourced stations)
+    nor exact `flight_places.tsv` knows it, so `stays.keys` never guesses another city from its first words."""
+    from tripwright.render import links
+
+    text = str(value or "").strip()
+    if not text:
+        return text
+    if links.ground_city_lookup(text) is not None:
+        return text
+    fp = links.flight_place(text)
+    if fp is not None and not isinstance(fp, links.Unsure):
+        return text
+    return _UnmatchedEnd(text)
+
+
 def keys(name, by: str | None = None) -> frozenset[str]:
     """What a place name is known as: its folded name, its bus and train city, its flight code and that airport's
     city ("BVA" and "Paris" are one place for a night: BVA is a Paris airport). On a leg by air a town's name is its
@@ -66,15 +92,34 @@ def keys(name, by: str | None = None) -> frozenset[str]:
     text = str(name or "").strip()
     if not text:
         return frozenset()
-    found = {"name:" + links.folded(text)}
-    ground = links.ground_names().get(links.folded(text))
+    f = links.folded(text)
+    found = {"name:" + f}
+    if isinstance(name, _UnmatchedEnd):
+        return frozenset(found)
+    ground = links.ground_names().get(f)
+    station_city = None if ground else links.ground_station_names().get(f)
     if ground:
         found.add("ground:" + ground)
+    elif station_city:
+        found.add("ground:" + station_city)
+        city_entry = links.ground_cities().get(station_city)
+        if city_entry:
+            places = links.flight_places()["places"]
+            canonical = links._ground_canonical(city_entry)
+            if ("city", canonical) in places:
+                found.add("code:" + canonical)
+            else:
+                cc = city_entry.get("country")
+                city_fp = links.placed(city_entry["names"][0], cc) if cc else links.flight_place(city_entry["names"][0])
+                if city_fp and not isinstance(city_fp, links.Unsure) and ("airport", city_fp) in places:
+                    if not cc or places[("airport", city_fp)][0] == cc:
+                        found.add("code:" + city_fp)
+        return frozenset(found)
     code = resolved(text)
     if code:
         places = links.flight_places()["places"]
         found.add("code:" + code)
-        town = by == "ground" or (by is None and ground)
+        town = by == "ground" or (by is None and bool(ground or station_city))
         if ("airport", code) in places and not town:
             found.add("code:" + places[("airport", code)][2])
     return frozenset(found)
@@ -155,16 +200,19 @@ def _structured_leg_end(value: str) -> str:
     """Resolve a structured fare `from`/`to` value for overnight leg matching.
     Ground-city names whose code is only an airport of a nearby bigger city keep their town name so `stays.keys` does
     not collapse a bus town into that bigger city; every other validated place uses `links.fare_place` (e.g. 'BER',
-    'KGS', 'YXU', 'FLO', 'Basel') so 3-letter city names and country-qualified secondary cities never collide."""
+    'KGS', 'YXU', 'FLO', 'AMS', 'Basel', 'Galway') so stations, 3-letter city names and country-qualified
+    secondary cities never collide. Unmatched ends are wrapped in `_UnmatchedEnd` so `stays.keys` never guesses
+    another city by word prefix."""
     from tripwright.render import links
 
     text = str(value or "").strip()
     try:
-        resolved_code = links.fare_place(text)
+        resolved_code = links.fare_place(text, field="from")
     except ValueError:
-        return text
+        return _UnmatchedEnd(text)
     places = links.flight_places()["places"]
-    if (links.ground_names().get(links.folded(text))
+    f = links.folded(text)
+    if ((links.ground_names().get(f) or links.ground_station_names().get(f))
             and ("airport", resolved_code) in places
             and ("city", resolved_code) not in places):
         return text
@@ -187,7 +235,7 @@ def claim_leg(claim, today: Date, *, date: str | None = None,
             return None
         from tripwright.render import links
         try:
-            if links.fare_place(origin) == links.fare_place(destination):
+            if links.fare_place(origin, field="from") == links.fare_place(destination, field="to"):
                 return None
         except ValueError:
             pass
@@ -209,12 +257,23 @@ def claim_leg(claim, today: Date, *, date: str | None = None,
 
 
 def shown(name: str, by: str | None = None) -> str:
-    """The name a night's place is given in the step and the stay links: the city a code or an airport belongs to
-    ("BVA" is Paris, "Wien Hbf" is Vienna); on a leg by ground a town keeps its own name."""
+    """The name a night's place is given in the step and the stay links: the city a code, an airport, or a sourced
+    rail/bus station belongs to ("BVA" is Paris, "Wien Hbf" is Vienna, "Basel SBB" is Basel); on a leg by ground a town
+    keeps its own name."""
     from tripwright.render import links
 
-    code = resolved(name)
+    if isinstance(name, _UnmatchedEnd):
+        return str(name)
     places = links.flight_places()
+    station_city = links.ground_station_names().get(links.folded(name))
+    if station_city:
+        city = links.ground_cities()[station_city]
+        canonical = links._ground_canonical(city)
+        if ("city", canonical) in places["places"]:
+            spellings = places["spellings"].get(("city", canonical))
+            return spellings[0] if spellings else city["names"][0]
+        return city["names"][0]
+    code = resolved(name)
     if not code or ("city", code) not in places["places"] and ("airport", code) not in places["places"]:
         return name
     town = by == "ground" or (by is None and links.ground_names().get(links.folded(name)))
@@ -426,11 +485,19 @@ def city_points() -> dict[str, tuple[float, float]]:
 
 
 def point(place: str) -> tuple[float, float] | None:
-    """Where a night's place is: its city's centre, an airport's city's ("BVA" is Paris), or None."""
+    """Where a night's place is: its city's centre, an airport's city's ("BVA" is Paris), or None.
+    Sourced rail/bus stations in ground_cities.yaml resolve through their city so coordinates are looked up by city."""
     from tripwright.render import links
 
-    code = resolved(place)
     places = links.flight_places()["places"]
+    station_city = links.ground_station_names().get(links.folded(place))
+    if station_city:
+        city = links.ground_cities()[station_city]
+        canonical = links._ground_canonical(city)
+        if ("city", canonical) in places:
+            return city_points().get(canonical)
+        place = city["names"][0]
+    code = resolved(place)
     if code and ("city", code) not in places and ("airport", code) in places:
         code = places[("airport", code)][2]
     return city_points().get(code) if code else None

@@ -198,6 +198,7 @@ def test_web_evidence_fare_cli_date_and_place_flags(tmp_path, capsys, monkeypatc
     assert payload_leg["evidence"]["to"] == "HEL"
     assert payload_leg["evidence"]["date"] == "2027-06-18"
 
+    # Out-of-table small towns in `--from`/`--to` still record the fare and list `unmatched`, while malformed multi-code inputs still fail.
     assert main([
         "--db", str(database), "query", "web_evidence",
         "--type", "fare", "--read-from", "connector",
@@ -205,10 +206,24 @@ def test_web_evidence_fare_cli_date_and_place_flags(tmp_path, capsys, monkeypatc
         "--quote", "99 EUR", "--claim", "Mittenwald-Hallstatt 2027-06-18",
         "--date", "2027-06-18", "--from", "Mittenwald", "--to", "Hallstatt",
         "--providers", "synthetic",
+    ]) == 0
+    unmatched_leg = json.loads(capsys.readouterr().out)
+    assert unmatched_leg["status"] == "sourced"
+    assert [(u["field"], u["value"]) for u in unmatched_leg["unmatched"]] == [
+        ("from", "Mittenwald"), ("to", "Hallstatt"),
+    ]
+
+    assert main([
+        "--db", str(database), "query", "web_evidence",
+        "--type", "fare", "--read-from", "connector",
+        "--url", "https://www.kiwi.com/multi-leg-cli",
+        "--quote", "99 EUR", "--claim", "VIE-MUC 2027-06-18",
+        "--date", "2027-06-18", "--from", "VIE-MUC", "--to", "HEL",
+        "--providers", "synthetic",
     ]) == 1
     refused_leg = capsys.readouterr()
     assert refused_leg.out == ""
-    assert "omit from/to" in refused_leg.err and "3-letter IATA" in refused_leg.err
+    assert "more than one code" in refused_leg.err and "omit from/to" in refused_leg.err
 
 
 

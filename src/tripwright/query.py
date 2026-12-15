@@ -239,7 +239,7 @@ class Arguments(BaseModel):
         "London Heathrow; the service turns them into codes and says which), and YYYY-MM-DD, or YYYY-MM for a month of "
         "prices. One leg is one way; two legs, the second back to the first's origin, are a return; anything else is "
         "an open jaw (up to 6 legs). by=\"ground\" makes a leg a bus and train search (Omio, FlixBus) between two cities "
-        "named in words, e.g. Paris to Vienna, each leg its own search; a city the service has no ID for is refused."))
+        "named in words, e.g. Paris to Vienna, each leg its own search; an unlisted place is reported under unlinked."))
     checkin: str | None = Field(default=None, description="links: a stay's first night, YYYY-MM-DD.")
     checkout: str | None = Field(default=None, description="links: the day a stay ends, YYYY-MM-DD.")
     adults: int | None = Field(default=None, ge=1, le=9, description="links: adults travelling; default 1.")
@@ -432,6 +432,10 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                         try:
                             resolved_codes[field_name] = links.fare_place(raw_val, field=field_name)
                             resolved_ends[field_name] = raw_val.strip()
+                        except links.UnmatchedPlace:
+                            # Keep the fare instead of dropping it: unrecognized towns or bare stations are stored
+                            # verbatim and surfaced in the response's `unmatched` list.
+                            resolved_ends[field_name] = raw_val.strip()
                         except ValueError as error:
                             problems.append(str(error))
                 if has_web_from != has_web_to:
@@ -448,6 +452,14 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                         f"resolve to the same place ({resolved_codes['from']}); pass two different city or airport "
                         f"names or 3-letter IATA codes for a travel leg, use arguments.place for a stay, or omit "
                         f"from/to to record the fare anyway"
+                    )
+                elif ("from" in resolved_ends and "to" in resolved_ends
+                      and "from" not in resolved_codes and "to" not in resolved_codes
+                      and links.folded(resolved_ends["from"]) == links.folded(resolved_ends["to"])):
+                    problems.append(
+                        f"arguments.from ({resolved_ends['from']!r}) and arguments.to ({resolved_ends['to']!r}) "
+                        f"name the same place; pass two different places for a travel leg, use arguments.place for a "
+                        f"stay, or omit from/to to record the fare anyway"
                     )
                 if has_web_place:
                     problems.append(
@@ -1745,9 +1757,20 @@ def _same_web_record(record: dict, new: dict) -> bool:
                 return False
             from tripwright.render import links
             try:
-                if links.fare_place(old_val, field=field) != links.fare_place(new_val, field=field):
-                    return False
+                old_resolved = links.fare_place(old_val, field=field)
             except ValueError:
+                old_resolved = None
+            try:
+                new_resolved = links.fare_place(new_val, field=field)
+            except ValueError:
+                new_resolved = None
+            if old_resolved is not None and new_resolved is not None:
+                if old_resolved != new_resolved:
+                    return False
+            elif old_resolved is None and new_resolved is None:
+                if links.folded(old_val) != links.folded(new_val):
+                    return False
+            else:
                 return False
     return True
 
@@ -1778,25 +1801,45 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
     place = arguments.get("place")
     if isinstance(place, dict):
         place = place.get("name")
+    unlinked: list[dict] = []
     try:
         rows = links.search_links(legs=legs or None, ground=ground or None, place=place, checkin=arguments.get("checkin"), checkout=arguments.get("checkout"),
                                   adults=arguments.get("adults", 1), rooms=arguments.get("rooms", 1), currency=arguments.get("currency"),
-                                  partner=os.environ.get("TRIPWRIGHT_SKYSCANNER_PARTNER_ID") or None)
+                                  partner=os.environ.get("TRIPWRIGHT_SKYSCANNER_PARTNER_ID") or None, gaps=unlinked)
     except ValueError as error:
         raise ValueError(f"Invalid query arguments: {error}") from None
+    if unlinked and language == "zh":
+        for gap in unlinked:
+            listed = "、".join(repr(place) for place in gap["missing"])
+            gap["note"] = f"服务表里没有 {listed} 的 Omio/FlixBus 搜索号，请到运营方网站直接搜。"
     names = {"skyscanner": "Skyscanner", "google-flights": "Google Flights", "booking": "Booking.com", "omio": "Omio",
              "flixbus": "FlixBus", "airbnb": "Airbnb", "hostelworld": "Hostelworld", "vio": "Vio"}
     views = dict(zh=dict(day="当天结果", month="整月价格", multicity="多程", search="搜索结果"),
                  en=dict(day="results", month="month of prices", multicity="multi-city", search="search results"))["zh" if language == "zh" else "en"]
-    summary = ("比价链接（已填好行程与日期；价格在页面上，服务没查价）：" if language == "zh" else
-               "Fare search links (route and dates filled in; prices are on the pages, the service looked up none): ") + \
-        ("；" if language == "zh" else "; ").join(f"{names[row['site']]} {views[row['view']]}" for row in rows)
+    if rows:
+        summary = ("比价链接（已填好行程与日期；价格在页面上，服务没查价）：" if language == "zh" else
+                   "Fare search links (route and dates filled in; prices are on the pages, the service looked up none): ") + \
+            ("；" if language == "zh" else "; ").join(f"{names[row['site']]} {views[row['view']]}" for row in rows)
+        if unlinked:
+            summary += (f"；另有 {len(unlinked)} 段无地面搜索号，请到运营方网站搜（见 unlinked）" if language == "zh" else
+                        f"; {len(unlinked)} ground leg(s) have no search ID in the table — search the operator's site directly (see unlinked)")
+    else:
+        summary = (f"暂无可生成的地面搜索链接（{len(unlinked)} 段在服务表里无搜索号，请到运营方网站搜，见 unlinked）。" if language == "zh" else
+                   f"No prefilled ground search links ({len(unlinked)} leg(s) have no search ID in the table; search the operator's site directly, see unlinked).")
     # a name given for a flight leg, and the code the link used for it (2026-12-12), so the host can say which airport
     codes = {given: links.code(given) for origin, destination, _ in legs for given in (origin, destination)
              if links.code(given) != given.strip().upper()}
     # the next step written out (2026-12-12): hosts given only FARE_NOTICE recorded no price
     from tripwright import fares, stays
-    own = [(leg["from"], leg["to"], leg["date"], leg_by(leg.get("by", "air"))) for leg in arguments.get("legs") or []]
+    own = [
+        (
+            stays.ground_leg_end(leg["from"]) if leg_by(leg.get("by", "air")) == "ground" else leg["from"],
+            stays.ground_leg_end(leg["to"]) if leg_by(leg.get("by", "air")) == "ground" else leg["to"],
+            leg["date"],
+            leg_by(leg.get("by", "air")),
+        )
+        for leg in arguments.get("legs") or []
+    ]
     every = list(dict.fromkeys(own + list(seen or [])))
     found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
     # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
@@ -1807,8 +1850,27 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
         told.update(stays.night_key(night) for night in found)
     stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
         if found else {}
-    return dict(status="links", kind="links", **stay, links=rows, summary=summary, notice=FARE_NOTICE,
+    return dict(status="links", kind="links", **stay, links=rows, **({"unlinked": unlinked} if unlinked else {}),
+                summary=summary, notice=FARE_NOTICE,
                 record=fares.RECORD["zh" if language == "zh" else "en"], **({"codes": codes} if codes else {}))
+
+
+def _unmatched_fare_places(evidence: dict) -> list[dict]:
+    """Return any `from`/`to` ends on a recorded fare that did not match the service's place table."""
+    if evidence.get("type") != "fare":
+        return []
+    from tripwright.render import links
+
+    unmatched = []
+    for field in ("from", "to"):
+        value = evidence.get(field)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            links.fare_place(value, field=field)
+        except links.UnmatchedPlace as error:
+            unmatched.append({"field": field, "value": value, "reason": error.reason})
+    return unmatched
 
 
 def fare_cite(evidence: dict, language: str, zone: str | None) -> dict:
@@ -1870,11 +1932,20 @@ class QueryRouter:
 
     def _remember_legs(self, owner: str, arguments: dict):
         """Keep a links call's legs for this session (before they are checked: a refused ground city is still where the
-        user goes)."""
+        user goes). Empty ends are skipped, and unlinked ground ends without an exact flight_places match stay
+        exact-only so stays never guesses another city from their first words."""
+        from tripwright import stays
+
         legs = [leg for leg in arguments.get("legs") or [] if isinstance(leg, dict)]
         kept = [(stamp, leg) for stamp, leg in self.links_legs.get(owner, []) if time.time() - stamp < 12 * 3600]
-        kept += [(time.time(), (str(leg.get("from") or ""), str(leg.get("to") or ""), str(leg.get("date") or ""),
-                                leg_by(leg.get("by", "air")))) for leg in legs]
+        for leg in legs:
+            origin, destination = str(leg.get("from") or ""), str(leg.get("to") or "")
+            if not origin.strip() or not destination.strip():
+                continue
+            way = leg_by(leg.get("by", "air"))
+            if way == "ground":
+                origin, destination = stays.ground_leg_end(origin), stays.ground_leg_end(destination)
+            kept.append((time.time(), (origin, destination, str(leg.get("date") or ""), way)))
         self.links_legs[owner] = kept
 
     def _session_legs(self, owner: str) -> list[tuple]:
@@ -2684,6 +2755,8 @@ class QueryRouter:
             except PageUnavailable as error:
                 check = f"The page could not be checked: {error.reason}"
         evidence = web_record(arguments, quote_found=found, check=check)
+        unmatched = _unmatched_fare_places(evidence)
+        unmatched_extra = {"unmatched": unmatched} if unmatched else {}
         if defer_trip_mismatch is not None and evidence.get("type") == "fare":
             with self.store.lock:
                 earlier = next((record for record in self._pending_fares(owner) if _same_web_record(record, evidence)), None)
@@ -2698,7 +2771,7 @@ class QueryRouter:
                        if language == "zh" else
                        f"Held fare {evidence['id']} outside current trip {defer_trip_mismatch.get('current')}: {evidence['claim']}")
             return dict(status="sourced" if counted else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
-                        evidence=evidence, quote_found=evidence.get("quote_found"), counts_as_checked=counted,
+                        evidence=evidence, **unmatched_extra, quote_found=evidence.get("quote_found"), counts_as_checked=counted,
                         **({"reused": True} if reused else {}), stored_in_trip=None,
                         trip_mismatch=defer_trip_mismatch, summary=summary,
                         notice=defer_trip_mismatch.get("say") or "Held in session only: fare date belongs to another trip.")
@@ -2708,7 +2781,7 @@ class QueryRouter:
         if earlier is not None:
             words = ("已存过 {id}（{when} 读的同一页同一句），没再记" if language == "zh" else "Already recorded as {id} (the same page and quote, read {when}); not recorded again")
             return dict(status="sourced" if earlier.get("counts_as_checked") else "unverified", kind="web_evidence",
-                        **fare_cite(earlier, language, zone), evidence=earlier,
+                        **fare_cite(earlier, language, zone), evidence=earlier, **unmatched_extra,
                         quote_found=earlier.get("quote_found"), counts_as_checked=earlier.get("counts_as_checked", False), reused=True,
                         summary=words.format(id=earlier["id"], when=earlier.get("fetched_at")),
                         notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
@@ -2722,8 +2795,13 @@ class QueryRouter:
                    f"{'可以写核过，要带原句' if counted else '不算核过：' + why}）" if language == "zh" else
                    f"Recorded {evidence['id']}: {evidence['claim']} ({evidence['source']}, {quote_word}; "
                    f"{'may be called checked, with the quote' if counted else 'not checked: ' + evidence['not_counted']})")
+        if unmatched:
+            labels = ("、".join(f"{u['field']}={u['value']!r}" for u in unmatched) if language == "zh" else
+                      ", ".join(f"{u['field']}={u['value']!r}" for u in unmatched))
+            summary += (f"；注意：{labels} 未对上服务地名表，票价已记下（见 unmatched）" if language == "zh" else
+                        f"; note: {labels} did not match the service's place table (fare still recorded; see unmatched)")
         response = dict(status="sourced" if counted else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
-                        evidence=evidence, quote_found=found,
+                        evidence=evidence, **unmatched_extra, quote_found=found,
                         counts_as_checked=counted, summary=summary,
                         notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
         if not counted:

@@ -236,15 +236,16 @@ def test_fares_recorded_first_and_the_ground_leg_sent_after_put_the_night_in_the
     assert nights == [("Paris", "2027-04-09"), ("Lyon", "2027-04-10")]
 
 
-def test_a_refused_links_call_still_counts_its_legs(make, monkeypatch):
-    """A ground city the service has no ID for is refused, and the user still goes there."""
+def test_an_unlinked_ground_leg_still_counts_its_legs_and_returns_stay(make, monkeypatch):
+    """A ground city the service has no ID for goes to `unlinked` without failing, and still joins session legs."""
     monkeypatch.setenv("TRIPWRIGHT_NOW", "2027-03-01T10:00:00+01:00")
     service = make(None, router=offline)
-    with pytest.raises(ValueError, match="No bus and train search city"):
-        query(service, "links", legs=[{"from": "Sevilla Santa Justa", "to": "Córdoba", "date": "2027-06-15",
-                                       "by": "train"}])
-    told = fare(service, "LHR→SVQ, 14 Jun 2027, dep 17:50 arr 21:30, 1 adult")
-    assert [(night["place"], night["checkin"]) for night in told["stay"]["nights"]] == [("Sevilla", "2027-06-14")]
+    res = query(service, "links", legs=[{"from": "Innsbruck Hbf", "to": "Mittenwald", "date": "2027-06-15",
+                                         "by": "train"}])
+    assert res["status"] == "links" and res["links"] == []
+    assert res["unlinked"][0]["missing"] == ["Mittenwald"]
+    told = fare(service, "LHR→INN, 14 Jun 2027, dep 17:50 arr 21:30, 1 adult")
+    assert [(night["place"], night["checkin"]) for night in told["stay"]["nights"]] == [("Innsbruck", "2027-06-14")]
 
 
 def test_a_flight_fare_alone_and_a_round_trip_tell_no_night(make, monkeypatch):
