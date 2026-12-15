@@ -3089,92 +3089,21 @@ class QueryRouter:
             self._geocode_cache.pop(next(iter(self._geocode_cache)))
         return sourced
 
-    _AREA_CATEGORIES = frozenset({"boundary", "place"})
-    _POI_PLACE_TYPES = frozenset({"house", "plot", "isolated_dwelling"})
-    _ADMIN_WRAPPER_WORDS = frozenset({
-        "arrondissement", "métropole", "metropole", "commune", "canton", "bezirk", "kreis", "landkreis",
-        "stadt", "stadtbezirk", "gemeinde", "municipio", "comune", "district", "municipality", "borough",
-        "metro", "metropolitan", "city", "town", "village", "prefecture", "province", "region", "county",
-        "greater", "de", "du", "des", "of", "von", "di", "d", "la", "le", "les", "the",
-    })
-
-    @classmethod
-    def _is_area_place(cls, place: Place) -> bool:
-        cat = (place.category or "").casefold()
-        if cat == "boundary":
-            return True
-        if cat == "place":
-            return (place.place_type or "").casefold() not in cls._POI_PLACE_TYPES
-        return False
-
-    @classmethod
-    def _is_poi_place(cls, place: Place) -> bool:
-        return place.category is not None and not cls._is_area_place(place)
-
-    @classmethod
-    def _is_admin_wrapper(cls, first_name: str, second_name: str) -> bool:
-        words_a = re.findall(r"[^\W\d_]+", first_name.casefold())
-        words_b = re.findall(r"[^\W\d_]+", second_name.casefold())
-        if not words_a or not words_b or words_a == words_b:
-            return False
-        short, long = (words_a, words_b) if len(words_a) < len(words_b) else (words_b, words_a)
-        for start in range(len(long) - len(short) + 1):
-            if long[start:start + len(short)] == short:
-                rest = long[:start] + long[start + len(short):]
-                if rest and all(tok in cls._ADMIN_WRAPPER_WORDS for tok in rest):
-                    return True
-        return False
-
-    @classmethod
-    def _is_duplicate_place(cls, first: Place, second: Place) -> bool:
-        """Whether two geocoder hits represent the same physical place rather than distinct branches or venues:
-        1) identical provider `id` or OSM object (`osm_ref`);
-        2) identical full address/label within 100 m (e.g. OSM building polygon + shop node for the same store);
-        3) for non-POI area/settlement hits only: within 25 km with identical full hierarchy (>=2 parts) or an
-           extra subordinate administrative level (ordered subsequence), or a city center and its administrative
-           district wrapper sharing the same region and country (<=5 km, or <=15 km when both are known areas).
-        Distance alone never collapses distinct venues/branches."""
-        if first.id and second.id and first.id == second.id:
-            return True
-        if first.osm_ref and second.osm_ref and first.osm_ref == second.osm_ref:
-            return True
-        parts_a = [re.sub(r"\s+", " ", part).strip().casefold() for part in first.name.split(",") if part.strip()]
-        parts_b = [re.sub(r"\s+", " ", part).strip().casefold() for part in second.name.split(",") if part.strip()]
-        dist = kilometres((first.lat, first.lon), (second.lat, second.lon))
-        if parts_a and parts_a == parts_b and dist <= 0.1:
-            return True
-        if cls._is_poi_place(first) or cls._is_poi_place(second):
-            return False
-        both_area = cls._is_area_place(first) and cls._is_area_place(second)
-        if len(parts_a) >= 2 and parts_a == parts_b and dist <= 25.0:
-            return True
-        has_digits = any(any(ch.isdigit() for ch in part) for part in (*parts_a, *parts_b))
-        if dist <= 25.0 and len(parts_a) >= 2 and len(parts_b) >= 2 and parts_a[0] == parts_b[0] and parts_a[-1] == parts_b[-1]:
-            shorter, longer = (parts_a, parts_b) if len(parts_a) <= len(parts_b) else (parts_b, parts_a)
-            it = iter(longer)
-            if all(part in it for part in shorter):
-                if both_area:
-                    return True
-                if not has_digits:
-                    extras, idx = [], 0
-                    for part in longer:
-                        if idx < len(shorter) and part == shorter[idx]:
-                            idx += 1
-                        else:
-                            extras.append(part)
-                    shared_tokens = {tok for part in shorter for tok in re.findall(r"[^\W\d_]+", part)}
-                    if all(any(tok in shared_tokens for tok in re.findall(r"[^\W\d_]+", ex)) for ex in extras):
-                        return True
-        if len(parts_a) >= 3 and len(parts_b) >= 3 and parts_a[-2:] == parts_b[-2:] and dist <= (15.0 if both_area else 5.0):
-            if (both_area or not has_digits) and cls._is_admin_wrapper(parts_a[0], parts_b[0]):
-                return True
+    @staticmethod
+    def _is_duplicate_place(first: Place, second: Place) -> bool:
+        """Whether two geocoder hits represent the exact same OSM object (`osm_type`/`osm_id`), or — for non-OSM
+        stubs lacking `osm_ref` — have identical coordinates. Never guesses by distance or administrative hierarchy."""
+        if first.osm_ref and second.osm_ref:
+            return first.osm_ref == second.osm_ref
+        if not first.osm_ref and not second.osm_ref:
+            return (first.lat, first.lon) == (second.lat, second.lon)
         return False
 
     async def _resolve_named_place(self, said: str, kind: str, plan: dict | None, language: str, *,
                                    fresh: bool = False) -> tuple[Place | None, dict]:
         """Resolve a non-stored city/place name via `self.geocode` for `weather` and `opening`.
-        Collapses only same-physical-place duplicates (identical id/OSM object, exact same address within 100 m,
-        or non-POI administrative/city duplicates) so distinct branches and same-name venues stay in `candidates`.
+        Deduplicates only identical OSM objects (or identical coordinates for non-OSM stubs), listing all other
+        hits in `candidates` while using the first hit in `resolved_place`.
         Returns `(chosen_place, info_fields)` or `(None, unverified_response)` when not found."""
         sourced = await self._geocode_place(said, fresh=fresh)
         hits = list(sourced.value or [])
@@ -3206,11 +3135,11 @@ class QueryRouter:
             cands = [dict(name=p.name, lat=p.lat, lon=p.lon, **({"id": p.id} if p.id else {})) for p in distinct]
             if language == "zh":
                 listed = "；".join(f"{c['name']}（{c['lat']:.4f}, {c['lon']:.4f}）" for c in cands)
-                summary = (f"「{said}」匹配到 {len(cands)} 处不同地点，本次按 {chosen.name}（{chosen.lat:.4f}, {chosen.lon:.4f}）查询；"
+                summary = (f"「{said}」匹配到 {len(cands)} 处候选，本次按首位 {chosen.name}（{chosen.lat:.4f}, {chosen.lon:.4f}）查询；"
                            f"如指别处，请补充国家/地区名或将对应候选的 {{name, lat, lon}} 传入 place 重查。候选：{listed}。")
             else:
                 listed = "; ".join(f"{c['name']} ({c['lat']:.4f}, {c['lon']:.4f})" for c in cands)
-                summary = (f"{said!r} matched {len(cands)} distinct places; used {chosen.name} ({chosen.lat:.4f}, {chosen.lon:.4f}). "
+                summary = (f"{said!r} matched {len(cands)} candidates; used first hit {chosen.name} ({chosen.lat:.4f}, {chosen.lon:.4f}). "
                            f"If you meant another place, add a country/region or pass its {{name, lat, lon}} as place. "
                            f"Candidates: {listed}.")
             info.update(ambiguous=True, candidates=cands, summary=summary)

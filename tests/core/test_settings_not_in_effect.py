@@ -37,12 +37,20 @@ def test_a_save_mode_that_counts_says_nothing_and_switches(trip):
     ("stability:food", "sometimes", "stable or changing"),
     ("ask_languages", "de", "language codes"),
     ("note", "x", "不是服务会读的设置"),
-    ("languages", ["de"], "像是「ask_languages」"),
+    ("setting:ask_languages", ["de"], "像是「ask_languages」"),
 ])
 def test_the_same_check_holds_for_every_setting_key(trip, key, value, why):
     turn = said(trip, key=key, value=value, text="设置")
     [entry] = turn["recorded"]["not_in_effect"]
     assert why in entry["why"], entry
+
+
+def test_close_custom_setting_key_is_noted_with_hint_instead_of_blocked(trip):
+    turn = said(trip, key="languages", value=["de"], text="设置")
+    assert "not_in_effect" not in turn["recorded"], turn["recorded"]
+    [noted] = turn["recorded"]["noted"]
+    assert noted["key"] == "note:languages" and noted["like"] == "ask_languages"
+    assert "若你要的是 ask_languages，请改记 key=ask_languages" in noted["note"]
 
 
 def test_valid_settings_of_other_keys_say_nothing(trip):

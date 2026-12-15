@@ -28,18 +28,16 @@ class NominatimProvider(HTTPProvider):
                 raise ValueError("Expected geocoding list")
             results = []
             for item in payload:
-                osm_type, osm_id = item.get("osm_type"), item.get("osm_id")
-                osm_ref = f"{osm_type}/{osm_id}" if osm_type and osm_id is not None else None
-                category = item.get("category") or item.get("class")
-                place_type = item.get("type")
+                osm_type = str(item.get("osm_type") or "").strip().lower()
+                raw_osm_id = item.get("osm_id")
+                osm_id = str(raw_osm_id).strip() if raw_osm_id is not None else ""
+                osm_ref = f"{osm_type}/{osm_id}" if osm_type and osm_id else None
                 place = Place(
                     item["display_name"],
                     float(item["lat"]),
                     float(item["lon"]),
                     str(item["place_id"]),
-                    osm_ref=str(osm_ref) if osm_ref else None,
-                    category=str(category) if category else None,
-                    place_type=str(place_type) if place_type else None,
+                    osm_ref=osm_ref,
                 )
                 validate_place(place)
                 results.append(place)
