@@ -153,3 +153,47 @@ def test_a_ground_leg_without_search_links_still_points_to_virail(service):
         from tripwright.query import fare_links
         result = fare_links(dict(legs=[dict(**{"from": "Nowhereville", "to": "Lyon", "date": "2027-03-17", "by": "ground"})]), language)
         assert result["unlinked"] and all(gap["note"].endswith(line) for gap in result["unlinked"])
+
+
+def test_quote_prices_parses_amounts_currencies_and_ignores_dates_times_and_words():
+    from decimal import Decimal
+
+    for raw, expected in (
+        ("24.99 EUR", ((Decimal("24.99"), "EUR"),)),
+        ("price 24.99 EUR", ((Decimal("24.99"), "EUR"),)),
+        ("EUR 24.99", ((Decimal("24.99"), "EUR"),)),
+        ("24.99 EUR.", ((Decimal("24.99"), "EUR"),)),
+        ("  24.99  eur ", ((Decimal("24.99"), "EUR"),)),
+        ("€24.99", ((Decimal("24.99"), "EUR"),)),
+        ("24,99 €", ((Decimal("24.99"), "EUR"),)),
+        ("€24.99 EUR", ((Decimal("24.99"), "EUR"),)),
+        ("124.99 EUR", ((Decimal("124.99"), "EUR"),)),
+        ("24.99 USD", ((Decimal("24.99"), "USD"),)),
+        ("$24.99", ((Decimal("24.99"), "USD"),)),
+        ("$24.99 CAD", ((Decimal("24.99"), "CAD"),)),
+        ("CA$24.99", ((Decimal("24.99"), "CAD"),)),
+        ("£24.99", ((Decimal("24.99"), "GBP"),)),
+        ("1 258 kr", ((Decimal("1258"), "KR"),)),
+        ("1,258 kr", ((Decimal("1258"), "KR"),)),
+        ("1.250,50 EUR", ((Decimal("1250.50"), "EUR"),)),
+        ("1,250.50 EUR", ((Decimal("1250.50"), "EUR"),)),
+        ("EUR 140/night", ((Decimal("140"), "EUR"),)),
+        ("2027-04-09 EUR 24.99", ((Decimal("24.99"), "EUR"),)),
+        ("14:30 EUR 24.99", ((Decimal("24.99"), "EUR"),)),
+        ("12.05.2027 EUR 24.99", ((Decimal("24.99"), "EUR"),)),
+        ("Day 2 - 24.99 EUR", ((Decimal("24.99"), "EUR"),)),
+        ("EUR 24.99 - 10% off", ((Decimal("24.99"), "EUR"),)),
+        ("24.99–34.99 EUR", ((Decimal("24.99"), "EUR"), (Decimal("34.99"), "EUR"))),
+        ("EUR 24.99-34.99", ((Decimal("24.99"), "EUR"), (Decimal("34.99"), "EUR"))),
+        ("EUR 24.99 USD 30.00", ((Decimal("24.99"), "EUR"), (Decimal("30.00"), "USD"))),
+        ("Hotel €80 per night, €561 per stay", ((Decimal("80"), "EUR"), (Decimal("561"), "EUR"))),
+        ("London Heathrow → New York, 15 Mar, direct: 3 210 SEK", ((Decimal("3210"), "SEK"),)),
+        ("500 TRY", ((Decimal("500"), "TRY"),)),
+        ("24.99 欧元", ((Decimal("24.99"), "EUR"),)),
+    ):
+        assert fares.quote_prices(raw) == expected, raw
+
+    assert fares.quote_prices("24 EUR") == fares.quote_prices("24.00 EUR")
+
+    for unparseable in ("Sold out", "24.99", "124.99", "24.99 all included", "try 24.99", "24.99 eurostar", "2 欧洲", ""):
+        assert fares.quote_prices(unparseable) == (), unparseable

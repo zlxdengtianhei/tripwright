@@ -15,6 +15,8 @@ the price (2026-12-12).
 from __future__ import annotations
 
 import re
+import unicodedata
+from decimal import Decimal
 
 # Words of a price question: a price or budget, buying a ticket, a stay, a currency, or a fare site by name. Not a
 # flight or a departure alone: "how do I get to my 10:05 flight" asks for a way, not for a price.
@@ -109,3 +111,126 @@ def cite(evidence: dict, language: str, zone: str | None = None) -> str:
     if site:
         return f"（{site}，{stamp} 查）" if language != "en" else f"({site}, looked up {stamp})"
     return f"（{stamp} 查）" if language != "en" else f"(looked up {stamp})"
+
+
+# Canonical fare-quote price extraction (D-71, 2026-12-15): used by query._same_web_record to decide whether two
+# `type="fare"` records state the same price across real pages, replaced prefilled pages, and unlinked records.
+# Ambiguous symbols keep distinct keys (`kr` -> "KR", bare `¥` -> "¥") unless paired with an explicit ISO-4217 code
+# so e.g. SEK never collapses into NOK and JPY never collapses into CNY.
+_CURRENCY_ALIASES = {
+    "us$": "USD", "usd$": "USD",
+    "ca$": "CAD", "cad$": "CAD", "c$": "CAD",
+    "au$": "AUD", "aud$": "AUD", "a$": "AUD",
+    "nz$": "NZD", "nzd$": "NZD",
+    "hk$": "HKD", "hkd$": "HKD",
+    "sg$": "SGD", "sgd$": "SGD", "s$": "SGD",
+    "nt$": "TWD", "twd$": "TWD",
+    "mx$": "MXN", "r$": "BRL",
+    "jp¥": "JPY", "cn¥": "CNY",
+    "sfr.": "CHF", "sfr": "CHF", "fr.": "CHF",
+    "€": "EUR", "£": "GBP", "$": "USD", "¥": "¥",
+    "₹": "INR", "₩": "KRW", "₺": "TRY", "฿": "THB",
+    "₫": "VND", "₱": "PHP", "₪": "ILS", "₴": "UAH",
+    "kč": "CZK", "zł": "PLN", "kr.": "KR", "kr": "KR",
+    "euro": "EUR", "euros": "EUR",
+    "欧元": "EUR", "欧": "EUR", "美元": "USD", "英镑": "GBP",
+    "瑞典克朗": "SEK", "挪威克朗": "NOK", "丹麦克朗": "DKK", "克朗": "KR",
+    "瑞士法郎": "CHF", "瑞郎": "CHF", "日元": "JPY", "人民币": "CNY",
+    "rmb": "CNY",
+}
+_ISO_CASE_INSENSITIVE = (
+    "EUR", "USD", "GBP", "SEK", "NOK", "DKK", "CHF", "PLN", "CZK", "HUF", "ISK",
+    "RON", "BGN", "HRK", "RSD", "UAH", "CAD", "AUD", "NZD", "JPY", "CNY", "RMB",
+    "HKD", "SGD", "KRW", "INR", "THB", "BRL", "MXN", "ZAR", "AED", "SAR", "ILS",
+    "TWD", "MYR", "IDR", "PHP", "VND", "BAM", "MKD", "MDL", "EGP", "QAR", "CLP",
+    "COP", "ARS", "UYU", "NGN", "KES", "PKR", "BDT", "LKR",
+)
+# ISO codes that also spell common words or airport codes require ALL-CAPS so "24.99 all included" never matches ALL.
+_ISO_UPPER_ONLY = ("TRY", "ALL", "GEL", "PEN", "MAD", "BHD", "KWD", "OMR", "TOP", "CUP", "BOB", "SOS")
+_ISO_PAT = (
+    r"(?<![A-Za-z])(?:"
+    + r"(?i:" + "|".join(_ISO_CASE_INSENSITIVE) + r")"
+    + r"|" + "|".join(_ISO_UPPER_ONLY)
+    + r")(?![A-Za-z])"
+)
+_CURRENCY_PAT = (
+    r"(?:"
+    + r"(?<![A-Za-z])(?i:US\$|USD\$|CA\$|CAD\$|C\$|AU\$|AUD\$|A\$|NZ\$|NZD\$|HK\$|HKD\$|SG\$|SGD\$|S\$|NT\$|TWD\$|MX\$|R\$|JP¥|CN¥)"
+    + r"|(?<![A-Za-z])(?i:SFr\.?|Fr\.)(?![A-Za-z])"
+    + r"|(?<![A-Za-z])(?i:kč|zł|kr\.?)(?![A-Za-z])"
+    + r"|(?<![A-Za-z])Ft(?![A-Za-z])"
+    + r"|" + _ISO_PAT
+    + r"|(?<![A-Za-z])(?i:euros?)(?![A-Za-z])"
+    + r"|瑞典克朗|挪威克朗|丹麦克朗|瑞士法郎|人民币|欧元|美元|英镑|克朗|瑞郎|日元|欧(?!洲)"
+    + r"|[€£$¥₹₩₺฿₫₱₪₴]"
+    + r")"
+)
+_AMOUNT_CORE = (
+    r"(?:"
+    + r"\d{1,3}(?:,\d{3})+(?:\.\d+)?"
+    + r"|[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?"
+    + r"|[1-9]\d{0,2}(?: \d{3})+(?:[.,]\d{1,2})?"
+    + r"|\d+[.,]\d+"
+    + r"|\d+"
+    + r")"
+)
+_AMOUNT_BEFORE = r"(?<![A-Za-z0-9])(?<!\d[-./:])"
+_AMOUNT_AFTER = r"(?![\d:%]|[-./,]\d)"
+# Tight hyphen (`24.99-34.99`), range dashes (`–`, `—`, `−`, `~`), or `to` — never spaced ` - ` (clause separator).
+_RANGE_SEP = r"(?:\s*[–—−~]\s*|-(?! )|\s+(?i:to)\s+)"
+
+_QUOTE_PRICE_RE = re.compile(
+    rf"(?P<p_rcur>{_CURRENCY_PAT})\s*(?P<p_r1>{_AMOUNT_CORE}){_RANGE_SEP}(?P<p_r2>{_AMOUNT_CORE}){_AMOUNT_AFTER}"
+    rf"(?:\s*(?P<p_rsuf>{_ISO_PAT})(?!\s*\d))?"
+    rf"|{_AMOUNT_BEFORE}(?P<s_r1>{_AMOUNT_CORE}){_RANGE_SEP}(?P<s_r2>{_AMOUNT_CORE})\s*(?P<s_rcur>{_CURRENCY_PAT})"
+    rf"|(?P<p_cur>{_CURRENCY_PAT})\s*(?P<p_num>{_AMOUNT_CORE}){_AMOUNT_AFTER}"
+    rf"(?:\s*(?P<p_suf>{_ISO_PAT})(?!\s*\d))?"
+    rf"|{_AMOUNT_BEFORE}(?P<s_num>{_AMOUNT_CORE})\s*(?P<s_cur>{_CURRENCY_PAT})"
+)
+
+
+def _normalize_currency(raw: str) -> str:
+    low = raw.casefold()
+    if low in _CURRENCY_ALIASES:
+        return _CURRENCY_ALIASES[low]
+    if raw == "Ft":
+        return "HUF"
+    return raw.upper()
+
+
+def _parse_amount(raw: str) -> Decimal:
+    cleaned = raw.replace(" ", "")
+    if "," in cleaned and "." in cleaned:
+        cleaned = cleaned.replace(".", "").replace(",", ".") if cleaned.rfind(",") > cleaned.rfind(".") else cleaned.replace(",", "")
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", "") if re.fullmatch(r"\d{1,3}(?:,\d{3})+", cleaned) else cleaned.replace(",", ".")
+    elif "." in cleaned and re.fullmatch(r"[1-9]\d{0,2}(?:\.\d{3})+", cleaned):
+        cleaned = cleaned.replace(".", "")
+    return Decimal(cleaned)
+
+
+def quote_prices(text: str | None) -> tuple[tuple[Decimal, str], ...]:
+    """Extract every `(Decimal, currency)` pair stated in a fare `quote`, in order, or `()` when none is recognized.
+    Normalizes symbols (`€` -> `EUR`, `£` -> `GBP`, `$` -> `USD`, `CA$` / `$ ... CAD` -> `CAD`, `kr` -> `KR`),
+    thousands separators (space, comma, dot), and decimal commas, while ignoring dates, clock times, and percentages."""
+    if not text:
+        return ()
+    normalized = re.sub(r"[ \t\u00a0\u202f]+", " ", unicodedata.normalize("NFKC", str(text)))
+    found: list[tuple[Decimal, str]] = []
+    for match in _QUOTE_PRICE_RE.finditer(normalized):
+        if prefix_range_cur := match.group("p_rcur"):
+            suffix_iso = match.group("p_rsuf")
+            currency = _normalize_currency(suffix_iso) if (suffix_iso and not prefix_range_cur.isalpha()) else _normalize_currency(prefix_range_cur)
+            found.append((_parse_amount(match.group("p_r1")), currency))
+            found.append((_parse_amount(match.group("p_r2")), currency))
+        elif suffix_range_cur := match.group("s_rcur"):
+            currency = _normalize_currency(suffix_range_cur)
+            found.append((_parse_amount(match.group("s_r1")), currency))
+            found.append((_parse_amount(match.group("s_r2")), currency))
+        elif prefix_cur := match.group("p_cur"):
+            suffix_iso = match.group("p_suf")
+            currency = _normalize_currency(suffix_iso) if (suffix_iso and not prefix_cur.isalpha()) else _normalize_currency(prefix_cur)
+            found.append((_parse_amount(match.group("p_num")), currency))
+        elif suffix_cur := match.group("s_cur"):
+            found.append((_parse_amount(match.group("s_num")), _normalize_currency(suffix_cur)))
+    return tuple(found)

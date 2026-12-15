@@ -1766,6 +1766,17 @@ def day_word(moment_at: datetime, now_at: datetime, tz: ZoneInfo, language: str)
     return local.strftime("%m-%d ")
 
 
+def _contains_whole_numbers(needle: str, haystack: str) -> bool:
+    """Substring containment that never splits across digits or decimals (so e.g. '4.99' never matches '14.99')."""
+    if not needle:
+        return False
+    if needle == haystack:
+        return True
+    left = r"(?<!\d)(?<!\d[.,])" if needle[0].isdigit() else ""
+    right = r"(?!\d)(?![.,]\d)" if needle[-1].isdigit() else ""
+    return bool(re.search(left + re.escape(needle) + right, haystack))
+
+
 def _same_web_record(record: dict, new: dict) -> bool:
     page = lambda url: re.sub(r"^https?://(www\.)?", "", str(url or "")).rstrip("/").split("#")[0]
     letters = lambda text: re.sub(r"\s+", " ", str(text or "")).strip().casefold()
@@ -1773,16 +1784,35 @@ def _same_web_record(record: dict, new: dict) -> bool:
         return False
     quote = letters(new["quote"])
     old = letters(record.get("quote"))
-    if not old:
+    if not old or not quote:
         return False
-    if not page(new.get("url")):
-        # Unlinked records (url=None) have no page address to separate price updates: require exact
-        # normalized source, claim, and quote so e.g. "24.99 EUR" never collapses "124.99 EUR".
-        if (
-            letters(record.get("source")) != letters(new.get("source"))
-            or letters(record.get("claim")) != letters(new.get("claim"))
-            or old != quote
-        ):
+    unlinked = not page(new.get("url"))
+    if unlinked and (
+        letters(record.get("source")) != letters(new.get("source"))
+        or letters(record.get("claim")) != letters(new.get("claim"))
+    ):
+        return False
+    if record.get("type") == "fare" and new.get("type") == "fare":
+        from tripwright import fares
+
+        # Unified fare dedupe across real pages, replaced prefilled pages, and unlinked records (D-71):
+        # when both quotes state parseable (amount, currency) pairs, require exact amount+currency equality;
+        # never merge a priced quote with an unpriced one; when neither parses a price, fall back to exact match
+        # (unlinked) or number-boundary-safe containment (linked).
+        old_prices = fares.quote_prices(record.get("quote"))
+        new_prices = fares.quote_prices(new.get("quote"))
+        if old_prices and new_prices:
+            if old_prices != new_prices:
+                return False
+        elif old_prices or new_prices:
+            return False
+        elif unlinked:
+            if old != quote:
+                return False
+        elif not (_contains_whole_numbers(old, quote) or _contains_whole_numbers(quote, old)):
+            return False
+    elif unlinked:
+        if old != quote:
             return False
     elif not (old == quote or old in quote or quote in old):
         return False
@@ -1818,8 +1848,9 @@ def _same_web_record(record: dict, new: dict) -> bool:
 
 
 def stored_web(store: Store, owner: str, new: dict) -> dict | None:
-    """An earlier web record of the same page whose quote is the new one's (or contains it, or is contained in it;
-    for url=None records, matching source, claim, and exact normalized quote), still valid, and that counts as checked
+    """An earlier web record of the same page whose quote matches the new one (for `type="fare"`, matching parsed
+    amount and currency across real, replaced-prefill, and unlinked records, with `url=None` also requiring matching
+    source and claim; for other web types, quote equality or containment), still valid, and that counts as checked
     whenever the new one does; None when there is none."""
     for record in store.all("evidence", owner):
         if _same_web_record(record, new):
