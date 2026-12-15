@@ -1866,13 +1866,13 @@ def fare_links(arguments: dict, language: str, plan: dict | None = None, *, seen
         for leg in arguments.get("legs") or []
     ]
     every = list(dict.fromkeys(own + list(seen or [])))
-    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 else []
+    # a ride alone (`arrive`) is a night planned on board too (2026-12-15)
+    found = stays.nights(every, booked=stays.plan_legs(plan)[1]) if len(every) > 1 or any(len(leg) > 4 for leg in every) else []
     # a night this call's legs make, or one not told yet; not every night of the session again in each links answer
     mine = {f"{origin} → {destination} {day}" for origin, destination, day, *_ in own}
-    found = [night for night in found if night["arrive"] in mine or night["leave"] in mine
-             or told is None or stays.told_key(night) not in told]
     if told is not None:
-        told.update(stays.told_key(night) for night in found)
+        found = [said for night in found if (said := stays.to_say(night, told, mine)) is not None]
+        told.update(key for night in found for key in stays.said_keys(night))
     stay = {"stay": stays.block(found, language, adults=arguments.get("adults", 1), currency=arguments.get("currency"))} \
         if found else {}
     return dict(status="links", kind="links", **stay, links=rows, **({"unlinked": unlinked} if unlinked else {}),
@@ -1970,8 +1970,10 @@ class QueryRouter:
             way = leg_by(leg.get("by", "air"))
             if way == "ground":
                 origin, destination = stays.ground_leg_end(origin), stays.ground_leg_end(destination)
-            kept.append((time.time(), (origin, destination, str(leg.get("date") or ""), way)
-                         + ((str(leg["arrive"]),) if leg.get("arrive") else ())))
+            new = (origin, destination, str(leg.get("date") or ""), way) + ((str(leg["arrive"]),) if leg.get("arrive") else ())
+            if len(new) > 4:  # the same leg declared again: the arrive sent last counts (2026-12-15 review)
+                kept = [(stamp, old) for stamp, old in kept if not (len(old) > 4 and old != new and stays.same_leg(old, new))]
+            kept.append((time.time(), new))
         self.links_legs[owner] = kept
 
     def _session_legs(self, owner: str) -> list[tuple]:
@@ -2850,12 +2852,13 @@ class QueryRouter:
         rooms = [night for night in found if not night.get("on_board")]
         new = stays.unpriced(rooms, self._priced(owner))
         # a ride that arrives after the next leg leaves is said once: its legs stay in the session for 12 hours
-        clashes = [night for night in found if night.get("clash") and stays.told_key(night) not in self._told(owner)]
+        clashes = [said for night in found if night.get("clash")
+                   and (said := stays.to_say(night, self._told(owner))) is not None and said.get("clash")]
         if clashes:
             new = sorted(new + clashes, key=lambda night: night["checkin"])
         if not new:
             return response
-        self._told(owner).update(stays.told_key(night) for night in new)
+        self._told(owner).update(key for night in new for key in stays.said_keys(night))
         head = {key: response[key] for key in ("status", "kind", "cite", "say") if key in response}
         if "say" in head:
             head["say"] = head["say"] + stays.reminder(new, language)
