@@ -10,8 +10,9 @@ sends to `query(kind="links")`, and the leg each recorded fare's claim names ("V
 overnight questions (second round) no host stored a plan, every host recorded its flight fares and sent only the
 ground leg to links, so neither alone showed the night; the session's legs together do. A recorded fare's answer
 tells a night until a room price for it is recorded; links tells the nights its legs make or that were not told yet.
-The links legs are kept in the service's memory per trip for 12 hours, like a fare, and never stored; legs far outside
-the current trip's dates are left out so reminders never cross between trips.
+The links legs are kept in the service's memory per trip for 12 hours, like a fare, and never stored; separate trip
+folders isolate trips completely (even for overlapping dates), while without a trip folder legs within 14 days can
+still connect across inquiries.
 
 Only dates and places: no clock times (a links leg has none), no model (principle 8). So a night here is a night the
 dates put somewhere; whether the user sleeps there (an arrival after midnight, a night on a bus or at an airport needs no

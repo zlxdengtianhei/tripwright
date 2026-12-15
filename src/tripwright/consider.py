@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from functools import cache
 from importlib.resources import files
+import re
 
 import yaml
 
@@ -573,22 +574,51 @@ VALUE_NEEDS = {"save_mode": ("proactive or cautious", "value=proactive 或 cauti
                "app:timetable": ("a timetable tool from regions.yaml", "value=regions.yaml 里的时刻表工具，")}
 
 
-def _setting_like(key: str) -> str | None:
+LANG_CODE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")
+SAVE_MODE_LITERAL = ("proactive", "cautious", "主动", "谨慎")
+
+
+def _value_fits_setting(fixed: str, value, *, text: str | None = None) -> bool:
+    """Whether a setting item's value actually belongs to the fixed setting key `fixed`. Prevents custom preference
+    keys that happen to share a suffix (like `travel_mode` or `rail_mode` sharing `_mode` with `save_mode`) from
+    being misclassified as typos of built-in keys."""
+    from tripwright.render.regions import table as regions
+
+    if fixed == "save_mode":
+        if value is not None:
+            return isinstance(value, str) and value.strip().lower() in SAVE_MODE_LITERAL
+        return isinstance(text, str) and text.strip().lower() in SAVE_MODE_LITERAL
+    if fixed == "ask_languages":
+        return isinstance(value, list) and bool(value) and all(
+            isinstance(code, str) and bool(LANG_CODE.fullmatch(code.strip())) for code in value
+        )
+    if fixed == "must_go":
+        return isinstance(value, str) and value.strip().lower() in ("none", "named")
+    if fixed == "app:timetable":
+        return isinstance(value, str) and value in regions()["tools"]
+    if fixed == "share_page":
+        return isinstance(value, str) and value.strip().lower() in ("on", "no", "off")
+    return False
+
+
+def _setting_like(key: str, *, value=None, text: str | None = None) -> str | None:
     from difflib import get_close_matches
 
     tail = key.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
     if tail in SETTING_KEYS:
         return tail
-    return next(iter(get_close_matches(key, SETTING_KEYS, n=1, cutoff=0.6)), None) or (
-        next(iter(get_close_matches(tail, SETTING_KEYS, n=1, cutoff=0.6)), None) if tail != key else None
-    )
+    for probe in (key, tail) if tail != key else (key,):
+        for candidate in get_close_matches(probe, SETTING_KEYS, n=len(SETTING_KEYS), cutoff=0.6):
+            if _value_fits_setting(candidate, value, text=text):
+                return candidate
+    return None
 
 
-def auto_note_key(key: str) -> str | None:
-    """When a `kind=setting` item uses an unrecognized custom key (such as `snowboard_level`), return its canonical
-    `note:<slug>` key so it takes effect immediately in `consider`. Returns None for built-in keys, empty/bare
-    built-in prefixes (`note`, `source:`, `app:...`), and close typos of built-in keys (which stay flagged by
-    `setting_not_in_effect`)."""
+def auto_note_key(key: str, *, value=None, text: str | None = None) -> str | None:
+    """When a `kind=setting` item uses an unrecognized custom key (such as `snowboard_level` or `travel_mode`), return
+    its canonical `note:<slug>` key so it takes effect immediately in `consider`. Returns None for built-in keys,
+    empty/bare built-in prefixes (`note`, `source:`, `app:...`), exact mis-prefixed built-in keys (`setting:save_mode`),
+    and close typos whose value also fits that built-in key (which stay flagged by `setting_not_in_effect`)."""
     raw = str(key or "").strip()
     if not raw:
         return None
@@ -596,7 +626,7 @@ def auto_note_key(key: str) -> str | None:
         return None
     if raw.rstrip(":") in SETTING_BARE_PREFIXES or raw.startswith("app:"):
         return None
-    if _setting_like(raw) is not None:
+    if _setting_like(raw, value=value, text=text) is not None:
         return None
     slug = raw[len("setting:"):].strip() if raw.startswith("setting:") else raw
     if not slug or slug.rstrip(":") in SETTING_BARE_PREFIXES:
@@ -624,7 +654,7 @@ def setting_not_in_effect(store, owner: str, item: dict, *, at: str, language: s
     known = key in SETTING_KEYS or any(key.startswith(prefix) and len(key) > len(prefix) for prefix in SETTING_PREFIXES)
     why, fixed, custom_help = None, key, False
     if not known:
-        like = _setting_like(key)
+        like = _setting_like(key, value=item.get("value"), text=item.get("text"))
         why = w["key_like"].format(key=key, like=like) if like else w["key"].format(key=key)
         if like:
             fixed = like

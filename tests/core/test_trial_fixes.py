@@ -309,8 +309,8 @@ def test_fix2_english_custom_setting_key_and_propose_commit_path(plain_service):
 
 
 def test_fix2_fixed_setting_keys_and_typos_keep_existing_behavior(plain_service, monkeypatch):
-    """Fixed setting keys, share_page, typos (setting:save_mode, languages), and bare prefixes (note, source)
-    are NOT silently turned into notes."""
+    """Fixed setting keys, share_page, genuine typos (exact suffix like setting:save_mode, or close key whose value
+    also fits the fixed key), and bare prefixes (note, source) are NOT silently turned into notes."""
     monkeypatch.setenv("TRIPWRIGHT_SAVE_UNVERIFIED", "ask")
     service = plain_service
     # Seed plan with p1 so speaker admission works
@@ -318,13 +318,29 @@ def test_fix2_fixed_setting_keys_and_typos_keep_existing_behavior(plain_service,
     d0 = service.propose("alice", ctx_id=t0["ctx_id"], base_version=0, plan=_paris_plan())
     service.commit("alice", d0["draft_id"], accept_unverified=True)
 
-    # Typo of fixed key -> still not_in_effect (not auto-noted)
+    # Typo of fixed key (exact suffix setting:save_mode) -> still not_in_effect (not auto-noted)
     typo = service.turn("alice", "以后直接改", "typo", scenario="replan", speaker="p1", record=dict(items=[dict(
         kind="setting", key="setting:save_mode", value="proactive", subject=["*"], strength="prefer",
         quote="以后直接改", text="主动模式", source={"event": "this", "basis": "user_explicit"},
     )]))
     assert "not_in_effect" in typo["recorded"] and "noted" not in typo["recorded"]
     assert "save_mode" in typo["recorded"]["not_in_effect"][0]["why"]
+
+    # Fuzzy typo whose value ALSO fits the fixed key -> still not_in_effect
+    for idx, (bad_key, bad_val, expected_like) in enumerate((
+        ("save_mod", "proactive", "save_mode"),
+        ("save_mod", "cautious", "save_mode"),
+        ("travel_mode", "proactive", "save_mode"),
+        ("languages", ["de"], "ask_languages"),
+        ("must_gos", "none", "must_go"),
+        ("share_pages", "on", "share_page"),
+    )):
+        t_typo = service.turn("alice", f"误写 {bad_key}", f"ftypo-{idx}", scenario="replan", speaker="p1", record=dict(items=[dict(
+            kind="setting", key=bad_key, value=bad_val, subject=["*"], strength="prefer",
+            quote=f"误写 {bad_key}", text=f"误写 {bad_key}", source={"event": "this", "basis": "user_explicit"},
+        )]))
+        assert "not_in_effect" in t_typo["recorded"] and "noted" not in t_typo["recorded"], (bad_key, t_typo["recorded"])
+        assert expected_like in t_typo["recorded"]["not_in_effect"][0]["why"], (bad_key, t_typo["recorded"])
 
     # Bare prefix "note" -> still not_in_effect, with clear guidance naming preference and note:<slug>
     bare = service.turn("alice", "记个备注", "bare", scenario="plan", speaker="p1", record=dict(items=[dict(
@@ -351,6 +367,47 @@ def test_fix2_fixed_setting_keys_and_typos_keep_existing_behavior(plain_service,
         assert "noted" not in res["recorded"], (key, res["recorded"])
         stored = service.store.get("items", "alice", res["recorded"]["changed"][0])
         assert stored["key"] == key
+
+
+def test_fix2_repro_preference_keys_like_travel_mode_are_not_mistaken_for_save_mode(plain_service):
+    """D1 regression: custom preference keys sharing suffixes with built-in keys (travel_mode, rail_mode,
+    budget_mode, must_see, share_car, languages=str) are auto-collected as note:<slug> when their value does
+    not fit the built-in setting key."""
+    service = plain_service
+    cases = [
+        ("travel_mode", "prefers trains", "Prefers trains over flights"),
+        ("rail_mode", "high_speed", "Prefer high-speed rail"),
+        ("budget_mode", "mid-range", "Mid-range budget"),
+        ("travel_mode", "beginner", "Beginner mode"),
+        ("must_see", "Louvre", "Would like to see Louvre"),
+        ("share_car", "yes", "Willing to share rental car"),
+        ("languages", "basic Italian", "Speaks basic Italian"),
+    ]
+    for idx, (key, val, text) in enumerate(cases):
+        res = service.turn("alice", text, f"pref-{idx}", scenario="plan", record=dict(items=[dict(
+            kind="setting", key=key, value=val, subject=["*"], strength="prefer",
+            quote=text, text=text, source={"event": "this", "basis": "user_explicit"},
+        )]))
+        assert "not_in_effect" not in res["recorded"], (key, res["recorded"])
+        [noted] = res["recorded"]["noted"]
+        assert noted["original_key"] == key
+        assert noted["key"] == f"note:{key}"
+        assert any(e["id"] == noted["id"] and e["kind"] == "note" for e in res["consider"]["entries"])
+
+    # Also verify through propose + commit
+    seed = service.turn("alice", "Create plan", "pm-seed", scenario="plan")
+    seed_draft = service.propose("alice", ctx_id=seed["ctx_id"], base_version=0, plan=_paris_plan())
+    service.commit("alice", seed_draft["draft_id"], accept_unverified=True)
+    t_next = service.turn("alice", "I prefer scenic trains.", "pm-next", scenario="plan")
+    draft = service.propose("alice", ctx_id=t_next["ctx_id"], changes=dict(items=[dict(
+        kind="setting", key="rail_mode", value="scenic trains", subject=["*"], strength="prefer",
+        quote="I prefer scenic trains", text="Prefer scenic trains",
+        source={"event": t_next["receipt"]["event_id"], "basis": "user_explicit"},
+    )]))
+    assert draft["settings_noted"][0]["key"] == "note:rail_mode"
+    receipt = service.commit("alice", draft["draft_id"])
+    assert "settings_not_in_effect" not in receipt
+    assert receipt["settings_noted"][0]["key"] == "note:rail_mode"
 
 
 def test_fix2_long_term_custom_setting_carries_to_new_trip(repo_service):
@@ -443,12 +500,28 @@ def test_fix3_repro_weather_and_opening_accept_city_name_and_cache(tmp_path, mon
 
 
 def test_fix3_ambiguous_city_name_reports_used_place_and_candidates(tmp_path, monkeypatch):
-    """Ambiguous place names (>50 km apart) state which place was used and list candidates with coords."""
+    """Ambiguous place names (including distinct nearby places >5 km apart) state which place was used and list
+    candidates with coords, while true duplicates (<=5 km or exact same name + upper region within 25 km) collapse."""
     service, geo, _, store = _geo_service(tmp_path, {
         "springfield": [
             Place("Springfield, Sangamon County, Illinois, United States", 39.7990, -89.6440, "201"),
             Place("Springfield, Greene County, Missouri, United States", 37.2153, -93.2982, "202"),
             Place("Springfield, Hampden County, Massachusetts, United States", 42.1015, -72.5898, "203"),
+        ],
+        # Judge counterexample: two distinct Newtowns ~23 km apart in different provinces must NOT be deduplicated
+        "newtown": [
+            Place("Newtown, North Province, Exampleland", 50.0000, 8.0000, "n1"),
+            Place("Newtown, South Province, Exampleland", 50.2000, 8.1000, "n2"),
+        ],
+        # True OSM duplicate: exact same name + upper admin region ~8 km apart -> collapses
+        "innsbruck": [
+            Place("Innsbruck, Tirol, Austria", 47.2692, 11.4041, "i1"),
+            Place("Innsbruck, Tirol, Austria", 47.3400, 11.4041, "i2"),
+        ],
+        # Terse identical label 400 km apart -> distinct places, must NOT collapse
+        "greenfield": [
+            Place("Greenfield, Exampleland", 48.0000, 10.0000, "g1"),
+            Place("Greenfield, Exampleland", 51.6000, 10.0000, "g2"),
         ],
     }, monkeypatch)
     try:
@@ -467,6 +540,23 @@ def test_fix3_ambiguous_city_name_reports_used_place_and_candidates(tmp_path, mo
         assert res_open["ambiguous"] is True
         assert len(res_open["candidates"]) == 3
         assert "Illinois" in res_open["summary"]
+
+        # Judge counterexample: nearby distinct same-name places (~23 km) keep candidates & ambiguity
+        res_near = asyncio.run(service.query("alice", "weather", dict(place="Newtown", date="2027-05-10")))
+        assert res_near["status"] == "sourced"
+        assert res_near["ambiguous"] is True
+        assert len(res_near["candidates"]) == 2
+        assert "North Province" in res_near["summary"] and "South Province" in res_near["summary"]
+
+        # True duplicate (exact same name + upper region within 25 km) collapses cleanly
+        res_dup = asyncio.run(service.query("alice", "weather", dict(place="Innsbruck", date="2027-05-10")))
+        assert res_dup["status"] == "sourced"
+        assert "ambiguous" not in res_dup and "candidates" not in res_dup
+
+        # Distant terse identical labels (>25 km) stay distinct candidates
+        res_far = asyncio.run(service.query("alice", "weather", dict(place="Greenfield", date="2027-05-10")))
+        assert res_far["status"] == "sourced"
+        assert res_far["ambiguous"] is True and len(res_far["candidates"]) == 2
 
         # English context
         service.turn("alice", "Check Springfield weather", "en-w")

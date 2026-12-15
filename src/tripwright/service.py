@@ -1450,7 +1450,7 @@ class Tripwright:
         noted = []
         normalized_items = []
         for item in changes.items:
-            if item.kind == consider.SETTING and (note_key := consider.auto_note_key(item.key)) is not None:
+            if item.kind == consider.SETTING and (note_key := consider.auto_note_key(item.key, value=item.value, text=item.text)) is not None:
                 noted.append(consider.setting_as_note_receipt(item.id, item.key, note_key, language=language))
                 item = item.model_copy(update={"key": note_key})
             normalized_items.append(item)
@@ -1949,7 +1949,7 @@ class Tripwright:
             copied_items = []
             for entry in arguments["changes"]["items"]:
                 if isinstance(entry, dict) and entry.get("kind") == consider.SETTING:
-                    note_key = consider.auto_note_key(entry.get("key", ""))
+                    note_key = consider.auto_note_key(entry.get("key", ""), value=entry.get("value"), text=entry.get("text"))
                     if note_key is not None:
                         updated_entry = dict(entry)
                         updated_entry.setdefault("id", identifier("I"))

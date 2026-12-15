@@ -3089,16 +3089,32 @@ class QueryRouter:
             self._geocode_cache.pop(next(iter(self._geocode_cache)))
         return sourced
 
+    @staticmethod
+    def _is_duplicate_place(first: Place, second: Place) -> bool:
+        """Whether two geocoder hits represent the same physical place rather than distinct same-name places:
+        either very close (<= 5 km, e.g. city center + district or OSM node + boundary), or identical full name
+        and upper administrative hierarchy (>= 2 comma-separated parts) within the same local area (<= 25 km)."""
+        dist = kilometres((first.lat, first.lon), (second.lat, second.lon))
+        if dist <= 5.0:
+            return True
+        if dist <= 25.0:
+            parts_a = [re.sub(r"\s+", " ", part).strip().casefold() for part in first.name.split(",") if part.strip()]
+            parts_b = [re.sub(r"\s+", " ", part).strip().casefold() for part in second.name.split(",") if part.strip()]
+            if len(parts_a) >= 2 and parts_a == parts_b:
+                return True
+        return False
+
     async def _resolve_named_place(self, said: str, kind: str, plan: dict | None, language: str, *,
                                    fresh: bool = False) -> tuple[Place | None, dict]:
         """Resolve a non-stored city/place name via `self.geocode` for `weather` and `opening`.
-        Deduplicates hits within 50 km (e.g. city + metro district) so only genuinely distinct places trigger
-        disambiguation notes. Returns `(chosen_place, info_fields)` or `(None, unverified_response)` when not found."""
+        Collapses only true duplicates (<= 5 km, or identical name + upper administrative hierarchy within 25 km)
+        so distinct nearby same-name places remain listed in `candidates`. Returns `(chosen_place, info_fields)` or
+        `(None, unverified_response)` when not found."""
         sourced = await self._geocode_place(said, fresh=fresh)
         hits = list(sourced.value or [])
         distinct: list[Place] = []
         for hit in hits:
-            if not any(kilometres((hit.lat, hit.lon), (prev.lat, prev.lon)) <= 50.0 for prev in distinct):
+            if not any(self._is_duplicate_place(hit, prev) for prev in distinct):
                 distinct.append(hit)
         if not distinct:
             stored_hint = ""
