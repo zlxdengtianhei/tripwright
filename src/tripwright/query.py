@@ -14,12 +14,13 @@ from tripwright.providers.base import (
     TransitProvider, WeatherProvider,
 )
 from tripwright.evidence import (
-    OPENING_HOURS_REMEDY_REASON, READ_FROM, WEB_TYPES, locate, opening_hours_record, opening_hours_target,
-    outdoor, request_for, snapshot, supports, web_record,
+    OPENING_HOURS_REMEDY_REASON, READ_FROM, TICKET_APPLICABILITY_REMEDY_REASON, WEB_TARGET_TYPES, WEB_TYPES,
+    locate, opening_hours_place_matches, opening_hours_record, opening_hours_target, outdoor, request_for,
+    snapshot, supports, ticket_applicability_record, ticket_applicability_target, web_record,
 )
 from tripwright.providers import connections as views
 from tripwright.providers.common import request_scope
-from tripwright.providers.pages import PageReader, PageUnavailable, public_url, quote_on
+from tripwright.providers.pages import PageReader, PageUnavailable, hours_excerpt, public_url, quote_on
 from tripwright.providers.sources import LIVE, transit as live_transit
 from tripwright.providers.openmeteo import OpenMeteoProvider
 from datetime import date as Date
@@ -36,7 +37,7 @@ class Target(Model):
     block_id: str | None = None
     anchor_id: str | None = None
     date: str
-    fact: Literal["timetable", "hard_node", "weather", "opening_hours"]
+    fact: Literal["timetable", "hard_node", "weather", "opening_hours", "ticket_applicability"]
     place_id: str | None = None
     draft_id: str | None = None
 
@@ -432,25 +433,34 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
         # Tracking links for fares are resolved in QueryRouter._web (unwrapping whole Awin→FlixBus links, or replacing
         # cut/made-up links with the service's prefilled search page / dropping unusable links without refusing the fare).
         if parsed.target is not None:
-            if parsed.type is not None and parsed.type != "opening_hours":
+            expected_type = WEB_TARGET_TYPES.get(parsed.target.fact)
+            if expected_type is None:
                 problems.append(
-                    "arguments.target on web_evidence is only for type='opening_hours'; "
-                    "omit target or set type='opening_hours'"
+                    f"arguments.target.fact on web_evidence must be 'opening_hours' or 'ticket_applicability', got {parsed.target.fact!r}"
                 )
-            if parsed.target.fact != "opening_hours":
+            elif parsed.type is not None and parsed.type != expected_type:
                 problems.append(
-                    f"arguments.target.fact on web_evidence must be 'opening_hours', got {parsed.target.fact!r}"
+                    f"arguments.target with fact={parsed.target.fact!r} on web_evidence requires type={expected_type!r}; "
+                    f"omit target or set type={expected_type!r}"
                 )
             if parsed.target.anchor_id is not None:
                 problems.append(
-                    "arguments.target on web_evidence requires block_id (opening_hours binds to a planned block, not an anchor)"
+                    "arguments.target on web_evidence requires block_id (binds to a planned block, not an anchor)"
                 )
             if parsed.date is not None and valid_date and parsed.date != parsed.target.date:
                 problems.append(
                     f"arguments.date ({parsed.date!r}) does not match arguments.target.date ({parsed.target.date!r})"
                 )
         if has_web_place:
-            if parsed.type is not None and parsed.type != "fare":
+            if parsed.type == "opening_hours":
+                if not isinstance(fare_place_raw, str) or not fare_place_raw.strip():
+                    problems.append(
+                        f"arguments.place on opening_hours web_evidence must be a non-empty place name string, "
+                        f"got {json_type(fare_place_raw)}"
+                    )
+                else:
+                    fare_place_val = fare_place_raw.strip()
+            elif parsed.type is not None and parsed.type != "fare":
                 problems.append(
                     "arguments.place on web_evidence is only for type='fare' (room fares); omit place or set type='fare'"
                 )
@@ -1997,6 +2007,10 @@ def _same_web_record(record: dict, new: dict) -> bool:
                 return False
     if record.get("place_id") != new.get("place_id") or record.get("binding") != new.get("binding"):
         return False
+    if bool(record.get("pending_binding")) != bool(new.get("pending_binding")):
+        return False
+    if new.get("pending_binding") and record.get("target") != new.get("target"):
+        return False
     if set(record.get("facts") or []) != set(new.get("facts") or []):
         return False
     return True
@@ -3127,19 +3141,43 @@ class QueryRouter:
                    trip_scope: tuple[str, str | None] | None = None) -> dict:
         target = arguments.get("target")
         bound_target: tuple[dict, dict, dict] | None = None
+        pending_target: dict | None = None
+        target_fact: str | None = None
         if target:
-            if plan is None:
-                raise ValueError("A fact target needs a current plan or draft")
-            if arguments["type"] != "opening_hours" or target.get("fact") != "opening_hours" or target.get("anchor_id"):
+            target_fact = target.get("fact")
+            expected_type = WEB_TARGET_TYPES.get(target_fact)
+            if not expected_type or arguments["type"] != expected_type or target.get("anchor_id"):
                 raise ValueError("The requested fact does not apply to this plan object")
-            day, _subject, node, _origin, _destination = locate(plan, target)
-            if target.get("place_id", node.get("place")) != node.get("place"):
-                raise ValueError("Fact target branch does not match the planned branch")
-            if arguments.get("date") and arguments["date"] != day["date"]:
+            if arguments.get("date") and arguments["date"] != target.get("date"):
                 raise ValueError("Query arguments do not match the targeted plan fact")
-            bound_target = (day, node, snapshot(plan, target))
+            if plan is None:
+                if target_fact == "opening_hours" and not target.get("place_id"):
+                    raise ValueError(
+                        "A fact target needs a current plan or draft (or pass target.place_id to stage opening_hours ahead of propose)"
+                    )
+                pending_target = dict(target)
+                if arguments.get("place") is not None:
+                    arguments = {key: value for key, value in arguments.items() if key != "place"}
+            else:
+                day, _subject, node, _origin, _destination = locate(plan, target)
+                if target.get("place_id", node.get("place")) != node.get("place"):
+                    raise ValueError("Fact target branch does not match the planned branch")
+                if arguments.get("date") and arguments["date"] != day["date"]:
+                    raise ValueError("Query arguments do not match the targeted plan fact")
+                if arguments.get("place") is not None:
+                    if not opening_hours_place_matches(arguments["place"], plan, node.get("place")):
+                        places_by_id = {p.get("id"): p for p in (plan.get("places") or []) if isinstance(p, dict)}
+                        tp = places_by_id.get(node.get("place")) or {}
+                        label = ", ".join(str(v) for v in (tp.get("name"), tp.get("area")) if v)
+                        raise ValueError(
+                            f"arguments.place ({arguments['place']!r}) does not match target place "
+                            f"{node.get('place')!r}{f' ({label})' if label else ''}; omit place or match the targeted block's place"
+                        )
+                    arguments = {key: value for key, value in arguments.items() if key != "place"}
+                bound_target = (day, node, snapshot(plan, target))
         read_from = arguments.get("read_from", "page")
         found, check = "unchecked", None
+        fetched_text: str | None = None
         if read_from == "search_snippet":
             check = "A search snippet is not the page; the quote was not checked."
         elif read_from == "connector":
@@ -3154,10 +3192,16 @@ class QueryRouter:
             check = "No page reader here (synthetic providers); the quote was not checked."
         else:
             try:
-                found = quote_on(arguments["quote"], await self.pages.text(arguments["url"]))
+                fetched_text = await self.pages.text(arguments["url"])
+                found = quote_on(arguments["quote"], fetched_text)
                 check = None if found else "The quote is not in the fetched page's text (a page built by scripts may hide it)."
             except PageUnavailable as error:
                 check = f"The page could not be checked: {error.reason}"
+        page_excerpt = (
+            hours_excerpt(fetched_text, arguments["quote"])
+            if found is False and arguments["type"] == "opening_hours" and fetched_text
+            else None
+        )
         link_note: dict | None = None
         link_summary = ""
         link_evidence_note: str | None = None
@@ -3199,7 +3243,19 @@ class QueryRouter:
                 target=dict(target),
             )
             if supports(plan, target, "web_evidence", evidence):
-                evidence["facts"] = ["opening_hours"]
+                evidence["facts"] = [target_fact]
+        elif pending_target is not None:
+            evidence.update(
+                date=pending_target["date"],
+                place_id=pending_target.get("place_id"),
+                binding=None,
+                target=dict(pending_target),
+                pending_binding=True,
+            )
+            if (evidence.get("read_from", "page") == "page"
+                    and bool(evidence.get("counts_as_checked"))
+                    and evidence.get("quote_found") is not False):
+                evidence["facts"] = [target_fact]
         if link_evidence_note:
             evidence["notes"].append(link_evidence_note)
         link_extra = {"link_note": link_note} if link_note else {}
@@ -3226,31 +3282,46 @@ class QueryRouter:
         # Q19 (2026-11-23) 收到就入库 without copies: the same page and the same quote (or one containing the other), still
         # valid and counted the same, is the record already in the repository; it is returned as it is (`reused`)
         earlier = stored_web(self.store, owner, evidence)
+        targeted = bound_target is not None or pending_target is not None
         if earlier is not None:
-            earlier_ok = bool(earlier.get("counts_as_checked") and (bound_target is None or earlier.get("facts")))
+            earlier_ok = bool(earlier.get("counts_as_checked") and (not targeted or earlier.get("facts")))
             words = ("已存过 {id}（{when} 读的同一页同一句），没再记" if language == "zh" else "Already recorded as {id} (the same page and quote, read {when}); not recorded again")
-            reused_notice = (
-                "Bound to the target block's opening_hours: propose, commit and recheck recognize it automatically "
-                "(no need to add evidence_ids). No plan or locked field changed."
-                if bound_target is not None and earlier_ok
-                else "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
-            )
+            if bound_target is not None and earlier_ok:
+                reused_notice = (
+                    f"Bound to the target block's {target_fact}: propose, commit and recheck recognize it automatically "
+                    "(no need to add evidence_ids). Call commit(draft_id) without accept_unverified if no other unverified outside facts remain. "
+                    "No plan or locked field changed."
+                )
+            elif pending_target is not None and earlier_ok:
+                reused_notice = (
+                    f"Staged {target_fact} for block {pending_target['block_id']} ({pending_target.get('place_id') or 'no place'} on {pending_target['date']}) "
+                    "ahead of propose; it will bind automatically when that block is proposed. No plan or locked field changed."
+                )
+            elif page_excerpt:
+                reused_notice = (
+                    "Quote not found verbatim on the page; copy a verbatim hours phrase from page_excerpt and call web_evidence again. "
+                    "No plan or locked field changed."
+                )
+            else:
+                reused_notice = "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
             return dict(status="sourced" if earlier_ok else "unverified", kind="web_evidence",
                         **fare_cite(earlier, language, zone), evidence=earlier, **link_extra, **unmatched_extra,
+                        **({"page_excerpt": page_excerpt} if page_excerpt else {}),
                         quote_found=earlier.get("quote_found"), counts_as_checked=earlier.get("counts_as_checked", False), reused=True,
                         summary=words.format(id=earlier["id"], when=earlier.get("fetched_at")) + link_summary,
                         notice=reused_notice)
         self.store.put("evidence", owner, evidence, insert=True)
         counted = evidence["counts_as_checked"]
-        verified_here = bool(counted and (bound_target is None or evidence.get("facts")))
+        verified_here = bool(counted and (not targeted or evidence.get("facts")))
         unverified_reason = evidence.get("not_counted") or (
-            "opening_hours target requires reading the official page (read_from='page')" if bound_target is not None and not evidence.get("facts") else None
+            f"{target_fact} target requires reading the official page (read_from='page')" if targeted and not evidence.get("facts") else None
         )
         quote_word = {True: "原句在页面上", False: "原句不在抓到的页面上", "unchecked": "原句没核"}[found] if language == "zh" else \
             {True: "quote found on the page", False: "quote not on the fetched page", "unchecked": "quote not checked"}[found]
         why = {"it is a search snippet, not the page itself": "是搜索摘要，不是页面本身",
                "its quote was not found on the page": "原句不在页面上",
-               "opening_hours target requires reading the official page (read_from='page')": "营业时间核验须读官网页面（read_from='page'）"}.get(unverified_reason, unverified_reason)
+               "opening_hours target requires reading the official page (read_from='page')": "营业时间核验须读官网页面（read_from='page'）",
+               "ticket_applicability target requires reading the official page (read_from='page')": "票据适用规则核验须读官网页面（read_from='page'）"}.get(unverified_reason, unverified_reason)
         summary = (f"记成证据 {evidence['id']}：{evidence['claim']}（{evidence['source']}，{quote_word}；"
                    f"{'可以写核过，要带原句' if verified_here else '不算核过：' + why}）" if language == "zh" else
                    f"Recorded {evidence['id']}: {evidence['claim']} ({evidence['source']}, {quote_word}; "
@@ -3260,15 +3331,28 @@ class QueryRouter:
                       ", ".join(f"{u['field']}={u['value']!r}" for u in unmatched))
             summary += (f"；注意：{labels} 未对上服务地名表，票价已记下（见 unmatched）" if language == "zh" else
                         f"; note: {labels} did not match the service's place table (fare still recorded; see unmatched)")
-        recorded_notice = (
-            "Bound to the target block's opening_hours: propose, commit and recheck recognize it automatically "
-            "(no need to add evidence_ids). No plan or locked field changed."
-            if bound_target is not None and verified_here
-            else "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
-        )
+        if bound_target is not None and verified_here:
+            recorded_notice = (
+                f"Bound to the target block's {target_fact}: propose, commit and recheck recognize it automatically "
+                "(no need to add evidence_ids). Call commit(draft_id) without accept_unverified if no other unverified outside facts remain. "
+                "No plan or locked field changed."
+            )
+        elif pending_target is not None and verified_here:
+            recorded_notice = (
+                f"Staged {target_fact} for block {pending_target['block_id']} ({pending_target.get('place_id') or 'no place'} on {pending_target['date']}) "
+                "ahead of propose; it will bind automatically when that block is proposed. No plan or locked field changed."
+            )
+        elif page_excerpt:
+            recorded_notice = (
+                "Quote not found verbatim on the page; copy a verbatim hours phrase from page_excerpt and call web_evidence again. "
+                "No plan or locked field changed."
+            )
+        else:
+            recorded_notice = "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
         response = dict(status="sourced" if verified_here else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
-                        evidence=evidence, **link_extra, **unmatched_extra, quote_found=found,
-                        counts_as_checked=counted, summary=summary,
+                        evidence=evidence, **link_extra, **unmatched_extra,
+                        **({"page_excerpt": page_excerpt} if page_excerpt else {}),
+                        quote_found=found, counts_as_checked=counted, summary=summary,
                         notice=recorded_notice)
         if not verified_here and unverified_reason:
             response["reason"] = unverified_reason
@@ -3732,6 +3816,7 @@ class QueryRouter:
     async def recheck(self, owner: str, plan: dict, *, draft_id: str | None = None) -> tuple[dict, list[dict]]:
         candidate = deepcopy(plan)
         places = {place["id"]: place for place in candidate["places"]}
+        bookings = {b["id"]: b for b in candidate.get("bookings", [])}
         requests = []
         notes = []
         for day in candidate["days"]:
@@ -3763,6 +3848,29 @@ class QueryRouter:
                                 notes.append(dict(target=opening_target, fact="opening_hours", status="unverified",
                                                   reason=OPENING_HOURS_REMEDY_REASON,
                                                   record=opening_hours_record(opening_target)))
+                        booking = bookings.get(block.get("booking")) if block.get("booking") else None
+                        needs_ticket = (
+                            (booking is not None and booking.get("status") in ("bought", "booked") and booking.get("kind") != "lodging")
+                            or "ticket_applicability" in (block.get("critical_facts") or [])
+                        )
+                        if needs_ticket:
+                            from tripwright.checks import evidence_status
+
+                            ticket_target = ticket_applicability_target(
+                                block["id"], day["date"], place_id=block.get("place"), draft_id=draft_id,
+                            )
+                            has_ticket = evidence_status(
+                                self.store, owner, block.get("evidence_ids", []),
+                                day=day["date"], place=block.get("place"), fact="ticket_applicability",
+                                at=now(), binding=snapshot(candidate, target),
+                            )
+                            if has_ticket:
+                                notes.append(dict(target=ticket_target, fact="ticket_applicability", status="sourced",
+                                                  reason="Current web evidence verifies ticket_applicability for this exact block."))
+                            else:
+                                notes.append(dict(target=ticket_target, fact="ticket_applicability", status="unverified",
+                                                  reason=TICKET_APPLICABILITY_REMEDY_REASON,
+                                                  record=ticket_applicability_record(ticket_target)))
         for kind, node, target in requests:
             retained = []
             for evidence_id in node.get("evidence_ids", []):

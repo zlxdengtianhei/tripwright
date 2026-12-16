@@ -6,7 +6,11 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from tripwright.ledger import Ledger, Scope, overlaps, people_overlap
-from tripwright.evidence import OPENING_HOURS_REMEDY_REASON, opening_hours_record, opening_hours_target, outdoor, snapshot
+from tripwright.evidence import (
+    OPENING_HOURS_REMEDY_REASON, TICKET_APPLICABILITY_REMEDY_REASON, WEB_TARGET_TYPES,
+    opening_hours_record, opening_hours_target, outdoor, snapshot,
+    ticket_applicability_record, ticket_applicability_target,
+)
 from tripwright.storage import Store, now
 from tripwright.trip import Trip, aware, local_instant, minutes
 
@@ -115,9 +119,10 @@ def evidence_status(store: Store, owner: str, evidence_ids: list[str], *, day: s
         if evidence.get("binding") is not None and evidence["binding"] != binding:
             continue
         return True
-    if fact == "opening_hours" and binding is not None:
+    expected_web_type = WEB_TARGET_TYPES.get(fact)
+    if expected_web_type is not None and binding is not None:
         for evidence in store.where("evidence", owner, "kind", ["web"]):
-            if (evidence.get("type") == "opening_hours"
+            if (evidence.get("type") == expected_web_type
                     and evidence.get("read_from", "page") == "page"
                     and bool(evidence.get("counts_as_checked"))
                     and evidence.get("quote_found") is not False
@@ -196,15 +201,31 @@ def check_plan(store: Store, owner: str, plan: Trip | dict, *, at: str | None = 
                     if block.booking:
                         booking = bookings[block.booking]
                         applicable = set(track.subject) <= set(booking.subject) and str(booking.date) == day_id and booking.status != "cancelled"
+                        booking_extra: dict[str, str] = {}
+                        if booking.kind == "lodging":
+                            booking_extra = dict(
+                                ticket_applicability="not_applicable",
+                                ticket_applicability_reason="Lodging booking does not require ticket applicability verification.",
+                            )
+                        elif booking.status not in ("bought", "booked"):
+                            booking_extra = dict(
+                                ticket_applicability="not_required_yet",
+                                ticket_applicability_reason=(
+                                    f"Booking status is '{booking.status}' (not yet bought/booked); "
+                                    "ticket applicability is checked once purchased."
+                                ),
+                            )
                         checks.append(conclusion(f"booking-holder:{block.id}", "passed" if applicable else "conflict",
-                                                 "The booking must apply to this date and these people."))
+                                                 "The booking must apply to this date and these people.", **booking_extra))
                     obligations = set(block.critical_facts)
                     if block.kind in ("visit", "meal"):
                         obligations.add("opening_hours")
                     if block.kind == "travel" and block.certainty == "fixed" and block.mode != "walk":
                         obligations.add("timetable")
                     if block.booking:
-                        obligations.add("ticket_applicability")
+                        booking = bookings[block.booking]
+                        if booking.status in ("bought", "booked") and booking.kind != "lodging":
+                            obligations.add("ticket_applicability")
                     if outdoor(block.model_dump(mode="json"), places.get(block.place)):
                         obligations.add("weather")
                     for fact in sorted(obligations):
@@ -219,6 +240,11 @@ def check_plan(store: Store, owner: str, plan: Trip | dict, *, at: str | None = 
                             check["reason"] = OPENING_HOURS_REMEDY_REASON
                             check["record"] = opening_hours_record(
                                 opening_hours_target(block.id, day_id, place_id=block.place, draft_id=draft_id)
+                            )
+                        elif fact == "ticket_applicability" and not passed:
+                            check["reason"] = TICKET_APPLICABILITY_REMEDY_REASON
+                            check["record"] = ticket_applicability_record(
+                                ticket_applicability_target(block.id, day_id, place_id=block.place, draft_id=draft_id)
                             )
                         checks.append(check)
                     for fact in bundle["facts"]:

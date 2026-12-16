@@ -26,7 +26,7 @@ BAD = [
     ("transit", {"target": "d2-fort"}, f"arguments.target must be an object {TARGET}, got string"),
     ("transit", {"target": {"block_id": 7, "date": "2031-05-01", "fact": "timetable"}}, "arguments.target.block_id must be a string, got integer"),
     ("transit", {"target": {"block_id": "x", "date": "2031-05-01", "fact": "price"}},
-     "arguments.target.fact must be 'timetable', 'hard_node', 'weather' or 'opening_hours', got string"),
+     "arguments.target.fact must be 'timetable', 'hard_node', 'weather', 'opening_hours' or 'ticket_applicability', got string"),
     ("transit", {"target": {"block_id": "x", "fact": "timetable"}}, "arguments.target.date is required"),
     ("transit", {"target": {"block_id": "x", "anchor_id": "y", "date": "2031-05-01", "fact": "timetable"}}, "exactly one of block_id or anchor_id"),
     ("transit", {"action": "stops", "text": ["Bahnhof"]}, "arguments.text must be a string, got array"),

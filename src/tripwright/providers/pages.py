@@ -85,8 +85,94 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).translate(SAME).casefold()).strip()
 
 
+_CLOCK_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b")
+_TABLE_SEP_RE = re.compile(r"[:;|\n]")
+
+
+def _normalize_ranges(text: str) -> str:
+    """Collapse spaces around hyphens inside time/weekday ranges (e.g. '08:00 - 23:00' <-> '08:00-23:00')."""
+    return re.sub(r"(\w)\s*-\s*(\w)", r"\1-\2", text)
+
+
+_QUOTE_TOKEN_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d+\b|[^\W\d_]{2,}", re.UNICODE)
+
+
+def _elided_from(wanted: list[str], tokens: list[str], start: int) -> bool:
+    """Whether `wanted` is `tokens[start:]` with some tokens left out, none of them a clock time: a quote may drop
+    words between its parts, never a time (dropping one would attach a later time to an earlier label)."""
+    position = start
+    for item in wanted:
+        while position < len(tokens) and tokens[position] != item:
+            if _CLOCK_RE.fullmatch(tokens[position]):
+                return False
+            position += 1
+        if position == len(tokens):
+            return False
+        position += 1
+    return True
+
+
+def _table_quote_on(pq: str, pt: str) -> bool:
+    """Match an opening-hours quote that leaves out words between table/column cells.
+
+    HTML tables and multi-column layouts flatten into runs like 'Climbing: Bistro: Warm kitchen: Mo - So: 9.00 to
+    22.00', so a host quoting 'Climbing: Mo - So: 9.00 to 22.00' misses a strict substring check. Only enabled when
+    the quote carries a cell separator and clock times. The quote must be the page's own words with some left out,
+    the way a quotation uses an ellipsis: every word, number and time in the page's order, within one compact
+    window, no time skipped. A quote that reorders the page (swapped ranges or weekdays, a label moved), adds a
+    word, changes or reverses a time, or skips a time to join a label to another range returns False
+    (pr45-review R3: the earlier bag-of-tokens check let swapped ranges and an added word through). A host whose
+    quote misses gets `page_excerpt` and copies the page's own words.
+    """
+    if not _TABLE_SEP_RE.search(pq) or not _CLOCK_RE.search(pq):
+        return False
+    wanted = _QUOTE_TOKEN_RE.findall(pq)
+    window_span = max(320, len(pq) + 180)
+    found = list(_QUOTE_TOKEN_RE.finditer(pt))
+    tokens = [match.group() for match in found]
+    for start, match in enumerate(found):
+        if tokens[start] != wanted[0]:
+            continue
+        span = [token for token, seen in zip(tokens[start:], found[start:]) if seen.start() - match.start() <= window_span]
+        if _elided_from(wanted, span, 0):
+            return True
+    return False
+
+
 def quote_on(quote: str, text: str) -> bool:
-    return plain(quote) in plain(text)
+    pq = plain(quote)
+    if not pq:
+        return False
+    pt = plain(text)
+    if pq in pt:
+        return True
+    if _normalize_ranges(pq) in _normalize_ranges(pt):
+        return True
+    return _table_quote_on(pq, pt)
+
+
+def hours_excerpt(text: str, quote: str, *, limit: int = 200) -> str | None:
+    """Short verbatim excerpt from a fetched page around its opening-hours times, for retry guidance."""
+    compact = re.sub(r"\s+", " ", text or "").strip()
+    if not compact:
+        return None
+    clocks = list(_CLOCK_RE.finditer(compact))
+    if not clocks:
+        return None
+    quote_clocks = set(_CLOCK_RE.findall(plain(quote)))
+    anchor = next((m for m in clocks if m.group(0) in quote_clocks), clocks[0])
+    half = max(40, limit // 2)
+    lo = max(0, anchor.start() - half)
+    hi = min(len(compact), anchor.end() + half)
+    if lo > 0:
+        space = compact.find(" ", lo)
+        if space != -1 and space < anchor.start():
+            lo = space + 1
+    if hi < len(compact):
+        space = compact.rfind(" ", anchor.end(), hi)
+        if space != -1 and space > anchor.end():
+            hi = space
+    return compact[lo:hi].strip() or None
 
 
 class PageReader:
