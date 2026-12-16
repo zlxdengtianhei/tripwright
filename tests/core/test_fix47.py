@@ -133,8 +133,9 @@ def test_commit_tool_description_tells_the_two_modes_apart(tmp_path):
         tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
         description = tools["commit"].description
         assert "states that the user agreed after seeing them" not in description
-        assert "proactive mode (the default) after recording what tell_user.verify can check" in description
-        assert "cautious mode only once the user agreed" in description
+        assert "in the proactive mode after recording tell_user.verify" in description
+        assert "in the cautious mode once the user agreed via turn" in description
+        assert len(description) <= 400
     finally:
         service.jobs.stop()
         store.close()

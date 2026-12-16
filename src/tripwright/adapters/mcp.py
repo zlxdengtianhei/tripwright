@@ -372,7 +372,7 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
     @server.tool(title="Commit a checked current draft", annotations=replace, structured_output=True)
     @expose_errors
     def commit(draft_id: str, idempotency_key: str | None = None, accept_unverified: bool = False) -> dict[str, Any]:
-        """Saves a proposed draft as the next plan version. Refused: a stale draft, a changed user-locked field, a hard conflict, or new unverified outside facts (opening hours, timetable, weather, ticket, hard node) without accept_unverified (the refusal lists them). accept_unverified=true saves it with those facts unverified: in the proactive mode (the default) after recording what tell_user.verify can check, for the rest; in the cautious mode only once the user agreed in a message sent through turn. A draft with none needs no accept_unverified (propose's commit line). Returns the version and write state."""
+        """Saves a proposed draft as the next plan version. Refused: a stale draft, a changed user-locked field, a hard conflict, or new unverified outside facts (opening hours, timetable, weather, ticket, hard node) without accept_unverified. Set it in the proactive mode after recording tell_user.verify, in the cautious mode once the user agreed via turn. Returns the version and write state."""
         service = ready()
         return service.commit(identity(), draft_id, idempotency_key, accept_unverified=accept_unverified,
                               ask_first=service.asks_first(identity()))
