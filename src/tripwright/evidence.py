@@ -115,6 +115,13 @@ def request_for(plan: dict, target: dict) -> tuple[str, dict]:
 
 def supports(plan: dict, target: dict, kind: str, value) -> bool:
     day, subject, node, origin, destination = locate(plan, target)
+    if kind == "web_evidence" and target["fact"] == "opening_hours":
+        return (isinstance(value, dict) and value.get("type") == "opening_hours"
+                and value.get("read_from", "page") == "page"
+                and bool(value.get("counts_as_checked"))
+                and not value.get("stale") and not value.get("synthetic")
+                and value.get("date") == day["date"]
+                and value.get("place_id") == node.get("place"))
     if kind == "weather" and target["fact"] == "weather":
         place = next(place for place in plan["places"] if place["id"] == node["place"])
         return (isinstance(value, dict) and value.get("date") == day["date"] and bool(value.get("hourly"))

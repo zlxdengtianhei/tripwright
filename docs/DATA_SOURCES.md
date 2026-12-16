@@ -43,7 +43,7 @@ MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源�
 | 线路、目的地、按时刻表的车次和换乘 | 在查询窗口与数据覆盖内直接查好，逐程写准 | 覆盖不足如实说明，不把可查事实全部推给用户再核 |
 | 晚点、站台、临时停运 | 仅保留上游明确提供的标记，不保证完整实时覆盖 | 末尾给运营方 App 的搜法与链接；奥地利常用 ÖBB App，德国 DB Navigator，瑞士 SBB Mobile |
 | 换季后的日期、缺失数据集 | 已知时写出有效期或覆盖限制 | 去运营方 App／官网查目标日期；结果为空不等于没有车 |
-| 餐馆、场馆的营业规则 | 保存的地点资料；宿主读取店家／场馆页面后记下原句与来源 | 找不到可靠页面就说明未知，提供已核实的官网或询问方式 |
+| 餐馆、场馆的营业规则 | 保存的地点资料；宿主读取店家／场馆官网页面后用 `query(kind="web_evidence", type="opening_hours", target=…)` 记下原句与来源并挂进块的 `evidence_ids`（摘要、抓页未找到原句或连接器均不算核过） | 找不到可靠页面就说明未知，提供已核实的官网或询问方式 |
 | 订位、余位、门票库存、按需巴士预约 | 没有通用的预订或库存接口 | 去服务商的官方预约入口，或询问工作人员；不编余位、电话或操作按钮 |
 | 票价与票能否使用 | 预填比价链接＋宿主查价、记查价时刻（见下节）；保存的票务资料、可核实的运营方规则 | 不承诺完整实时票价；记下超过 12 小时的票价算过期，要重查；必要时去运营方购票入口查询 |
 
@@ -156,7 +156,7 @@ TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价�
 
 **天气：** [Open-Meteo](https://open-meteo.com/) 提供温度、降雨概率、风速等预报，按 CC BY 4.0 署名；免费 API 的用途与限额见[服务条款](https://open-meteo.com/en/terms)。本实现给今天／明天的预报设 3 小时缓存有效期、后天 6 小时、更远日期 12 小时。这是本地刷新策略，不是天气在这些时段内必定不变；官方预警仍应看当地气象机构。
 
-**地名：** Nominatim 使用 OpenStreetMap 数据，保留 © OpenStreetMap contributors 与 [ODbL 署名](https://www.openstreetmap.org/copyright)。公共接口要求识别用的 User-Agent、缓存与不超过每秒一次请求；本实现单实例串行并至少间隔一秒。多实例部署还需控制合计用量。详见 [Nominatim 使用政策](https://operations.osmfoundation.org/policies/nominatim/)。它用于地名解析，不是自动补全或批量抓取入口。`query(kind="weather")` 与 `query(kind="opening")` 传城市或地名且未命中行程已存地点时，经此处解析坐标并按规范化地名缓存；去重只合并同一个 OSM 对象（`osm_type` 与 `osm_id` 都相同；不带 OSM 号的替身只在坐标完全相同时合并），不按距离或行政层级猜测合并，其余命中全部列进候选并按首位查询，同时在返回里标明所用地点与候选坐标。
+**地名：** Nominatim 使用 OpenStreetMap 数据，保留 © OpenStreetMap contributors 与 [ODbL 署名](https://www.openstreetmap.org/copyright)。公共接口要求识别用的 User-Agent、缓存与不超过每秒一次请求；本实现单实例串行并至少间隔一秒。多实例部署还需控制合计用量。详见 [Nominatim 使用政策](https://operations.osmfoundation.org/policies/nominatim/)。它用于地名解析，不是自动补全或批量抓取入口。`query(kind="weather")` 与 `query(kind="opening")` 传地名时先匹配本行程已存地点（编号、原名、别名及唯一短写，不撞行程地区名）；未命中或该地点尚无坐标时再经此处解析，当前行程有坐标时自动带 `viewbox` 偏向行程所在区域（不设 `bounded=1`）并按规范化地名与 `viewbox` 缓存；去重只合并同一个 OSM 对象（`osm_type` 与 `osm_id` 都相同；不带 OSM 号的替身只在坐标完全相同时合并），不按距离或行政层级猜测合并；若解析结果距本行程最近地点超过 300 公里，不当作确定结果，并在返回里标明所用地点、距离与候选坐标。
 
 **地名别名表：** `src/tripwright/place_aliases.yaml` 由 [GeoNames](https://www.geonames.org/) 的 cities500 数据生成，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用；数据下载自 <https://download.geonames.org/export/dump/cities500.zip>，生成脚本是 `scripts/build_place_aliases.py`。改动：只保留全球人口 10 万以上、以及生成时指定地区（默认 `AT`）500 人以上且带中文别名的地点；每种拼法最多保留 8 条；去掉地区前缀与行政后缀、德文名的修饰语；剔除示例行程自己的地名（`example_trip.reserved_names()`）。生成结果随代码签入，运行时不联网、不建表。许可证全文见 <https://creativecommons.org/licenses/by/4.0/legalcode>。
 

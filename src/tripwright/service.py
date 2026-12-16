@@ -67,6 +67,29 @@ ROAD_OPENING = dict(
 SAY_BEFORE_SAVE = dict(
     zh="先说后存：先在对话里把走法或答案给用户，再 propose/commit；存和更新页面都在回答之后。",
     en="Answer first: give the walk or the answer in the conversation, then propose/commit; the save and page follow.")
+PLAN_VENUES = dict(
+    zh="方案里排了的场馆、缆车、景点等必去处，营业时间与门票价先查一手来源（官网），用 web_evidence 记下再写进方案；查不到的写“没核”。",
+    en="For planned venues, cable cars or sights, check official hours and ticket prices and record via web_evidence first, or mark unchecked.")
+_FARE_PAGE_WORDS = r"订票|购票|订房|预订|比价|查价|搜索|结果|官网|机票|车票|酒店"
+PAGE_ASKS = re.compile(
+    r"网页|行程页|分享页|公开页|规划页|计划页|出页|github\s*pages"
+    r"|(?:行程|计划|规划|分享|公开|生成|做成|做个|建个|发成|部署|更新|网页版)(?:(?!" + _FARE_PAGE_WORDS + r").){0,6}(?:页面|网站|主页|链接)"
+    r"|(?:给我|发我|发个|给个|要个|看下|看看|有没有|在哪)(?:(?!" + _FARE_PAGE_WORDS + r").){0,4}(?:页面|链接)"
+    r"|(?<!订票)(?<!购票)(?<!订房)(?<!预订)(?<!比价)(?<!查价)(?<!搜索)(?<!酒店)(?<!机票)(?<!车票)(?<!官网)链接"
+    r"|(?<![A-Za-z])(?:web\s*pages?|html\s*pages?|github\s*pages?"
+    r"|(?:trip|plan|itinerary|share(?:able)?|public)\s*(?:pages?|links?|sites?|websites?)"
+    r"|(?:publish|deploy)\s+(?:this\s+|the\s+|my\s+)?(?:trip|plan|itinerary)"
+    r"|(?:make|generate|create|build|publish|deploy|render|update|host)\s+(?:me\s+)?(?:a\s+|the\s+|this\s+|my\s+)?(?:trip\s+|plan\s+|itinerary\s+|share(?:able)?\s+|public\s+)?(?:pages?|websites?|links?)"
+    r"|(?:give|send|get|show|open|view|want|need)\s+(?:me\s+)?(?:a\s+|the\s+|this\s+|my\s+)?(?:(?:trip|plan|itinerary|share(?:able)?|public|web)\s+)?(?:pages?|links?)(?!\s*(?:for|to)\s+(?:booking|tickets?|flights?|trains?|buses?|hotels?|rooms?)))(?![A-Za-z])",
+    re.IGNORECASE)
+PAGE_HINT = dict(
+    zh="用户要行程网页或链接：通过 propose→commit 出页（私有仓页面在 trips/<id>/；公开页须已连公开仓，并先问用户要不要部署、告知会公开，同意后再记 share_page=on，链接见 state(view='sync')），不用别的发页工具另做一页。",
+    en="For a trip page or link, propose and commit (private repo: trips/<id>/; public page needs a public repo—ask first and note it goes public; URL in state(view='sync')), not another page tool.")
+
+
+def asks_page(text: str | None) -> bool:
+    """Whether a message asks for a trip webpage, page or shareable link (excluding booking/fare pages and links)."""
+    return bool(PAGE_ASKS.search(text or ""))
 MEMORY_ASK = dict(zh="长期条目待确认：在对话里问用户这趟还用不用；按回答调 turn(record={carry:[{id,status}]})。",
                   en="Long-term entries need confirmation: ask whether they still apply to this trip; record the answer with "
                      "turn(record={carry:[{id,status}]}).")
@@ -562,6 +585,19 @@ def whole_sentences(text: str, limit: int) -> str:
     return text[:cut + 1].rstrip() if cut > 0 else text[:limit]
 
 
+def _add_turn_hint(response: dict, hint: str, language: str, *, bound: int) -> None:
+    """Insert a turn hint without removing or altering existing text (original strings remain subsequences)."""
+    sep = " " if language == "en" else ""
+    if response.get("after_first_part"):
+        after = response["after_first_part"]
+        prefix = next((p for p in (AFTER_OPEN[language], AFTER_FIRST[language]) if after.startswith(p)), "")
+        response["after_first_part"] = prefix + hint + sep + after[len(prefix):]
+        if len(response["next"]) + len(sep) + len(hint) <= bound:
+            response["next"] = response["next"] + sep + hint
+    elif response.get("next"):
+        response["next"] = response["next"] + sep + hint
+
+
 def with_fares(response: dict, language: str, *, bound: int, plan: dict | None = None) -> dict:
     """A turn that answers a price question (fares.asks): the `fares` block right after `next`, the field a host reads
     first, and one sentence pointing to it in `next` when it fits the bound and at the head of `after_first_part`. A
@@ -1031,8 +1067,16 @@ class Tripwright:
                 response["points"] = told
             if points_note:
                 response["points_note"] = points_note
-            if scenario != "system" and fares.asks(text):
-                response = with_fares(response, language, bound=1100 if opens else 600, plan=plan)
+            lang_key = "en" if language == "en" else "zh"
+            ask_fares = scenario != "system" and fares.asks(text)
+            next_bound = 1100 if opens else 600
+            hint_bound = next_bound - (len(" " if lang_key == "en" else "") + len(fares.POINTER[lang_key]) if ask_fares else 0)
+            if scenario != "system" and asks_page(text):
+                _add_turn_hint(response, PAGE_HINT[lang_key], lang_key, bound=hint_bound)
+            if scenario in ("plan", "replan", "compare"):
+                _add_turn_hint(response, PLAN_VENUES[lang_key], lang_key, bound=hint_bound)
+            if ask_fares:
+                response = with_fares(response, language, bound=next_bound, plan=plan)
         if self.repository is not None:
             if adopted_fares:
                 response["adopted_fares"] = adopted_fares
