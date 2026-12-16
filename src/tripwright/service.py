@@ -68,8 +68,8 @@ SAY_BEFORE_SAVE = dict(
     zh="先说后存：先在对话里把走法或答案给用户，再 propose/commit；存和更新页面都在回答之后。",
     en="Answer first: give the walk or the answer in the conversation, then propose/commit; the save and page follow.")
 PLAN_VENUES = dict(
-    zh="方案里排了的场馆、缆车、景点等必去处，营业时间与门票价先查一手来源（官网），用 web_evidence 记下再写进方案；查不到的写“没核”。",
-    en="For planned venues, cable cars or sights, check official hours and ticket prices and record via web_evidence first, or mark unchecked.")
+    zh="方案里排了的场馆、缆车、景点等必去处，营业时间与门票价先查一手来源（官网），用 web_evidence（营业时间带回执里的 target）记下再写进方案；查不到的写“没核”。",
+    en="For planned venues, cable cars or sights, check official hours and ticket prices and record via web_evidence (with the receipt's target for hours) first, or mark unchecked.")
 _FARE_PAGE_WORDS = r"订票|购票|订房|预订|比价|查价|搜索|结果|官网|机票|车票|酒店"
 PAGE_ASKS = re.compile(
     r"网页|行程页|分享页|公开页|规划页|计划页|出页|github\s*pages"
@@ -1722,11 +1722,11 @@ class Tripwright:
                 self.outbox.add(owner, kind="job", tool="job", key=key, records=[record["id"] for record in added],
                                 replay=dict(evidence=added))
 
-    async def _requery(self, owner: str, plan: dict):
+    async def _requery(self, owner: str, plan: dict, *, draft_id: str | None = None):
         before = {record["id"] for record in self.store.all("evidence", owner)}
         try:
             async with asyncio.timeout(self.deep_timeout):
-                return await self.query_router.recheck(owner, plan)
+                return await self.query_router.recheck(owner, plan, draft_id=draft_id)
         except TimeoutError:
             raise ValueError("Deep verification exceeded its time budget; unresolved facts remain unverified") from None
         finally:
@@ -2053,8 +2053,10 @@ class Tripwright:
         ask = self.versions.unanswered(owner, draft.get("ask") or [])[0] if asks else draft.get("ask") or []
         words = ASK_WITH_REFUSAL if draft["status"] != "proposed" else ASK_USER if asks else TELL_USER
         language = "en" if self._reply_language(owner) == "en" else "zh"
+        verify_calls = [dict(id=check["id"], reason=check["reason"], **check["record"]) for check in ask if check.get("record")]
         asking = {"ask_user" if asks else "tell_user": dict(
             unverified=[{key: check[key] for key in ("id", "text", "details", "consequence", "alternative")} for check in ask],
+            **(dict(verify=verify_calls) if verify_calls else {}),
             how=words[language].format(n=len(ask)),
             **({} if words is ASK_WITH_REFUSAL else dict(options=save_options(asks, len(ask), draft["base_version"], language))),
             **({} if asks or words is ASK_WITH_REFUSAL else dict(say=UNDO_SAY[language])))} if ask else {}

@@ -397,15 +397,6 @@ def test_item1_wrong_place_wrong_day_moved_block_expired_and_dedupe(tmp_path, mo
         assert bound_d1["evidence"]["id"] != unbound["evidence"]["id"]
         assert bound_d1["evidence"]["facts"] == ["opening_hours"]
 
-        # Same URL+quote for a DIFFERENT block (d2-gym on 2027-04-11) creates its own bound record
-        bound_d2 = asyncio.run(service.query("alice", "web_evidence", dict(
-            url="https://nordwand.example.org/hours", quote="Open daily 09:00-21:00.",
-            claim="Open 09:00-21:00 on 2027-04-11", type="opening_hours",
-            target=dict(block_id="d2-gym", date="2027-04-11", fact="opening_hours"),
-        )))
-        assert bound_d2.get("reused") is not True
-        assert bound_d2["evidence"]["id"] != bound_d1["evidence"]["id"]
-
         ev_id = bound_d1["evidence"]["id"]
 
         # Bound to d1-gym on 2027-04-10: passes ONLY d1-gym on 2027-04-10
@@ -423,6 +414,21 @@ def test_item1_wrong_place_wrong_day_moved_block_expired_and_dedupe(tmp_path, mo
         assert by_id["evidence:2027-04-10:d1-museum:opening_hours"] == "unverified"
         assert by_id["evidence:2027-04-10:d1-gym-eve:opening_hours"] == "unverified"
         assert by_id["evidence:2027-04-11:d2-gym:opening_hours"] == "unverified"
+
+        # Same URL+quote for a DIFFERENT block (d2-gym on 2027-04-11) creates its own bound record
+        # and is then recognized automatically without manually changing d2-gym's evidence_ids
+        bound_d2 = asyncio.run(service.query("alice", "web_evidence", dict(
+            url="https://nordwand.example.org/hours", quote="Open daily 09:00-21:00.",
+            claim="Open 09:00-21:00 on 2027-04-11", type="opening_hours",
+            target=dict(block_id="d2-gym", date="2027-04-11", fact="opening_hours"),
+        )))
+        assert bound_d2.get("reused") is not True
+        assert bound_d2["evidence"]["id"] != bound_d1["evidence"]["id"]
+        report_after_d2 = check_plan(service.store, "alice", cand, at="2027-04-08T12:00:00+02:00")
+        by_id_after_d2 = {c["id"]: c["status"] for c in report_after_d2["checks"]}
+        assert by_id_after_d2["evidence:2027-04-11:d2-gym:opening_hours"] == "passed"
+        assert by_id_after_d2["evidence:2027-04-10:d1-museum:opening_hours"] == "unverified"
+        assert by_id_after_d2["evidence:2027-04-10:d1-gym-eve:opening_hours"] == "unverified"
 
         # Moving d1-gym's time invalidates binding
         moved = deepcopy(cand)

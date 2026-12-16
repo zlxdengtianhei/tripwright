@@ -72,7 +72,7 @@ def brought_in(known: set[str], checks: dict) -> list[dict]:
             and unknown_key(check) not in known]
 
 
-def not_saved(facts: list[dict], *, asks: bool = True, answered: bool = False) -> str:
+def not_saved(facts: list[dict], *, asks: bool = True, answered: bool = False, draft_id: str | None = None) -> str:
     """The refusal for a change that brings in unverified facts: what they are and what to do. `asks`: the user's
     answer is required (versions.commit's ask_first); otherwise only the caller's accept_unverified is missing.
     `answered`: a message has arrived since the facts were returned, and only the agent's statement that the user
@@ -81,7 +81,17 @@ def not_saved(facts: list[dict], *, asks: bool = True, answered: bool = False) -
         details = check["details"]
         hours = "–".join(str(details[key]) for key in ("start", "end") if details.get(key)) or details.get("time")
         about = " ".join(str(part) for part in (details.get("place"), hours) if part)
-        return f"{check['id']}{f' ({about})' if about else ''}: {check['text']} {check['consequence']} {check['alternative']}"
+        extra = ""
+        if check.get("record"):
+            rec = deepcopy(check["record"])
+            if draft_id and isinstance(rec.get("arguments"), dict) and isinstance(rec["arguments"].get("target"), dict):
+                rec["arguments"]["target"].setdefault("draft_id", draft_id)
+            extra = (
+                f" How to verify: No opening-hours provider is configured; read the venue's official page and call "
+                f"query(kind={rec['kind']!r}, arguments={json.dumps(rec['arguments'], ensure_ascii=False)}), "
+                f"then commit again."
+            )
+        return f"{check['id']}{f' ({about})' if about else ''}: {check['text']} {check['consequence']} {check['alternative']}{extra}"
 
     more = len(facts) - SHOWN_IN_REFUSAL
     listed = " | ".join(line(check) for check in facts[:SHOWN_IN_REFUSAL]) + (
@@ -263,11 +273,12 @@ class Versions:
         used = [answered[unknown_key(check)] for check in brought if unknown_key(check) in answered]
         return waiting, max(used, key=lambda event: aware(event["receipt"]["received_at"]), default=None)
 
-    def _check(self, owner: str, plan: Trip, *, usages: list[dict], require_usage: bool, sourced: set[tuple[str, str]] = frozenset()) -> dict:
+    def _check(self, owner: str, plan: Trip, *, usages: list[dict], require_usage: bool,
+               sourced: set[tuple[str, str]] = frozenset(), draft_id: str | None = None) -> dict:
         """All checks of a candidate. Facts stay as committed (D-53): a bought or booked booking and a hard node change
         only in the fields `sourced` names, the ones this proposal's admitted user reports and confirmed corrections
         change; a user lock is a must."""
-        report = check_plan(self.store, owner, plan)
+        report = check_plan(self.store, owner, plan, draft_id=draft_id)
         serialized = plan.model_dump(mode="json")
         previous = self._previous_plan(owner)
         if previous:
@@ -332,7 +343,7 @@ class Versions:
         return report
 
     def _preview(self, owner: str, candidate: Trip, changes: Changes, usages: list[dict] | None, *, require_usage: bool,
-                 answered: str, at: str, auto_revisions: bool = False) -> tuple[dict, dict]:
+                 answered: str, at: str, auto_revisions: bool = False, draft_id: str | None = None) -> tuple[dict, dict]:
         """The checks of a candidate with the changes applied in a preview, and the lock operations they admitted; the
         report's `guard` holds the commit's own refusals (D-52)."""
         with self.store.preview():
@@ -355,7 +366,7 @@ class Versions:
                                    operations=applied["locks"], changes=changes.model_dump(mode="json"))
             changelog, unexplained = self._changelog(owner, event=answered, flexible=flexible, before=before, plan=plan,
                                                      operations=applied["locks"], changes=changes)
-            return dict(self._check(owner, candidate, usages=usages, require_usage=require_usage, sourced=sourced(applied["locks"])),
+            return dict(self._check(owner, candidate, usages=usages, require_usage=require_usage, sourced=sourced(applied["locks"]), draft_id=draft_id),
                         crowding=applied["crowding"], possible_contradictions=applied["possible_contradictions"], guard=guard,
                         changelog=changelog, unexplained=unexplained, filled_revisions=filled), applied["locks"]
 
@@ -589,10 +600,13 @@ class Versions:
             others = [field for field in Changes.model_fields if field != "facts" and getattr(changes_model, field)]
             not_recorded = []
             known = set() if without_plan else self.known_unknowns(owner)
+            draft_id = identifier("DR")
+            target_draft_id = None if without_plan else draft_id
             try:
                 report, operations = self._preview(owner, candidate, changes_model, usages, require_usage=not without_plan,
                                                    answered=context["source_event"], at=made,
-                                                   auto_revisions="revisions" not in (changes or {}))
+                                                   auto_revisions="revisions" not in (changes or {}),
+                                                   draft_id=target_draft_id)
             except ValueError as error:
                 if not (without_plan and changes_model.facts and others):
                     raise
@@ -601,7 +615,7 @@ class Versions:
                 not_recorded = [dict(part=field, records=len(getattr(changes_model, field)), reason=str(error)) for field in others]
                 changes_model = Changes(facts=changes_model.facts)
                 report, operations = self._preview(owner, candidate, changes_model, [], require_usage=False, answered=context["source_event"],
-                                                   at=made)
+                                                   at=made, draft_id=target_draft_id)
             guard, changelog, unexplained = report.pop("guard"), report.pop("changelog"), report.pop("unexplained")
             filled = report.pop("filled_revisions")
             if filled:
@@ -609,7 +623,6 @@ class Versions:
             refused = refusals(operations) + guard + unexplained
             if restore_from is not None:
                 report = dict(report, conflicts=[])
-            draft_id = identifier("DR")
             draft = dict(id=draft_id, ctx_id=ctx_id, base_version=base_version, base_version_id=current["id"], revision=context["revision"],
                          snapshot=context.get("snapshot"),
                          source_event=context["source_event"], plan=candidate.model_dump(mode="json"),
@@ -634,7 +647,8 @@ class Versions:
         draft = self.store.get("drafts", owner, payload["draft_id"])
         if self.current(owner)["number"] != draft["base_version"] or self.ledger.revision(owner) != draft["revision"] or self.fresh(owner, draft.get("snapshot")):
             raise ValueError("Draft version or ledger changed")
-        candidate, notes = await self.requery(owner, draft["plan"]) if self.requery else (draft["plan"], [])
+        target_draft_id = None if ledger_only(draft) else draft["id"]
+        candidate, notes = await self.requery(owner, draft["plan"], draft_id=target_draft_id) if self.requery else (draft["plan"], [])
         with self.store.transaction():
             if self.current(owner)["number"] != draft["base_version"] or self.ledger.revision(owner) != draft["revision"] or self.fresh(owner, draft.get("snapshot")):
                 raise ValueError("Draft version or ledger changed")
@@ -648,7 +662,7 @@ class Versions:
                                                          operations=operations, changes=draft["changes"])
                 refused = refusals(operations) + guard + unexplained
                 report = self._check(owner, Trip.model_validate(candidate), usages=draft["request"]["usages"], require_usage=draft["require_usage"],
-                                     sourced=sourced(operations))
+                                     sourced=sourced(operations), draft_id=target_draft_id)
             draft.update(plan=candidate, checks=report, usages=report["usages"], changelog=changelog,
                          status="rejected" if (report["conflicts"] and not ledger_only(draft)) or refused else "proposed")
             self.store.put("drafts", owner, draft)
@@ -760,7 +774,7 @@ class Versions:
             asking = bool(brought) and ask_first and not replaying
             waiting, reply = self.unanswered(owner, brought) if asking else ([], None)
             if waiting or (brought and not accept_unverified):
-                raise ValueError(not_saved(waiting or brought, asks=ask_first, answered=asking and not waiting))
+                raise ValueError(not_saved(waiting or brought, asks=ask_first, answered=asking and not waiting, draft_id=draft_id))
             if asking:
                 answered = dict(event=reply["id"], unverified=[check["id"] for check in brought])
             verifier = draft.get("verifier_report") if not unchanged_plan and not restoring else None

@@ -13,7 +13,10 @@ from tripwright.providers.base import (
     GeocodeProvider, Itinerary, Leg, Place, ProviderUnavailable, Sourced,
     TransitProvider, WeatherProvider,
 )
-from tripwright.evidence import READ_FROM, WEB_TYPES, locate, outdoor, request_for, snapshot, supports, web_record
+from tripwright.evidence import (
+    OPENING_HOURS_REMEDY_REASON, READ_FROM, WEB_TYPES, locate, opening_hours_record, opening_hours_target,
+    outdoor, request_for, snapshot, supports, web_record,
+)
 from tripwright.providers import connections as views
 from tripwright.providers.common import request_scope
 from tripwright.providers.pages import PageReader, PageUnavailable, public_url, quote_on
@@ -3226,11 +3229,17 @@ class QueryRouter:
         if earlier is not None:
             earlier_ok = bool(earlier.get("counts_as_checked") and (bound_target is None or earlier.get("facts")))
             words = ("已存过 {id}（{when} 读的同一页同一句），没再记" if language == "zh" else "Already recorded as {id} (the same page and quote, read {when}); not recorded again")
+            reused_notice = (
+                "Bound to the target block's opening_hours: propose, commit and recheck recognize it automatically "
+                "(no need to add evidence_ids). No plan or locked field changed."
+                if bound_target is not None and earlier_ok
+                else "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
+            )
             return dict(status="sourced" if earlier_ok else "unverified", kind="web_evidence",
                         **fare_cite(earlier, language, zone), evidence=earlier, **link_extra, **unmatched_extra,
                         quote_found=earlier.get("quote_found"), counts_as_checked=earlier.get("counts_as_checked", False), reused=True,
                         summary=words.format(id=earlier["id"], when=earlier.get("fetched_at")) + link_summary,
-                        notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
+                        notice=reused_notice)
         self.store.put("evidence", owner, evidence, insert=True)
         counted = evidence["counts_as_checked"]
         verified_here = bool(counted and (bound_target is None or evidence.get("facts")))
@@ -3251,10 +3260,16 @@ class QueryRouter:
                       ", ".join(f"{u['field']}={u['value']!r}" for u in unmatched))
             summary += (f"；注意：{labels} 未对上服务地名表，票价已记下（见 unmatched）" if language == "zh" else
                         f"; note: {labels} did not match the service's place table (fare still recorded; see unmatched)")
+        recorded_notice = (
+            "Bound to the target block's opening_hours: propose, commit and recheck recognize it automatically "
+            "(no need to add evidence_ids). No plan or locked field changed."
+            if bound_target is not None and verified_here
+            else "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
+        )
         response = dict(status="sourced" if verified_here else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
                         evidence=evidence, **link_extra, **unmatched_extra, quote_found=found,
                         counts_as_checked=counted, summary=summary,
-                        notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
+                        notice=recorded_notice)
         if not verified_here and unverified_reason:
             response["reason"] = unverified_reason
         if evidence.get("type") == "fare":
@@ -3439,8 +3454,13 @@ class QueryRouter:
                 day, subject, node, origin, destination = locate(plan, target)
                 if target.get("place_id", node.get("place")) != node.get("place"):
                     raise ValueError("Fact target branch does not match the planned branch")
-                return dict(status="unverified", reason="No opening-hours provider is configured for the planned branch.",
-                            consequence="The branch may be closed.", alternative="Check the exact branch or choose a confirmed alternative.")
+                opening_target = opening_hours_target(
+                    node["id"], day["date"], place_id=node.get("place"), draft_id=target.get("draft_id"),
+                )
+                record = opening_hours_record(opening_target)
+                return dict(status="unverified", reason=OPENING_HOURS_REMEDY_REASON, target=opening_target, record=record,
+                            consequence="The branch may be closed.",
+                            alternative="Read the exact branch's official page and call query(kind='web_evidence', arguments=record.arguments), or choose a confirmed alternative.")
             expected_kind, derived = request_for(plan, target)
             if kind != expected_kind or any(key in arguments and arguments[key] != value for key, value in derived.items()):
                 raise ValueError("Query arguments do not match the targeted plan fact")
@@ -3609,9 +3629,16 @@ class QueryRouter:
                     if chosen is None:
                         return place_info
                     opening_extra = place_info
-                return dict(status="unverified", reason="No opening-hours provider is configured; consult the exact branch's first-hand source.",
-                            consequence="The branch may be closed.", alternative="Choose a confirmed alternative or check at the branch.",
-                            **opening_extra)
+                return dict(
+                    status="unverified",
+                    reason=(
+                        "No opening-hours provider is configured; read the exact branch's official page and record it with "
+                        "query(kind='web_evidence', type='opening_hours', read_from='page', target=<block target from propose/recheck>)."
+                    ),
+                    consequence="The branch may be closed.",
+                    alternative="Read the branch's official page and record it with web_evidence, or choose a confirmed alternative.",
+                    **opening_extra,
+                )
             else:
                 raise ValueError("Unknown query kind")
         except ProviderUnavailable as error:
@@ -3702,7 +3729,7 @@ class QueryRouter:
                             alternative="Confirm against the exact first-hand source or retain a safe fallback.")
         return response
 
-    async def recheck(self, owner: str, plan: dict) -> tuple[dict, list[dict]]:
+    async def recheck(self, owner: str, plan: dict, *, draft_id: str | None = None) -> tuple[dict, list[dict]]:
         candidate = deepcopy(plan)
         places = {place["id"]: place for place in candidate["places"]}
         requests = []
@@ -3721,17 +3748,21 @@ class QueryRouter:
                         if block["kind"] in ("visit", "meal"):
                             from tripwright.checks import evidence_status
 
+                            opening_target = opening_hours_target(
+                                block["id"], day["date"], place_id=block.get("place"), draft_id=draft_id,
+                            )
                             has_hours = evidence_status(
                                 self.store, owner, block.get("evidence_ids", []),
                                 day=day["date"], place=block.get("place"), fact="opening_hours",
                                 at=now(), binding=snapshot(candidate, target),
                             )
                             if has_hours:
-                                notes.append(dict(target=target, fact="opening_hours", status="sourced",
+                                notes.append(dict(target=opening_target, fact="opening_hours", status="sourced",
                                                   reason="Current web evidence verifies opening_hours for this exact branch."))
                             else:
-                                notes.append(dict(target=target, fact="opening_hours", status="unverified",
-                                                  reason="No opening-hours provider is configured for this exact branch."))
+                                notes.append(dict(target=opening_target, fact="opening_hours", status="unverified",
+                                                  reason=OPENING_HOURS_REMEDY_REASON,
+                                                  record=opening_hours_record(opening_target)))
         for kind, node, target in requests:
             retained = []
             for evidence_id in node.get("evidence_ids", []):
