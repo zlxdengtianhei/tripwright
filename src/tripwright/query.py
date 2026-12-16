@@ -2016,6 +2016,17 @@ def _same_web_record(record: dict, new: dict) -> bool:
     return True
 
 
+# An opening_hours record with no target counts for no planned block (checks.evidence_status matches only a record bound
+# to the block). The 33rd replay set (fix46): 6 must-go venues were recorded this way before any plan existed, quote on
+# the page, and the reply said only "Recorded only"; none of the hosts recorded them again with propose's target, and all
+# 6 stayed unverified at commit. Said only when the page was read and the quote found there: that is a record that would
+# count if it were bound.
+UNBOUND_HOURS = ("Recorded, quote found on the page, but tied to no planned block, so it does not count for any block's opening "
+                 "hours. To count it: after propose, record it again with the target tell_user.verify gives for that block (the "
+                 "same url and quote); before propose, add target={block_id you will propose, date, place_id, "
+                 "fact:'opening_hours'} to stage it. No plan or locked field changed.")
+
+
 def stored_web(store: Store, owner: str, new: dict) -> dict | None:
     """An earlier web record of the same page whose quote matches the new one (for `type="fare"`, exact equality after
     collapsing whitespace, case-folding, and stripping trailing `.`, `,`, `;` across real, replaced-prefill, and
@@ -3302,6 +3313,9 @@ class QueryRouter:
                     "Quote not found verbatim on the page; copy a verbatim hours phrase from page_excerpt and call web_evidence again. "
                     "No plan or locked field changed."
                 )
+            elif (not targeted and arguments["type"] == "opening_hours" and earlier.get("type") == "opening_hours"
+                  and earlier.get("quote_found") is True):
+                reused_notice = UNBOUND_HOURS
             else:
                 reused_notice = "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
             return dict(status="sourced" if earlier_ok else "unverified", kind="web_evidence",
@@ -3347,6 +3361,8 @@ class QueryRouter:
                 "Quote not found verbatim on the page; copy a verbatim hours phrase from page_excerpt and call web_evidence again. "
                 "No plan or locked field changed."
             )
+        elif not targeted and arguments["type"] == "opening_hours" and found is True:
+            recorded_notice = UNBOUND_HOURS
         else:
             recorded_notice = "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
         response = dict(status="sourced" if verified_here else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),

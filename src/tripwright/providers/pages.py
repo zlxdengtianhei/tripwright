@@ -151,17 +151,32 @@ def quote_on(quote: str, text: str) -> bool:
     return _table_quote_on(pq, pt)
 
 
+def _clock_key(clock: str) -> str:
+    """A clock time as hours:minutes without a leading zero, so 09:00, 9:00 and 9.00 are one time."""
+    hours, minutes = re.split(r"[:.]", clock)
+    return f"{int(hours)}:{minutes}"
+
+
 def hours_excerpt(text: str, quote: str, *, limit: int = 200) -> str | None:
-    """Short verbatim excerpt from a fetched page around its opening-hours times, for retry guidance."""
+    """Short verbatim excerpt from a fetched page around its opening-hours times, for retry guidance: the window that
+    holds the most of the quote's clock times (09:00 = 9.00), the earliest of equals. The first shared time alone can
+    sit in an exception: on a cable car's page (fix46, 33rd replay set) it was a one-day holiday sentence before the
+    season table the host had quoted, so the excerpt offered nothing to copy for the planned date."""
     compact = re.sub(r"\s+", " ", text or "").strip()
     if not compact:
         return None
     clocks = list(_CLOCK_RE.finditer(compact))
     if not clocks:
         return None
-    quote_clocks = set(_CLOCK_RE.findall(plain(quote)))
-    anchor = next((m for m in clocks if m.group(0) in quote_clocks), clocks[0])
     half = max(40, limit // 2)
+    wanted = {_clock_key(clock) for clock in _CLOCK_RE.findall(plain(quote))}
+
+    def covered(match: re.Match) -> tuple[int, bool, int]:
+        around = compact[max(0, match.start() - half):match.end() + half]
+        return (len(wanted & {_clock_key(clock) for clock in _CLOCK_RE.findall(around)}),
+                _clock_key(match.group(0)) in wanted, -match.start())
+
+    anchor = max(clocks, key=covered)
     lo = max(0, anchor.start() - half)
     hi = min(len(compact), anchor.end() + half)
     if lo > 0:

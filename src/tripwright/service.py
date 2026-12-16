@@ -199,6 +199,39 @@ TELL_USER = dict(zh="这次改动新带来 {n} 条没核的事实；现在是主
                     "commit(draft_id, accept_unverified=true), then tell the user what changed, which facts are unknown, what "
                     "follows from each and the alternative, and end with the tell_user.say commit returns, as it is (when the user wants "
                     "to go back, read turn's versions and decide which one).")
+# The proactive steps when some of those facts can be checked (verify lists the calls). The 33rd replay set (fix46):
+# each of the 10 proposes with such facts began with TELL_USER and put "verify first" at its end; 9 of the 10 hosts
+# committed with accept_unverified, 4 of them with no verify call after propose although they had read the official
+# pages (2) or recorded them without a target (2). The one that followed "verify first" committed without it. So the
+# check goes first and the save with accept_unverified is the fallback.
+VERIFY_FIRST = dict(
+    zh=dict(how="这次改动新带来 {n} 条没核的事实。先核再存：{lead}照 verify 逐条记官网证据（arguments 原样抄，url 换成官网页面，"
+                "quote 换成页面上的原句；原句没找到就从回包的 page_excerpt 抄一句再记），{after}"
+                "现在是主动模式，不等回话：回答里说改了什么、哪几条没核、各自的后果与备选，末尾原样带上 commit 返回的 tell_user.say"
+                "（用户回“撤回”或想退回时，看 turn 给的 versions 定退到哪一版）。",
+            all="这 {k} {label}都",
+            some="其中 {k} {label}",
+            done="记完直接 commit(draft_id)（不必带 accept_unverified）；哪条查不到官网，才 commit(draft_id, accept_unverified=true) 带着存下。",
+            rest="记完再 commit(draft_id, accept_unverified=true)：其余 {m} 条目前无工具可核，带着未核存下。"),
+    en=dict(how="This change brings in {n} unverified fact(s). Verify first: {lead} via verify, one call each (copy arguments as "
+                "they are; url = the official page, quote = the page's own words; when the quote is not found, copy one from "
+                "the reply's page_excerpt and record it again); {after} The save mode is proactive, so nothing waits for the "
+                "user: tell the user what changed, which facts are unknown, what follows from each and the alternative, and end "
+                "with the tell_user.say commit returns, as it is (when the user wants to go back, read turn's versions and "
+                "decide which one).",
+            all="record all {k} {label}",
+            some="record the {k} {label}",
+            done="then commit(draft_id) without accept_unverified; only for one with no official page, commit(draft_id, "
+                 "accept_unverified=true).",
+            rest="then commit(draft_id, accept_unverified=true): the other {m} item(s) have no automated check and are saved unverified."))
+# A plan draft that brings in no unverified outside fact needs no accept_unverified (versions.brought_in). Two of the
+# 33rd set's hosts saved a plan whose only open checks were empty days and still sent it: no receipt had said
+# anything about it either way. Plan checks (chains, budget, empty days) never hold a commit back.
+COMMIT_PLAIN = dict(zh="这份草稿没新带来要核的外部事实（营业时间、时刻、天气、票、硬节点）：commit(draft_id='{draft}')，不带 "
+                       "accept_unverified。计划里写着“没核”的（如票价）照常在回答里说。",
+                    en="This draft brings in no unverified outside fact (opening hours, timetable, weather, ticket, hard node): "
+                       "commit(draft_id='{draft}') without accept_unverified. Say in the answer what the plan marks as not checked "
+                       "(a price, say).")
 # The sentence a proactive answer ends with (2026-11-13: GPT-6 Luna saved in the same turn 2 times in 2 and named the
 # unverified fact, but said nothing about undoing it).
 # No version number (D-22, 2026-11-14): before the commit the number is not known for certain (a host that commits the
@@ -2122,7 +2155,18 @@ class Tripwright:
         language = "en" if self._reply_language(owner) == "en" else "zh"
         verify_calls = [dict(id=check["id"], reason=check["reason"], **check["record"]) for check in ask if check.get("record")]
         base_how = words[language].format(n=len(ask))
-        if ask and words is not ASK_WITH_REFUSAL:
+        if ask and words is TELL_USER and verify_calls:
+            verifiable = len(verify_calls)
+            unverifiable = len(ask) - verifiable
+            all_oh = all(((v.get("arguments") or {}).get("target") or {}).get("fact") == "opening_hours" for v in verify_calls)
+            label = (("条营业时间" if all_oh else "条") if language == "zh" else
+                     ("opening_hours item(s)" if all_oh else "item(s)"))
+            steps = VERIFY_FIRST[language]
+            how_text = steps["how"].format(
+                n=len(ask),
+                lead=(steps["some"] if unverifiable else steps["all"]).format(k=verifiable, label=label),
+                after=(steps["rest"] if unverifiable else steps["done"]).format(m=unverifiable))
+        elif ask and words is not ASK_WITH_REFUSAL:
             verifiable = len(verify_calls)
             unverifiable = len(ask) - verifiable
             all_oh = bool(verify_calls) and all(
@@ -2157,7 +2201,9 @@ class Tripwright:
             unverified=[{key: check[key] for key in ("id", "text", "details", "consequence", "alternative")} for check in ask],
             **({} if words is ASK_WITH_REFUSAL else dict(options=save_options(asks, len(ask), draft["base_version"], language))),
             **({} if asks or words is ASK_WITH_REFUSAL else dict(say=UNDO_SAY[language])))} if ask else {}
-        response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking,
+        commit_line = (dict(commit=COMMIT_PLAIN[language].format(draft=draft["id"]))
+                       if draft["status"] == "proposed" and not ask else {})
+        response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking, **commit_line,
                     checks=draft["checks"], job_id=draft.get("job_id"), usages=draft["usages"], snapshot=draft["snapshot"],
                     **(dict(lock_changes=locks) if locks else {}), changelog=draft.get("changelog", []),
                     warnings=draft["checks"]["conflicts"] if unchanged_plan else [],
