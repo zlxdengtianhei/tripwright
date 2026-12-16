@@ -277,7 +277,8 @@ def opening_hours_place_matches(place_arg: str, plan: dict, target_place_id: str
     except ValueError:
         arg_code = None
     if arg_code:
-        for area_candidate in [target_place.get("area"), target_place.get("name_local"), *(plan.get("areas") or [])]:
+        # only the target place's own city: another city of a multi-city plan is a different place (pr45-review R2)
+        for area_candidate in [target_place.get("area"), target_place.get("name_local")]:
             if not area_candidate:
                 continue
             try:

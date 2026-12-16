@@ -86,9 +86,6 @@ def plain(text: str) -> str:
 
 
 _CLOCK_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b")
-_CLOCK_RANGE_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\s*(?:-|to|bis)\s*\d{1,2}[:.]\d{2}\b")
-_NUM_TOKEN_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d+\b")
-_WORD_TOKEN_RE = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 _TABLE_SEP_RE = re.compile(r"[:;|\n]")
 
 
@@ -97,54 +94,49 @@ def _normalize_ranges(text: str) -> str:
     return re.sub(r"(\w)\s*-\s*(\w)", r"\1-\2", text)
 
 
-def _table_quote_on(pq: str, pt: str) -> bool:
-    """Match an opening-hours quote assembled from adjacent HTML table/column cells.
+_QUOTE_TOKEN_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d+\b|[^\W\d_]{2,}", re.UNICODE)
 
-    HTML tables and multi-column layouts flatten column headers before cell values (e.g.
-    'Climbing: Bistro: ... Mo - So: 9.00 to 22.00'), so a host joining a label and its hours
-    with ':' or ';' misses a strict 1D substring check even when every word and time range is
-    verbatim on the page. Only enabled when the quote carries a cell separator and clock times:
-    every time range (in order), every numeric/time token, and >=90% of word tokens (100% if <5)
-    must appear inside one compact window of the page. Prose rules, fake times, reversed ranges,
-    and translated summaries still return False.
-    """
-    if not _TABLE_SEP_RE.search(pq):
-        return False
-    clocks = _CLOCK_RE.findall(pq)
-    if not clocks:
-        return False
-    ranges = [_normalize_ranges(m) for m in _CLOCK_RANGE_RE.findall(pq)]
-    nums = _NUM_TOKEN_RE.findall(pq)
-    words = _WORD_TOKEN_RE.findall(pq)
-    window_span = max(320, len(pq) + 180)
-    first_clock = clocks[0]
-    start_pos = 0
-    while True:
-        hit = pt.find(first_clock, start_pos)
-        if hit == -1:
+
+def _elided_from(wanted: list[str], tokens: list[str], start: int) -> bool:
+    """Whether `wanted` is `tokens[start:]` with some tokens left out, none of them a clock time: a quote may drop
+    words between its parts, never a time (dropping one would attach a later time to an earlier label)."""
+    position = start
+    for item in wanted:
+        while position < len(tokens) and tokens[position] != item:
+            if _CLOCK_RE.fullmatch(tokens[position]):
+                return False
+            position += 1
+        if position == len(tokens):
             return False
-        start_pos = hit + len(first_clock)
-        lo = max(0, hit - window_span)
-        hi = min(len(pt), hit + window_span)
-        window = pt[lo:hi]
-        norm_window = _normalize_ranges(window)
-        # 1. Every clock range must appear verbatim in order
-        if any(rng not in norm_window for rng in ranges):
+        position += 1
+    return True
+
+
+def _table_quote_on(pq: str, pt: str) -> bool:
+    """Match an opening-hours quote that leaves out words between table/column cells.
+
+    HTML tables and multi-column layouts flatten into runs like 'Climbing: Bistro: Warm kitchen: Mo - So: 9.00 to
+    22.00', so a host quoting 'Climbing: Mo - So: 9.00 to 22.00' misses a strict substring check. Only enabled when
+    the quote carries a cell separator and clock times. The quote must be the page's own words with some left out,
+    the way a quotation uses an ellipsis: every word, number and time in the page's order, within one compact
+    window, no time skipped. A quote that reorders the page (swapped ranges or weekdays, a label moved), adds a
+    word, changes or reverses a time, or skips a time to join a label to another range returns False
+    (pr45-review R3: the earlier bag-of-tokens check let swapped ranges and an added word through). A host whose
+    quote misses gets `page_excerpt` and copies the page's own words.
+    """
+    if not _TABLE_SEP_RE.search(pq) or not _CLOCK_RE.search(pq):
+        return False
+    wanted = _QUOTE_TOKEN_RE.findall(pq)
+    window_span = max(320, len(pq) + 180)
+    found = list(_QUOTE_TOKEN_RE.finditer(pt))
+    tokens = [match.group() for match in found]
+    for start, match in enumerate(found):
+        if tokens[start] != wanted[0]:
             continue
-        # 2. Every numeric/time token must appear as a whole token
-        win_nums = set(_NUM_TOKEN_RE.findall(window))
-        if not set(nums) <= win_nums:
-            continue
-        # 3. Word tokens must match verbatim in the same window (100% if <5 words, else >=90%)
-        if words:
-            win_words = set(_WORD_TOKEN_RE.findall(window))
-            matched = sum(1 for w in words if w in win_words)
-            if len(words) < 5:
-                if matched < len(words):
-                    continue
-            elif matched / len(words) < 0.9:
-                continue
-        return True
+        span = [token for token, seen in zip(tokens[start:], found[start:]) if seen.start() - match.start() <= window_span]
+        if _elided_from(wanted, span, 0):
+            return True
+    return False
 
 
 def quote_on(quote: str, text: str) -> bool:

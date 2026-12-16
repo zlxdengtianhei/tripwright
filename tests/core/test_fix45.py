@@ -138,7 +138,8 @@ def test_e2e_opening_hours_with_consistent_place_and_omitted_draft_id_commits_cl
         # Host passes place="Salzburg" (area name) AND omits target.draft_id (matching real r31 failures!)
         ev = asyncio.run(service.query("alice", "web_evidence", dict(
             url="https://nordwand.example.org/hours",
-            quote="Climbing: Mo - Fr 09:00 - 22:00; Sa - So 10:00 - 20:00",
+            # the page's own order, words left out (a reordered quote misses: tests/core/test_table_quote_order.py)
+            quote="Mo - Fr Sa - So: Climbing: 09:00 - 22:00",
             claim="Nordwand Kletterzentrum open 09:00-22:00 on 2027-04-10",
             type="opening_hours",
             read_from="page",
@@ -287,16 +288,21 @@ def test_quote_on_accepts_html_table_column_joins_and_rejects_fakes():
         "Cableway PeakLine Mon-Fri Sat, Sun + holidays "
         "09:00 - 16:45 09:00 - 16:45 Our cable cars run every 15 minutes."
     )
-    assert quote_on("PeakLine: Mon–Fri 09:00 - 16:45; Sat, Sun + holidays 09:00 - 16:45", table_page) is True
+    # The page's own order with words left out counts; moving headers between the values does not (pr45-review R3,
+    # tests/core/test_table_quote_order.py).
+    assert quote_on("PeakLine: Mon–Fri Sat, Sun + holidays: 09:00 - 16:45 09:00 - 16:45", table_page) is True
+    assert quote_on("PeakLine: Mon–Fri 09:00 - 16:45; Sat, Sun + holidays 09:00 - 16:45", table_page) is False
 
     season_page = (
         "Jahresübersicht Betriebszeiten Letzte Berg- & Talfahrt Letzte Talfahrt "
         "1. Jänner - 28. Februar 9.00 - 16.00 Uhr 15.30 Uhr 16.00 Uhr"
     )
+    # Not the page's own words ("und" for "&", the header moved after the dates): not counted (pr45-review R3,
+    # tests/core/test_table_quote_order.py); the host gets page_excerpt and copies the page's words instead.
     assert quote_on(
         "1. Jänner – 28. Februar: 9.00 – 16.00 Uhr; letzte Berg- und Talfahrt 15.30 Uhr; letzte Talfahrt 16.00 Uhr",
         season_page,
-    ) is True
+    ) is False
 
     # Negative cases MUST stay False (fake hours, reversed hours, translated English summary, JS-missing, prose rule)
     assert quote_on("Climbing: Mo - So: 9.00 to 23:30", col_page) is False
