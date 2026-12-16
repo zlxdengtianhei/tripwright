@@ -173,7 +173,8 @@ def test_a_draft_with_no_unverified_outside_fact_says_commit_without_accept_unve
     assert draft["status"] == "proposed" and "tell_user" not in draft
     assert any(check["id"].startswith("empty-day:") for check in draft["checks"]["unverified"])
     assert draft["commit"] == (f"这份草稿没新带来要核的外部事实（营业时间、时刻、天气、票、硬节点）：commit(draft_id='{draft['draft_id']}')，"
-                               "不带 accept_unverified。计划里写着“没核”的（如票价）照常在回答里说。")
+                               "不带 accept_unverified；只有核对员报 incomplete 时，照 result 回执的 report.next 带上。"
+                               "计划里写着“没核”的（如票价）照常在回答里说。")
     version = host_commit(trip, draft["draft_id"])
     assert version["number"] == 1 and version["accept_unverified"] is False
 

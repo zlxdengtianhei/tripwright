@@ -2025,6 +2025,15 @@ UNBOUND_HOURS = ("Recorded, quote found on the page, but tied to no planned bloc
                  "hours. To count it: after propose, record it again with the target tell_user.verify gives for that block (the "
                  "same url and quote); before propose, add target={block_id you will propose, date, place_id, "
                  "fact:'opening_hours'} to stage it. No plan or locked field changed.")
+# With a plan saved, a target is looked for in that plan and in the fresh drafts, so a block that is in neither cannot
+# be staged (pr46-review: following UNBOUND_HOURS then failed with "Fact target is absent from this plan or date").
+UNBOUND_HOURS_SAVED = ("Recorded, quote found on the page, but tied to no planned block, so it does not count for any block's "
+                       "opening hours. A plan is saved, so a target must name a block of that plan or of a fresh draft: if the "
+                       "block is in the saved plan, record it again with target={block_id, date, place_id, fact:'opening_hours'}; "
+                       "if not, propose first, then record it again with the target tell_user.verify gives (the same url and "
+                       "quote). No plan or locked field changed.")
+NOT_IN_PLAN = ("{error}: the block is not in the saved plan, in the draft target.draft_id names, or in a fresh draft. "
+               "Propose the plan with that block first, then record this again with the target tell_user.verify gives")
 
 
 def stored_web(store: Store, owner: str, new: dict) -> dict | None:
@@ -3170,7 +3179,10 @@ class QueryRouter:
                 if arguments.get("place") is not None:
                     arguments = {key: value for key, value in arguments.items() if key != "place"}
             else:
-                day, _subject, node, _origin, _destination = locate(plan, target)
+                try:
+                    day, _subject, node, _origin, _destination = locate(plan, target)
+                except ValueError as error:
+                    raise ValueError(NOT_IN_PLAN.format(error=error)) from None
                 if target.get("place_id", node.get("place")) != node.get("place"):
                     raise ValueError("Fact target branch does not match the planned branch")
                 if arguments.get("date") and arguments["date"] != day["date"]:
@@ -3315,7 +3327,7 @@ class QueryRouter:
                 )
             elif (not targeted and arguments["type"] == "opening_hours" and earlier.get("type") == "opening_hours"
                   and earlier.get("quote_found") is True):
-                reused_notice = UNBOUND_HOURS
+                reused_notice = UNBOUND_HOURS if plan is None else UNBOUND_HOURS_SAVED
             else:
                 reused_notice = "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
             return dict(status="sourced" if earlier_ok else "unverified", kind="web_evidence",
@@ -3362,7 +3374,7 @@ class QueryRouter:
                 "No plan or locked field changed."
             )
         elif not targeted and arguments["type"] == "opening_hours" and found is True:
-            recorded_notice = UNBOUND_HOURS
+            recorded_notice = UNBOUND_HOURS if plan is None else UNBOUND_HOURS_SAVED
         else:
             recorded_notice = "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
         response = dict(status="sourced" if verified_here else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
