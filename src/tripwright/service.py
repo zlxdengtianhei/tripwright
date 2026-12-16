@@ -71,11 +71,16 @@ PLAN_VENUES = dict(
     zh="方案里排了的场馆、缆车、景点等必去处，营业时间与门票价先查一手来源（官网），用 web_evidence（营业时间带回执里的 target）记下再写进方案；查不到的写“没核”。",
     en="For planned venues, cable cars or sights, check official hours and ticket prices and record via web_evidence (with the receipt's target for hours) first, or mark unchecked.")
 _FARE_PAGE_WORDS = r"订票|购票|订房|预订|比价|查价|搜索|结果|官网|机票|车票|酒店"
+# A bare "网页" or "链接" counts only when no fare or official-site word sits in the few characters before it (the match's
+# first character included, so "官网页面" is caught): "机票的链接" and "官方网页" are not trip pages. Python lookbehind is
+# fixed-width, so asks_page checks this window instead of the pattern.
+_NOT_TRIP_PAGE_NEAR = re.compile(_FARE_PAGE_WORDS + r"|官方")
+_NEAR_CHARS = 4
 PAGE_ASKS = re.compile(
-    r"网页|行程页|分享页|公开页|规划页|计划页|出页|github\s*pages"
+    r"(?P<bare_web>网页)|行程页|分享页|公开页|规划页|计划页|出页|github\s*pages"
     r"|(?:行程|计划|规划|分享|公开|生成|做成|做个|建个|发成|部署|更新|网页版)(?:(?!" + _FARE_PAGE_WORDS + r").){0,6}(?:页面|网站|主页|链接)"
     r"|(?:给我|发我|发个|给个|要个|看下|看看|有没有|在哪)(?:(?!" + _FARE_PAGE_WORDS + r").){0,4}(?:页面|链接)"
-    r"|(?<!订票)(?<!购票)(?<!订房)(?<!预订)(?<!比价)(?<!查价)(?<!搜索)(?<!酒店)(?<!机票)(?<!车票)(?<!官网)链接"
+    r"|(?P<bare_link>链接)"
     r"|(?<![A-Za-z])(?:web\s*pages?|html\s*pages?|github\s*pages?"
     r"|(?:trip|plan|itinerary|share(?:able)?|public)\s*(?:pages?|links?|sites?|websites?)"
     r"|(?:publish|deploy)\s+(?:this\s+|the\s+|my\s+)?(?:trip|plan|itinerary)"
@@ -89,7 +94,14 @@ PAGE_HINT = dict(
 
 def asks_page(text: str | None) -> bool:
     """Whether a message asks for a trip webpage, page or shareable link (excluding booking/fare pages and links)."""
-    return bool(PAGE_ASKS.search(text or ""))
+    text = text or ""
+    for match in PAGE_ASKS.finditer(text):
+        if match.group("bare_web") or match.group("bare_link"):
+            start = match.start()
+            if _NOT_TRIP_PAGE_NEAR.search(text[max(0, start - _NEAR_CHARS):start + 1]):
+                continue
+        return True
+    return False
 MEMORY_ASK = dict(zh="长期条目待确认：在对话里问用户这趟还用不用；按回答调 turn(record={carry:[{id,status}]})。",
                   en="Long-term entries need confirmation: ask whether they still apply to this trip; record the answer with "
                      "turn(record={carry:[{id,status}]}).")
