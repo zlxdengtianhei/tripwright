@@ -200,9 +200,10 @@ TELL_USER = dict(zh="这次改动新带来 {n} 条没核的事实；现在是主
                     "follows from each and the alternative, and end with the tell_user.say commit returns, as it is (when the user wants "
                     "to go back, read turn's versions and decide which one).")
 # The proactive steps when some of those facts can be checked (verify lists the calls). The 33rd replay set (fix46):
-# with TELL_USER first and "verify first" after it, 11 of 12 hosts committed with accept_unverified right after
-# propose, 6 of them without recording one official page they had already read; the one host that verified first
-# committed without it. So the check goes first and the save with accept_unverified is the fallback.
+# each of the 10 proposes with such facts began with TELL_USER and put "verify first" at its end; 9 of the 10 hosts
+# committed with accept_unverified, 4 of them with no verify call after propose although they had read the official
+# pages (2) or recorded them without a target (2). The one that followed "verify first" committed without it. So the
+# check goes first and the save with accept_unverified is the fallback.
 VERIFY_FIRST = dict(
     zh=dict(how="这次改动新带来 {n} 条没核的事实。先核再存：{lead}照 verify 逐条记官网证据（arguments 原样抄，url 换成官网页面，"
                 "quote 换成页面上的原句；原句没找到就从回包的 page_excerpt 抄一句再记），{after}"
