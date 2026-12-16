@@ -115,6 +115,13 @@ def request_for(plan: dict, target: dict) -> tuple[str, dict]:
 
 def supports(plan: dict, target: dict, kind: str, value) -> bool:
     day, subject, node, origin, destination = locate(plan, target)
+    if kind == "web_evidence" and target["fact"] == "opening_hours":
+        return (isinstance(value, dict) and value.get("type") == "opening_hours"
+                and value.get("read_from", "page") == "page"
+                and bool(value.get("counts_as_checked"))
+                and not value.get("stale") and not value.get("synthetic")
+                and value.get("date") == day["date"]
+                and value.get("place_id") == node.get("place"))
     if kind == "weather" and target["fact"] == "weather":
         place = next(place for place in plan["places"] if place["id"] == node["place"])
         return (isinstance(value, dict) and value.get("date") == day["date"] and bool(value.get("hourly"))
@@ -141,3 +148,36 @@ def supports(plan: dict, target: dict, kind: str, value) -> bool:
 def outdoor(block: dict, place: dict | None) -> bool:
     return bool(place and block["kind"] in ("visit", "flex", "reserve") and
                 (place.get("rain_ok") is False or place.get("rain_ok") is not True and place["kind"] in ("park", "view", "viewpoint", "hiking")))
+
+
+OPENING_HOURS_REMEDY_REASON = (
+    "No opening-hours provider is configured for this exact branch; read the venue's official page "
+    "and call query(kind='web_evidence', arguments=record.arguments) with target copied verbatim, then commit again."
+)
+
+
+def opening_hours_target(block_id: str, date: str, *, place_id: str | None = None, draft_id: str | None = None) -> dict:
+    """Canonical target dict for verifying a planned block's opening_hours via web_evidence."""
+    return dict(
+        block_id=block_id,
+        date=date,
+        fact="opening_hours",
+        **({"place_id": place_id} if place_id else {}),
+        **({"draft_id": draft_id} if draft_id else {}),
+    )
+
+
+def opening_hours_record(target: dict) -> dict:
+    """Copyable query(kind='web_evidence') call shape with target filled verbatim for unverified opening_hours."""
+    date = target.get("date")
+    return dict(
+        kind="web_evidence",
+        arguments=dict(
+            type="opening_hours",
+            read_from="page",
+            url="<official page url>",
+            quote="<verbatim hours quote from the official page>",
+            claim=f"<opening hours on {date}>" if date else "<opening hours on this date>",
+            target=dict(target),
+        ),
+    )

@@ -118,7 +118,9 @@ QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
         "not web_evidence), also pass date (YYYY-MM-DD: departure date for a flight/train/bus, check-in date "
         "for a stay), plus from and to for a flight/train/bus leg (city/airport name or 3-letter IATA code, "
         "e.g. 'BER'/'Berlin' to 'HEL'/'Helsinki'), or place for a stay (city name or IATA city code, e.g. "
-        "'Munich' or 'MUC'), so the service checks trip dates and overnight stays directly."
+        "'Munich' or 'MUC'), so the service checks trip dates and overnight stays directly. "
+        "For web_evidence with type='opening_hours', pass the receipt's target={block_id,date,fact:'opening_hours',place_id?,draft_id?} "
+        "to bind official-page hours to that block; propose/commit/recheck recognize it automatically."
     ),
 })]
 # view="role" (G1, 2026-11-13): a role's steps for a host without the skill files; the tool description has no room for it

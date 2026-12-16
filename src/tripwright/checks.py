@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from tripwright.ledger import Ledger, Scope, overlaps, people_overlap
-from tripwright.evidence import outdoor, snapshot
+from tripwright.evidence import OPENING_HOURS_REMEDY_REASON, opening_hours_record, opening_hours_target, outdoor, snapshot
 from tripwright.storage import Store, now
 from tripwright.trip import Trip, aware, local_instant, minutes
 
@@ -95,6 +95,14 @@ def conclusion(check_id: str, status: str, text: str, *, critical: bool = True,
                 alternative=alternative if status == "passed" else alternative or "Confirm before acting and retain a simpler fallback.")
 
 
+def _evidence_current(evidence: dict, *, day: str, place: str | None, fact: str, at: str) -> bool:
+    if evidence.get("stale") or evidence.get("synthetic") or str(evidence.get("source") or "").startswith("demo:") or not evidence.get("valid_until"):
+        return False
+    if aware(evidence["fetched_at"]) > aware(at) or aware(evidence["valid_until"]) <= aware(at):
+        return False
+    return evidence.get("date") == day and evidence.get("place_id") == place and fact in (evidence.get("facts") or [])
+
+
 def evidence_status(store: Store, owner: str, evidence_ids: list[str], *, day: str, place: str | None,
                     fact: str, at: str, binding: dict | None = None) -> bool:
     for evidence_id in evidence_ids:
@@ -102,15 +110,20 @@ def evidence_status(store: Store, owner: str, evidence_ids: list[str], *, day: s
             evidence = store.get("evidence", owner, evidence_id)
         except ValueError:
             continue
-        if evidence.get("stale") or evidence.get("synthetic") or evidence["source"].startswith("demo:") or not evidence.get("valid_until"):
-            continue
-        if aware(evidence["fetched_at"]) > aware(at) or aware(evidence["valid_until"]) <= aware(at):
-            continue
-        if evidence.get("date") != day or evidence.get("place_id") != place or fact not in evidence.get("facts", []):
+        if not _evidence_current(evidence, day=day, place=place, fact=fact, at=at):
             continue
         if evidence.get("binding") is not None and evidence["binding"] != binding:
             continue
         return True
+    if fact == "opening_hours" and binding is not None:
+        for evidence in store.where("evidence", owner, "kind", ["web"]):
+            if (evidence.get("type") == "opening_hours"
+                    and evidence.get("read_from", "page") == "page"
+                    and bool(evidence.get("counts_as_checked"))
+                    and evidence.get("quote_found") is not False
+                    and evidence.get("binding") == binding
+                    and _evidence_current(evidence, day=day, place=place, fact=fact, at=at)):
+                return True
     return False
 
 
@@ -136,7 +149,8 @@ def fare_totals(trip: Trip, *, day: str | None = None) -> dict:
                 unknown=unknown, estimated=estimated)
 
 
-def check_plan(store: Store, owner: str, plan: Trip | dict, *, at: str | None = None) -> dict:
+def check_plan(store: Store, owner: str, plan: Trip | dict, *, at: str | None = None,
+               draft_id: str | None = None) -> dict:
     from tripwright.query import anchor_meaning
 
     trip = Trip.model_validate(plan)
@@ -199,8 +213,14 @@ def check_plan(store: Store, owner: str, plan: Trip | dict, *, at: str | None = 
                         # where and when the fact is about: a block moved to another time or place is another unknown
                         about = {key: value for key in ("place", "start", "end", "origin", "destination")
                                  if (value := getattr(block, key)) is not None}
-                        checks.append(conclusion(f"evidence:{day_id}:{block.id}:{fact}", "passed" if passed else "unverified",
-                                                 f"{fact} at the planned branch and date needs current first-hand evidence.", **about))
+                        check = conclusion(f"evidence:{day_id}:{block.id}:{fact}", "passed" if passed else "unverified",
+                                           f"{fact} at the planned branch and date needs current first-hand evidence.", **about)
+                        if fact == "opening_hours" and not passed:
+                            check["reason"] = OPENING_HOURS_REMEDY_REASON
+                            check["record"] = opening_hours_record(
+                                opening_hours_target(block.id, day_id, place_id=block.place, draft_id=draft_id)
+                            )
+                        checks.append(check)
                     for fact in bundle["facts"]:
                         if not people_overlap(fact["subject"], track.subject) or not overlaps(Scope.model_validate(fact["scope"]), Scope(start=day.date, end=day.date, time_from=block.start, time_to=block.end)):
                             continue

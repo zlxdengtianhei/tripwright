@@ -15,12 +15,15 @@ class NominatimProvider(HTTPProvider):
         super().__init__("nominatim", base_url, attribution=ATTRIBUTION, **kwargs)
 
     @budgeted
-    async def search(self, text: str, *, limit=5, fresh=False):
+    async def search(self, text: str, *, limit=5, fresh=False, viewbox: tuple[float, float, float, float] | None = None):
         validate_limit(limit)
         text = str(text).strip()
         if not text:
             raise ValueError("query must not be empty")
-        params = {"q": text, "format": "jsonv2", "limit": limit}
+        params: dict[str, object] = {"q": text, "format": "jsonv2", "limit": limit}
+        if viewbox is not None:
+            left, top, right, bottom = viewbox
+            params["viewbox"] = f"{left:.2f},{top:.2f},{right:.2f},{bottom:.2f}"
 
         async def fetch():
             payload = await self.get_json("search", params)

@@ -4,6 +4,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timedelta, timezone
@@ -12,7 +13,10 @@ from tripwright.providers.base import (
     GeocodeProvider, Itinerary, Leg, Place, ProviderUnavailable, Sourced,
     TransitProvider, WeatherProvider,
 )
-from tripwright.evidence import READ_FROM, WEB_TYPES, locate, outdoor, request_for, snapshot, supports, web_record
+from tripwright.evidence import (
+    OPENING_HOURS_REMEDY_REASON, READ_FROM, WEB_TYPES, locate, opening_hours_record, opening_hours_target,
+    outdoor, request_for, snapshot, supports, web_record,
+)
 from tripwright.providers import connections as views
 from tripwright.providers.common import request_scope
 from tripwright.providers.pages import PageReader, PageUnavailable, public_url, quote_on
@@ -330,7 +334,7 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
         if not said:
             raise ValueError("Invalid query arguments: arguments.place must be a non-empty stored ID/name, city/place name, "
                              "or {name,lat,lon}")
-        found = match_place(plan, said)
+        found = _match_trip_place(plan, said)
         if found is not None and found.get("coords"):
             arguments["place"] = dict(name=found.get("name_local") or found["name"], lat=found["coords"][0], lon=found["coords"][1],
                                       id=found["id"])
@@ -363,16 +367,16 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
     except ValidationError as error:
         raise ValueError("Invalid query arguments: " + "; ".join(input_problems(error, "arguments", SHAPES))) from None
     problems = []
-    if parsed.target is not None and kind in ("latest_departure", "web_evidence", "open_places", "links"):
-        problems.append(f"arguments.target binds transit or weather evidence to a plan fact; {kind} does not take it"
+    if parsed.target is not None and kind in ("latest_departure", "open_places", "links"):
+        problems.append(f"arguments.target binds transit, weather or opening_hours web_evidence to a plan fact; {kind} does not take it"
                         + (" (use arguments.anchor_id)" if kind == "latest_departure" else ""))
-    if parsed.target is None:
+    if parsed.target is None or kind == "web_evidence":
         problems += [
             f"arguments.{name} is required"
             for name in REQUIRED.get((kind, parsed.action), ())
             if arguments.get(name) is None and not (name == "place" and named_place is not None)
         ]
-    elif bool(parsed.target.block_id) == bool(parsed.target.anchor_id):
+    if parsed.target is not None and bool(parsed.target.block_id) == bool(parsed.target.anchor_id):
         problems.append("arguments.target needs exactly one of block_id or anchor_id")
     given = [name for name in ("anchor_id", "by", "board_at") if getattr(parsed, name) is not None]
     if kind == "latest_departure" and "by" in given and "board_at" in given:
@@ -427,6 +431,24 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                 )
         # Tracking links for fares are resolved in QueryRouter._web (unwrapping whole Awin→FlixBus links, or replacing
         # cut/made-up links with the service's prefilled search page / dropping unusable links without refusing the fare).
+        if parsed.target is not None:
+            if parsed.type is not None and parsed.type != "opening_hours":
+                problems.append(
+                    "arguments.target on web_evidence is only for type='opening_hours'; "
+                    "omit target or set type='opening_hours'"
+                )
+            if parsed.target.fact != "opening_hours":
+                problems.append(
+                    f"arguments.target.fact on web_evidence must be 'opening_hours', got {parsed.target.fact!r}"
+                )
+            if parsed.target.anchor_id is not None:
+                problems.append(
+                    "arguments.target on web_evidence requires block_id (opening_hours binds to a planned block, not an anchor)"
+                )
+            if parsed.date is not None and valid_date and parsed.date != parsed.target.date:
+                problems.append(
+                    f"arguments.date ({parsed.date!r}) does not match arguments.target.date ({parsed.target.date!r})"
+                )
         if has_web_place:
             if parsed.type is not None and parsed.type != "fare":
                 problems.append(
@@ -613,6 +635,138 @@ def match_place(plan: dict | None, value: str) -> dict | None:
 def name_head(name: str) -> str:
     """A name before its address or note: “kletterhalle nordbahn, beispielgasse 1” → “kletterhalle nordbahn”."""
     return re.split(r"\s*[,，(（–—]\s*|\s+-\s+", name)[0].strip()
+
+
+def _fold_name(text: str) -> str:
+    """Collapse whitespace, strip combining diacritics and case-fold for stored-place matching."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", plain.casefold()).strip()
+
+
+def _name_tokens(text: str) -> list[str]:
+    return [tok for tok in re.split(r"[^0-9a-z\u4e00-\u9fff]+", _fold_name(text)) if tok]
+
+
+_GENERIC_PLACE_WORDS = frozenset({
+    "hotel", "hostel", "motel", "inn", "resort", "airbnb", "apartment", "room",
+    "cafe", "coffee", "restaurant", "bistro", "bar", "pub", "bakery", "diner",
+    "museum", "gallery", "park", "garden", "station", "airport", "terminal", "port",
+    "hall", "gym", "center", "centre", "house", "club", "shop", "store", "market",
+    "square", "platz", "strasse", "street", "road", "bridge", "tower", "castle",
+    "church", "palace", "theater", "theatre", "cinema", "zoo", "beach", "lake",
+    "mountain", "hill", "north", "south", "east", "west", "nord", "sud", "ost",
+    "old", "new", "grand", "central", "city", "town", "main",
+    "酒店", "旅馆", "青旅", "民宿", "饭店", "餐厅", "餐馆", "咖啡馆", "咖啡店",
+    "博物馆", "美术馆", "公园", "车站", "火车站", "机场", "岩馆", "攀岩馆", "商店", "市场",
+})
+
+
+def _match_trip_place(plan: dict | None, value: str) -> dict | None:
+    """Match a stored place of the current trip for `weather` and `opening` before geocoding:
+    1) exact `match_place` (ID/name/local name/head for places with coords/transit_id);
+    2) exact ID, full name, local name, alias or `name_head` across all stored places (including those without coords yet);
+    3) unique short form (token prefix, then contiguous token subsequence / non-ASCII substring of `name_head`),
+       never matching trip area names or bare generic venue nouns, and never guessing when two or more stored places match."""
+    found = match_place(plan, value)
+    if found is not None:
+        return found
+    places = list((plan or {}).get("places", []))
+    if not places or re.fullmatch(r"\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*", value):
+        return None
+    exact_id = [place for place in places if place.get("id") == value]
+    if len(exact_id) == 1:
+        return exact_id[0]
+    said = _fold_name(value)
+    if not said:
+        return None
+    said_head = _fold_name(name_head(value))
+
+    def labels_of(place: dict) -> list[str]:
+        raw = [place.get("name_local") or "", place.get("name") or "", *(place.get("aliases") or [])]
+        return [label for label in dict.fromkeys(str(item).strip() for item in raw if isinstance(item, str) and item.strip())]
+
+    exact_hits = {
+        place["id"]: place
+        for place in places
+        for label in labels_of(place)
+        if _fold_name(label) in (said, said_head) or _fold_name(name_head(label)) in (said, said_head)
+    }
+    if exact_hits:
+        return next(iter(exact_hits.values())) if len(exact_hits) == 1 else None
+
+    area_names = {
+        _fold_name(area)
+        for area in [*(plan.get("areas") or []), *(place.get("area") for place in places)]
+        if isinstance(area, str) and area.strip()
+    }
+    if said in area_names:
+        return None
+    q_tokens = _name_tokens(said)
+    q_compact = said.replace(" ", "")
+    if said.isascii():
+        if not q_tokens or sum(len(tok) for tok in q_tokens) < 3:
+            return None
+        if len(q_tokens) == 1 and q_tokens[0] in _GENERIC_PLACE_WORDS:
+            return None
+    elif len(q_compact) < 2 or q_compact in _GENERIC_PLACE_WORDS:
+        return None
+
+    prefix_hits: dict[str, dict] = {}
+    for place in places:
+        for label in labels_of(place):
+            head_folded = _fold_name(name_head(label))
+            if said.isascii():
+                h_tokens = _name_tokens(head_folded)
+                if len(q_tokens) <= len(h_tokens) and h_tokens[:len(q_tokens)] == q_tokens:
+                    prefix_hits[place["id"]] = place
+                    break
+            elif head_folded.replace(" ", "").startswith(q_compact):
+                prefix_hits[place["id"]] = place
+                break
+    if prefix_hits:
+        return next(iter(prefix_hits.values())) if len(prefix_hits) == 1 else None
+
+    if said.isascii() and len(q_tokens) == 1 and len(q_tokens[0]) < 4:
+        return None
+    sub_hits: dict[str, dict] = {}
+    for place in places:
+        for label in labels_of(place):
+            head_folded = _fold_name(name_head(label))
+            if said.isascii():
+                h_tokens = _name_tokens(head_folded)
+                span = len(q_tokens)
+                if span <= len(h_tokens) and any(h_tokens[i:i + span] == q_tokens for i in range(len(h_tokens) - span + 1)):
+                    sub_hits[place["id"]] = place
+                    break
+            elif q_compact in head_folded.replace(" ", ""):
+                sub_hits[place["id"]] = place
+                break
+    return next(iter(sub_hits.values())) if len(sub_hits) == 1 else None
+
+
+def _trip_region(plan: dict | None) -> list[tuple[float, float]]:
+    return [tuple(place["coords"]) for place in (plan or {}).get("places", []) if place.get("coords")]
+
+
+def _trip_viewbox(plan: dict | None) -> tuple[float, float, float, float] | None:
+    """Nominatim viewbox `(left_lon, top_lat, right_lon, bottom_lat)` around the trip's stored coordinates,
+    padded by ~55 km so geocoding prefers the trip's region without excluding distant places."""
+    region = _trip_region(plan)
+    if not region:
+        return None
+    lats = [lat for lat, _ in region]
+    lons = [lon for _, lon in region]
+    if max(lons) - min(lons) > 180:
+        return None
+    mid_lat = (min(lats) + max(lats)) / 2
+    lat_pad = 0.5
+    lon_pad = 0.5 / max(0.2, math.cos(math.radians(mid_lat)))
+    left = round(max(-180.0, min(lons) - lon_pad), 2)
+    right = round(min(180.0, max(lons) + lon_pad), 2)
+    bottom = round(max(-90.0, min(lats) - lat_pad), 2)
+    top = round(min(90.0, max(lats) + lat_pad), 2)
+    return (left, top, right, bottom)
 
 
 def location_of(place: dict) -> str:
@@ -1815,6 +1969,8 @@ def _same_web_record(record: dict, new: dict) -> bool:
         return False
     if new.get("counts_as_checked") and not record.get("counts_as_checked"):
         return False
+    if record.get("not_counted") != new.get("not_counted"):
+        return False
     if record.get("date") != new.get("date"):
         return False
     for field in ("place", "from", "to"):
@@ -1839,6 +1995,10 @@ def _same_web_record(record: dict, new: dict) -> bool:
                     return False
             else:
                 return False
+    if record.get("place_id") != new.get("place_id") or record.get("binding") != new.get("binding"):
+        return False
+    if set(record.get("facts") or []) != set(new.get("facts") or []):
+        return False
     return True
 
 
@@ -2105,8 +2265,8 @@ class QueryRouter:
         # never pollute the current trip's folder, yet can be cited now and adopted when the host switches trips
         self.pending_fares: dict[str, list[tuple[float, dict]]] = {}
         self.told: dict[tuple[str, str | None], set] = {}
-        # normalized in-memory cache of geocode lookups for weather/opening city names (works across live & injected providers)
-        self._geocode_cache: dict[str, Sourced[list[Place]]] = {}
+        # normalized in-memory cache of geocode lookups for weather/opening city names (keyed by (query, viewbox))
+        self._geocode_cache: dict[tuple[str, tuple[float, float, float, float] | None], Sourced[list[Place]]] = {}
         self.mode = mode or os.environ.get("TRIPWRIGHT_PROVIDERS", "synthetic")
         if self.mode not in ("synthetic", "live"):
             raise ValueError("TRIPWRIGHT_PROVIDERS must be synthetic or live")
@@ -2965,6 +3125,19 @@ class QueryRouter:
     async def _web(self, owner: str, arguments: dict, language: str, *, zone: str | None = None,
                    plan: dict | None = None, defer_trip_mismatch: dict | None = None,
                    trip_scope: tuple[str, str | None] | None = None) -> dict:
+        target = arguments.get("target")
+        bound_target: tuple[dict, dict, dict] | None = None
+        if target:
+            if plan is None:
+                raise ValueError("A fact target needs a current plan or draft")
+            if arguments["type"] != "opening_hours" or target.get("fact") != "opening_hours" or target.get("anchor_id"):
+                raise ValueError("The requested fact does not apply to this plan object")
+            day, _subject, node, _origin, _destination = locate(plan, target)
+            if target.get("place_id", node.get("place")) != node.get("place"):
+                raise ValueError("Fact target branch does not match the planned branch")
+            if arguments.get("date") and arguments["date"] != day["date"]:
+                raise ValueError("Query arguments do not match the targeted plan fact")
+            bound_target = (day, node, snapshot(plan, target))
         read_from = arguments.get("read_from", "page")
         found, check = "unchecked", None
         if read_from == "search_snippet":
@@ -3017,6 +3190,16 @@ class QueryRouter:
                                 if language == "en" else f"；原链接未存（{reason}），{why_none}；票价已记下但不带链接")
                 link_evidence_note = (f"Original booking link dropped ({outcome.reason_en}; {outcome.why_no_prefill_en}).")
         evidence = web_record(arguments, quote_found=found, check=check)
+        if bound_target is not None:
+            day, node, snap = bound_target
+            evidence.update(
+                date=day["date"],
+                place_id=node.get("place"),
+                binding=snap,
+                target=dict(target),
+            )
+            if supports(plan, target, "web_evidence", evidence):
+                evidence["facts"] = ["opening_hours"]
         if link_evidence_note:
             evidence["notes"].append(link_evidence_note)
         link_extra = {"link_note": link_note} if link_note else {}
@@ -3044,33 +3227,51 @@ class QueryRouter:
         # valid and counted the same, is the record already in the repository; it is returned as it is (`reused`)
         earlier = stored_web(self.store, owner, evidence)
         if earlier is not None:
+            earlier_ok = bool(earlier.get("counts_as_checked") and (bound_target is None or earlier.get("facts")))
             words = ("已存过 {id}（{when} 读的同一页同一句），没再记" if language == "zh" else "Already recorded as {id} (the same page and quote, read {when}); not recorded again")
-            return dict(status="sourced" if earlier.get("counts_as_checked") else "unverified", kind="web_evidence",
+            reused_notice = (
+                "Bound to the target block's opening_hours: propose, commit and recheck recognize it automatically "
+                "(no need to add evidence_ids). No plan or locked field changed."
+                if bound_target is not None and earlier_ok
+                else "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
+            )
+            return dict(status="sourced" if earlier_ok else "unverified", kind="web_evidence",
                         **fare_cite(earlier, language, zone), evidence=earlier, **link_extra, **unmatched_extra,
                         quote_found=earlier.get("quote_found"), counts_as_checked=earlier.get("counts_as_checked", False), reused=True,
                         summary=words.format(id=earlier["id"], when=earlier.get("fetched_at")) + link_summary,
-                        notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
+                        notice=reused_notice)
         self.store.put("evidence", owner, evidence, insert=True)
         counted = evidence["counts_as_checked"]
+        verified_here = bool(counted and (bound_target is None or evidence.get("facts")))
+        unverified_reason = evidence.get("not_counted") or (
+            "opening_hours target requires reading the official page (read_from='page')" if bound_target is not None and not evidence.get("facts") else None
+        )
         quote_word = {True: "原句在页面上", False: "原句不在抓到的页面上", "unchecked": "原句没核"}[found] if language == "zh" else \
             {True: "quote found on the page", False: "quote not on the fetched page", "unchecked": "quote not checked"}[found]
         why = {"it is a search snippet, not the page itself": "是搜索摘要，不是页面本身",
-               "its quote was not found on the page": "原句不在页面上"}.get(evidence.get("not_counted"), evidence.get("not_counted"))
+               "its quote was not found on the page": "原句不在页面上",
+               "opening_hours target requires reading the official page (read_from='page')": "营业时间核验须读官网页面（read_from='page'）"}.get(unverified_reason, unverified_reason)
         summary = (f"记成证据 {evidence['id']}：{evidence['claim']}（{evidence['source']}，{quote_word}；"
-                   f"{'可以写核过，要带原句' if counted else '不算核过：' + why}）" if language == "zh" else
+                   f"{'可以写核过，要带原句' if verified_here else '不算核过：' + why}）" if language == "zh" else
                    f"Recorded {evidence['id']}: {evidence['claim']} ({evidence['source']}, {quote_word}; "
-                   f"{'may be called checked, with the quote' if counted else 'not checked: ' + evidence['not_counted']})") + link_summary
+                   f"{'may be called checked, with the quote' if verified_here else 'not checked: ' + unverified_reason})") + link_summary
         if unmatched:
             labels = ("、".join(f"{u['field']}={u['value']!r}" for u in unmatched) if language == "zh" else
                       ", ".join(f"{u['field']}={u['value']!r}" for u in unmatched))
             summary += (f"；注意：{labels} 未对上服务地名表，票价已记下（见 unmatched）" if language == "zh" else
                         f"; note: {labels} did not match the service's place table (fare still recorded; see unmatched)")
-        response = dict(status="sourced" if counted else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
+        recorded_notice = (
+            "Bound to the target block's opening_hours: propose, commit and recheck recognize it automatically "
+            "(no need to add evidence_ids). No plan or locked field changed."
+            if bound_target is not None and verified_here
+            else "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
+        )
+        response = dict(status="sourced" if verified_here else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
                         evidence=evidence, **link_extra, **unmatched_extra, quote_found=found,
                         counts_as_checked=counted, summary=summary,
-                        notice="Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections.")
-        if not counted:
-            response["reason"] = evidence["not_counted"]
+                        notice=recorded_notice)
+        if not verified_here and unverified_reason:
+            response["reason"] = unverified_reason
         if evidence.get("type") == "fare":
             response = self._with_nights(owner, response, language, plan, evidence=evidence,
                                          trip_scope=trip_scope or self._trip_scope(owner, None, plan))
@@ -3126,16 +3327,22 @@ class QueryRouter:
             head["say"] = head["say"] + stays.reminder(new, language)
         return dict(head, stay=stays.block(new, language), **{key: value for key, value in response.items() if key not in head})
 
-    async def _geocode_place(self, text: str, *, fresh: bool = False) -> Sourced[list[Place]]:
-        """Geocode a place/city name with case/whitespace-normalized in-memory caching (respecting fresh & expiry)."""
+    async def _geocode_place(self, text: str, *, fresh: bool = False,
+                             viewbox: tuple[float, float, float, float] | None = None) -> Sourced[list[Place]]:
+        """Geocode a place/city name with case/whitespace-normalized in-memory caching (keyed by query and viewbox)."""
         from tripwright.providers.nominatim import NominatimProvider
 
         cleaned = re.sub(r"\s+", " ", text.strip())
-        key = cleaned.casefold()
+        key = (cleaned.casefold(), viewbox)
         cached = self._geocode_cache.get(key)
         if cached is not None and not fresh and (cached.valid_until is None or clock() < cached.valid_until):
             return deepcopy(cached)
-        extra = {"fresh": True} if fresh and isinstance(self.geocode, NominatimProvider) else {}
+        extra: dict[str, object] = {}
+        if isinstance(self.geocode, NominatimProvider):
+            if fresh:
+                extra["fresh"] = True
+            if viewbox is not None:
+                extra["viewbox"] = viewbox
         sourced = await self.geocode.search(cleaned, limit=5, **extra)
         self._geocode_cache[key] = deepcopy(sourced)
         if len(self._geocode_cache) > 500:
@@ -3155,10 +3362,13 @@ class QueryRouter:
     async def _resolve_named_place(self, said: str, kind: str, plan: dict | None, language: str, *,
                                    fresh: bool = False) -> tuple[Place | None, dict]:
         """Resolve a non-stored city/place name via `self.geocode` for `weather` and `opening`.
-        Deduplicates only identical OSM objects (or identical coordinates for non-OSM stubs), listing all other
-        hits in `candidates` while using the first hit in `resolved_place`.
+        Biases Nominatim toward the current trip's region (`viewbox`), deduplicates only identical OSM objects
+        (or identical coordinates for non-OSM stubs), stably prefers hits within `FAR_KM` of the trip when mixed,
+        and marks results farther than `FAR_KM` from the trip as uncertain with used place + candidates.
         Returns `(chosen_place, info_fields)` or `(None, unverified_response)` when not found."""
-        sourced = await self._geocode_place(said, fresh=fresh)
+        region = _trip_region(plan)
+        viewbox = _trip_viewbox(plan)
+        sourced = await self._geocode_place(said, fresh=fresh, viewbox=viewbox)
         hits = list(sourced.value or [])
         distinct: list[Place] = []
         for hit in hits:
@@ -3180,12 +3390,47 @@ class QueryRouter:
                 alternative = f"Add a country or region name (e.g. 'City, Country'), or pass {{name, lat, lon}} directly.{stored_hint}"
             return None, dict(status="unverified", kind=kind, reason=reason, consequence=consequence,
                               alternative=alternative, summary=f"{reason} {alternative}".strip())
+        away: float | None = None
+        if region:
+            def _dist(hit: Place) -> float:
+                return min(kilometres((hit.lat, hit.lon), pt) for pt in region)
+
+            near = [hit for hit in distinct if _dist(hit) <= FAR_KM]
+            far = [hit for hit in distinct if _dist(hit) > FAR_KM]
+            if near and far:
+                distinct = near + far
+            away = _dist(distinct[0])
         chosen = distinct[0]
         resolved_place = dict(said=said, name=chosen.name, lat=chosen.lat, lon=chosen.lon,
                               **({"id": chosen.id} if chosen.id else {}), source=sourced.source)
         info: dict = dict(resolved_place=resolved_place)
-        if len(distinct) > 1:
-            cands = [dict(name=p.name, lat=p.lat, lon=p.lon, **({"id": p.id} if p.id else {})) for p in distinct]
+        cands = [dict(name=p.name, lat=p.lat, lon=p.lon, **({"id": p.id} if p.id else {})) for p in distinct]
+        if away is not None and away > FAR_KM:
+            distance_km = round(away)
+            if language == "zh":
+                listed = "；".join(f"{c['name']}（{c['lat']:.4f}, {c['lon']:.4f}）" for c in cands)
+                if len(cands) == 1:
+                    summary = (f"「{said}」解析到 {chosen.name}（{chosen.lat:.4f}, {chosen.lon:.4f}），"
+                               f"距当前行程最近地点约 {distance_km} 公里，不当作确定结果；"
+                               f"如指行程附近的地点，请补充城市/国家名或传入 {{name, lat, lon}} 重查。候选：{listed}。")
+                else:
+                    summary = (f"「{said}」匹配到 {len(cands)} 处候选，暂按首位 {chosen.name}（{chosen.lat:.4f}, {chosen.lon:.4f}）查询，"
+                               f"但距当前行程最近地点约 {distance_km} 公里，不当作确定结果；"
+                               f"如指别处，请补充城市/国家名或将对应候选的 {{name, lat, lon}} 传入 place 重查。候选：{listed}。")
+            else:
+                listed = "; ".join(f"{c['name']} ({c['lat']:.4f}, {c['lon']:.4f})" for c in cands)
+                if len(cands) == 1:
+                    summary = (f"{said!r} resolved to {chosen.name} ({chosen.lat:.4f}, {chosen.lon:.4f}), "
+                               f"about {distance_km} km from the nearest place in this trip, so it is not treated as certain. "
+                               f"If you meant a place near the trip, add a city/country or pass {{name, lat, lon}} as place. "
+                               f"Candidates: {listed}.")
+                else:
+                    summary = (f"{said!r} matched {len(cands)} candidates; tentatively used {chosen.name} "
+                               f"({chosen.lat:.4f}, {chosen.lon:.4f}), about {distance_km} km from the nearest place in this trip "
+                               f"and not treated as certain. Add a city/country or pass the right candidate's {{name, lat, lon}} as place. "
+                               f"Candidates: {listed}.")
+            info.update(ambiguous=True, far_from_trip=True, distance_from_trip_km=distance_km, candidates=cands, summary=summary)
+        elif len(distinct) > 1:
             if language == "zh":
                 listed = "；".join(f"{c['name']}（{c['lat']:.4f}, {c['lon']:.4f}）" for c in cands)
                 summary = (f"「{said}」匹配到 {len(cands)} 处候选，本次按首位 {chosen.name}（{chosen.lat:.4f}, {chosen.lon:.4f}）查询；"
@@ -3209,8 +3454,13 @@ class QueryRouter:
                 day, subject, node, origin, destination = locate(plan, target)
                 if target.get("place_id", node.get("place")) != node.get("place"):
                     raise ValueError("Fact target branch does not match the planned branch")
-                return dict(status="unverified", reason="No opening-hours provider is configured for the planned branch.",
-                            consequence="The branch may be closed.", alternative="Check the exact branch or choose a confirmed alternative.")
+                opening_target = opening_hours_target(
+                    node["id"], day["date"], place_id=node.get("place"), draft_id=target.get("draft_id"),
+                )
+                record = opening_hours_record(opening_target)
+                return dict(status="unverified", reason=OPENING_HOURS_REMEDY_REASON, target=opening_target, record=record,
+                            consequence="The branch may be closed.",
+                            alternative="Read the exact branch's official page and call query(kind='web_evidence', arguments=record.arguments), or choose a confirmed alternative.")
             expected_kind, derived = request_for(plan, target)
             if kind != expected_kind or any(key in arguments and arguments[key] != value for key, value in derived.items()):
                 raise ValueError("Query arguments do not match the targeted plan fact")
@@ -3379,9 +3629,16 @@ class QueryRouter:
                     if chosen is None:
                         return place_info
                     opening_extra = place_info
-                return dict(status="unverified", reason="No opening-hours provider is configured; consult the exact branch's first-hand source.",
-                            consequence="The branch may be closed.", alternative="Choose a confirmed alternative or check at the branch.",
-                            **opening_extra)
+                return dict(
+                    status="unverified",
+                    reason=(
+                        "No opening-hours provider is configured; read the exact branch's official page and record it with "
+                        "query(kind='web_evidence', type='opening_hours', read_from='page', target=<block target from propose/recheck>)."
+                    ),
+                    consequence="The branch may be closed.",
+                    alternative="Read the branch's official page and record it with web_evidence, or choose a confirmed alternative.",
+                    **opening_extra,
+                )
             else:
                 raise ValueError("Unknown query kind")
         except ProviderUnavailable as error:
@@ -3463,13 +3720,16 @@ class QueryRouter:
             response.update(saved_info)
         if place_info:
             response.update(place_info)
+            if place_info.get("far_from_trip"):
+                response["status"] = "unverified"
+                response.setdefault("reason", place_info.get("summary"))
         if target and not evidence["facts"]:
             response.update(reason="The provider result does not establish this exact planned fact, or is synthetic/stale.",
                             consequence="The planned connection or external condition remains unverified.",
                             alternative="Confirm against the exact first-hand source or retain a safe fallback.")
         return response
 
-    async def recheck(self, owner: str, plan: dict) -> tuple[dict, list[dict]]:
+    async def recheck(self, owner: str, plan: dict, *, draft_id: str | None = None) -> tuple[dict, list[dict]]:
         candidate = deepcopy(plan)
         places = {place["id"]: place for place in candidate["places"]}
         requests = []
@@ -3486,8 +3746,23 @@ class QueryRouter:
                         if outdoor(block, places.get(block.get("place"))):
                             requests.append(("weather", block, dict(target, fact="weather")))
                         if block["kind"] in ("visit", "meal"):
-                            notes.append(dict(target=target, fact="opening_hours", status="unverified",
-                                              reason="No opening-hours provider is configured for this exact branch."))
+                            from tripwright.checks import evidence_status
+
+                            opening_target = opening_hours_target(
+                                block["id"], day["date"], place_id=block.get("place"), draft_id=draft_id,
+                            )
+                            has_hours = evidence_status(
+                                self.store, owner, block.get("evidence_ids", []),
+                                day=day["date"], place=block.get("place"), fact="opening_hours",
+                                at=now(), binding=snapshot(candidate, target),
+                            )
+                            if has_hours:
+                                notes.append(dict(target=opening_target, fact="opening_hours", status="sourced",
+                                                  reason="Current web evidence verifies opening_hours for this exact branch."))
+                            else:
+                                notes.append(dict(target=opening_target, fact="opening_hours", status="unverified",
+                                                  reason=OPENING_HOURS_REMEDY_REASON,
+                                                  record=opening_hours_record(opening_target)))
         for kind, node, target in requests:
             retained = []
             for evidence_id in node.get("evidence_ids", []):
