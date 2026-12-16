@@ -113,10 +113,13 @@ def request_for(plan: dict, target: dict) -> tuple[str, dict]:
                            arrive_by=False, limit=5)
 
 
+WEB_TARGET_TYPES = {"opening_hours": "opening_hours", "ticket_applicability": "rule"}
+
+
 def supports(plan: dict, target: dict, kind: str, value) -> bool:
     day, subject, node, origin, destination = locate(plan, target)
-    if kind == "web_evidence" and target["fact"] == "opening_hours":
-        return (isinstance(value, dict) and value.get("type") == "opening_hours"
+    if kind == "web_evidence" and target["fact"] in WEB_TARGET_TYPES:
+        return (isinstance(value, dict) and value.get("type") == WEB_TARGET_TYPES[target["fact"]]
                 and value.get("read_from", "page") == "page"
                 and bool(value.get("counts_as_checked"))
                 and not value.get("stale") and not value.get("synthetic")
@@ -154,6 +157,10 @@ OPENING_HOURS_REMEDY_REASON = (
     "No opening-hours provider is configured for this exact branch; read the venue's official page "
     "and call query(kind='web_evidence', arguments=record.arguments) with target copied verbatim, then commit again."
 )
+TICKET_APPLICABILITY_REMEDY_REASON = (
+    "No ticket-applicability provider is configured; read the official ticket or pass rules page "
+    "and call query(kind='web_evidence', arguments=record.arguments) with target copied verbatim, then commit again."
+)
 
 
 def opening_hours_target(block_id: str, date: str, *, place_id: str | None = None, draft_id: str | None = None) -> dict:
@@ -181,3 +188,152 @@ def opening_hours_record(target: dict) -> dict:
             target=dict(target),
         ),
     )
+
+
+def ticket_applicability_target(block_id: str, date: str, *, place_id: str | None = None, draft_id: str | None = None) -> dict:
+    """Canonical target dict for verifying a bought/booked block's ticket_applicability via web_evidence."""
+    return dict(
+        block_id=block_id,
+        date=date,
+        fact="ticket_applicability",
+        **({"place_id": place_id} if place_id else {}),
+        **({"draft_id": draft_id} if draft_id else {}),
+    )
+
+
+def ticket_applicability_record(target: dict) -> dict:
+    """Copyable query(kind='web_evidence') call shape with target filled verbatim for unverified ticket_applicability."""
+    date = target.get("date")
+    return dict(
+        kind="web_evidence",
+        arguments=dict(
+            type="rule",
+            read_from="page",
+            url="<official ticket or pass rules url>",
+            quote="<verbatim validity/applicability quote from the official page>",
+            claim=f"<ticket applies on {date}>" if date else "<ticket applies to this block>",
+            target=dict(target),
+        ),
+    )
+
+
+def _fold_place(text: str) -> str:
+    import re
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", stripped).strip().casefold()
+
+
+def opening_hours_place_matches(place_arg: str, plan: dict, target_place_id: str | None) -> bool:
+    """Whether an optional `arguments.place` string on opening_hours web_evidence is consistent with
+    the targeted block's place (matching its id, name, local name, alias, address, or city/area)."""
+    raw = (place_arg or "").strip()
+    if not raw:
+        return False
+    folded = _fold_place(raw)
+    places = [p for p in (plan.get("places") or []) if isinstance(p, dict)]
+    by_id = {p.get("id"): p for p in places if p.get("id")}
+    target_place = by_id.get(target_place_id) if target_place_id else None
+
+    # Explicit match to a DIFFERENT place's id or exact name in the same plan is a contradiction
+    for other in places:
+        if other.get("id") == target_place_id:
+            continue
+        other_keys = {_fold_place(str(other.get(k) or "")) for k in ("id", "name", "name_local") if other.get(k)}
+        other_keys |= {_fold_place(str(a)) for a in (other.get("aliases") or []) if a}
+        other_keys.discard("")
+        if folded in other_keys:
+            return False
+
+    if target_place is None:
+        areas = {_fold_place(str(a)) for a in (plan.get("areas") or []) if a}
+        return folded in areas
+
+    direct_values = [
+        target_place.get("id"),
+        target_place.get("name"),
+        target_place.get("name_local"),
+        target_place.get("area"),
+        *(target_place.get("aliases") or []),
+    ]
+    direct_folded = [_fold_place(str(v)) for v in direct_values if v]
+    if any(folded == cand for cand in direct_folded):
+        return True
+    # Substring match for venue short names or city names inside name_local/notes
+    haystacks = [
+        _fold_place(str(target_place.get(k) or ""))
+        for k in ("name", "name_local", "area", "notes")
+        if target_place.get(k)
+    ]
+    if len(folded) >= 2 and any(folded in h or (len(h) >= 2 and h in folded) for h in haystacks):
+        return True
+    # Match city/area via the service's fare_place table (e.g. 'Zurich' == 'Zürich' == 'ZRH' == '苏黎世')
+    from tripwright.render import links
+
+    try:
+        arg_code = links.fare_place(raw)
+    except ValueError:
+        arg_code = None
+    if arg_code:
+        for area_candidate in [target_place.get("area"), target_place.get("name_local"), *(plan.get("areas") or [])]:
+            if not area_candidate:
+                continue
+            try:
+                if links.fare_place(str(area_candidate)) == arg_code:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def bind_pending_web_evidence(store, owner: str, plan: dict, *, at: str | None = None) -> list[str]:
+    """Pin any pre-propose staged web_evidence records (opening_hours / ticket_applicability) whose
+    target (block_id, date, place_id) matches this plan. Preserves all verification gates: same block,
+    same day, same place, page-read, counted as checked, quote not False, not stale/expired. Once pinned
+    to this snapshot, moving or changing the block invalidates it just like post-propose bound evidence."""
+    from tripwright.trip import aware
+
+    check_at = at or storage.now()
+    bound_ids: list[str] = []
+    for record in store.where("evidence", owner, "kind", ["web"]):
+        if not record.get("pending_binding") or record.get("binding") is not None:
+            continue
+        target = record.get("target")
+        if not isinstance(target, dict) or not target.get("block_id"):
+            continue
+        fact = target.get("fact")
+        expected_type = WEB_TARGET_TYPES.get(fact)
+        if not expected_type:
+            continue
+        if (record.get("type") != expected_type
+                or record.get("read_from", "page") != "page"
+                or not bool(record.get("counts_as_checked"))
+                or record.get("quote_found") is False
+                or fact not in (record.get("facts") or [])):
+            continue
+        if record.get("stale") or record.get("synthetic") or not record.get("valid_until"):
+            continue
+        if aware(record["fetched_at"]) > aware(check_at) or aware(record["valid_until"]) <= aware(check_at):
+            continue
+        try:
+            day, _subject, node, _origin, _destination = locate(plan, target)
+        except ValueError:
+            continue
+        if day["date"] != record.get("date"):
+            continue
+        if record.get("place_id") != node.get("place"):
+            continue
+        updated = dict(
+            record,
+            place_id=node.get("place"),
+            binding=snapshot(plan, target),
+            pending_binding=False,
+        )
+        store.put("evidence", owner, updated)
+        bound_ids.append(record["id"])
+    return bound_ids
+
+
+bind_pending_opening_hours = bind_pending_web_evidence

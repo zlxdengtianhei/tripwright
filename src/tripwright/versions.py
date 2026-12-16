@@ -84,10 +84,17 @@ def not_saved(facts: list[dict], *, asks: bool = True, answered: bool = False, d
         extra = ""
         if check.get("record"):
             rec = deepcopy(check["record"])
-            if draft_id and isinstance(rec.get("arguments"), dict) and isinstance(rec["arguments"].get("target"), dict):
-                rec["arguments"]["target"].setdefault("draft_id", draft_id)
+            fact = None
+            if isinstance(rec.get("arguments"), dict) and isinstance(rec["arguments"].get("target"), dict):
+                fact = rec["arguments"]["target"].get("fact")
+                if draft_id:
+                    rec["arguments"]["target"].setdefault("draft_id", draft_id)
+            if fact == "ticket_applicability":
+                lead = "Read the official ticket or pass rules page and call"
+            else:
+                lead = "No opening-hours provider is configured; read the venue's official page and call"
             extra = (
-                f" How to verify: No opening-hours provider is configured; read the venue's official page and call "
+                f" How to verify: {lead} "
                 f"query(kind={rec['kind']!r}, arguments={json.dumps(rec['arguments'], ensure_ascii=False)}), "
                 f"then commit again."
             )
@@ -597,6 +604,10 @@ class Versions:
             without_plan = plan is None
             if without_plan and usages:
                 raise ValueError("Usages describe a plan candidate; omit usages for ledger-only changes")
+            if not without_plan:
+                from tripwright.evidence import bind_pending_web_evidence
+
+                bind_pending_web_evidence(self.store, owner, serialized, at=made)
             others = [field for field in Changes.model_fields if field != "facts" and getattr(changes_model, field)]
             not_recorded = []
             known = set() if without_plan else self.known_unknowns(owner)

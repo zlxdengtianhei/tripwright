@@ -70,12 +70,14 @@ SAY_BEFORE_SAVE = dict(
 PLAN_VENUES = dict(
     zh="方案里排了的场馆、缆车、景点等必去处，营业时间与门票价先查一手来源（官网），用 web_evidence（营业时间带回执里的 target）记下再写进方案；查不到的写“没核”。",
     en="For planned venues, cable cars or sights, check official hours and ticket prices and record via web_evidence (with the receipt's target for hours) first, or mark unchecked.")
-_FARE_PAGE_WORDS = r"订票|购票|订房|预订|比价|查价|搜索|结果|官网|机票|车票|酒店"
-# A bare "网页" or "链接" counts only when no fare or official-site word sits in the few characters before it (the match's
-# first character included, so "官网页面" is caught): "机票的链接" and "官方网页" are not trip pages. Python lookbehind is
-# fixed-width, so asks_page checks this window instead of the pattern.
-_NOT_TRIP_PAGE_NEAR = re.compile(_FARE_PAGE_WORDS + r"|官方")
-_NEAR_CHARS = 4
+_FARE_PAGE_WORDS = r"订票|购票|订房|预订|比价|查价|搜索|结果|官网|官方|机票|车票|门票|航班|酒店|住宿|车站"
+# A bare "网页" or "链接" counts only when no fare, ticket, transit, or official-site word sits earlier in the same
+# clause (within _NEAR_CHARS before the match, plus its first char so "官网页面" is caught), unless a trip-page noun
+# appears closer to the match. Python lookbehind is fixed-width, so asks_page checks this clause-bounded window.
+_NOT_TRIP_PAGE_NEAR = re.compile(_FARE_PAGE_WORDS)
+_CLAUSE_BREAK = re.compile(r"[，,。！？!?\n；;：:]")
+_TRIP_PAGE_SUBJECT = re.compile(r"行程|计划|规划|分享|公开|旅游|旅行")
+_NEAR_CHARS = 8
 PAGE_ASKS = re.compile(
     r"(?P<bare_web>网页)|行程页|分享页|公开页|规划页|计划页|出页|github\s*pages"
     r"|(?:行程|计划|规划|分享|公开|生成|做成|做个|建个|发成|部署|更新|网页版)(?:(?!" + _FARE_PAGE_WORDS + r").){0,6}(?:页面|网站|主页|链接)"
@@ -88,20 +90,41 @@ PAGE_ASKS = re.compile(
     r"|(?:give|send|get|show|open|view|want|need)\s+(?:me\s+)?(?:a\s+|the\s+|this\s+|my\s+)?(?:(?:trip|plan|itinerary|share(?:able)?|public|web)\s+)?(?:pages?|links?)(?!\s*(?:for|to)\s+(?:booking|tickets?|flights?|trains?|buses?|hotels?|rooms?)))(?![A-Za-z])",
     re.IGNORECASE)
 PAGE_HINT = dict(
-    zh="用户要行程网页或链接：通过 propose→commit 出页（私有仓页面在 trips/<id>/；公开页须已连公开仓，并先问用户要不要部署、告知会公开，同意后再记 share_page=on，链接见 state(view='sync')），不用别的发页工具另做一页。",
-    en="For a trip page or link, propose and commit (private repo: trips/<id>/; public page needs a public repo—ask first and note it goes public; URL in state(view='sync')), not another page tool.")
+    zh="用户要行程网页或链接：通过 propose→commit 出页，地址看 commit 或 state(view='sync') 的 page.url（GitHub 仓在 trips/<id>/、私有仓需登录看；公开页须已连公开仓、先问用户并告知会公开再记 share_page=on；无 url 则明说计划已存、无网页地址），不用别的发页工具另做一页。",
+    en="For a trip page or link, propose and commit; see page.url in commit or state(view='sync') (GitHub repo trips/<id>/, sign in if private; public page needs a public repo—ask first, note it goes public; if no url, say saved without a web link), not another page tool.")
 
 
 def asks_page(text: str | None) -> bool:
-    """Whether a message asks for a trip webpage, page or shareable link (excluding booking/fare pages and links)."""
+    """Whether a message asks for a trip webpage, page or shareable link (excluding official-site and fare/ticket links)."""
     text = text or ""
     for match in PAGE_ASKS.finditer(text):
         if match.group("bare_web") or match.group("bare_link"):
             start = match.start()
-            if _NOT_TRIP_PAGE_NEAR.search(text[max(0, start - _NEAR_CHARS):start + 1]):
-                continue
+            raw_prefix = text[max(0, start - _NEAR_CHARS):start]
+            breaks = list(_CLAUSE_BREAK.finditer(raw_prefix))
+            clause_prefix = raw_prefix[breaks[-1].end():] if breaks else raw_prefix
+            window = clause_prefix + text[start:start + 1]
+            bad_hits = list(_NOT_TRIP_PAGE_NEAR.finditer(window))
+            if bad_hits:
+                last_bad_end = bad_hits[-1].end()
+                if not _TRIP_PAGE_SUBJECT.search(window[last_bad_end:]):
+                    continue
         return True
     return False
+
+
+_GITHUB_WEB_RE = re.compile(r"(?:ssh\.)?github\.com(?::(?:22|443))?[:/]([^/]+)/([^/]+?)(?:\.git)?/?$")
+
+
+def github_web_base(repo_url: str | None) -> str | None:
+    """The https://github.com/<owner>/<repo> web origin for a GitHub remote URL, or None for local/non-GitHub remotes."""
+    if not repo_url:
+        return None
+    found = _GITHUB_WEB_RE.search(repo_url.strip())
+    if not found:
+        return None
+    owner, repo = found.groups()
+    return f"https://github.com/{owner}/{repo}"
 MEMORY_ASK = dict(zh="长期条目待确认：在对话里问用户这趟还用不用；按回答调 turn(record={carry:[{id,status}]})。",
                   en="Long-term entries need confirmation: ask whether they still apply to this trip; record the answer with "
                      "turn(record={carry:[{id,status}]}).")
@@ -1612,12 +1635,44 @@ class Tripwright:
             job = self.jobs.enqueue(owner, "plan_day", dict(day=day, timeout=min(300, max(0.01, float(arguments.get("timeout", 120))))),
                                     self.versions.current(owner)["number"], arguments["idempotency_key"])
             return dict(job_id=job["id"], status=job["status"], notice="Retrieve with result; cancel with result(cancel=true). Solver results require a separate plan proposal.")
-        draft_id = arguments.get("target", {}).get("draft_id")
+        target = arguments.get("target")
+        draft_id = target.get("draft_id") if isinstance(target, dict) else None
         if draft_id:
             draft = self.store.get("drafts", owner, draft_id)
             if draft["base_version"] != self.versions.current(owner)["number"] or draft["revision"] != self.ledger.revision(owner):
                 raise ValueError("Fact target draft is stale; propose again")
             plan = draft["plan"]
+        elif kind == "web_evidence" and isinstance(target, dict):
+            from tripwright.evidence import locate as locate_target
+
+            in_committed = False
+            if plan is not None:
+                try:
+                    locate_target(plan, target)
+                    in_committed = True
+                except ValueError:
+                    in_committed = False
+            if not in_committed:
+                current_num = self.versions.current(owner)["number"]
+                current_rev = self.ledger.revision(owner)
+                fresh_drafts = [
+                    d for d in self.store.all("drafts", owner)
+                    if d.get("base_version") == current_num
+                    and d.get("revision") == current_rev
+                    and d.get("status") != "committed"
+                    and isinstance(d.get("plan"), dict)
+                ]
+                fresh_drafts.sort(key=lambda d: (d.get("status") == "proposed", d.get("created_at") or ""), reverse=True)
+                for candidate_draft in fresh_drafts:
+                    try:
+                        _day, _subj, node, _orig, _dest = locate_target(candidate_draft["plan"], target)
+                    except ValueError:
+                        continue
+                    if target.get("place_id") and node.get("place") != target.get("place_id"):
+                        continue
+                    plan = candidate_draft["plan"]
+                    arguments = dict(arguments, target=dict(target, draft_id=candidate_draft["id"]))
+                    break
 
         # Local times in the answer are the trip's (A5): the plan's zone, else the repository's default.
         zone = (plan or {}).get("timezone") or (self.repository.timezone() if self.repository is not None else None)
@@ -2066,10 +2121,40 @@ class Tripwright:
         words = ASK_WITH_REFUSAL if draft["status"] != "proposed" else ASK_USER if asks else TELL_USER
         language = "en" if self._reply_language(owner) == "en" else "zh"
         verify_calls = [dict(id=check["id"], reason=check["reason"], **check["record"]) for check in ask if check.get("record")]
+        base_how = words[language].format(n=len(ask))
+        if ask and words is not ASK_WITH_REFUSAL:
+            verifiable = len(verify_calls)
+            unverifiable = len(ask) - verifiable
+            all_oh = bool(verify_calls) and all(
+                ((v.get("arguments") or {}).get("target") or {}).get("fact") == "opening_hours" for v in verify_calls
+            )
+            label_zh = "条营业时间" if all_oh else "条"
+            label_en = "opening_hours item(s)" if all_oh else "item(s)"
+            if verifiable and not unverifiable:
+                tail = (
+                    f"先核再存：这 {verifiable} {label_zh}可先照 verify 记官网证据，记完直接 commit(draft_id)（不必带 accept_unverified）；查不到官网再照上面处理。"
+                    if language == "zh" else
+                    f"Verify first: all {verifiable} {label_en} can be verified via verify, then commit(draft_id) without accept_unverified; if unavailable, follow above."
+                )
+            elif verifiable and unverifiable:
+                tail = (
+                    f"其中 {verifiable} {label_zh}可先照 verify 记官网证据；其余 {unverifiable} 条目前无工具可核，可带着未核提交。"
+                    if language == "zh" else
+                    f"Verify the {verifiable} {label_en} via verify first; the other {unverifiable} item(s) have no automated check and may be committed unverified."
+                )
+            else:
+                tail = (
+                    f"这 {unverifiable} 条目前无工具可核，可以带着未核提交。"
+                    if language == "zh" else
+                    f"These {unverifiable} item(s) have no automated check and may be committed unverified."
+                )
+            how_text = base_how + (" " if language == "en" else "") + tail
+        else:
+            how_text = base_how
         asking = {"ask_user" if asks else "tell_user": dict(
-            unverified=[{key: check[key] for key in ("id", "text", "details", "consequence", "alternative")} for check in ask],
+            how=how_text,
             **(dict(verify=verify_calls) if verify_calls else {}),
-            how=words[language].format(n=len(ask)),
+            unverified=[{key: check[key] for key in ("id", "text", "details", "consequence", "alternative")} for check in ask],
             **({} if words is ASK_WITH_REFUSAL else dict(options=save_options(asks, len(ask), draft["base_version"], language))),
             **({} if asks or words is ASK_WITH_REFUSAL else dict(say=UNDO_SAY[language])))} if ask else {}
         response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking,
@@ -2142,19 +2227,24 @@ class Tripwright:
         # next ends with how to undo it. The receipt is the last thing it reads before writing (2026-11-13: the same
         # sentence in propose's tell_user was not said in 2 runs of 2).
         undo = self._saved_say(owner, draft, version, ask_first)
+        language = "en" if self._reply_language(owner) == "en" else "zh"
+        page_info = None
         if not ledger_only(draft):
             # the plan is saved: the first time on this trip, ask whether it gets a public page, at the end of the answer
-            language = "en" if self._reply_language(owner) == "en" else "zh"
             question = self._share_question(owner, version.get("plan"), language)
             if question:
                 gap = " " if language == "en" else ""
                 undo = dict(undo or dict(how=SAY_HOW[language]), say=gap.join(filter(None, [(undo or {}).get("say"), question["say"]])),
                             share_page=question)
+            trip_id = (version.get("plan") or {}).get("id") or self.current_trip(owner)
+            page_info = self._page_info(owner, trip_id, language)
         ids = {item.get("id") for item in (draft.get("changes") or {}).get("items", [])}
         ineffective = self._settings_not_in_effect(owner, [item for item in self.store.all("items", owner) if item["id"] in ids],
                                                    self._reply_language(owner)) if ids else []
         noted = [entry for entry in draft.get("settings_noted") or [] if entry["id"] in ids]
-        return dict(version, accepted=True, write=self.write_ref(owner, prior), **(dict(lock_changes=locks) if locks else {}),
+        return dict(version, accepted=True, write=self.write_ref(owner, prior),
+                    **(dict(page=page_info) if page_info is not None else {}),
+                    **(dict(lock_changes=locks) if locks else {}),
                     **(dict(tell_user=undo) if undo else {}), **(dict(settings_not_in_effect=ineffective) if ineffective else {}),
                     **(dict(settings_noted=noted) if noted else {}))
 
@@ -2273,6 +2363,106 @@ class Tripwright:
 
     def _put_back(self, owner: str, draft: dict) -> list[dict]:
         return self._taken_back(owner, draft, "reinstate")
+
+    def _page_info(self, owner: str, trip_id: str | None, language: str) -> dict:
+        """Truthful trip web page address and access state for both commit receipts and state(view='sync')."""
+        public_connected = self._page_connected()
+        public_record = None
+        if trip_id:
+            try:
+                rec = self.store.get("share", owner, trip_id)
+                if rec.get("status") != "superseded":
+                    public_record = rec
+            except ValueError:
+                public_record = None
+        public_url = (
+            public_record.get("url")
+            if public_record and public_record.get("status") in ("published", "kept") and public_record.get("url")
+            else None
+        )
+        remote_url = (
+            self.repository.git.remote_url(self.repository.remote_name)
+            if self.repository is not None
+            else None
+        )
+        gh_base = github_web_base(remote_url)
+        branch = self.repository.branch if self.repository is not None else "main"
+        repo_page_url = (
+            (f"{gh_base}/blob/{branch}/trips/{trip_id}/README.md" if trip_id else f"{gh_base}/tree/{branch}")
+            if gh_base else None
+        )
+        repo_folder_url = (
+            (f"{gh_base}/tree/{branch}/trips/{trip_id}" if trip_id else f"{gh_base}/tree/{branch}")
+            if gh_base else None
+        )
+        if public_url:
+            note = (
+                "公开行程页已发布，拿到链接即可打开；仓库原页也可在 repo_page_url 查看。"
+                if repo_page_url and language == "zh" else
+                "公开行程页已发布，拿到链接即可打开。"
+                if language == "zh" else
+                "Public trip page is published and open to anyone with the link; the repository page is also at repo_page_url."
+                if repo_page_url else
+                "Public trip page is published and open to anyone with the link."
+            )
+            return dict(
+                url=public_url,
+                kind="public_page",
+                requires_login=False,
+                public_repo_connected=public_connected,
+                public_url=public_url,
+                **(dict(repo_page_url=repo_page_url, repo_folder_url=repo_folder_url) if repo_page_url else {}),
+                note=note,
+            )
+        if repo_page_url:
+            if language == "zh":
+                pub_tail = (
+                    "如需发给别人看的公开页，须先问用户并告知会公开，同意后再记 share_page=on。"
+                    if public_connected else "当前未连接公开页仓库。"
+                )
+                note = f"行程页已写入 GitHub 仓库（私有仓需登录 GitHub 才能查看）。{pub_tail}"
+            else:
+                pub_tail = (
+                    "For a public shareable page, ask the user first, note that it goes public, then record share_page=on."
+                    if public_connected else "No public-page repository is connected."
+                )
+                note = f"Trip page is in the GitHub repository (if private, sign in to GitHub to view). {pub_tail}"
+            return dict(
+                url=repo_page_url,
+                kind="github_repo",
+                repo_page_url=repo_page_url,
+                repo_folder_url=repo_folder_url,
+                requires_login=True,
+                public_repo_connected=public_connected,
+                note=note,
+            )
+        if language == "zh":
+            if public_connected:
+                note = (
+                    "没有网页地址，计划已存（当前行程仓为本地存储，无仓库网页链接）；已连接公开页仓库，如需公开页须先问用户并告知会公开，同意后再记 share_page=on，不用别的发页工具另做一页。"
+                )
+            else:
+                note = (
+                    "没有网页地址，计划已存（当前部署未连接 GitHub 仓库或公开页仓库）；请直接告诉用户计划已存、当前没有可打开的网页链接，不要另用别的发页工具生成页面。"
+                )
+        else:
+            if public_connected:
+                note = (
+                    "No web page URL—the plan is saved (local trip storage). A public-page repository is connected; "
+                    "ask the user first and note it goes public before recording share_page=on, and do not use another page tool."
+                )
+            else:
+                note = (
+                    "No web page URL—the plan is saved (no GitHub or public-page repository is connected). "
+                    "Tell the user the plan is saved without a web link; do not create a separate page with another tool."
+                )
+        return dict(
+            url=None,
+            kind="none",
+            requires_login=False,
+            public_repo_connected=public_connected,
+            note=note,
+        )
 
     def _page_connected(self) -> bool:
         """A public repository is connected: a trip whose user said yes is rebuilt in the background after each new version."""
@@ -2474,7 +2664,10 @@ class Tripwright:
             # site/publish.py records every attempt: where each trip's public page is, or why it is not there
             pages = [{key: item[key] for key in ("trip", "status", "url", "plan_version", "blocked", "error") if item.get(key) is not None}
                      for item in self.store.all("share", owner) if item.get("status") != "superseded"]
-            return dict(sync, public_pages=pages) if pages else sync
+            language = "en" if self._reply_language(owner) == "en" else "zh"
+            trip_id = self.current_trip(owner) or ((current.get("plan") or {}).get("id") if isinstance(current, dict) else None)
+            page_info = self._page_info(owner, trip_id, language)
+            return dict(sync, page=page_info, **(dict(public_pages=pages) if pages else {}))
         if view == "decisions":
             return self.ledger.explain(owner)
         if view == "graph":

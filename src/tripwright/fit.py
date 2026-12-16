@@ -35,7 +35,7 @@ SMALLEST = 2_000  # a TRIPWRIGHT_TOOL_TEXT_LIMIT below this, or not a whole numb
 NOTE = ("This result was longer than hosts read whole ({limit} characters), so the parts below were shortened; "
         "nothing else was. Each says how to get what was left out.")
 LAST = ("hard_nodes", "ask", "opening_material", "first_part")  # stage 4
-KEPT = {("consider",), ("recall", "catalog", "omitted"), ("trimmed",), ("trips",)} | {(name,) for name in LAST}  # stage 2 leaves these
+KEPT = {("consider",), ("recall", "catalog", "omitted"), ("trimmed",), ("trips",), ("tell_user",), ("ask_user",)} | {(name,) for name in LAST}  # stage 2 leaves these
 
 Note = dict  # {part, how: a template with {n}, n}
 Step = Callable[[dict], "tuple[dict, Note | None]"]
@@ -383,9 +383,73 @@ def last(result: dict) -> tuple[dict, Note | None]:
     return (result, None) if path is None else cut_list(result, path)
 
 
+def propose_duplicates(result: dict) -> tuple[dict, Note | None]:
+    """Drop keys inside checks that already appear verbatim at top level of a propose response."""
+    chk = result.get("checks")
+    if not isinstance(chk, dict):
+        return result, None
+    dup_keys = [k for k in ("possible_contradictions", "usages", "crowding") if k in chk and k in result]
+    if not dup_keys:
+        return result, None
+    cleaned = {k: v for k, v in chk.items() if k not in dup_keys}
+    return dict(result, checks=cleaned), dict(
+        part=", ".join(f"checks.{k}" for k in dup_keys),
+        how="duplicates of top-level keys of the same name (nothing lost)",
+    )
+
+
+def propose_redundant_checks(result: dict) -> tuple[dict, Note | None]:
+    """Drop checks.applicable_items and the full checks.checks list on huge proposals while keeping
+    checks.unverified, checks.conflicts, and top-level tell_user.verify / ask_user.verify intact."""
+    chk = result.get("checks")
+    if not isinstance(chk, dict):
+        return result, None
+    drop = [k for k in ("applicable_items", "checks") if chk.get(k)]
+    if not drop:
+        return result, None
+    cleaned = {k: v for k, v in chk.items() if k not in drop}
+    return dict(result, checks=cleaned), dict(
+        part=", ".join(f"checks.{k}" for k in drop),
+        how="left out to keep verify calls and unverified facts whole; state(view='pack', draft_id=…) holds the complete checks and state(view='ledger') the items",
+    )
+
+
+def propose_check_records(result: dict) -> tuple[dict, Note | None]:
+    """When tell_user.verify or ask_user.verify already lists the copyable web_evidence calls at the head
+    of the propose response, drop duplicate `record`/`reason` blobs from checks.unverified."""
+    chk = result.get("checks")
+    if not isinstance(chk, dict) or not isinstance(chk.get("unverified"), list):
+        return result, None
+    box_name = "tell_user" if isinstance((result.get("tell_user") or {}).get("verify"), list) else (
+        "ask_user" if isinstance((result.get("ask_user") or {}).get("verify"), list) else None
+    )
+    if not box_name:
+        return result, None
+    covered = {item.get("id") for item in result[box_name]["verify"] if isinstance(item, dict) and item.get("id")}
+    if not covered:
+        return result, None
+    changed = 0
+    shorter = []
+    for item in chk["unverified"]:
+        if isinstance(item, dict) and item.get("id") in covered and ("record" in item or "reason" in item):
+            shorter.append({k: v for k, v in item.items() if k not in ("record", "reason")})
+            changed += 1
+        else:
+            shorter.append(item)
+    if not changed:
+        return result, None
+    cleaned = dict(chk, unverified=shorter)
+    return dict(result, checks=cleaned), dict(
+        part="checks.unverified[].record",
+        n=changed,
+        how=f"the {{n}} copyable verification call(s) stay intact in {box_name}.verify at the start of this result",
+    )
+
+
 FIRST: dict[str, tuple[Step, ...]] = dict(
     turn=(unordered_pairs, item_texts,
           prose(("pack", "markdown"), "left out: the pack in prose; pack.meta and consider carry the same records"),
           row_texts(32), row_texts(20), ledger_copies),
+    propose=(propose_duplicates, propose_redundant_checks, propose_check_records),
     state=(checks,),
 )

@@ -85,8 +85,102 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).translate(SAME).casefold()).strip()
 
 
+_CLOCK_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b")
+_CLOCK_RANGE_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\s*(?:-|to|bis)\s*\d{1,2}[:.]\d{2}\b")
+_NUM_TOKEN_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d+\b")
+_WORD_TOKEN_RE = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
+_TABLE_SEP_RE = re.compile(r"[:;|\n]")
+
+
+def _normalize_ranges(text: str) -> str:
+    """Collapse spaces around hyphens inside time/weekday ranges (e.g. '08:00 - 23:00' <-> '08:00-23:00')."""
+    return re.sub(r"(\w)\s*-\s*(\w)", r"\1-\2", text)
+
+
+def _table_quote_on(pq: str, pt: str) -> bool:
+    """Match an opening-hours quote assembled from adjacent HTML table/column cells.
+
+    HTML tables and multi-column layouts flatten column headers before cell values (e.g.
+    'Climbing: Bistro: ... Mo - So: 9.00 to 22.00'), so a host joining a label and its hours
+    with ':' or ';' misses a strict 1D substring check even when every word and time range is
+    verbatim on the page. Only enabled when the quote carries a cell separator and clock times:
+    every time range (in order), every numeric/time token, and >=90% of word tokens (100% if <5)
+    must appear inside one compact window of the page. Prose rules, fake times, reversed ranges,
+    and translated summaries still return False.
+    """
+    if not _TABLE_SEP_RE.search(pq):
+        return False
+    clocks = _CLOCK_RE.findall(pq)
+    if not clocks:
+        return False
+    ranges = [_normalize_ranges(m) for m in _CLOCK_RANGE_RE.findall(pq)]
+    nums = _NUM_TOKEN_RE.findall(pq)
+    words = _WORD_TOKEN_RE.findall(pq)
+    window_span = max(320, len(pq) + 180)
+    first_clock = clocks[0]
+    start_pos = 0
+    while True:
+        hit = pt.find(first_clock, start_pos)
+        if hit == -1:
+            return False
+        start_pos = hit + len(first_clock)
+        lo = max(0, hit - window_span)
+        hi = min(len(pt), hit + window_span)
+        window = pt[lo:hi]
+        norm_window = _normalize_ranges(window)
+        # 1. Every clock range must appear verbatim in order
+        if any(rng not in norm_window for rng in ranges):
+            continue
+        # 2. Every numeric/time token must appear as a whole token
+        win_nums = set(_NUM_TOKEN_RE.findall(window))
+        if not set(nums) <= win_nums:
+            continue
+        # 3. Word tokens must match verbatim in the same window (100% if <5 words, else >=90%)
+        if words:
+            win_words = set(_WORD_TOKEN_RE.findall(window))
+            matched = sum(1 for w in words if w in win_words)
+            if len(words) < 5:
+                if matched < len(words):
+                    continue
+            elif matched / len(words) < 0.9:
+                continue
+        return True
+
+
 def quote_on(quote: str, text: str) -> bool:
-    return plain(quote) in plain(text)
+    pq = plain(quote)
+    if not pq:
+        return False
+    pt = plain(text)
+    if pq in pt:
+        return True
+    if _normalize_ranges(pq) in _normalize_ranges(pt):
+        return True
+    return _table_quote_on(pq, pt)
+
+
+def hours_excerpt(text: str, quote: str, *, limit: int = 200) -> str | None:
+    """Short verbatim excerpt from a fetched page around its opening-hours times, for retry guidance."""
+    compact = re.sub(r"\s+", " ", text or "").strip()
+    if not compact:
+        return None
+    clocks = list(_CLOCK_RE.finditer(compact))
+    if not clocks:
+        return None
+    quote_clocks = set(_CLOCK_RE.findall(plain(quote)))
+    anchor = next((m for m in clocks if m.group(0) in quote_clocks), clocks[0])
+    half = max(40, limit // 2)
+    lo = max(0, anchor.start() - half)
+    hi = min(len(compact), anchor.end() + half)
+    if lo > 0:
+        space = compact.find(" ", lo)
+        if space != -1 and space < anchor.start():
+            lo = space + 1
+    if hi < len(compact):
+        space = compact.rfind(" ", anchor.end(), hi)
+        if space != -1 and space > anchor.end():
+            hi = space
+    return compact[lo:hi].strip() or None
 
 
 class PageReader:
