@@ -251,8 +251,11 @@ class Versions:
             return None
         listed = " | ".join(report["unchecked"])
         if not accept_unverified:
-            raise ValueError(f"Not saved yet: the verifier could not check: {listed}. With the user's agreement, commit with "
-                             "accept_unverified=true")
+            # fix47: the proactive mode waits for nobody (REPORT_NEXT "tell"), so only the cautious mode's words ask for
+            # the user's agreement; what is refused is the same in both
+            raise ValueError(f"Not saved yet: the verifier could not check: {listed}. "
+                             + ("With the user's agreement, commit with accept_unverified=true" if ask_first else
+                                "Commit with accept_unverified=true and say each unchecked item in the answer"))
         if not ask_first:
             return None
         said = next((event["received"]["text"] for event in self.messages(owner) if event["id"] == draft["source_event"]), None)

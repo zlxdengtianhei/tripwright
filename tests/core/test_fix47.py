@@ -56,6 +56,29 @@ def test_a_passed_report_still_needs_no_accept_unverified(trip):
     assert host_commit(trip, draft["draft_id"])["accept_unverified"] is False
 
 
+def test_in_the_proactive_mode_the_verifier_refusal_does_not_wait_for_the_user(trip):
+    """The default mode: result's report.next says commit(accept_unverified=true) and tell the user; the refusal of a
+    plain commit said "With the user's agreement", which the proactive mode does not wait for."""
+    t = trip.turn("alice", "先把格拉茨这两天的框架存下来", "t", scenario="plan")
+    draft = trip.propose("alice", ctx_id=t["ctx_id"], base_version=0, plan=_plan(empty=True), idempotency_key="frame")
+    trip.jobs.run_once("alice")
+    trip.result("alice", draft["job_id"], report=dict(verdict="incomplete", unchecked=["第二天的缆车班次没核到"]))
+    with pytest.raises(ValueError, match="verifier could not check") as refused:
+        host_commit(trip, draft["draft_id"])
+    assert "With the user's agreement" not in str(refused.value)
+    assert "Commit with accept_unverified=true and say each unchecked item in the answer" in str(refused.value)
+
+
+def test_in_the_cautious_mode_the_verifier_refusal_still_asks_for_the_users_agreement(trip, monkeypatch):
+    monkeypatch.setenv("TRIPWRIGHT_SAVE_UNVERIFIED", "ask")
+    t = trip.turn("alice", "先把格拉茨这两天的框架存下来", "t", scenario="plan")
+    draft = trip.propose("alice", ctx_id=t["ctx_id"], base_version=0, plan=_plan(empty=True), idempotency_key="frame")
+    trip.jobs.run_once("alice")
+    trip.result("alice", draft["job_id"], report=dict(verdict="incomplete", unchecked=["第二天的缆车班次没核到"]))
+    with pytest.raises(ValueError, match="With the user's agreement, commit with accept_unverified=true"):
+        host_commit(trip, draft["draft_id"])
+
+
 # 2. Unbound hours with a plan already saved -----------------------------------------------------------------------
 
 def test_unbound_hours_with_a_saved_plan_teaches_propose_first_and_that_path_commits_plainly(trip):
