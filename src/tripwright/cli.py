@@ -267,6 +267,10 @@ def run_share(arguments) -> int:
                     print(f"{item['trip']}: public page is off (off: true in trips/{item['trip']}/share.yaml)")
                 elif item["status"] == "no_plan":
                     print(f"{item['trip']}: no committed plan yet; the agent asks about a page after its first plan")
+                elif item["status"] == "unconfirmed" and item.get("uncounted"):
+                    for missed in item["uncounted"]:
+                        print(f"{item['trip']}: not published — the recorded answer {missed['id']} does not count: "
+                              f"{missed['why']}. {missed['how']}")
                 elif item["status"] == "unconfirmed":
                     print(f"{item['trip']}: not published — waiting for the user's yes (the agent asks once; "
                           f"or publish: true in trips/{item['trip']}/share.yaml)")

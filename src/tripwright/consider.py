@@ -580,7 +580,22 @@ NOT_IN_EFFECT = dict(
 VALUE_NEEDS = {"save_mode": ("proactive or cautious", "value=proactive 或 cautious，"),
                "stability:": ("stable or changing", "value=stable 或 changing，"),
                "ask_languages": ("a list of language codes", "value=语言代码列表，"),
-               "app:timetable": ("a timetable tool from regions.yaml", "value=regions.yaml 里的时刻表工具，")}
+               "app:timetable": ("a timetable tool from regions.yaml", "value=regions.yaml 里的时刻表工具，"),
+               "share_page": ("on, no or off", "value=on、no 或 off，")}
+# Settings that count only from the user's own words with a speaker of the trip (said_by_user): the mode of saving is
+# the user's choice, and a public page puts the trip online. share_page used the rule (site/publish.answer) without
+# this check, so a yes recorded without the turn's speaker was dropped in silence (a real host, 2026-12-16).
+SAID_BY_USER = ("save_mode", "share_page")
+
+
+def share_choice_of(item: dict) -> dict | None:
+    """What a `share_page` setting answers, as site/publish.answer reads it: a CHOICES word or a boolean; else None."""
+    from tripwright.site.publish import CHOICES
+
+    value = item.get("value")
+    if isinstance(value, bool):
+        return dict(publish=value)
+    return CHOICES.get(str(value).strip().casefold())
 
 
 def ask_languages_of(item: dict) -> list[str] | None:
@@ -659,9 +674,9 @@ def setting_as_note_receipt(item_id: str, original_key: str, new_key: str, *, la
 
 def setting_not_in_effect(store, owner: str, item: dict, *, at: str, language: str = "zh") -> dict | None:
     """Why a recorded setting does not take effect, and how to record it again; None when it does. One check for every
-    setting: a key the service reads, a value it can use, for `save_mode` the user's own words with a speaker of the
-    trip, and no other entry of the same key in force. Returned in turn's `recorded` and in commit's receipt
-    (2026-11-13: two of six proactive runs never switched and the model did not know)."""
+    setting: a key the service reads, a value it can use, for `save_mode` and `share_page` (SAID_BY_USER) the user's own
+    words with a speaker of the trip, and no other entry of the same key in force. Returned in turn's `recorded` and in
+    commit's receipt (2026-11-13: two of six proactive runs never switched and the model did not know)."""
     w = NOT_IN_EFFECT["en" if language == "en" else "zh"]
     en = language == "en"
     key = str(item.get("key") or "")
@@ -680,12 +695,13 @@ def setting_not_in_effect(store, owner: str, item: dict, *, at: str, language: s
         bad = (key == "save_mode" and mode_of(item) is None
                or key.startswith("stability:") and value not in ("stable", "changing")
                or key == "ask_languages" and ask_languages_of(item) is None
-               or key == "app:timetable" and timetable_tool_of(item) is None)
+               or key == "app:timetable" and timetable_tool_of(item) is None
+               or key == "share_page" and share_choice_of(item) is None)
         if bad:
             why = w["value"].format(need=rule[0])
-        elif key == "save_mode" and (item.get("source") or {}).get("basis") == "agent_inference":
+        elif key in SAID_BY_USER and (item.get("source") or {}).get("basis") == "agent_inference":
             why = w["agent"]
-        elif key == "save_mode" and not said_by_user(store, owner, item):
+        elif key in SAID_BY_USER and not said_by_user(store, owner, item):
             why = w["speaker"]
         elif key not in ("app:timetable",):  # app:timetable is chosen per region
             entries = settings(store, owner, at=at)

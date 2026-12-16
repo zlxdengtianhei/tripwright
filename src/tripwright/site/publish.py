@@ -263,9 +263,20 @@ def answer(store, owner: str, *, at: str | None = None) -> dict | None:
     chosen = consider.best(found, SETTING)
     if chosen is None:
         return None
-    word = str(chosen.get("value")).strip().casefold()
-    choice = CHOICES.get(word) or (dict(publish=True) if chosen.get("value") is True else dict(publish=False) if chosen.get("value") is False else None)
+    choice = consider.share_choice_of(chosen)
     return dict(id=chosen["id"], choice=choice) if choice is not None else None
+
+
+def uncounted(store, owner: str) -> list[dict]:
+    """The share_page answers recorded for the current trip that do not count, each with why and how to record it
+    again (consider.setting_not_in_effect), so `share connect` names them instead of only "waiting for the user's yes"
+    (a real host, 2026-12-16: a yes recorded without the turn's speaker)."""
+    from tripwright import consider
+    from tripwright.storage import now
+
+    at = now()
+    return [found for item in consider.settings(store, owner, at=at) if item["key"] == SETTING
+            for found in [consider.setting_not_in_effect(store, owner, item, at=at, language="en")] if found]
 
 
 def decided(settings: dict) -> bool:
@@ -379,15 +390,18 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
                 return _record(store, owner, trip, ok=False, status="separate_repository", plan_version=version,
                                error="A per-trip repository needs another deployment or manual publication; nothing was pushed")
             previous = _record(store, owner, trip)
-            if asked_for is None or asked_for == _current_trip(repository, rev):
+            current = asked_for is None or asked_for == _current_trip(repository, rev)
+            if current:
                 # the answer in the ledger is the current trip's: written into share.yaml once, where it lasts
                 rev, settings = _answered(repository, store, owner, trip, rev, settings, previous, committer)
             if not settings.get("off") and settings.get("publish") is not True:
                 # no yes from the user: nothing is pushed; a page from before (its path) stays online as it was
                 kept = settings.get("path")
-                return _record(store, owner, trip, ok=True, plan_version=version, changed=False, blocked=None, error=None,
-                               status="kept" if kept else "declined" if settings.get("publish") is False else "unconfirmed",
-                               url=_page_url(connection, kept) if kept else None, path=kept or None)
+                status = "kept" if kept else "declined" if settings.get("publish") is False else "unconfirmed"
+                outcome = _record(store, owner, trip, ok=True, plan_version=version, changed=False, blocked=None, error=None,
+                                  status=status, url=_page_url(connection, kept) if kept else None, path=kept or None)
+                missed = uncounted(store, owner) if status == "unconfirmed" and current else []  # the ledger is the current trip's
+                return dict(outcome, uncounted=missed) if missed else outcome
             if not settings.get("path") and not settings.get("off"):
                 rev, settings = _default_path(repository, trip, rev, settings, committer)
             path = settings.get("path") or previous.get("path")
@@ -460,6 +474,8 @@ def republish(repo_root, *, data_dir=None, owner: str = "local", store=None) -> 
             try:
                 outcome = publish(repo_root, trip=trip, data_dir=data_dir, store=store, owner=owner)
                 entry = dict(trip=trip, status=outcome["status"], url=outcome.get("url"))
+                if outcome.get("uncounted"):
+                    entry["uncounted"] = outcome["uncounted"]
                 if not outcome["ok"]:
                     entry["reason"] = outcome.get("error") or outcome["status"]
             except ShareBlocked as blocked:
