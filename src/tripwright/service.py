@@ -518,15 +518,18 @@ def checked_record(record) -> dict:
     return encode_copy(record)
 
 
-def placeholder_sources(record: dict, event_id: str) -> dict:
+def placeholder_sources(record: dict, event_id: str, *, downgraded_verbatim: bool = False) -> dict:
     """Records sent with a turn name their message as "this" (its ID does not exist yet). `record` has passed
-    checked_record."""
+    checked_record. When the turn downgraded `user_verbatim` to `host_restatement` solely because `native_ref` was
+    omitted, align `source.nature` on `"this"` entries so the record is not rejected as a nature upgrade."""
     record = encode_copy(record)
     for part in TURN_RECORDS:
         for entry in record.get(part, []):
             source = entry.setdefault("source", {})
             if source.get("event") in (None, "", "this"):
                 source["event"] = event_id
+                if downgraded_verbatim and source.get("nature") == "user_verbatim":
+                    source["nature"] = "host_restatement"
     return record
 
 
@@ -916,8 +919,13 @@ class Tripwright:
                 if record_input:
                     try:
                         with self.store.attempt():
-                            changes, recorded = self._record(owner, placeholder_sources(record_input, event_id), event_id,
-                                                            language=language)
+                            downgraded_verbatim = nature == "user_verbatim" and not native_ref
+                            changes, recorded = self._record(
+                                owner,
+                                placeholder_sources(record_input, event_id, downgraded_verbatim=downgraded_verbatim),
+                                event_id,
+                                language=language,
+                            )
                     except ValueError as error:
                         refused_record = str(error)
                 # trip60: a standing rule the user says in passing is recorded with the user's words even when the host
@@ -988,16 +996,25 @@ class Tripwright:
             write = self.write_ref(owner, op)
             pending = memory.pending_entries(self.store, owner)
             turn_places, turn_dates = self._turn_places_and_dates(plan, scope, points, text)
-            possible = self.ledger.possible_contradictions(owner, context["bundle"]["items"], subject=subject,
-                                                           scope=scope, places=turn_places or None,
-                                                           dates=turn_dates or None,
-                                                           limit=policy.POSSIBLE_CONTRADICTIONS_LIMIT)
+            from tripwright.contradictions import CONTRADICTIONS_NOTE, compact_turn_notice
+
+            possible = [
+                compact_turn_notice(notice)
+                for notice in self.ledger.possible_contradictions(
+                    owner, context["bundle"]["items"], subject=subject,
+                    scope=scope, places=turn_places or None,
+                    dates=turn_dates or None,
+                    limit=policy.POSSIBLE_CONTRADICTIONS_LIMIT,
+                )
+            ]
             response = dict(now=self._clock(owner, at, language), request_id=receipt.get("request_id", request_id),
                             receipt=receipt, ctx_id=context_id, base_version=current["number"],
                             snapshot=context["snapshot"],
                             write=write, notices=self.open_notices(owner),
                             pack=dict(markdown=shown["markdown"], meta=shown["meta"], tokens=shown["tokens"]),
                             recorded=recorded, possible_contradictions=possible,
+                            **(dict(possible_contradictions_note=CONTRADICTIONS_NOTE["en" if language == "en" else "zh"])
+                               if possible else {}),
                             current_summary=dict(trip=self.current_trip(owner), title=plan.get("title"), days=[day["date"] for day in plan.get("days", [])],
                                                  needs_replan=current.get("needs_replan", False) or recorded["needs_replan"],
                                                  warnings=current.get("warnings", [])),
@@ -1577,9 +1594,12 @@ class Tripwright:
                 parts.append("New plan: call state(view='blank') for the full Trip/Day/notes/tracks/blocks shape, then "
                              "propose(plan=...) and commit." if en else
                              "新建计划：先调 state(view='blank') 看完整字段结构（含 days[].notes 与 plans[].tracks[].blocks[] 示例），再 propose(plan=...)、commit。")
-        refused = [line["fix"] for line in recorded.get("not_recorded", []) if line.get("part") == "record"]
+        refused = [line for line in recorded.get("not_recorded", []) if line.get("part") == "record"]
         if refused:
-            parts.append(("record: " if en else "record 没记：") + refused[0])
+            reason = str(refused[0].get("reason") or "").strip()
+            fix = str(refused[0].get("fix") or "").strip()
+            parts.append((f"record ({reason}): {fix}" if reason else f"record: {fix}") if en else
+                         (f"record 没记（{reason}）：{fix}" if reason else f"record 没记：{fix}"))
         if recorded.get("replaced") and not opens:
             w = consider.words(language or self.language)
             parts.append(("Say what changed: " if en else "回答里说一句这次改了什么：")
@@ -2343,6 +2363,9 @@ class Tripwright:
 
         coords_hint = (missing_coords_reminder(draft["plan"], language)
                        if not unchanged_plan and draft["status"] == "proposed" else None)
+        from tripwright.contradictions import CONTRADICTIONS_NOTE
+
+        draft_contradictions = draft["checks"].get("possible_contradictions", [])
         response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking, **commit_line,
                     **(dict(missing_coords=coords_hint) if coords_hint else {}),
                     checks=draft["checks"], job_id=draft.get("job_id"), usages=draft["usages"], snapshot=draft["snapshot"],
@@ -2350,7 +2373,8 @@ class Tripwright:
                     **(dict(lock_changes=locks) if locks else {}), changelog=draft.get("changelog", []),
                     warnings=draft["checks"]["conflicts"] if unchanged_plan else [],
                     not_recorded=draft.get("not_recorded", []), notice=notice, crowding=draft["checks"].get("crowding", []),
-                    possible_contradictions=draft["checks"].get("possible_contradictions", []),
+                    possible_contradictions=draft_contradictions,
+                    **(dict(possible_contradictions_note=CONTRADICTIONS_NOTE[language]) if draft_contradictions else {}),
                     **(dict(settings_noted=draft["settings_noted"]) if draft.get("settings_noted") else {}),
                     verify=dict(pack_id=draft["verify"]["pack"]["pack_id"], tokens=draft["verify"]["tokens"],
                                 how=f"state(view='pack', draft_id='{draft['id']}') returns the wide pack and the complete candidate for the verifier"))

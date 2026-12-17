@@ -118,6 +118,13 @@ class Item(Model):
         "record and searched, so a question in the user's words finds it."))
     origin: SkipJsonSchema[dict | None] = None
 
+    @field_validator("key")
+    @classmethod
+    def nonempty_key(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("key must be nonempty")
+        return value
+
     @field_validator("check")
     @classmethod
     def predicate(cls, value):
@@ -502,16 +509,12 @@ def offered(item: dict) -> bool:
     return not user_layer((item.get("source") or {}).get("basis")) and item.get("strength") in ("prefer", "optional")
 
 
-def contradiction_notice(first: dict, second: dict) -> dict:
-    """A non-blocking notice for two undeclared, overlapping items of one message: the service cannot tell whether
-    they are two readings of one intention, so both stay active (the default) until the host or user says otherwise."""
-    return dict(kind="possible_contradiction", item_ids=[first["id"], second["id"]], quotes=[first["quote"], second["quote"]],
-                readings=[f"Both hold together: {first['text']} / {second['text']}",
-                          f"Only one is meant: {first['text']} or {second['text']}"],
-                default="Keep both active (the first reading) until the user says otherwise.", blocking=False,
-                resolve="Ask the user if unsure. Then propose changes.relate with relation exclusive_with (the items become pending "
-                        "with one question) or compatible_with (the notice clears).",
-                subject=sorted(set(first["subject"]) | set(second["subject"])), scope=first["scope"])
+def contradiction_notice(first: dict, second: dict, *, direct_opposite: bool = False) -> dict:
+    """A compact non-blocking notice for two undeclared overlapping items of one message or two
+    cross-message active records asserting direct opposite facts on the same entity."""
+    from tripwright.contradictions import build_notice
+
+    return build_notice(first, second, direct_opposite=direct_opposite)
 
 
 def audit_event(record: dict) -> str:
@@ -1712,11 +1715,17 @@ class Ledger:
     def possible_contradictions(self, owner: str, items: list[dict] | None = None, *, subject: list[str] | None = None,
                                 scope: Scope | dict | None = None, places: set[str] | None = None,
                                 dates: set[str] | None = None, limit: int | None = None) -> list[dict]:
-        """Open possible-contradiction notices among active items, or those touching the given items. With
-        `subject`/`scope`/`places`/`dates` (a turn's people, dates and places) only notices relevant to them come
-        back, prioritized by direct date/place match and capped at `limit` — the turn's size diet (W-2, 2026-12-17);
-        `state(view='ledger')` or an unlimited call still gets the full list."""
-        active = {item["id"]: item for item in self.store.all("items", owner) if item["status"] == "active"}
+        """Open possible-contradiction notices among active items/facts, or those touching the given items.
+        Combines:
+          1. Undeclared same-message overlapping items linked via `possible_contradiction_with`;
+          2. Cross-message direct opposite-polarity facts/items on the same concrete entity/topic.
+        With `subject`/`scope`/`places`/`dates` only relevant notices come back, prioritizing direct opposite
+        facts and direct date/place matches and capped at `limit`."""
+        from tripwright.contradictions import is_direct_opposite, is_system_setting
+
+        active_items = {item["id"]: item for item in self.store.all("items", owner) if item["status"] == "active"}
+        active_facts = {fact["id"]: fact for fact in self.store.all("facts", owner) if fact["status"] == "active"}
+        order_index = {rid: idx for idx, rid in enumerate([*active_items, *active_facts])}
         bounds = Scope.model_validate(scope) if scope is not None else None
         place_set = {str(p).casefold() for p in (places or ()) if p and p != "*"}
         date_objs = []
@@ -1725,37 +1734,78 @@ class Ledger:
                 date_objs.append(date.fromisoformat(str(raw)))
             except ValueError:
                 pass
-        ranked: list[tuple[int, int, dict]] = []
-        seen = set()
-        for item in items if items is not None else active.values():
+        ranked: list[tuple[int, int, int, dict]] = []
+        seen: set[frozenset[str]] = set()
+
+        def _consider_pair(first: dict, second: dict, *, direct_opposite: bool) -> None:
+            pair = frozenset((first["id"], second["id"]))
+            if pair in seen:
+                return
+            seen.add(pair)
+            a, b = sorted((first, second), key=lambda record: order_index.get(record["id"], 0))
+            notice = contradiction_notice(a, b, direct_opposite=direct_opposite)
+            if subject is not None and not people_overlap(notice["subject"], subject or ["*"]):
+                return
+            n_scope = Scope.model_validate(notice["scope"])
+            if bounds is not None and not overlaps(n_scope, bounds):
+                return
+            direct_match = 0
+            if place_set:
+                n_place = (n_scope.place or "*").casefold()
+                if n_place != "*":
+                    if n_place not in place_set:
+                        return
+                    direct_match += 1
+            if date_objs:
+                if n_scope.start is not None or n_scope.end is not None:
+                    lo = n_scope.start or date.min
+                    hi = n_scope.end or date.max
+                    if not any(lo <= d <= hi for d in date_objs):
+                        return
+                    direct_match += 1
+            ranked.append((0 if direct_opposite else 1, -direct_match, len(ranked), notice))
+
+        # 1. Existing same-message POSSIBLE links among active items
+        for item in items if items is not None else active_items.values():
             for other_id in item.get("relations", {}).get(POSSIBLE, []):
-                pair = frozenset((item["id"], other_id))
-                if item["id"] in active and other_id in active and pair not in seen:
-                    seen.add(pair)
-                    first, second = sorted((active[item["id"]], active[other_id]), key=lambda record: list(active).index(record["id"]))
-                    notice = contradiction_notice(first, second)
-                    if subject is not None and not people_overlap(notice["subject"], subject or ["*"]):
+                if item["id"] in active_items and other_id in active_items:
+                    _consider_pair(active_items[item["id"]], active_items[other_id], direct_opposite=False)
+
+        # 2. Cross-message direct opposite-polarity facts/items on the same concrete entity
+        scoped_ids = {item["id"] for item in items} if items is not None else None
+        candidates = [
+            rec for rec in (*active_items.values(), *active_facts.values())
+            if not is_system_setting(rec)
+        ]
+        for idx, first in enumerate(candidates):
+            f_event = (first.get("source") or {}).get("event")
+            f_scope = Scope.model_validate(first.get("scope") or {})
+            for second in candidates[idx + 1:]:
+                if (second.get("source") or {}).get("event") == f_event:
+                    continue
+                if scoped_ids is not None:
+                    # Include if touching turn's bundle items, or involving active facts / note settings
+                    touches = (
+                        first["id"] in scoped_ids
+                        or second["id"] in scoped_ids
+                        or first["id"] in active_facts
+                        or second["id"] in active_facts
+                        or first.get("kind") == SETTING
+                        or second.get("kind") == SETTING
+                    )
+                    if not touches:
                         continue
-                    n_scope = Scope.model_validate(notice["scope"])
-                    if bounds is not None and not overlaps(n_scope, bounds):
-                        continue
-                    direct_match = 0
-                    if place_set:
-                        n_place = (n_scope.place or "*").casefold()
-                        if n_place != "*":
-                            if n_place not in place_set:
-                                continue
-                            direct_match += 1
-                    if date_objs:
-                        if n_scope.start is not None or n_scope.end is not None:
-                            lo = n_scope.start or date.min
-                            hi = n_scope.end or date.max
-                            if not any(lo <= d <= hi for d in date_objs):
-                                continue
-                            direct_match += 1
-                    ranked.append((-direct_match, len(ranked), notice))
-        ranked.sort(key=lambda entry: (entry[0], entry[1]))
-        notices = [entry[2] for entry in ranked]
+                if declared(first, second) or compatible(first, second):
+                    continue
+                if not people_overlap(first.get("subject") or ["*"], second.get("subject") or ["*"]):
+                    continue
+                if not overlaps(f_scope, Scope.model_validate(second.get("scope") or {})):
+                    continue
+                if is_direct_opposite(first, second):
+                    _consider_pair(first, second, direct_opposite=True)
+
+        ranked.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        notices = [entry[3] for entry in ranked]
         return notices[:limit] if limit is not None else notices
 
     def current(self, owner: str, *, at: str | None = None) -> dict:
