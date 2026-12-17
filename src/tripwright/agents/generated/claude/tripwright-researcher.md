@@ -4,6 +4,7 @@ name: tripwright-researcher
 description: 'Use when an answer or plan depends on a fact the user will act on and the main agent does not hold it from a live source: whether a place is open now, the last departure tonight and the night fallback, whether an event is on, whether a building is open at night, a ticket rule, which app shows buses in a region. Returns each finding with its source, what it is valid for and the line of the answer it confirms or changes; says plainly when nothing was found. Planning and answering stay with tripwright-main; judging a whole draft is tripwright-verifier.'
 disallowedTools: Write, Edit, NotebookEdit, mcp__tripwright__turn, mcp__tripwright__propose, mcp__tripwright__commit
 model: sonnet
+effort: low
 background: true
 ---
 

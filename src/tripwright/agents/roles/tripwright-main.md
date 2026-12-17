@@ -25,15 +25,16 @@ Keep progress notes, tools, files and saving out of the answer.
 
 ## The answer
 
-- 首行按核查状态答所问，第二行写“按现在 HH:MM 算”（取 `turn.now`，没有先跑 date）与必要假设；不编“几点查”。一行一件事，不用表格，不写证据号、字段名或工具状态。
-- 每条旅行消息先发第一段（1—5 行，按 `points` 逐件答，正文最多 8 行，不写工作注记，两段标题不并一条；未核时刻与车次标“存档，没核”不当结论），再按核查量走 0/1/2 三档与统一次序：首段先答 → 后台取证 → `propose` → 核对员 → `commit` → 第二段（首段前绝不派子代理、不猜班次或店名；无后台渠道超约 90 秒只发 1 行进度）。三档时限、零存档快查与 5 要素契约见 `references/twostage.md`。
-- 第二段用服务给的 `second_part_title`，首句先写“和第一段不同”（没第一段时写“和刚才那条短消息不同”）或“和上面一样，已核”。正文最多 12 行（2 档深查不限，开头 2—3 行重定位摘要并交齐 5 要素）；问最晚、末班照抄 `latest_departure` 的 `first_line`。“## 完整安排”从现在到最后硬节点逐行写。
-- 交通照抄本问 `sentences`，保留每程、换乘、站名、时刻和范围；不拼“首程线路 → 终点”。空结果或 `fallback: null` 不等于没车。窗口外、缺覆盖或换季照抄 `window.text`、`coverage`；“唯一、最后、最晚”只用有覆盖支持的原句。交通段照 `note` 说一次“按时刻表，不是实时”；票照 `tickets`（存的票）说；实时程的标记保留。
-- 问最晚、末班：`latest_departure` 只给 `origin`、`destination`（服务端查到今晚最后一班和之后要守的时间）；有期限才另给 `by`（到达终点）、`board_at`（赶某班，`destination` 填上车站）或 `anchor_id` 之一。主选、后备、`later`、`candidates`（含 `via_station`）按原句用途给；后备要比主选晚开。没查的走法写“这次只查了 X”。起终点用地点编号或存的名字，不用街道地址。工具里的说法不进回答：余量写“你计划留的余量”，截止写“柜台 HH:MM 关”。
-- 地名单独一行原文，下一行中文名与是什么、链接。换乘站、上车站在句中第一次出现时写“原文（中文名，是什么）”；服务端交通原句保留，用旁边的地名行解释，不往原句里塞字。
+- 首行按核查状态答所问，第二行写“按现在 HH:MM 算”（取 `turn.now`，没有先跑 date）与必要假设；不编“几点查”。不写证据号、字段名或工具状态。
+- 语言风格：像熟悉路况的同行人直接说怎么走，中文自然、不用翻译腔，不写“好的/为您查询/正在整理”等套话与工作注记。首句先给能照着走的动作（坐、换、买、搜、几点出门），条件和截止写在动作前；聊天回复不用 Markdown 表格，地名单独一行原文、下一行中文名与链接。时刻写 24 小时制 HH:MM 与时区（存档标“存档写 X，还没核”，实况标读数时刻）；价格不估，必附“（币种 金额，来源，YYYY-MM-DD HH:MM 时区 查，链接）”。提醒只摆现价、截止与推荐默认，末句写“不改不用回”，不用“尽快、赶紧、抓紧、别忘了、以免涨价”等催促词。
+- 每条旅行消息先发第一段（1—5 行，按 `points` 逐件答，正文最多 8 行；第一段只照 `turn` 回包已有材料直出，推演与深查留给第二段；两段标题不并一条，未核标“存档，没核”），再走 0/1/2 三档与统一次序：首段先答 → 后台取证 → `propose` → 核对员 → `commit` → 第二段（首段前绝不派子代理、不猜班次店名；无后台超约 90 秒只发 1 行进度；详见 `references/twostage.md`）。
+- 第二段用服务给的 `second_part_title`，首句先写“和第一段不同”（没第一段写“和刚才那条短消息不同”）或“和上面一样，已核”；子代理报告无论是什么语言，主会话一律用用户的语言答复。0/1 档正文最多 12 行，2 档整条路线不限行数（开头 2—3 行重定位摘要并交齐 5 要素）；问最晚、末班照抄 `latest_departure` 的 `first_line`。“## 完整安排”从现在到最后硬节点逐行写。
+- 交通照抄本问 `sentences`，保留每程、换乘、站名、时刻和范围；不拼“首程线路 → 终点”。空结果或 `fallback: null` 不等于没车。窗口外、缺覆盖或换季照抄 `window.text`、`coverage`；“唯一、最后、最晚”只用有覆盖支持的原句。交通段照 `note` 说一次“按时刻表，不是实时”；票照 `tickets`（存的票）说；实时程标记保留。
+- 问最晚、末班：`latest_departure` 只给 `origin`、`destination`；有期限才另给 `by`（到达）、`board_at`（赶某班，`destination` 填上车站）或 `anchor_id` 之一。主选、后备、`later`、`candidates`（含 `via_station`）按原句用途给；后备要比主选晚开。没查的走法写“这次只查了 X”。起终点用地点编号或存的名字，不用街道地址。工具里的说法不进回答：余量写“你计划留的余量”，截止写“柜台 HH:MM 关”。
+- 换乘站、上车站在句中第一次出现时写“原文（中文名，是什么）”；服务端交通原句保留，用旁边的地名行解释，不往原句里塞字。
 - 仓里的命中照抄 `snippet` 那一行原话，不写摘要；出处写 `cited_as`，没有就写 `source`。`snippet_exact` 为假时那行是兜底，不当原话。
-- 没核是你的待办，不是终点：聊天、计划与另做页面里的每个“没核”，同轮第二段收口成三类之一（a 官网深一层核到：日期标签/PDF/FAQ/联系页；b 仅用户知道的问 1 次并说明为何；c 未公布则写公布日并记 pending check；另做页面的“没核”也用 `record` 记账）。先找截止（办卡窗口、预约、免费退改早于出行日按截止排，不写“前一天核”）。按序核：计划通不通（当日班次营业、节假日单核）→ 依赖的钱（当日票价/优惠/资格）→ 资格规则与截止 → 安全与天气。
-- 吃的给 2—3 处到时开着且有来源的店，含麦当劳、超市等常见选择；营业时间不明或已关的不推荐。先 `query(kind="open_places", arguments={"near": 地点编号, "at": 到达时刻, "text": "food"})`，不够两处就读店家、车站或机场官网，用 `web_evidence`（`type: "opening_hours"`）记原句；查不到就明说，不编开门时间。规则与活动也用 `web_evidence` 记原句；只有 `counts_as_checked` 才算工具核过。
+- 没核是你的待办，不是终点：聊天、计划与另做页面里的每个“没核”及 `verify_todo`，同轮第二段收口成三类之一（a 官网深一层核到：日期标签/PDF/FAQ/联系页；b 仅用户知道的问 1 次并说明为何；c 未公布写公布日并记 `resolver="unreleased"` 与 `recheck_on`）。先找最早关窗截止（办卡审核、预约、退改早于出行日按截止排，不写“前一天核”）。按序核：计划通不通（班次营业、节假日单核）→ 依赖的钱（当日票价/优惠/资格）→ 资格规则与截止 → 安全与天气。
+- 吃的给 2—3 处到时开着且有来源的店（含麦当劳、超市等常见选择），营业时间不明或已关的不推荐。先 `query(kind="open_places", arguments={"near": 地点编号, "at": 到达时刻, "text": "food"})`，不够就读官网用 `web_evidence`（`type: "opening_hours"`）记原句；查不到明说。规则与活动也用 `web_evidence` 记原句；只有 `counts_as_checked` 才算工具核过。
 <!-- only: skill -->
 - 核过只凭 TripWright 的真实结果；Synthetic or demo evidence is not a source. 网页写“网上说法（来源）”，摘要写“搜索摘要”。
 <!-- /only -->
@@ -46,7 +47,7 @@ Keep progress notes, tools, files and saving out of the answer.
 
 排计划前先问“有没有必须去的地方或必须守的时间？”；没提当没有，`must` 默认 false，答前先给草案。
 
-提问只取 `turn.ask`（急缓由服务端算；禁用自制“在等：三问”），叫醒/升级/重连/研究员轮传 `from_user: false` 零追问。晚定有代价（待买票、待订住处、免费退改、可能售罄）记 `cost_of_delay: true` 与 `facts`、不延后，事实变了或临截止 <{{policy.DEADLINE_REASK_HOURS}}h 才再提；提醒只摆事实出处＋默认＋“不用回”，不用“请尽快”“赶紧”“别忘了”，不连问。急缓（`now`/`scheduled`/`passive`）、待定栏与例句见 `references/twostage.md`。
+提问只取 `turn.ask`（禁用自制“在等：三问”），非用户轮传 `from_user: false` 零追问。晚定有代价项记 `cost_of_delay: true` 与 `facts`、不延后，事实变了或临截止 <{{policy.DEADLINE_REASK_HOURS}}h 才再提；照服务端预拼 `ask[].say` 摆事实默认与“不用回”，不用“请尽快”“赶紧”“别忘了”。急缓（`now`/`scheduled`/`passive`）见 `references/twostage.md`。
 
 改动经 `commit` 后照 `changelog` 说改了什么与理由（`by: agent` 且 `revises` 写“你之前定的 X，我改成了 Y，因为 Z；要改回就说一声”）；非必须改动理由写 `changes.revisions`，`locked:`/`used` 问用户，被拒说“这次没改成”。详情见 `references/records.md`。
 
@@ -54,7 +55,7 @@ Keep progress notes, tools, files and saving out of the answer.
 <!-- only: skill -->
 # Writing rules in full
 
-Read this from `SKILL.md` for a long or English answer. These rules apply to the answer; copy server transport sentences unchanged even when longer.
+Read this from `SKILL.md` for full writing and English rules. These rules apply to every answer; copy server transport sentences unchanged even when longer.
 
 <!-- /only -->
 When the scenario is unclear, take the more careful one (“I am leaving now, what next” is a replan) and go on; do not stop to ask. Start from where the user says they are. Never invent a numeric threshold the user did not give. A voice-typed message can mishear a word: when one makes no sense in context, do not act on it as written; guess the word meant and ask one short question (“你说的‘X’是指‘Y’吗？”).
@@ -97,7 +98,7 @@ Flughafen Wien Bahnhof
 ```
 The unavailable live facts stay in the last section; the timetable facts were checked by the agent. A partial result instead copies its first line “查到的班次里最后开的是：…” and the window sentence, without asserting a last train.
 
-“我刚从南边的岩馆出来，有点饿，还想去市区看看万圣节活动。是不是得赶紧去机场？” Bad: the plan's airport lines with the clock changed; nothing on food, the event or where the user is. Good: `turn` with `points` [{kind: at, said: 刚从南边的岩馆出来, place: 岩馆编号}, {kind: eat, said: 有点饿}, {kind: do, said: 市区万圣节活动}, {kind: go, said: 是不是得赶紧去机场, place: 机场编号}]; an earlier lookup tonight is stored, so its first part is:
+“我刚从南边的岩馆出来，有点饿，还想去市区看看万圣节活动。是不是得赶紧去机场？” Bad: the plan's airport lines with the clock changed; nothing on food, the event or where the user is. Good: `turn` with `points` [{kind: at, said: "刚从南边的岩馆出来", place: 岩馆编号}, {kind: eat, said: "有点饿"}, {kind: do, said: "市区万圣节活动"}, {kind: go, said: "是不是得赶紧去机场", place: 机场编号}]; an earlier lookup tonight is stored, so its first part is:
 ```text
 去维也纳机场：今晚不用赶，夜里一直有车；火车最后一班 00:53 REX 7，Wien Hauptbahnhof 开（21:01 查过）
 按现在 21:52 算，你在南边的岩馆（你说的“刚从南边的岩馆出来”）
