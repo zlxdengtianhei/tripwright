@@ -1615,11 +1615,14 @@ class Tripwright:
                              "propose(plan=...) and commit." if en else
                              "新建计划：先调 state(view='blank') 看完整字段结构（含 days[].notes 与 plans[].tracks[].blocks[] 示例），再 propose(plan=...)、commit。")
         refused = [line for line in recorded.get("not_recorded", []) if line.get("part") == "record"]
+        refused_extra = 0
         if refused:
             reason = str(refused[0].get("reason") or "").strip()
             fix = str(refused[0].get("fix") or "").strip()
             parts.append((f"record ({reason}): {fix}" if reason else f"record: {fix}") if en else
                          (f"record 没记（{reason}）：{fix}" if reason else f"record 没记：{fix}"))
+            if opens and reason:
+                refused_extra = min(len(reason), 160) + 4
         if recorded.get("replaced") and not opens:
             w = consider.words(language or self.language)
             parts.append(("Say what changed: " if en else "回答里说一句这次改了什么：")
@@ -1643,11 +1646,12 @@ class Tripwright:
         if opens or first or road:
             optional.append(PROGRESS_LINE["en" if en else "zh"])
         separator = " " if en else ""
+        cap = 600 + refused_extra
         for part in optional:
-            if len(separator.join([*parts, part])) <= 600:
+            if len(separator.join([*parts, part])) <= cap:
                 parts.append(part)
         # The first/title/refusal instructions are mandatory; a pathological server-side refusal is still bounded.
-        return separator.join(parts)[:600]
+        return separator.join(parts)[:cap]
 
     def _record(self, owner: str, record: dict, event_id: str | None = None, *, language: str) -> tuple[dict, dict]:
         """Apply what a message states in the same transaction as its receipt, so this turn's package already has it.

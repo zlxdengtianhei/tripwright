@@ -344,7 +344,7 @@ def scan_plan_unverified(
                     if block.get("note"):
                         bid = str(block.get("id") or "block")
                         b_place = block.get("place")
-                        b_title = str(block.get("title") or (places_by_id.get(b_place) or {}).get("name") or bid)
+                        b_title = str(block.get("text") or block.get("title") or (places_by_id.get(b_place) or {}).get("name") or bid)
                         candidates.append((f"plan:block:{bid}:note", b_title, str(block["note"]),
                                            day_date, b_place, subj, list(block.get("evidence_ids") or [])))
     for place in plan.get("places") or []:
@@ -379,10 +379,12 @@ def scan_plan_unverified(
             "place": place_id or "*",
             "channel": "*",
         }
+        due_iso = f"{day_date}T09:00:00+00:00" if day_date and len(day_date) == 10 else at
         record = {
             "id": check_id,
             "question": question,
-            "due_at": None,
+            "due_at": due_iso,
+            "responsible": "agent",
             "deadline": None,
             "recheck_on": None,
             "resolver": "agent",

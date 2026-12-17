@@ -1910,7 +1910,7 @@ class Ledger:
         items = [item for item in selected if item["id"] not in hidden]
         facts = [fact for fact in view["facts"] if fact["status"] == "active" and relevant(fact) and aware(fact["true_from"]) <= aware(at)]
         pending = [pending for pending in view["pending_checks"] if pending["status"] == "open" and relevant(pending)]
-        pending.sort(key=lambda pending: (aware(pending["due_at"]) > aware(at), pending["due_at"]))
+        pending.sort(key=lambda entry: (aware(entry.get("due_at") or at) > aware(at), entry.get("due_at") or at))
         profile = view["profile"]
         return dict(subject=subject, scope=scope.model_dump(mode="json"), scenario=scenario, compiled_at=at,
                     revision=self.revision(owner), items=items, facts=facts,
