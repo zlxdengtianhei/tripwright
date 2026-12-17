@@ -227,11 +227,17 @@ VERIFY_FIRST = dict(
 # A plan draft that brings in no unverified outside fact needs no accept_unverified (versions.brought_in). Two of the
 # 33rd set's hosts saved a plan whose only open checks were empty days and still sent it: no receipt had said
 # anything about it either way. Plan checks (chains, budget, empty days) never hold a commit back.
+# The line asks the two gates commit applies: the draft's `ask` is brought_in, and a verifier report already on the
+# draft goes through versions.verifier_allows_plain_commit (the same _verifier_gate). A report that comes after the
+# line cannot be known at propose, so the line names that case; result's report.next then says what commit needs
+# (pr46-review: a line sent before an incomplete report told the host to commit without accept_unverified, and
+# commit refused).
 COMMIT_PLAIN = dict(zh="这份草稿没新带来要核的外部事实（营业时间、时刻、天气、票、硬节点）：commit(draft_id='{draft}')，不带 "
-                       "accept_unverified。计划里写着“没核”的（如票价）照常在回答里说。",
+                       "accept_unverified；只有核对员报 incomplete 时，照 result 回执的 report.next 带上。计划里写着“没核”的（如票价）"
+                       "照常在回答里说。",
                     en="This draft brings in no unverified outside fact (opening hours, timetable, weather, ticket, hard node): "
-                       "commit(draft_id='{draft}') without accept_unverified. Say in the answer what the plan marks as not checked "
-                       "(a price, say).")
+                       "commit(draft_id='{draft}') without accept_unverified; only if the verifier reports incomplete, follow "
+                       "result's report.next and add it. Say in the answer what the plan marks as not checked (a price, say).")
 # The sentence a proactive answer ends with (2026-11-13: GPT-6 Luna saved in the same turn 2 times in 2 and named the
 # unverified fact, but said nothing about undoing it).
 # No version number (D-22, 2026-11-14): before the commit the number is not known for certain (a host that commits the
@@ -2202,7 +2208,8 @@ class Tripwright:
             **({} if words is ASK_WITH_REFUSAL else dict(options=save_options(asks, len(ask), draft["base_version"], language))),
             **({} if asks or words is ASK_WITH_REFUSAL else dict(say=UNDO_SAY[language])))} if ask else {}
         commit_line = (dict(commit=COMMIT_PLAIN[language].format(draft=draft["id"]))
-                       if draft["status"] == "proposed" and not ask else {})
+                       if draft["status"] == "proposed" and not ask and self.versions.verifier_allows_plain_commit(owner, draft)
+                       else {})
         response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking, **commit_line,
                     checks=draft["checks"], job_id=draft.get("job_id"), usages=draft["usages"], snapshot=draft["snapshot"],
                     **(dict(lock_changes=locks) if locks else {}), changelog=draft.get("changelog", []),

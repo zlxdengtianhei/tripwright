@@ -104,7 +104,11 @@ def not_saved(facts: list[dict], *, asks: bool = True, answered: bool = False, d
     listed = " | ".join(line(check) for check in facts[:SHOWN_IN_REFUSAL]) + (
         f" | and {more} more in the draft's checks.unverified." if more > 0 else "")
     if not asks:
-        return (f"Not saved yet: this change brings in {len(facts)} fact(s) that remain unverified. {listed} Commit with "
+        # pr46-review (fix47): with a How to verify listed, saying only "commit with accept_unverified" contradicted
+        # propose's verify-first steps; the facts a page can check are recorded first.
+        first = ("Record first the facts that say How to verify, then commit again. " if any(check.get("record") for check in facts)
+                 else "")
+        return (f"Not saved yet: this change brings in {len(facts)} fact(s) that remain unverified. {listed} {first}Commit with "
                 "accept_unverified=true to save it with them, and tell the user which facts are unknown and what follows "
                 "from each.")
     if answered:
@@ -223,6 +227,18 @@ class Versions:
         inference are not the user speaking."""
         return [event for event in snapshots.received_events(self.store, owner) if event["received"]["nature"] in REPLY_NATURES]
 
+    def verifier_allows_plain_commit(self, owner: str, draft: dict) -> bool:
+        """Whether the verifier's report on this draft, if any, lets commit go through without accept_unverified: asked
+        of the gate commit applies, so propose's commit line and commit cannot disagree on it (pr46-review, fix47)."""
+        report = draft.get("verifier_report")
+        if not report:
+            return True
+        try:
+            self._verifier_gate(owner, draft, report, accept_unverified=False, ask_first=False)
+        except ValueError:
+            return False
+        return True
+
     def _verifier_gate(self, owner: str, draft: dict, report: dict, *, accept_unverified: bool, ask_first: bool) -> dict | None:
         """What the verifier's recorded verdict (service.result with report) allows (analysis 5.14, 2026-11-13). A conflict
         is refused, like a changed must. Lines it could not check are like unverified outside facts: they need
@@ -235,8 +251,11 @@ class Versions:
             return None
         listed = " | ".join(report["unchecked"])
         if not accept_unverified:
-            raise ValueError(f"Not saved yet: the verifier could not check: {listed}. With the user's agreement, commit with "
-                             "accept_unverified=true")
+            # fix47: the proactive mode waits for nobody (REPORT_NEXT "tell"), so only the cautious mode's words ask for
+            # the user's agreement; what is refused is the same in both
+            raise ValueError(f"Not saved yet: the verifier could not check: {listed}. "
+                             + ("With the user's agreement, commit with accept_unverified=true" if ask_first else
+                                "Commit with accept_unverified=true and say each unchecked item in the answer"))
         if not ask_first:
             return None
         said = next((event["received"]["text"] for event in self.messages(owner) if event["id"] == draft["source_event"]), None)
