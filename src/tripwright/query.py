@@ -15,12 +15,17 @@ from tripwright.providers.base import (
 )
 from tripwright.evidence import (
     OPENING_HOURS_REMEDY_REASON, READ_FROM, TICKET_APPLICABILITY_REMEDY_REASON, WEB_TARGET_TYPES, WEB_TYPES,
-    locate, opening_hours_place_matches, opening_hours_record, opening_hours_target, outdoor, request_for,
-    snapshot, supports, ticket_applicability_record, ticket_applicability_target, web_record,
+    bind_web_evidence_for_plan, locate, opening_hours_place_matches, opening_hours_record, opening_hours_target,
+    outdoor, place_has_price_evidence, place_official_urls, place_verified_hours_urls, request_for, snapshot,
+    supports, ticket_applicability_record, ticket_applicability_target, verify_noise_reason, web_record,
 )
 from tripwright.providers import connections as views
 from tripwright.providers.common import request_scope
-from tripwright.providers.pages import PageReader, PageUnavailable, hours_excerpt, public_url, quote_on
+from tripwright.providers.pages import (
+    FetchedPage, PageReader, PageUnavailable, can_adopt_hours_excerpt, can_adopt_price_excerpt,
+    extract_page_hours, extract_page_price, hours_excerpt, is_fare_results_url,
+    pick_same_origin_link, price_excerpt, public_url, quote_on, validate_verbatim_hours_quote,
+)
 from tripwright.providers.sources import LIVE, transit as live_transit
 from tripwright.providers.openmeteo import OpenMeteoProvider
 from datetime import date as Date
@@ -452,10 +457,10 @@ def checked_arguments(kind: str, arguments, plan: dict | None = None) -> dict:
                     f"arguments.date ({parsed.date!r}) does not match arguments.target.date ({parsed.target.date!r})"
                 )
         if has_web_place:
-            if parsed.type == "opening_hours":
+            if parsed.type in ("opening_hours", "price"):
                 if not isinstance(fare_place_raw, str) or not fare_place_raw.strip():
                     problems.append(
-                        f"arguments.place on opening_hours web_evidence must be a non-empty place name string, "
+                        f"arguments.place on {parsed.type} web_evidence must be a non-empty place name string, "
                         f"got {json_type(fare_place_raw)}"
                     )
                 else:
@@ -2035,6 +2040,9 @@ UNBOUND_HOURS_SAVED = ("Recorded, quote found on the page, but tied to no planne
                        "block is in the saved plan, record it again with target={block_id, date, place_id, fact:'opening_hours'}; "
                        "if not, propose first, then record it again with the target tell_user.verify gives (the same url and "
                        "quote). No plan or locked field changed.")
+UNBOUND_HOURS_AUTOBIND = ("Recorded, quote found on the page; because place is set, propose and commit will bind it "
+                          "automatically to matching blocks of that place whose date is covered by these hours. "
+                          "No plan or locked field changed.")
 NOT_IN_PLAN = ("{error}: the block is not in the saved plan, in the draft target.draft_id names, or in a fresh draft. "
                "Propose the plan with that block first, then record this again with the target tell_user.verify gives")
 
@@ -3204,13 +3212,17 @@ class QueryRouter:
         read_from = arguments.get("read_from", "page")
         found, check = "unchecked", None
         fetched_text: str | None = None
+        page_excerpt: str | None = None
+        adopted_from: str | None = None
+        excerpt_adopted = False
+        target_date = (target.get("date") if isinstance(target, dict) else None) or arguments.get("date")
         if read_from == "search_snippet":
             check = "A search snippet is not the page; the quote was not checked."
         elif read_from == "connector":
             check = "Read from a connected tool's answer; there is no page for the service to fetch."
-        elif arguments["type"] == "fare":
-            # a fare's page is a results page built for one search (and may be a fare site's, which the service does
-            # not visit), so its quote could not be found there: it is recorded as read, unchecked
+        elif arguments["type"] == "fare" and is_fare_results_url(arguments.get("url")):
+            # a dynamic fare's page is a results page built for one search (or an OTA/aggregator site, which the
+            # service does not visit), so its quote could not be found there: it is recorded as read, unchecked
             check = "A fare is read on a results page built for one search; the service does not fetch it."
         elif arguments.get("check_quote") is False:
             check = "The quote check was not asked for."
@@ -3220,14 +3232,62 @@ class QueryRouter:
             try:
                 fetched_text = await self.pages.text(arguments["url"])
                 found = quote_on(arguments["quote"], fetched_text)
-                check = None if found else "The quote is not in the fetched page's text (a page built by scripts may hide it)."
+                verbatim_rejected = False
+                if found is True and arguments["type"] == "opening_hours":
+                    ok_verbatim, expanded_excerpt, reject_why = validate_verbatim_hours_quote(
+                        arguments["quote"], fetched_text,
+                        target_date=target_date,
+                        place_name=arguments.get("place") or (target.get("place_id") if isinstance(target, dict) else None),
+                    )
+                    if not ok_verbatim:
+                        found = False
+                        verbatim_rejected = True
+                        check = reject_why or "The quote does not establish valid opening hours on the fetched page."
+                    elif expanded_excerpt:
+                        adopted_from = arguments["quote"]
+                        arguments = dict(arguments, quote=expanded_excerpt)
+                        excerpt_adopted = True
+                        check = "Host quote lacked schedule context; recorded the surrounding verbatim opening-hours excerpt."
+                elif found is False:
+                    check = "The quote is not in the fetched page's text (a page built by scripts may hide it)."
+                if found is False and arguments["type"] == "opening_hours" and fetched_text:
+                    page_excerpt = hours_excerpt(
+                        fetched_text, arguments["quote"],
+                        target_date=target_date,
+                        place_name=arguments.get("place") or (target.get("place_id") if isinstance(target, dict) else None),
+                    )
+                    # Route A (Beta): when the host paraphrased/reformatted hours (e.g. 9.00 vs 9:00, Mo-So vs Mon-Sun)
+                    # and the page's verbatim excerpt passes the unified opening-hours gate, adopt it.
+                    if not verbatim_rejected:
+                        ok_adopt, adopt_why = can_adopt_hours_excerpt(
+                            arguments["quote"], page_excerpt, target_date=target_date,
+                        )
+                        if ok_adopt and page_excerpt:
+                            adopted_from = arguments["quote"]
+                            arguments = dict(arguments, quote=page_excerpt)
+                            found = True
+                            excerpt_adopted = True
+                            check = "Host quote was paraphrased; recorded the page's verbatim opening-hours excerpt."
+                        elif adopt_why and ("does not cover" in adopt_why or "covering" in adopt_why):
+                            check = f"The quote could not be matched to {target_date}: {adopt_why}."
+                elif found is False and arguments["type"] in ("price", "fare") and fetched_text:
+                    page_excerpt = price_excerpt(
+                        fetched_text, arguments["quote"],
+                        place_name=arguments.get("place"),
+                    )
+                    ok_adopt, adopt_why = can_adopt_price_excerpt(
+                        arguments["quote"], page_excerpt, page_text=fetched_text,
+                    )
+                    if ok_adopt and page_excerpt:
+                        adopted_from = arguments["quote"]
+                        arguments = dict(arguments, quote=page_excerpt)
+                        found = True
+                        excerpt_adopted = True
+                        check = "Host quote was paraphrased; recorded the page's verbatim price excerpt."
+                    elif adopt_why:
+                        check = f"The quoted price could not be verified on the fetched page: {adopt_why}."
             except PageUnavailable as error:
                 check = f"The page could not be checked: {error.reason}"
-        page_excerpt = (
-            hours_excerpt(fetched_text, arguments["quote"])
-            if found is False and arguments["type"] == "opening_hours" and fetched_text
-            else None
-        )
         link_note: dict | None = None
         link_summary = ""
         link_evidence_note: str | None = None
@@ -3260,6 +3320,9 @@ class QueryRouter:
                                 if language == "en" else f"；原链接未存（{reason}），{why_none}；票价已记下但不带链接")
                 link_evidence_note = (f"Original booking link dropped ({outcome.reason_en}; {outcome.why_no_prefill_en}).")
         evidence = web_record(arguments, quote_found=found, check=check)
+        if adopted_from is not None:
+            evidence["host_quote"] = adopted_from
+            evidence["excerpt_adopted"] = True
         if bound_target is not None:
             day, node, snap = bound_target
             evidence.update(
@@ -3323,19 +3386,24 @@ class QueryRouter:
                     f"Staged {target_fact} for block {pending_target['block_id']} ({pending_target.get('place_id') or 'no place'} on {pending_target['date']}) "
                     "ahead of propose; it will bind automatically when that block is proposed. No plan or locked field changed."
                 )
-            elif page_excerpt:
+            elif page_excerpt and not excerpt_adopted:
+                noun = "price" if arguments["type"] in ("price", "fare") else "hours"
                 reused_notice = (
-                    "Quote not found verbatim on the page; copy a verbatim hours phrase from page_excerpt and call web_evidence again. "
+                    f"Quote not found verbatim on the page; copy a verbatim {noun} phrase from page_excerpt and call web_evidence again. "
                     "No plan or locked field changed."
                 )
             elif (not targeted and arguments["type"] == "opening_hours" and earlier.get("type") == "opening_hours"
                   and earlier.get("quote_found") is True):
-                reused_notice = UNBOUND_HOURS if plan is None else UNBOUND_HOURS_SAVED
+                reused_notice = (
+                    UNBOUND_HOURS_AUTOBIND if earlier.get("place")
+                    else (UNBOUND_HOURS if plan is None else UNBOUND_HOURS_SAVED)
+                )
             else:
                 reused_notice = "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
             return dict(status="sourced" if earlier_ok else "unverified", kind="web_evidence",
                         **fare_cite(earlier, language, zone), evidence=earlier, **link_extra, **unmatched_extra,
                         **({"page_excerpt": page_excerpt} if page_excerpt else {}),
+                        **({"excerpt_adopted": True} if excerpt_adopted else {}),
                         quote_found=earlier.get("quote_found"), counts_as_checked=earlier.get("counts_as_checked", False), reused=True,
                         summary=words.format(id=earlier["id"], when=earlier.get("fetched_at")) + link_summary,
                         notice=reused_notice)
@@ -3371,18 +3439,23 @@ class QueryRouter:
                 f"Staged {target_fact} for block {pending_target['block_id']} ({pending_target.get('place_id') or 'no place'} on {pending_target['date']}) "
                 "ahead of propose; it will bind automatically when that block is proposed. No plan or locked field changed."
             )
-        elif page_excerpt:
+        elif page_excerpt and not excerpt_adopted:
+            noun = "price" if arguments["type"] in ("price", "fare") else "hours"
             recorded_notice = (
-                "Quote not found verbatim on the page; copy a verbatim hours phrase from page_excerpt and call web_evidence again. "
+                f"Quote not found verbatim on the page; copy a verbatim {noun} phrase from page_excerpt and call web_evidence again. "
                 "No plan or locked field changed."
             )
         elif not targeted and arguments["type"] == "opening_hours" and found is True:
-            recorded_notice = UNBOUND_HOURS if plan is None else UNBOUND_HOURS_SAVED
+            recorded_notice = (
+                UNBOUND_HOURS_AUTOBIND if arguments.get("place")
+                else (UNBOUND_HOURS if plan is None else UNBOUND_HOURS_SAVED)
+            )
         else:
             recorded_notice = "Recorded only: no plan or locked field changes. To change a protected value, cite this evidence in changes.corrections."
         response = dict(status="sourced" if verified_here else "unverified", kind="web_evidence", **fare_cite(evidence, language, zone),
                         evidence=evidence, **link_extra, **unmatched_extra,
                         **({"page_excerpt": page_excerpt} if page_excerpt else {}),
+                        **({"excerpt_adopted": True} if excerpt_adopted else {}),
                         quote_found=found, counts_as_checked=counted, summary=summary,
                         notice=recorded_notice)
         if not verified_here and unverified_reason:
@@ -3854,12 +3927,176 @@ class QueryRouter:
                             alternative="Confirm against the exact first-hand source or retain a safe fallback.")
         return response
 
+    async def _self_fetch_place_page(
+        self, owner: str, candidate: dict, place: dict, day_date: str, block: dict,
+        opening_target: dict, target: dict, urls: list[tuple[str, str]],
+        page_cache: dict[str, tuple[FetchedPage | None, str | None]],
+        *, need_hours: bool, need_price: bool,
+    ) -> tuple[dict | None, dict | None]:
+        """Route A (Gamma): fetch a place's official URL(s) (with at most one same-origin hop to an hours/price
+        subpage), bind opening hours if needed & covering `day_date`, record any ticket price excerpt if needed,
+        and otherwise report explicit unavailable reasons (D-88 6, D-91)."""
+        if not urls or (not need_hours and not need_price):
+            return None, None
+
+        async def fetch_once(url: str) -> tuple[FetchedPage | None, str | None]:
+            if url in page_cache:
+                return page_cache[url]
+            try:
+                page = await self.pages.fetch(url)
+                if page.js_only:
+                    res = (page, f"{url}: page needs script rendering")
+                else:
+                    res = (page, None)
+            except PageUnavailable as error:
+                res = (None, f"{url}: {error.reason}")
+            page_cache[url] = res
+            return res
+
+        place_label = " ".join(str(place.get(k) or "") for k in ("name", "name_local") if place.get(k)).strip() or place["id"]
+        place_hint = f"{place_label} {place.get('kind') or ''}"
+        fetched: list[FetchedPage] = []
+        errors: list[str] = []
+        hours_hit: tuple[str, str] | None = None
+        price_hit: tuple[str, str] | None = None
+
+        # Fetch up to 2 structured official URLs directly (hours_source / links / price.source / verified hours evidence)
+        for _role, url in urls[:2]:
+            page, err = await fetch_once(url)
+            if err:
+                errors.append(err)
+            if page is not None and not page.js_only:
+                fetched.append(page)
+                if need_hours and hours_hit is None:
+                    h_ex = extract_page_hours(page.text, target_date=day_date, place_name=place_label)
+                    if h_ex:
+                        hours_hit = (page.final_url, h_ex)
+                if need_price and price_hit is None:
+                    p_ex = extract_page_price(page.text, place_name=place_label)
+                    if p_ex:
+                        price_hit = (page.final_url, p_ex)
+
+        # At most 1 same-origin hop for hours if needed and not found on direct URL(s)
+        if need_hours and hours_hit is None:
+            for page in list(fetched):
+                hop = pick_same_origin_link(page.final_url, page.links, kind="hours", place_hint=place_hint)
+                if hop and hop not in page_cache:
+                    hop_page, err = await fetch_once(hop)
+                    if err:
+                        errors.append(err)
+                    if hop_page is not None and not hop_page.js_only:
+                        fetched.append(hop_page)
+                        h_ex = extract_page_hours(hop_page.text, target_date=day_date, place_name=place_label)
+                        if h_ex:
+                            hours_hit = (hop_page.final_url, h_ex)
+                        if need_price and price_hit is None:
+                            p_ex = extract_page_price(hop_page.text, place_name=place_label)
+                            if p_ex:
+                                price_hit = (hop_page.final_url, p_ex)
+                    break
+
+        # At most 1 same-origin hop for ticket price if needed and not found yet
+        if need_price and price_hit is None:
+            for page in list(fetched):
+                hop = pick_same_origin_link(page.final_url, page.links, kind="price", place_hint=place_hint)
+                if hop and hop not in page_cache:
+                    hop_page, err = await fetch_once(hop)
+                    if err:
+                        errors.append(err)
+                    if hop_page is not None and not hop_page.js_only:
+                        p_ex = extract_page_price(hop_page.text, place_name=place_label)
+                        if p_ex:
+                            price_hit = (hop_page.final_url, p_ex)
+                    break
+
+        price_extra: dict = {}
+        price_note: dict | None = None
+        if need_price:
+            price_target = dict(place_id=place["id"], block_id=block["id"], date=day_date, fact="price")
+            if price_hit is not None:
+                p_url, p_quote = price_hit
+                p_rec = web_record(
+                    dict(type="price", read_from="page", url=p_url, quote=p_quote,
+                         claim=f"{place_label} ticket price (service fetch)", place=place.get("name")),
+                    quote_found=True, check="Extracted by service self-fetch from official page.",
+                )
+                p_rec.update(place_id=place["id"], facts=["price"], source_by="service_fetch")
+                prior_p = stored_web(self.store, owner, p_rec)
+                if prior_p is None:
+                    self.store.put("evidence", owner, p_rec, insert=True)
+                else:
+                    if prior_p.get("place_id") != place["id"] or "price" not in (prior_p.get("facts") or []):
+                        prior_p = dict(prior_p, place_id=place["id"],
+                                       facts=list(dict.fromkeys([*(prior_p.get("facts") or []), "price"])))
+                        self.store.put("evidence", owner, prior_p)
+                    p_rec = prior_p
+                price_extra = dict(price_status="sourced", price_url=p_url, price_excerpt=p_quote, price_evidence_id=p_rec["id"])
+                price_note = dict(
+                    target=price_target, fact="price", status="sourced", source="service_fetch",
+                    url=p_url, quote=p_quote, evidence_id=p_rec["id"],
+                    reason="Service fetched official page and recorded verbatim ticket price.",
+                )
+            else:
+                if errors and not fetched:
+                    p_reason = "; ".join(errors)
+                elif errors:
+                    p_reason = f"Official page had no readable ticket price; fetch issues: {'; '.join(errors)}"
+                else:
+                    p_reason = "Official page had no readable ticket price (script-loaded or not listed on page)."
+                price_extra = dict(price_status="unavailable", price_reason=p_reason)
+                price_note = dict(
+                    target=price_target, fact="price", status="unavailable", source="service_fetch",
+                    urls=[u for _, u in urls], reason=p_reason,
+                )
+
+        hours_note: dict | None = None
+        if need_hours:
+            if hours_hit is not None:
+                h_url, h_quote = hours_hit
+                snap = snapshot(candidate, target)
+                h_rec = web_record(
+                    dict(type="opening_hours", read_from="page", url=h_url, quote=h_quote,
+                         claim=f"{place_label} opening hours on {day_date} (service fetch)", date=day_date),
+                    quote_found=True, check="Extracted by service self-fetch from official page.",
+                )
+                h_rec.update(date=day_date, place_id=block.get("place"), binding=snap, target=dict(opening_target),
+                             source_by="service_fetch")
+                if supports(candidate, opening_target, "web_evidence", h_rec):
+                    h_rec["facts"] = ["opening_hours"]
+                    prior_h = stored_web(self.store, owner, h_rec)
+                    if prior_h is None:
+                        self.store.put("evidence", owner, h_rec, insert=True)
+                    else:
+                        h_rec = prior_h
+                    hours_note = dict(
+                        target=opening_target, fact="opening_hours", status="sourced", source="service_fetch",
+                        url=h_url, quote=h_quote, evidence_id=h_rec["id"],
+                        reason="Service fetched official page and bound opening_hours covering this date.",
+                        **price_extra,
+                    )
+            if hours_note is None:
+                if errors and not fetched:
+                    unavail_reason = "; ".join(errors)
+                elif errors:
+                    unavail_reason = f"Official page had no opening hours covering {day_date}; fetch issues: {'; '.join(errors)}"
+                else:
+                    unavail_reason = f"Official page had no opening hours covering {day_date} (next season unpublished or not listed on page)."
+                hours_note = dict(
+                    target=opening_target, fact="opening_hours", status="unavailable", source="service_fetch",
+                    urls=[u for _, u in urls], reason=unavail_reason,
+                    record=opening_hours_record(opening_target), **price_extra,
+                )
+        return hours_note, price_note
+
     async def recheck(self, owner: str, plan: dict, *, draft_id: str | None = None) -> tuple[dict, list[dict]]:
         candidate = deepcopy(plan)
+        bind_web_evidence_for_plan(self.store, owner, candidate, at=now())
         places = {place["id"]: place for place in candidate["places"]}
         bookings = {b["id"]: b for b in candidate.get("bookings", [])}
         requests = []
         notes = []
+        page_cache: dict[str, tuple[FetchedPage | None, str | None]] = {}
+        price_checked_places: set[str] = set()
         for day in candidate["days"]:
             for anchor in day["anchors"]:
                 requests.append(("transit", anchor, dict(anchor_id=anchor["id"], date=day["date"], fact="hard_node")))
@@ -3882,13 +4119,62 @@ class QueryRouter:
                                 day=day["date"], place=block.get("place"), fact="opening_hours",
                                 at=now(), binding=snapshot(candidate, target),
                             )
+                            pid = block.get("place")
+                            place_obj = places.get(pid) if pid else None
+                            stub_check = dict(
+                                id=f"evidence:{day['date']}:{block['id']}:opening_hours",
+                                details=dict(place=pid),
+                                record=opening_hours_record(opening_target),
+                            )
+                            is_non_noise = place_obj is not None and verify_noise_reason(candidate, stub_check) is None
+                            need_price = bool(
+                                is_non_noise and pid and pid not in price_checked_places
+                                and not place_has_price_evidence(self.store, owner, pid, at=now())
+                            )
+                            hours_urls = (
+                                place_official_urls(place_obj)
+                                if (self.pages is not None and is_non_noise and not has_hours)
+                                else []
+                            )
+                            price_urls = (
+                                place_official_urls(place_obj, extra_urls=place_verified_hours_urls(self.store, owner, pid, at=now()))
+                                if (self.pages is not None and is_non_noise and need_price)
+                                else []
+                            )
+                            fetch_hours = bool(not has_hours and hours_urls)
+                            fetch_price = bool(need_price and price_urls)
+                            urls = hours_urls if fetch_hours and not fetch_price else (
+                                price_urls if fetch_price and not fetch_hours else
+                                place_official_urls(place_obj, extra_urls=place_verified_hours_urls(self.store, owner, pid, at=now()))
+                            )
+                            hours_note = None
+                            price_note = None
+                            if fetch_hours or fetch_price:
+                                if fetch_price and pid:
+                                    price_checked_places.add(pid)
+                                hours_note, price_note = await self._self_fetch_place_page(
+                                    owner, candidate, place_obj, day["date"], block,
+                                    opening_target, target, urls, page_cache,
+                                    need_hours=fetch_hours, need_price=fetch_price,
+                                )
                             if has_hours:
-                                notes.append(dict(target=opening_target, fact="opening_hours", status="sourced",
-                                                  reason="Current web evidence verifies opening_hours for this exact branch."))
+                                note = dict(target=opening_target, fact="opening_hours", status="sourced",
+                                            reason="Current web evidence verifies opening_hours for this exact branch.")
+                                if price_note is not None:
+                                    if price_note["status"] == "sourced":
+                                        note.update(price_status="sourced", price_url=price_note["url"],
+                                                    price_excerpt=price_note["quote"], price_evidence_id=price_note["evidence_id"])
+                                    else:
+                                        note.update(price_status="unavailable", price_reason=price_note["reason"])
+                                notes.append(note)
+                            elif hours_note is not None:
+                                notes.append(hours_note)
                             else:
                                 notes.append(dict(target=opening_target, fact="opening_hours", status="unverified",
                                                   reason=OPENING_HOURS_REMEDY_REASON,
                                                   record=opening_hours_record(opening_target)))
+                            if price_note is not None:
+                                notes.append(price_note)
                         booking = bookings.get(block.get("booking")) if block.get("booking") else None
                         needs_ticket = (
                             (booking is not None and booking.get("status") in ("bought", "booked") and booking.get("kind") != "lodging")

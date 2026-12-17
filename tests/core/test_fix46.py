@@ -121,13 +121,12 @@ def test_e2e_hours_read_before_the_plan_then_verified_after_propose_commit_witho
     assert web(trip, **boulder)["status"] == "sourced"
 
     cable = dict(calls["d2-cable"]["arguments"], url=CABLE, quote="9:00 a.m. – 4:00 p.m.; last ascent 3:30 p.m. (Jan 1 – Feb 28)")
-    missed = web(trip, **cable)
-    assert missed["status"] == "unverified" and missed["quote_found"] is False
-    # the excerpt is the season row the host needs, not the December holiday sentence
-    assert "January 1 – February 28 9:00 a.m. – 4:00 p.m." in missed["page_excerpt"]
-    assert "December 24" not in missed["page_excerpt"]
-    again = web(trip, **dict(cable, quote="January 1 – February 28 9:00 a.m. – 4:00 p.m."))
-    assert again["status"] == "sourced" and again["evidence"]["facts"] == ["opening_hours"]
+    # Route A (PR #48 Beta): paraphrased season hours whose times and date match adopt the verbatim season row directly
+    adopted = web(trip, **cable)
+    assert adopted["status"] == "sourced" and adopted["quote_found"] is True and adopted.get("excerpt_adopted") is True
+    assert "January 1 – February 28 9:00 a.m. – 4:00 p.m." in adopted["page_excerpt"]
+    assert "December 24" not in adopted["page_excerpt"]
+    assert adopted["evidence"]["facts"] == ["opening_hours"]
 
     version = host_commit(trip, draft["draft_id"])
     assert version["number"] == 1 and version["accept_unverified"] is False

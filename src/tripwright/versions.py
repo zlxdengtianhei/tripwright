@@ -624,9 +624,9 @@ class Versions:
             if without_plan and usages:
                 raise ValueError("Usages describe a plan candidate; omit usages for ledger-only changes")
             if not without_plan:
-                from tripwright.evidence import bind_pending_web_evidence
+                from tripwright.evidence import bind_web_evidence_for_plan
 
-                bind_pending_web_evidence(self.store, owner, serialized, at=made)
+                bind_web_evidence_for_plan(self.store, owner, serialized, at=made)
             others = [field for field in Changes.model_fields if field != "facts" and getattr(changes_model, field)]
             not_recorded = []
             known = set() if without_plan else self.known_unknowns(owner)
@@ -693,7 +693,11 @@ class Versions:
                 refused = refusals(operations) + guard + unexplained
                 report = self._check(owner, Trip.model_validate(candidate), usages=draft["request"]["usages"], require_usage=draft["require_usage"],
                                      sourced=sourced(operations), draft_id=target_draft_id)
+            known = set() if ledger_only(draft) else self.known_unknowns(owner)
+            page_checks = [note for note in notes if note.get("fact") in ("opening_hours", "price")]
             draft.update(plan=candidate, checks=report, usages=report["usages"], changelog=changelog,
+                         ask=[] if ledger_only(draft) else brought_in(known, report),
+                         **(dict(page_checks=page_checks) if page_checks else {}),
                          status="rejected" if (report["conflicts"] and not ledger_only(draft)) or refused else "proposed")
             self.store.put("drafts", owner, draft)
             return dict(draft_id=draft["id"], base_version=draft["base_version"], checks=report,
@@ -779,6 +783,10 @@ class Versions:
                 raise ValueError("Commit refused: " + "; ".join(refusals(applied["locks"])))
             # Drafts stored before plan IDs existed get them the way propose assigns them now.
             plan = Trip.model_validate(identify(deepcopy(draft["plan"]), self._previous_plan(owner)))
+            if not ledger_only(draft) and not replaying and draft.get("restored_from") is None:
+                from tripwright.evidence import bind_web_evidence_for_plan
+
+                bind_web_evidence_for_plan(self.store, owner, plan.model_dump(mode="json"), at=now())
             checks = self._check(owner, plan, usages=draft["request"]["usages"], require_usage=draft["require_usage"],
                                  sourced=sourced(applied["locks"]))
             unchanged_plan = ledger_only(draft)

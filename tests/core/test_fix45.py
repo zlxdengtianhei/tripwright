@@ -329,6 +329,8 @@ def test_web_evidence_quote_miss_on_opening_hours_returns_page_excerpt(tmp_path,
     store = Store(tmp_path / "excerpt.sqlite3")
     service = Tripwright(store, query_router=QueryRouter(store, pages=reader))
     try:
+        # Route A (PR #48 Beta): a paraphrased quote whose clock times and weekdays match the page
+        # adopts the page's verbatim excerpt automatically; a quote with a wrong time still misses with page_excerpt.
         res = asyncio.run(service.query("alice", "web_evidence", dict(
             url="https://boulder.example.org/hours",
             quote="Regular hours: Mon-Fri 08:00-23:00, Sat-Sun 10:00-20:00",
@@ -336,9 +338,18 @@ def test_web_evidence_quote_miss_on_opening_hours_returns_page_excerpt(tmp_path,
             type="opening_hours",
             read_from="page",
         )))
-        assert res["status"] == "unverified" and res["quote_found"] is False
+        assert res["status"] == "sourced" and res["quote_found"] is True and res.get("excerpt_adopted") is True
         assert "08:00 - 23:00" in (res.get("page_excerpt") or "")
-        assert "page_excerpt" in res["notice"]
+        missed = asyncio.run(service.query("alice", "web_evidence", dict(
+            url="https://boulder.example.org/hours",
+            quote="Regular hours: Mon-Fri 08:00-23:30",
+            claim="Open Mon-Fri 08:00-23:30",
+            type="opening_hours",
+            read_from="page",
+        )))
+        assert missed["status"] == "unverified" and missed["quote_found"] is False
+        assert "08:00 - 23:00" in (missed.get("page_excerpt") or "")
+        assert "page_excerpt" in missed["notice"]
     finally:
         service.jobs.stop()
         asyncio.run(client.aclose())

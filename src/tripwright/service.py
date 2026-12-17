@@ -2119,7 +2119,9 @@ class Tripwright:
                 f"plan.id must be the current trip {trip!r}; switch with turn(trip={wanted!r}) or open a new trip with turn(new_trip=...)"
             )
         self.take_in()
+        before_ev = {record["id"] for record in self.store.all("evidence", owner)}
         draft = self.versions.propose(owner, restore_from=restored, **arguments)
+        self.record_evidence(owner, before_ev, key=f"bind:{draft['id']}")
         context = self.store.get("contexts", owner, draft["ctx_id"])
         scenario = context["bundle"]["scenario"]
         if not ledger_only(draft) and scenario in ("plan", "compare") and (context.get("options_pending") or draft["checks"].get("crowding")):
@@ -2159,7 +2161,70 @@ class Tripwright:
         ask = self.versions.unanswered(owner, draft.get("ask") or [])[0] if asks else draft.get("ask") or []
         words = ASK_WITH_REFUSAL if draft["status"] != "proposed" else ASK_USER if asks else TELL_USER
         language = "en" if self._reply_language(owner) == "en" else "zh"
-        verify_calls = [dict(id=check["id"], reason=check["reason"], **check["record"]) for check in ask if check.get("record")]
+        from tripwright.evidence import (
+            opening_hours_record, opening_hours_target, place_has_price_evidence,
+            place_official_urls, place_verified_hours_urls, verify_noise_reason,
+        )
+
+        verify_calls = [
+            dict(id=check["id"], reason=check["reason"], **check["record"])
+            for check in ask
+            if check.get("record") and verify_noise_reason(draft["plan"], check) is None
+        ]
+        auto_check = None
+        if self.query_router.pages is not None and draft.get("job_id") and not unchanged_plan:
+            plan_obj = draft.get("plan") or {}
+            places_by_id = {p.get("id"): p for p in (plan_obj.get("places") or [])
+                            if isinstance(p, dict) and p.get("id")}
+            unverified_hours_pids = {
+                ((call.get("arguments") or {}).get("target") or {}).get("place_id")
+                for call in verify_calls
+                if ((call.get("arguments") or {}).get("target") or {}).get("fact") == "opening_hours"
+            }
+            auto_places: list[dict] = []
+            seen_pids: set[str] = set()
+            for day in plan_obj.get("days") or []:
+                for option in day.get("plans") or []:
+                    for track in option.get("tracks") or []:
+                        for block in track.get("blocks") or []:
+                            if block.get("kind") not in ("visit", "meal"):
+                                continue
+                            pid = block.get("place")
+                            if not pid or pid in seen_pids or pid not in places_by_id:
+                                continue
+                            stub = dict(
+                                id=f"evidence:{day['date']}:{block['id']}:opening_hours",
+                                details=dict(place=pid),
+                                record=opening_hours_record(opening_hours_target(block["id"], day["date"], place_id=pid)),
+                            )
+                            if verify_noise_reason(plan_obj, stub) is not None:
+                                continue
+                            h_urls = place_official_urls(places_by_id[pid]) if pid in unverified_hours_pids else []
+                            p_urls = (
+                                place_official_urls(
+                                    places_by_id[pid],
+                                    extra_urls=place_verified_hours_urls(self.store, owner, pid, at=now()),
+                                )
+                                if not place_has_price_evidence(self.store, owner, pid, at=now())
+                                else []
+                            )
+                            need_h = bool(h_urls)
+                            need_p = bool(p_urls)
+                            if not (need_h or need_p):
+                                continue
+                            urls = p_urls or h_urls
+                            seen_pids.add(pid)
+                            facts = [f for f, flag in (("opening_hours", need_h), ("price", need_p)) if flag]
+                            auto_places.append(dict(place_id=pid, facts=facts, urls=[u for _, u in urls]))
+            if auto_places:
+                auto_check = dict(
+                    job_id=draft["job_id"],
+                    places=auto_places,
+                    note=("后台 deep_check 正在按官网地址自取营业时间与门票价，不拖慢当前回执；可调 result(job_id) 查看核验结果与不可读原因。"
+                          if language == "zh" else
+                          "Background deep_check is fetching these official URLs for opening hours and ticket prices "
+                          "without delaying propose; call result(job_id) to inspect bound facts or unavailable reasons."),
+                )
         base_how = words[language].format(n=len(ask))
         if ask and words is TELL_USER and verify_calls:
             verifiable = len(verify_calls)
@@ -2217,6 +2282,7 @@ class Tripwright:
         response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking, **commit_line,
                     **(dict(missing_coords=coords_hint) if coords_hint else {}),
                     checks=draft["checks"], job_id=draft.get("job_id"), usages=draft["usages"], snapshot=draft["snapshot"],
+                    **(dict(auto_check=auto_check) if auto_check else {}),
                     **(dict(lock_changes=locks) if locks else {}), changelog=draft.get("changelog", []),
                     warnings=draft["checks"]["conflicts"] if unchanged_plan else [],
                     not_recorded=draft.get("not_recorded", []), notice=notice, crowding=draft["checks"].get("crowding", []),
@@ -2249,6 +2315,7 @@ class Tripwright:
                         **(dict(tell_user=undo) if undo else {}))
         prev_trip = self.current_trip(owner)
         idempotency_key = idempotency_key or commit_key(draft_id, accept_unverified)
+        before_ev = {record["id"] for record in self.store.all("evidence", owner)}
         with self.store.transaction():
             prior = self.outbox.find(owner, "commit", idempotency_key)
             version = self.versions.commit(owner, draft_id, idempotency_key, accept_unverified=accept_unverified,
@@ -2268,6 +2335,7 @@ class Tripwright:
             new_trip = self.current_trip(owner) or (version.get("plan") or {}).get("id")
             if new_trip is not None:
                 self.query_router.bind_trip(owner, new_trip)
+        self.record_evidence(owner, before_ev, key=f"bind-commit:{draft_id}")
         timeout = self.commit_wait if wait is None else wait
         if self.committer is not None and prior["state"] == "received" and timeout <= 0:
             self.committer.poke()  # the background loop commits and pushes it after its batch window
@@ -2716,6 +2784,7 @@ class Tripwright:
             verify = draft.get("verify") or {}
             return dict(draft_id=draft_id, job_id=draft.get("job_id"), markdown=verify.get("markdown"), meta=verify.get("meta"),
                         candidate=draft["plan"], checks=draft["checks"], changes=draft["changes"],
+                        **(dict(page_checks=draft["page_checks"]) if draft.get("page_checks") else {}),
                         stale=self.versions.fresh(owner, draft.get("snapshot")))
         if view == "sync":
             sync = self.committer.status() if self.committer else dict(canonical=None, unsynced=0, note="single-database mode")
