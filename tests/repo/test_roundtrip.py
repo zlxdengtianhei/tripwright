@@ -106,7 +106,12 @@ def test_records_change_only_their_status_and_journals_only_grow(tmp_path):
         changes = git(root, "log", "-p", "--format=format:COMMIT", "--", str(check.relative_to(root)))
         allowed = {"status", "result", "id", "question", "due_at", "responsible", "subject", "scope", "source", "consequence",
                    "alternative", "evidence_ids", "  event", "  nature", "  basis", "- p1", "  start",
-                   "  end", "  time_from", "  time_to", "  place", "  channel"}
+                   "  end", "  time_from", "  time_to", "  place", "  channel",
+                   # W-2 (2026-12-17): the urgency fields — written with the record; asked_* move only when asked,
+                   # resolved_* only when the settle gate fires
+                   "urgency", "cost_of_delay", "ask_after", "asked_count", "asked_at", "default_choice", "topic",
+                   "facts", "asked_facts", "asked_due_at", "deadline_reminded",
+                   "resolved_event", "resolved_at"}
         blocks = [block for block in changes.split("COMMIT") if block.strip()]  # newest first
         assert blocks, "the check record has a history"
         changed = lambda block: {row[1:].split(":")[0] for row in block.splitlines()

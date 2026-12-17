@@ -24,6 +24,7 @@ from pathlib import Path
 import yaml
 
 # B owns where its fragments live and which exist; FRAGMENTS below only names them in notices and placeholders.
+from tripwright.policy import apply_policy_tokens
 from tripwright.render.writing import LANGUAGES, NAMES as FRAGMENT_NAMES, fragment as read_fragment
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -97,7 +98,7 @@ def split_frontmatter(text: str, where: str) -> tuple[dict, str]:
 
 
 def parse_role(text: str, path: str) -> Role:
-    meta, body = split_frontmatter(text, path)
+    meta, body = split_frontmatter(apply_policy_tokens(text), path)
     name = Path(path).stem
     unknown = set(meta) - ROLE_FIELDS
     if unknown:
@@ -129,7 +130,7 @@ def plain(text) -> str:
 
 def parse_core(text: str, path: str = CORE) -> Core:
     try:
-        data = yaml.safe_load(text)
+        data = yaml.safe_load(apply_policy_tokens(text))
     except yaml.YAMLError as error:
         raise AssembleError(f"{path}: not valid YAML: {error}") from None
     if not isinstance(data, dict) or set(data) != {"intro", "steps", "always", "read"}:

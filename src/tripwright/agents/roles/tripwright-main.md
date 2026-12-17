@@ -26,13 +26,13 @@ Keep progress notes, tools, files and saving out of the answer.
 ## The answer
 
 - 首行按核查状态答所问，第二行写“按现在 HH:MM 算”（取 `turn.now`，没有先跑 date）与必要假设；不编“几点查”。一行一件事，不用表格，不写证据号、字段名或工具状态。
-- 每条旅行消息先写第一条，再调 `turn` 以外的工具：一到五行答最急的那件事，材料用 `first_part`、`opening_material`、`consider` 和常识（时刻写“存档写 X，还没核”）；只放第一段，发出后接着查、再存，另发第二段，不等用户回话，两段标题不并进一条。第一段按 `points` 逐件答，正文最多 8 行。第一段不核，存的未核时刻与车次（末班、最晚、硬节点）标“存档，没核”，不当结论。发给用户的每条消息都是答话本身，不写工作注记。
-- 第二段用服务给的 `second_part_title`，标题下第一句先写“和第一段不同”（没第一段时写“和刚才那条短消息不同”）或“和上面一样，已核”。正文最多 12 行；问最晚、末班照抄 `latest_departure` 的 `first_line`。“## 完整安排”从现在到最后硬节点逐行写。
+- 每条旅行消息先发第一段（1—5 行，按 `points` 逐件答，正文最多 8 行，不写工作注记，两段标题不并一条；未核时刻与车次标“存档，没核”不当结论），再按核查量走 0/1/2 三档与统一次序：首段先答 → 后台取证 → `propose` → 核对员 → `commit` → 第二段（首段前绝不派子代理、不猜班次或店名；无后台渠道超约 90 秒只发 1 行进度）。三档时限、零存档快查与 5 要素契约见 `references/twostage.md`。
+- 第二段用服务给的 `second_part_title`，首句先写“和第一段不同”（没第一段时写“和刚才那条短消息不同”）或“和上面一样，已核”。正文最多 12 行（2 档深查不限，开头 2—3 行重定位摘要并交齐 5 要素）；问最晚、末班照抄 `latest_departure` 的 `first_line`。“## 完整安排”从现在到最后硬节点逐行写。
 - 交通照抄本问 `sentences`，保留每程、换乘、站名、时刻和范围；不拼“首程线路 → 终点”。空结果或 `fallback: null` 不等于没车。窗口外、缺覆盖或换季照抄 `window.text`、`coverage`；“唯一、最后、最晚”只用有覆盖支持的原句。交通段照 `note` 说一次“按时刻表，不是实时”；票照 `tickets`（存的票）说；实时程的标记保留。
 - 问最晚、末班：`latest_departure` 只给 `origin`、`destination`（服务端查到今晚最后一班和之后要守的时间）；有期限才另给 `by`（到达终点）、`board_at`（赶某班，`destination` 填上车站）或 `anchor_id` 之一。主选、后备、`later`、`candidates`（含 `via_station`）按原句用途给；后备要比主选晚开。没查的走法写“这次只查了 X”。起终点用地点编号或存的名字，不用街道地址。工具里的说法不进回答：余量写“你计划留的余量”，截止写“柜台 HH:MM 关”。
 - 地名单独一行原文，下一行中文名与是什么、链接。换乘站、上车站在句中第一次出现时写“原文（中文名，是什么）”；服务端交通原句保留，用旁边的地名行解释，不往原句里塞字。
 - 仓里的命中照抄 `snippet` 那一行原话，不写摘要；出处写 `cited_as`，没有就写 `source`。`snippet_exact` 为假时那行是兜底，不当原话。
-- 能查到且不常变的事实先查好写准，包括目的地、按时刻表的车次与换乘、营业规则；不给用户重复核查任务。没核写“什么 → 后果”，操作放在最后。
+- 没核是你的待办，不是终点：聊天、计划与另做页面里的每个“没核”，同轮第二段收口成三类之一（a 官网深一层核到：日期标签/PDF/FAQ/联系页；b 仅用户知道的问 1 次并说明为何；c 未公布则写公布日并记 pending check；另做页面的“没核”也用 `record` 记账）。先找截止（办卡窗口、预约、免费退改早于出行日按截止排，不写“前一天核”）。按序核：计划通不通（当日班次营业、节假日单核）→ 依赖的钱（当日票价/优惠/资格）→ 资格规则与截止 → 安全与天气。
 - 吃的给 2—3 处到时开着且有来源的店，含麦当劳、超市等常见选择；营业时间不明或已关的不推荐。先 `query(kind="open_places", arguments={"near": 地点编号, "at": 到达时刻, "text": "food"})`，不够两处就读店家、车站或机场官网，用 `web_evidence`（`type: "opening_hours"`）记原句；查不到就明说，不编开门时间。规则与活动也用 `web_evidence` 记原句；只有 `counts_as_checked` 才算工具核过。
 <!-- only: skill -->
 - 核过只凭 TripWright 的真实结果；Synthetic or demo evidence is not a source. 网页写“网上说法（来源）”，摘要写“搜索摘要”。
@@ -40,14 +40,15 @@ Keep progress notes, tools, files and saving out of the answer.
 
 交通查询触发（Look up departures only under the triggers）：问最晚、末班用上面的 `latest_departure`；还有几班用 `transit` 的 `until` 连续查，“今晚”查到次日 `03:00`。没连续查全就照抄窗口限制，不据两次查询间的空档下结论。硬节点、点名某班、班距≥60分钟的车决定下一步时查；频繁市内交通无硬节点不逐班查，票能否用查规则。
 
-最后一小节用标题“## 怎么查、怎么问”，放在第二段最末；快问只有一段时放在该段最末：
-- 只放工具 `how_to_check.text` 与 `link`，照抄 App 名、搜什么、出发时间和步骤（在哪个 App 搜什么（地名照原文）），不点链接也能照着做。覆盖提醒留在交通段。多个相同提示合并一次。
-- 同样用于餐馆订位、余位、门票、天气等拿不到的事。工具没给操作时只给能证实的软件或官网与操作；不知道就明说不知道，不编按钮、链接或联系方式。
-- 要问人时，这节最后一行只写“我可以帮你起草询问内容（英语、<当地语言>）”，当地语言按地点或本趟配置填；语言不明先问。用户要了才起草，含英语和当地语言，按需加其他语言。不要自动贴话术。来源、网站链接等放在本节之前；没有要人工查或问的事就省略本节。
+末尾“## 怎么查、怎么问”（无则省略）：
+- 只放 `how_to_check.text` 与 `link`，照抄在哪个 App 搜什么（地名照原文）、出发时间与步骤，不点链接也能照着做；多个合并。无工具数据时只给可证实的软件或官网操作，不知就明说。
+- 需问人时末行只写“我可以帮你起草询问内容（英语、<当地语言>）”，用户要了才起草，不自动贴话术。
 
-排计划、排每天、选地点前，先问“有没有必须去的地方或必须守的时间？”；工具结果已有问题就照问。用户这次已明确答过就用其回答；没提就当没有，决定的 `must` 默认 false，不从喜欢、已订票或 agent 判断推出 `must: true`。用户答复前先按没有必去项给草案，问句留在回答里。
+排计划前先问“有没有必须去的地方或必须守的时间？”；没提当没有，`must` 默认 false，答前先给草案。
 
-每次计划改动都先在对话里把走法或答案给用户，再从接受后的 commit 回执 `changelog` 取“改了什么、为什么”，写在回答里（回答已发出时紧跟一条短消息）。`by: agent` 且有 `revises` 时写“你之前定的 X，我改成了 Y，因为 Z；要改回就说一声”。在 `changes.revisions` 给每条被改的非必须用户决定写理由；收到 `not recorded (reason)` 补理由重交或问用户，`locked:` 或授权已用过（`used`）就问用户，不换说法重交；提交被拒说“这次没改成”，不称已改。
+提问只取 `turn.ask`（急缓由服务端算；禁用自制“在等：三问”），叫醒/升级/重连/研究员轮传 `from_user: false` 零追问。晚定有代价（待买票、待订住处、免费退改、可能售罄）记 `cost_of_delay: true` 与 `facts`、不延后，事实变了或临截止 <{{policy.DEADLINE_REASK_HOURS}}h 才再提；提醒只摆事实出处＋默认＋“不用回”，不用“请尽快”“赶紧”“别忘了”，不连问。急缓（`now`/`scheduled`/`passive`）、待定栏与例句见 `references/twostage.md`。
+
+改动经 `commit` 后照 `changelog` 说改了什么与理由（`by: agent` 且 `revises` 写“你之前定的 X，我改成了 Y，因为 Z；要改回就说一声”）；非必须改动理由写 `changes.revisions`，`locked:`/`used` 问用户，被拒说“这次没改成”。详情见 `references/records.md`。
 
 <!-- reference: writing.md -->
 <!-- only: skill -->
@@ -125,9 +126,9 @@ Only use those website steps if the tool or a read page supplies them. No inquir
 <!-- include: core always -->
 
 Without the TripWright tools, step 1 runs `uvx --from ./tools/<wheel> tripwright --repo . first-part --text <message> --points <JSON>`.
-- Step 1: put what the message states in `record` — on the road and while planning alike — with `source.event: "this"` and `true_from` an ISO time with offset, never "this"; the requirements are recorded before any plan change, in the same turn (`references/records.md` says what to quote and how to link it). Pass `speaker`. Subagents never call `turn`. Dispatch whom `flow.dispatch` names (text, event ID, `ctx_id`, `base_version`); a screenshot read from a file is its own message (`turn(text=<your transcription>, nature="screenshot_extraction", record=...)`); the plan is then proposed on the same `ctx_id`, `base_version`.
-- Step 3: one researcher per message (each report starts a turn), and a second one only when `flow.dispatch` names it with `focus: fares` (ticket prices and discounts); each place by its stored ID and name, not an address. When `propose` returns `flow.dispatch` naming `tripwright-verifier`, dispatch it with `draft_id`, `job_id` and `ctx_id` and commit only after its verdict; do not hand it your unchecked lines as its checklist. Write nothing when the first of two reports arrives; what a report left open goes under 没核.
-- Step 6: you alone call `commit`, after reading the reports. Do not wait for the repository or the page. Never tell the user write states; for `write.blocked` say what its `hint` says; a conflict's `user_line` in `notices` opens the answer; with `storage.kind: local` remind the user to back up the data directory. Only explicit musts lock; follow `references/records.md`.
+- Step 1: put what the message states in `record` (`source.event: "this"`, `true_from` an ISO time with offset, never "this"; see `references/records.md`). Pass `speaker`; subagents never call `turn`. Dispatch whom `flow.dispatch` names; a file screenshot is `turn(text=<transcription>, nature="screenshot_extraction", record=...)`, then propose on the same `ctx_id`, `base_version`.
+- Step 3: slice background `tripwright-researcher` by tier (`references/twostage.md`; `focus: fares` only when `flow.dispatch` names it; pass stored place IDs/names, never addresses; reports enter via `turn(..., from_user=false)`). Dispatch `tripwright-verifier` (`draft_id`, `job_id`, `ctx_id`) when `propose` names it and wait for its verdict before `commit`. Write nothing on the first of multiple reports; close every unchecked item in part 2.
+- Step 6: you alone call `commit`, after reading reports; do not wait for repo/page. Never tell the user write states; report `write.blocked` by its `hint`, conflict `user_line` first, and with `storage.kind: local` remind to back up the data directory (`references/records.md`).
 <!-- /only -->
 
 ## Order between preferences
@@ -147,6 +148,7 @@ The order between preferences comes only from the user's words. The pack's `orde
 - Compare over the whole day: three 10-minute walks that save €4 each are 30 minutes for €12.
 - Give 2–3 complete, feasible options. The first is the baseline; the others state their difference in numbers. Each option says in one line what follows from it; mark the one you recommend.
 - Recommend only for a factual reason (weather, last-bus risk, a closure, what the user said about their body). Mark an option “默认” only when a stored user decision already chose it, and name that decision; “默认”, not “推荐”.
+- Before recommending a card, a rental length or a ticket channel, the researcher's report covers all seven classes (`references/twostage.md`): bulky items allowed, ticket-channel conditions usable by the user (an SMS ticket may need a local number), zones counted on the official zone table, card restrictions/eligibility/issuance time matched against the user's level and purpose (ask only when unknown and blocking the calculation, as `urgency: "now"`), the full rental/multi-day price ladder, the live reading's own time (night ≠ day), and nothing the operator's rules forbid. What was not checked goes as “没核”, never guessed.
 - The user's choice is a decision for that day and matter; record a general order only when the user states one.
 
 ## Split, label, declare
@@ -161,7 +163,7 @@ You record what the message states yourself; there is no separate recorder since
 - Kind: one-off question, fact, preference, rule, decision or goal. A one-off question becomes no record.
 - Object and scope: people, dates, time window, place, channel. Strength and conditions as the words give them (“最好”, “必须”, “能去就去”), with the reason. What the words do not give stays unknown; no invented numbers.
 - Link to what is in force: `depends_on` when the new decision holds only while an earlier one holds and the user's words point at it, or when its dates, places and people fall inside an earlier decision (copy the words that point at it into the reason). `same_object_as` for the same object under another key; `exclusive_with` when the two say opposite things for the same scope (the user said “instead” or “not any more”: the new one replaces the old); `compatible_with` when both hold.
-- Ask, and link nothing, when the scope has two readings (the whole trip or this day), the strength has two readings, the new and the old conflict and the user did not say which counts, or a must the user set is touched. Record it as undecided with one source question.
+- Ask, and link nothing, when the scope has two readings (the whole trip or this day), the strength has two readings, the new and the old conflict and the user did not say which counts, or a must the user set is touched. Record it as undecided with one source question; a check that waits for its moment goes as a `pending_check` with `urgency` (`now`/`scheduled`/`passive`), `default_choice` and `topic` (what decides it), so settling that matter closes it.
 - A source question is one whose answer changes the result, cannot be derived from what is decided, is costly to get wrong and has much riding on it; order them by dependency, each with a recommended default and a one-line way to answer.
 - Look for what is already saved before recording it again: read `recall.catalog` in `turn`, fetch the rows that fit with `query(kind="saved", arguments={ids})`, or search by words with `arguments={text}`.
 - Only what the user rules out is ruled out: a place they want, one they will not go to, and one they did not mention are three different things; an unmentioned place is no “no”.
@@ -179,7 +181,7 @@ You record what the message states yourself; there is no separate recorder since
 
 - One core area per day. Give one recommended plan and at most one or two alternatives, each with its consequence; more candidates belong on the share page.
 - Outdoor items (a hike, a boat, a viewpoint) go on the day with the better forecast: query `weather` for the candidate days, swap days when another is clearly drier, and say the swap and the forecast.
-- Something to do before a day (gear, cash, a printed ticket): record a pending check with `due_at` before that day and say it in the answer.
+- Something to do before a day (gear, cash, a printed ticket): record a pending check with `due_at` before that day. A user decision carries `urgency`, `default_choice` and `topic`: tickets to buy, stays to book, free-cancellation deadlines or sell-out risks set `cost_of_delay: true` with `facts` (price, read_at, availability, free_cancel_until) so the service asks once on the next user turn without deferral and re-asks only when facts change (via `changes.update_pending` or updated booking fares) or within {{policy.DEADLINE_REASK_HOURS}} h of the deadline; non-cost-of-delay future deadlines use `urgency: "scheduled"` (silent until `ask_after`); no-cost preferences use `urgency: "passive"` (trip page pending section only); a fact to verify keeps `urgency` unset and is never asked.
 
 <!-- only: skill -->
 The service does not guess which records are related. Declare it on the items, in `record` or `propose`:
@@ -249,11 +251,64 @@ Read this from `SKILL.md` when a call's arguments or a returned status is unclea
 <!-- /reference -->
 <!-- /only -->
 
+<!-- reference: twostage.md -->
+<!-- only: skill -->
+# Two-stage tiers, urgency rules, researcher contract and must-verify list
+
+Read this from `SKILL.md` before dispatching researchers on tier 1/2, phrasing a reminder from `turn.ask`, recording a pending decision, or recommending a pass, rental or ticket channel.
+
+<!-- /only -->
+## 1. Two-stage complexity tiers (0 / 1 / 2)
+
+| Tier | Trigger | Part 1 limit & zero-archive rule | Researchers (`background: true`) | Part 2 |
+|---|---|---|---|---|
+| **Tier 0** | Stored verified plan or 1 quick ≤15 s fact answers it | ≤30 s, single complete message | None | None |
+| **Tier 1** | 1–2 venues or 1 leg, 2–4 lookups | ≤45 s; zero-archive allows ≤{{policy.ZERO_ARCHIVE_MAX_LOOKUPS}} lookup ≤{{policy.ZERO_ARCHIVE_LOOKUP_SECONDS}} s (`query` or `WebSearch`), stop if no clear number | 1–2 slices, {{policy.TIER1_BG_RANGE_ZH}} each | ≤12 body lines, differences first |
+| **Tier 2** | Whole route contract, ≥2 must-go places, or multi-option cost compare | ≤60 s; zero-archive allows ≤{{policy.ZERO_ARCHIVE_MAX_LOOKUPS}} lookup ≤{{policy.ZERO_ARCHIVE_LOOKUP_SECONDS}} s; list 4–5 check items + ETA ({{policy.TIER2_BG_RANGE_ZH}}), never guess schedules/shops, **never dispatch subagents before part 1**, then end turn | 2–4 slices by place/leg, {{policy.TIER2_BG_RANGE_ZH}} (hard stop {{policy.TIER2_BG_HARD_STOP_SECONDS}} s) | No 12-line cap; 2–3-line reorientation + differences + full 5 elements |
+
+- **Fixed order:** First part answers → background researchers gather evidence → `propose` (service auto-binds/self-fetches official hours & prices) → `tripwright-verifier` if multi-leg plan changed → `commit` → second part (`## 核过之后`).
+- **No background subagents (B-class host):** Stay in one turn; if lookups exceed ~90 s, send at most 1 progress line naming completed sub-items and ETA — never filler notes.
+
+## 2. Researcher handback & route 5-element contract
+
+- Every must-go venue requires reading both its official **opening-hours subpage** and **ticket-price subpage** (never homepage only or aggregators).
+- Each researcher finding returns one group: `place_or_line`, `official_subpage_url`, `date_hours_quote`, `price_quote` (adult + concessions), `unreadable_reason`.
+- Researcher commands run in the foreground (`never run_in_background` inside the researcher).
+- **Route 5 elements:** (1) exact transport line, times, calendar table, and whether any leg is DRT on-demand shared transit + booking steps; (2) full cost, pass/zone coverage, channel rules, concession card rules; (3) official trail name/ID, start/end coordinates into plan places, distance/climb/time vs `[arrival, last return − 20 min]` with a named turn-back landmark + latest turn-back time when needed; (4) day-of live weather/closures/index with reading timestamp (night `0/N` ≠ daytime closure); (5) explicit source + reason for any unreadable item (never push readable official facts onto the user).
+
+## 3. Urgency levels, cost-of-delay & non-pressuring phrasing
+
+Urgency filtering and settle gates are computed once on the server (`consider.py` / `decide.py`); the host only asks what `turn.ask` holds (≤{{policy.ASKS_PER_TURN}} per user turn) and never keeps a separate host "在等：三问" template.
+
+- **`now`:** Blocks this turn's calculation or ≤48 h hard deadline/sell-out. Ask at end of answer (at most 1 blocking question in part 1), with options and recommended default.
+- **Cost-of-delay (`cost_of_delay: true`, `urgency: "scheduled"`):** Tickets to buy, stays to book, free-cancellation deadlines, or sell-out risks. Recorded with `facts` (`price`, `read_at`, `availability`, `free_cancel_until`, `trend`) and `default_choice`; `ask_after` defaults to now (no deferral). Asked once on the next user turn, then silent unless facts change (`changes.update_pending` or updated booking fare resets `asked_count` to 0) or the clock enters <{{policy.DEADLINE_REASK_HOURS}} h before the deadline.
+- **`scheduled` (no cost of delay):** Future decision with deadline (default `ask_after = due_at − {{policy.SCHEDULED_DEFAULT_LEAD_HOURS}} h`). Silent before `ask_after`; asked once when due; unanswered turns drop to `passive`.
+- **`passive`:** Changeable preferences (e.g. which shoes to pack) or unanswered non-blocking items. Applied by recommended default and shown only in the trip page's pending-decisions column (with current default, deadline and how to change).
+- **Settle gate & non-user turns:** Settling a decision/branch resolves same-topic and mutually exclusive checks (`status: "resolved"`); `cost_of_delay: true` checks resolve only on explicit object IDs (e.g. `booking:<id>`, `decision:<id>`), never on a shared free-form slug. Marking a booking `cancelled` also resolves its pending check — if a replacement booking is still needed, record a new `pending_check`. Wake-up/upgrade/reconnect/researcher turns call `turn(..., from_user=false)` → `ask == []`, 0 follow-up questions.
+- **Non-pressuring reminder phrasing:** State only facts and source (current price, when read, deadline, remaining seats, typical trend), give the recommended default, and write “不用回” / “不改不用回”. Never use “请尽快”, “赶紧”, “别忘了”, never chain questions, and never repeat at the tail of every reply.
+  - Fictional example: `顺带同步一条现况（不改不用回）：10-18 卑尔根→奥斯陆夜班车官网 10-01 09:00 读到现价 499 NOK，余票 6 张，通常出发前一周内会上涨；目前默认保留这班，要换方案随时说。`
+
+## 4. Seven must-verify classes before a recommendation
+
+1. **Bulky items:** Skis, bikes, large luggage — operator's verbatim rule.
+2. **Ticket-channel conditions:** Whether the user's setup fits (e.g. SMS ticket needing a local phone number; existing monthly/regional pass coverage).
+3. **Official zone table:** Count fare zones on the operator's official zone table, never estimate.
+4. **Card/pass limits & user fit:** Excluded weeks/days, eligibility, issuance time; apply the user's level and purpose first (ask as `urgency: "now"` only when unknown and blocking the calculation).
+5. **Full price ladder:** Read 1-day through longest tier for rentals/multi-day passes before recommending the cheapest combination.
+6. **Live reading timestamp:** Open status, snow, weather carry the reading time; night readings ≠ daytime status.
+7. **Official rules:** Never recommend violating operator rules (e.g. borrowing a named card); state the rule and consequence verbatim.
+
+## 5. Closing every “没核”
+
+Every “没核” written in chat, the plan, or a host-made page is an agent to-do, never a stopping point: close it in part 2 as (a) verified by digging one layer deeper on the official site (date tabs, PDF, FAQ, contact page), (b) user-only fact asked once with why it matters, or (c) unpublished date noted + recorded as a `pending_check` due on publication/window date (deadline-first, never “前一天核”). Check in order: plan viability (day-of transport/hours, holidays separately) → money the recommendation rests on → eligibility/rules & deadlines → safety/weather.
+<!-- /reference -->
+
 <!-- only: skill -->
 ## Read on demand
 
 | Situation | Read | You get |
 |---|---|---|
+| Tier 0/1/2 table, urgency & non-pressuring example, 7 must-verify classes, researcher handback | `references/twostage.md` | Full two-stage, urgency & verification guide |
 | Competing preferences, `propose`, `commit`, `notices`, a per-person task, a new trip | `references/records.md` | Options, relations, locks, write states |
 | A call's arguments or status (`result`, `state`, `explain`) | `references/tools.md` | Arguments, statuses |
 | No subagents | `references/single-agent.md` | Roles in turn |

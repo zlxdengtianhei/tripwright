@@ -241,9 +241,24 @@ INDEX = """{% extends 'base' %}{% import 'macros' as m with context %}{% block m
 <h3>{{ question.question or question.text }}</h3>
 <p>{{ question.options|join(' · ') }}</p>
 </article>
-{% else %}
-<p>{{ label('没有已记录的待定问题。','No recorded undecided questions.') }}</p>
 {% endfor %}
+{% for check in deciding %}
+<article class="card">
+<h3>{{ check.question }}</h3>
+<p>{{ label('当前默认','Current default') }}: {{ check.default_choice or label('默认未记','no recorded default') }}
+{%- if check.due_at %} · {{ label('截止','Deadline') }}: {{ check.due_at[:16]|replace('T', ' ') }}{% endif %}</p>
+{% if check.facts %}
+<p>{{ label('现况','Current facts') }}: {% for k, v in check.facts.items() %}{{ k }}={{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+{% endif %}
+<p>{% if check.cost_of_delay %}{{ label('晚定有代价（事实变化或临截止 48h 内再提一次）','Cost of delay (re-noted only if facts change or inside 48 h)') }}
+{%- elif check.urgency == 'scheduled' %}{{ label('静默待定（到时提醒一次）','Scheduled (reminded once when due)') }}
+{%- elif check.urgency == 'now' %}{{ label('正在等答','Awaiting an answer') }}
+{%- else %}{{ label('静默待定（对话不再追问）','Passive (not asked in chat)') }}{% endif %} · {{ label('怎样改：随时在对话里说一声即可改','How to change: say in chat anytime') }}</p>
+</article>
+{% endfor %}
+{% if not undecided and not deciding %}
+<p>{{ label('没有已记录的待定问题。','No recorded undecided questions.') }}</p>
+{% endif %}
 <a href="decisions.html" data-language-link>{{ label('全部决定','All decisions') }}</a>
 </section>
 <section class="fold">

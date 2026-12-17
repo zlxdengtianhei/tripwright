@@ -163,15 +163,15 @@ UsageArguments = Annotated[Any, WithJsonSchema({
 
 TURN_DESCRIPTION = (
     "Receives one user message about a trip and returns what the service holds for it. Only what arrives here is "
-    "stored: a message that skips turn leaves no record; propose takes the ctx_id and base_version it returns. "
-    "Returns the stored requirements and decisions that apply (pack, consider), the time, and next and flow: this "
-    "message's steps. A quick question (scenario='quick', with the message's points) also returns "
-    "first_part, drafted from the plan with unchecked times marked, and second_part_title for after the lookups; "
-    "with no draft, opening_material, the nearest stored facts, each archived and unchecked. record stores what the "
-    "message states (preferences, facts, decisions) with the user's exact words. A message that only continues an "
-    "unfinished second part needs no new turn. A screenshot's transcription is its own turn: "
-    "nature='screenshot_extraction' and native_ref='screenshot:<YYYY-MM-DD>#<n>' (n counts that day's screenshots). "
-    "Records may carry names and asks: the local or Chinese name, and ways the user may ask later.\n"
+    "stored: a skipped turn leaves no record; propose takes the ctx_id and base_version it returns. Returns the "
+    "applicable requirements and decisions (pack, consider), the time, next and flow: this message's steps. A "
+    "quick question (scenario='quick', with its points) also returns first_part, drafted from the plan with "
+    "unchecked times marked, and second_part_title after the lookups; with no draft, opening_material: the "
+    "nearest stored facts, archived and unchecked. record stores what the message states with the user's exact "
+    "words. Continuing an unfinished second part needs no new turn. A screenshot's transcription "
+    "is its own turn: nature='screenshot_extraction' and native_ref='screenshot:<YYYY-MM-DD>#<n>'. Records may "
+    "carry names and asks: local or Chinese names, ways the user may ask later. A message not from the user (a "
+    "check's report, a system note) goes with from_user=false: it asks nothing, answers no open question.\n"
     "Args: points={kind:at|go|eat|do|ticket|other,said,place?}[]; record={items,facts,relate,carry,pending_checks}, "
     "source.event='this'; request_id optional.")
 
@@ -342,11 +342,11 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
              scenario: Literal["quick", "status", "replan", "plan", "compare", "requirements", "system"] = "plan",
              focus_keys: list[str] | None = None, exclude_keys: list[str] | None = None, speaker: str | None = None,
              record: RecordArguments | None = None, new_trip: NewTripArgument = None, trip: TripArgument = None,
-             points: ObjectList | None = None) -> dict[str, Any]:
+             points: ObjectList | None = None, from_user: bool = True) -> dict[str, Any]:
         return ready().turn(identity(), text, request_id, nature=nature, native_ref=native_ref, channel=channel,
                             subject=subject, scope=scope, scenario=scenario, focus_keys=focus_keys,
                             exclude_keys=exclude_keys, speaker=speaker, record=record or None, new_trip=new_trip,
-                            trip=trip, points=points)
+                            trip=trip, points=points, from_user=from_user)
 
     @server.tool(title="Look up travel data with provenance", annotations=lookup, structured_output=True)
     @expose_errors
