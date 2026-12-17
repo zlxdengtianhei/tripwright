@@ -109,6 +109,12 @@ gh api -X POST repos/<owner>/tripwright-pages/pages -f 'source[branch]=main' -f 
 On Railway, replace `docker exec tripwright` with `railway ssh --`. `share connect` verifies a push, publishes once each existing trip the user has said yes to, lists the others (one line per trip) and prints the URL shape; no restart or token is needed. In our test with a real public repository, a page showed a committed change within a minute.
 A trip publishes only after the user's yes: the assistant records the answer, and the service writes it into `trips/<trip>/share.yaml` (`publish: true`, with a random `path`). From then on every committed version of that trip publishes after about 20 quiet seconds. `publish: false` stops the updates and leaves a page that is already online as it is; `off: true` removes the page; editing `path` moves it. A trip that had a page before this rule (a `path` and no `publish`) keeps that page as it was, without updates, until the user answers; the assistant asks about it once. `redact: true` brings back the older page that shows people as codes and a place to stay only by its district, with its stricter scan. The categories the scan stops are listed in one place, `PUBLIC_BLOCKS` in `src/tripwright/site/privacy.py`. Optional `english`, `intro`, `route` and `changes` match the example file; optional `theme` picks the page scheme (a folder under `src/tripwright/site/themes/`, default `atlas`). `tripwright share status` shows the outcome; a failed publish is tried again by running `share connect` once more, or after the next plan commit. A per-trip `repository` needs another deployment or manual publication.
 
+Optional `extra_links` lists companion pages published in sibling folders of the same public-page repository at the end of the top navigation bar and in an "Other pages / 另做的页" section on the trip home page. Each entry has `{slug, title_zh, title_en, href}`; `href` accepts only relative paths or same-site `https` URLs (other domains, `javascript:` and key-like query parameters are skipped with a reason in the publish receipt), and titles and URLs go through the same privacy scan:
+```yaml
+extra_links:
+  - {slug: budget-2027, title_zh: 花费计算器, title_en: Budget calculator, href: ../budget-2027/#calc}
+```
+
 ## 4. Add the address to each AI app
 
 The printed address is a password: anyone holding it can read and change the trips. It may be printed in the user's own terminal; paste it only into the user's own AI apps, never into issues, shared chats or a repository.

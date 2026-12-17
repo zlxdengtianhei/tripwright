@@ -379,6 +379,7 @@ SHARE_BASE = """<!doctype html>
 <a href="index.html" data-lang-link{% if current == 'index' %} aria-current="page"{% endif %}>{{ label('首页','Home') }}</a>
 {% if log %}<a href="log.html" data-lang-link{% if current == 'log' %} aria-current="page"{% endif %}>{{ label('实录','Trip log') }}</a>{% endif %}
 {% for item in days %}<a href="{{ item.date }}.html" data-lang-link{% if current == item.date %} aria-current="page"><svg class="here" width="12" height="17" viewBox="-12 -35 24 37" aria-hidden="true"><path d="M0,0 C-4,-8 -12,-12 -12,-22 A12,12 0 1 1 12,-22 C12,-12 4,-8 0,0Z"/></svg>{% else %}>{% endif %}{{ item.chip }}</a>
+{% endfor %}{% for link in extra_links %}<a href="{{ link.href }}">{{ t(link.title) }}</a>
 {% endfor %}
 </nav>
 </header>
@@ -435,7 +436,13 @@ SHARE_INDEX = """{% extends 'base' %}{% import 'figure' as f with context %}{% b
 <li><a href="{{ day.date }}.html" data-lang-link><span class="dd"><b>{{ t(day.label) }}</b>{{ t(day.short) }}</span><span class="dt">{% if day.head %}<b>{{ t(day.head) }}</b> · {{ t(day.rest) }}{% else %}{{ t(day.title) }}{% endif %}</span>{% if day.stay %}<span class="ds">{{ label('住处','Stay') }}: {{ t(day.stay) }}</span>{% endif %}</a></li>
 {% endfor %}
 </ol>
-</section>
+</section>{% if extra_links %}
+<section class="blk">
+<h2 id="extra-links">{{ label('另做的页','Other pages') }}</h2>
+<ul class="rows">
+{% for link in extra_links %}<li><a href="{{ link.href }}"><span class="dd">{{ link.slug }}</span><span class="dt"><b>{{ t(link.title) }}</b></span></a></li>
+{% endfor %}</ul>
+</section>{% endif %}
 {% endblock %}"""
 
 SHARE_LOG = """{% extends 'base' %}{% block main %}
