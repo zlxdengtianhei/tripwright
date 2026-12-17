@@ -411,11 +411,16 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
             clone = _clone(data_dir, connection)
             _root_files(clone)
             changed = False
+            skipped_links = None
             if not settings.get("off"):
                 _, build = _roots(data_dir)
+                site_base = connection.get("pages_url") or pages_url(connection["repo_url"])
                 built = share_site(plan, build / trip, people=people, english=settings.get("english"),
-                                   extras=dict(intro=settings.get("intro"), route=settings.get("route"), changes=settings.get("changes")),
+                                   extras=dict(intro=settings.get("intro"), route=settings.get("route"),
+                                               changes=settings.get("changes"), extra_links=settings.get("extra_links"),
+                                               pages_url=site_base),
                                    theme=settings.get("theme"), now=clock, redact=bool(settings.get("redact")))
+                skipped_links = built["skipped_links"] or None
                 for name in {old, path} - {None}:
                     shutil.rmtree(clone / name, ignore_errors=True)
                 shutil.copytree(built["out"], clone / path)
@@ -436,7 +441,7 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
         notice(store, owner, None)
         return _record(store, owner, trip, ok=True, status="off" if settings.get("off") else "published",
                        url=None if settings.get("off") else url, path=path, plan_version=version, revision=rev,
-                       public_commit=commit, changed=changed, blocked=None, error=None)
+                       public_commit=commit, changed=changed, blocked=None, error=None, skipped_links=skipped_links)
     except ShareBlocked as blocked:
         notice(store, owner, blocked.findings)
         _record(store, owner, _failure_trip(store, owner, trip), ok=False, status="blocked",
@@ -476,6 +481,8 @@ def republish(repo_root, *, data_dir=None, owner: str = "local", store=None) -> 
                 entry = dict(trip=trip, status=outcome["status"], url=outcome.get("url"))
                 if outcome.get("uncounted"):
                     entry["uncounted"] = outcome["uncounted"]
+                if outcome.get("skipped_links"):
+                    entry["skipped_links"] = outcome["skipped_links"]
                 if not outcome["ok"]:
                     entry["reason"] = outcome.get("error") or outcome["status"]
             except ShareBlocked as blocked:

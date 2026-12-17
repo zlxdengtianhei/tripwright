@@ -2538,6 +2538,7 @@ class Tripwright:
                 public_repo_connected=public_connected,
                 public_url=public_url,
                 **(dict(repo_page_url=repo_page_url, repo_folder_url=repo_folder_url) if repo_page_url else {}),
+                **(dict(skipped_links=public_record["skipped_links"]) if public_record and public_record.get("skipped_links") else {}),
                 note=note,
             )
         if repo_page_url:
@@ -2789,7 +2790,7 @@ class Tripwright:
         if view == "sync":
             sync = self.committer.status() if self.committer else dict(canonical=None, unsynced=0, note="single-database mode")
             # site/publish.py records every attempt: where each trip's public page is, or why it is not there
-            pages = [{key: item[key] for key in ("trip", "status", "url", "plan_version", "blocked", "error") if item.get(key) is not None}
+            pages = [{key: item[key] for key in ("trip", "status", "url", "plan_version", "blocked", "error", "skipped_links") if item.get(key) is not None}
                      for item in self.store.all("share", owner) if item.get("status") != "superseded"]
             language = "en" if self._reply_language(owner) == "en" else "zh"
             trip_id = self.current_trip(owner) or ((current.get("plan") or {}).get("id") if isinstance(current, dict) else None)

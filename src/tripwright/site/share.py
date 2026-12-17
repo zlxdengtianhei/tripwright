@@ -38,7 +38,7 @@ import json
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qsl, quote, unquote, urlparse, urlsplit
 
 from jinja2 import DictLoader, Environment, select_autoescape
 from markupsafe import Markup, escape
@@ -353,6 +353,166 @@ def _place_links(raw_links, words: Words, map_url: str) -> list[dict]:
     return out
 
 
+_EXTRA_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,79}$")
+_SCHEME_CHARS = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*$")
+_KEY_PARAM_NAMES = frozenset({
+    "key", "apikey", "api_key", "urlkey", "url_key",
+    "token", "accesstoken", "access_token", "idtoken", "id_token", "refreshtoken", "refresh_token",
+    "auth", "authtoken", "auth_token", "authorization",
+    "secret", "clientsecret", "client_secret", "privatekey", "private_key",
+    "password", "passwd", "pwd", "sig", "signature", "jwt", "bearer", "credential",
+})
+_KEY_PARAM_SEGMENTS = frozenset({
+    "apikey", "token", "secret", "password", "passwd", "pwd", "jwt", "bearer", "credential", "signature",
+})
+
+
+def _is_key_param_name(raw_name: str) -> bool:
+    cleaned = raw_name.strip().rstrip("[]")
+    if not cleaned:
+        return False
+    normalized = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", cleaned).lower()
+    normalized = re.sub(r"[-_]+", "_", normalized).strip("_")
+    if normalized in _KEY_PARAM_NAMES or normalized.endswith(("_key", "_token", "_secret", "_sig", "_auth", "_pwd")):
+        return True
+    return any(part in _KEY_PARAM_SEGMENTS for part in normalized.split("_"))
+
+
+def _looks_like_token_value(raw_value: str) -> bool:
+    value = raw_value.strip()
+    if not value:
+        return False
+    if any(pattern.search(value) for pattern in privacy.CREDENTIAL):
+        return True
+    if re.fullmatch(r"[0-9a-fA-F]{16,}", value):
+        return True
+    if len(value) >= 20 and re.fullmatch(r"[A-Za-z0-9+/=._~-]+", value):
+        has_alpha = bool(re.search(r"[A-Za-z]", value))
+        has_digit = bool(re.search(r"\d", value))
+        mixed_case_single = (
+            bool(re.search(r"[a-z]", value))
+            and bool(re.search(r"[A-Z]", value))
+            and not re.fullmatch(r"[A-Za-z]+(?:[-_][A-Za-z]+)+", value)
+        )
+        if (has_alpha and has_digit) or mixed_case_single:
+            return True
+    return False
+
+
+def _query_has_key(query: str) -> bool:
+    if not query:
+        return False
+    decoded = unquote(query)
+    if any(pattern.search(decoded) for pattern in privacy.CREDENTIAL):
+        return True
+    for raw_key, raw_value in parse_qsl(query, keep_blank_values=True):
+        if _is_key_param_name(raw_key) or _looks_like_token_value(raw_value):
+            return True
+        if not raw_value and _looks_like_token_value(raw_key):
+            return True
+    return False
+
+
+def _has_key_like_query(query: str, fragment: str) -> bool:
+    if _query_has_key(query):
+        return True
+    if not fragment:
+        return False
+    decoded_fragment = unquote(fragment)
+    if any(pattern.search(decoded_fragment) for pattern in privacy.CREDENTIAL):
+        return True
+    return "=" in fragment and _query_has_key(fragment.lstrip("?"))
+
+
+def _https_origin(url: str | None) -> tuple[str, int] | None:
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urlsplit(url.strip())
+        port = parsed.port or 443
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return None
+    return parsed.hostname.lower(), port
+
+
+def _validate_extra_href(raw_href, site_origin: tuple[str, int] | None) -> tuple[str | None, str | None]:
+    if not isinstance(raw_href, str) or not raw_href.strip():
+        return None, "href must be a non-empty string"
+    href = raw_href.strip()
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in '\\"\'<>' for ch in href):
+        return None, "href contains disallowed characters"
+    if href.startswith("//") or unquote(href).startswith(("//", "\\\\", "/\\", "\\/")):
+        return None, "protocol-relative href is not allowed"
+    try:
+        parsed = urlsplit(href)
+    except ValueError:
+        return None, "malformed href"
+    if parsed.scheme:
+        scheme = parsed.scheme.lower()
+        if scheme != "https":
+            label = scheme if _SCHEME_CHARS.fullmatch(scheme) else "unknown"
+            return None, f"disallowed scheme '{label}:' (only relative paths or same-site https)"
+        try:
+            port = parsed.port or 443
+        except ValueError:
+            return None, "malformed https port"
+        if parsed.username or parsed.password or not parsed.hostname:
+            return None, "invalid https address"
+        if site_origin is None:
+            return None, "external domain cannot be verified without a public site URL; use a relative path"
+        if (parsed.hostname.lower(), port) != site_origin:
+            return None, "external domain is not allowed (must match the public page site)"
+    else:
+        if parsed.netloc:
+            return None, "external domain is not allowed"
+        if ":" in re.split(r"[/?#]", href, maxsplit=1)[0]:
+            return None, "disallowed scheme (only relative paths or same-site https)"
+    if _has_key_like_query(parsed.query, parsed.fragment):
+        return None, "query parameter looks like a key or token"
+    return href, None
+
+
+def _extra_links(raw, words: Words, *, pages_url: str | None = None) -> tuple[list[dict], list[dict]]:
+    """Parse and validate share.yaml `extra_links` in one place; templates read only the returned `links`.
+    Skipped items carry safe identifiers (`slug` or `#index`) and reasons, never raw hrefs or query parameter values."""
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], [dict(slug="extra_links", why="extra_links must be a list")]
+    site_origin = _https_origin(pages_url)
+    links: list[dict] = []
+    skipped: list[dict] = []
+    seen_slugs: set[str] = set()
+    for index, item in enumerate(raw, 1):
+        fallback_id = f"#{index}"
+        if not isinstance(item, dict):
+            skipped.append(dict(slug=fallback_id, why="entry must be a mapping"))
+            continue
+        raw_slug = item.get("slug")
+        slug = raw_slug.strip() if isinstance(raw_slug, str) else ""
+        if not slug or not _EXTRA_SLUG.fullmatch(slug):
+            skipped.append(dict(slug=fallback_id, why="slug must use lowercase letters, digits, '-' or '_'"))
+            continue
+        if slug in seen_slugs:
+            skipped.append(dict(slug=slug, why="duplicate slug"))
+            continue
+        raw_zh, raw_en = item.get("title_zh"), item.get("title_en")
+        title_zh = raw_zh.strip() if isinstance(raw_zh, str) else ""
+        title_en = raw_en.strip() if isinstance(raw_en, str) else ""
+        if not title_zh or not title_en:
+            skipped.append(dict(slug=slug, why="title_zh and title_en must be non-empty strings"))
+            continue
+        href, reason = _validate_extra_href(item.get("href"), site_origin)
+        if reason is not None or href is None:
+            skipped.append(dict(slug=slug, why=reason or "invalid href"))
+            continue
+        seen_slugs.add(slug)
+        links.append(dict(slug=slug, title=words(title_zh, title_en), href=href))
+    return links, skipped
+
+
 def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
     rules = words.rules
     extras = extras or {}
@@ -559,9 +719,10 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
                                                   names=(stop["name"].zh, stop["name"].en), href=stop["href"], external=False)
                                           for stop in route], path=[stop["pin"] for stop in route], dashed=True, legend=False)) \
         if any(stop["lat"] is not None for stop in route) else None
+    extra_links, skipped_links = _extra_links(extras.get("extra_links"), words, pages_url=extras.get("pages_url"))
     return dict(trip_title=words(plan.get("title")) or words.pair("行程", "Trip"), days=days, route=route,
                 kicker=_span(plan.get("start"), plan.get("end")), intro=words(extras.get("intro")), zone=plan.get("timezone") or "UTC",
-                figure=route_figure, redacted=rules.redact,
+                figure=route_figure, redacted=rules.redact, extra_links=extra_links, skipped_links=skipped_links,
                 travelers=travelers if len(everyone) > 1 and travelers.en else None)
 
 
@@ -732,11 +893,8 @@ def _label(chinese: str, english: str) -> Markup:
     return Markup('<span class="zh" lang="zh-CN">{}</span><span class="en">{}</span>').format(escape(chinese), escape(english))
 
 
-def render_pages(plan: dict, rules: Rules, *, english: dict[str, str] | None = None, now: datetime | None = None,
-                 extras: dict | None = None, theme: str | None = None) -> tuple[dict[str, str], list[str]]:
-    """Page name → HTML, and the rewritten Chinese texts that had no English. `extras`: `intro` and `route` of the home
-    page (texts as in the plan: Chinese, with their English in `english`) and `changes` (what really changed, see
-    `_changes`). `theme`: the look (`tripwright.site.theme`), "atlas" when not given."""
+def _render_pages(plan: dict, rules: Rules, *, english: dict[str, str] | None = None, now: datetime | None = None,
+                  extras: dict | None = None, theme: str | None = None) -> tuple[dict[str, str], list[str], list[dict]]:
     words = Words(rules, english)
     view = _view(plan, words, extras)
     log = _log_view(extras["log"], words) if extras and "log" in extras else None
@@ -758,7 +916,16 @@ def render_pages(plan: dict, rules: Rules, *, english: dict[str, str] | None = N
     pages["robots.txt"] = "User-agent: *\nDisallow: /\n"
     pages[".nojekyll"] = ""
     pages[MARKER] = "Generated by tripwright share; the whole folder is replaced on each build.\n"
-    return pages, list(words.untranslated)
+    return pages, list(words.untranslated), view["skipped_links"]
+
+
+def render_pages(plan: dict, rules: Rules, *, english: dict[str, str] | None = None, now: datetime | None = None,
+                 extras: dict | None = None, theme: str | None = None) -> tuple[dict[str, str], list[str]]:
+    """Page name → HTML, and the rewritten Chinese texts that had no English. `extras`: `intro` and `route` of the home
+    page (texts as in the plan: Chinese, with their English in `english`), `changes` (what really changed, see
+    `_changes`) and `extra_links`. `theme`: the look (`tripwright.site.theme`), "atlas" when not given."""
+    pages, untranslated, _ = _render_pages(plan, rules, english=english, now=now, extras=extras, theme=theme)
+    return pages, untranslated
 
 
 def scan_tree(folder: Path, policy: Policy) -> dict[str, list[str]]:
@@ -804,7 +971,7 @@ def share_site(plan: dict, out_dir, *, people: list[dict] = (), english: dict[st
     if not plan or not plan.get("days"):
         raise ValueError("No committed plan with days to share")
     rules = Rules.of(plan, list(people), privacy_policy, redact=redact)
-    pages, untranslated = render_pages(plan, rules, english=english, now=now, extras=extras, theme=theme)
+    pages, untranslated, skipped_links = _render_pages(plan, rules, english=english, now=now, extras=extras, theme=theme)
     output = Path(out_dir).expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{output.name}.new-", dir=output.parent))
@@ -827,7 +994,7 @@ def share_site(plan: dict, out_dir, *, people: list[dict] = (), english: dict[st
         if stage.exists():
             shutil.rmtree(stage, ignore_errors=True)
     return dict(out=output, pages=sorted(name for name in pages if name.endswith(".html")), untranslated=untranslated,
-                swapped=swapped, rules=rules)
+                swapped=swapped, rules=rules, skipped_links=skipped_links)
 
 
 def load_trip(root, *, trip: str | None = None, rev: str | None = None) -> tuple[dict, list[dict]]:

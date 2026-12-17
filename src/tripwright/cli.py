@@ -262,7 +262,12 @@ def run_share(arguments) -> int:
             results = share_publish.republish(root, data_dir=data_dir, owner=arguments.local_user) if known else []
             for item in results:
                 if item["status"] == "published":
-                    print(f"{item['trip']}: published — {item['url']}")
+                    if item.get("skipped_links"):
+                        reasons = "; ".join(f"{skipped['slug']}: {skipped['why']}" for skipped in item["skipped_links"])
+                        print(f"{item['trip']}: published — {item['url']} "
+                              f"(skipped extra_links in trips/{item['trip']}/share.yaml: {reasons})")
+                    else:
+                        print(f"{item['trip']}: published — {item['url']}")
                 elif item["status"] == "off":
                     print(f"{item['trip']}: public page is off (off: true in trips/{item['trip']}/share.yaml)")
                 elif item["status"] == "no_plan":
