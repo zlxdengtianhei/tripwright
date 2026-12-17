@@ -1519,9 +1519,9 @@ class Ledger:
                 # W-2 settle gate: recording this decision settles every pending item and question on its topic —
                 # its own id and the ids it replaces, so an "undecided about decision D" resolves when D is revised
                 from tripwright.decide import settle
-                settle(self.store, owner, topics={decision.id, f"decision:{decision.id}",
-                                                  *(entry["decision"] for entry in replaced),
-                                                  *(f"decision:{entry['decision']}" for entry in replaced)},
+                settle(self.store, owner, object_topics={decision.id, f"decision:{decision.id}",
+                                                         *(entry["decision"] for entry in replaced),
+                                                         *(f"decision:{entry['decision']}" for entry in replaced)},
                        result=f"decided by {decision.id}", event=decision.source.event, at=now())
             operations["stable"] = self._stable_plan(owner, changes, proposal)
             for report in changes.reports:
@@ -1573,12 +1573,15 @@ class Ledger:
                 pending.update(status=status, result=resolution.result, evidence_ids=evidence_ids)
                 self.store.put("pending_checks", owner, pending)
                 self._audit(owner, pending["source"]["event"], "close_pending", pending["id"], {"status": status})
-                # W-2 settle gate: closing one branch resolves the whole topic's siblings
-                if pending.get("topic"):
-                    from tripwright.decide import settle
-                    settle(self.store, owner, topics={pending["topic"]},
-                           result=f"closed with {pending['id']} ({status})",
-                           event=pending["source"]["event"], at=now())
+                # W-2 settle gate: closing an object-scoped check or an ordinary mutually-exclusive branch resolves
+                # siblings; a cost-of-delay check carrying only a free-form slug never cascades onto unrelated items
+                topic = pending.get("topic")
+                if topic:
+                    from tripwright.decide import is_object_topic, settle
+                    if is_object_topic(topic) or not pending.get("cost_of_delay"):
+                        settle(self.store, owner, topics={topic},
+                               result=f"closed with {pending['id']} ({status})",
+                               event=pending["source"]["event"], at=now())
             for relation in changes.relate:
                 self._relate(owner, relation)
             for answer in changes.carry:
@@ -1687,7 +1690,8 @@ class Ledger:
             topic = f"booking:{booking_id}"
             status = booking.get("status")
             if status in ("bought", "booked", "cancelled"):
-                settle(self.store, owner, topics={topic}, result=f"booking {booking_id} {status}",
+                settle(self.store, owner, object_topics={booking_id, topic},
+                       result=f"booking {booking_id} {status}",
                        event=event or "", at=at)
                 continue
             fares_list = [f for f in (booking.get("fares") or []) if isinstance(f, dict) and f.get("amount_per_person") is not None]

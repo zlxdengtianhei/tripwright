@@ -24,6 +24,10 @@ from tripwright.storage import identifier, now
 
 KIND = "after_decision"
 TARGETS = ("block_id", "anchor_id", "booking_id", "decision_id")
+OBJECT_TOPIC_KINDS = ("booking", "decision", "block", "anchor", "question")
+OBJECT_TOPIC_PREFIXES = tuple(
+    prefix for kind in OBJECT_TOPIC_KINDS for prefix in (f"{kind}:", f"{kind}_id:")
+)
 WORDS = {
     "zh": dict(say="之前定的：{plan_says}。刚{how}：{found}{source}。要怎么办？{options}推荐{recommended}：{why}。{default}{by}",
                how_user="你说", how_found="查到", option="{mark}{text}；", marks="①②③", default_keep="不回话就先照原计划，什么都不改",
@@ -143,14 +147,87 @@ def pending_questions(store, owner: str) -> list[dict]:
                   key=lambda question: question.get("since") or "")
 
 
-def settle(store, owner: str, *, topics: set, result: str, event: str, at: str) -> list:
-    """A branch was settled: every open pending check and every open or queued question on the same topic resolves
-    (W-2, 2026-12-17 — the new terminal status `resolved`, so a decided matter is never asked again). `topics` is a
-    set of identifiers the settled thing is known by: a question id, a decision id, a conflict target as
-    'key:value' or a bare id, or a shared slug a host wrote as a check's `topic`. Resolving an item pulls its own
-    topic and conflict target into the set, so same-topic and mutually exclusive siblings go together. Returns the
-    resolved ids."""
-    topics = {str(topic) for topic in topics if topic}
+def is_object_topic(topic: str | None) -> bool:
+    """Whether `topic` carries an explicit structured object prefix (e.g. 'booking:b-ret', 'decision:D-1')
+    with a non-empty identifier after the colon."""
+    if not isinstance(topic, str):
+        return False
+    for prefix in OBJECT_TOPIC_PREFIXES:
+        if topic.startswith(prefix) and topic[len(prefix):].strip():
+            return True
+    return False
+
+
+def _add_object_topic(bag: set[str], value: str) -> None:
+    """Add an object-level identifier to `bag`, keeping `<kind>:<id>` and `<kind>_id:<id>` in sync."""
+    bag.add(value)
+    for kind in OBJECT_TOPIC_KINDS:
+        for prefix in (f"{kind}:", f"{kind}_id:"):
+            if value.startswith(prefix):
+                rest = value[len(prefix):]
+                if rest.strip():
+                    bag.add(f"{kind}:{rest}")
+                    bag.add(f"{kind}_id:{rest}")
+                return
+
+
+def _target_object_topics(target: dict | None) -> set[str]:
+    """Object-level identifiers from a conflict target; only `TARGETS` keys are read (never bare non-target values)."""
+    ids: set[str] = set()
+    for key, value in (target or {}).items():
+        if key not in TARGETS or not value:
+            continue
+        val = str(value)
+        ids.add(val)
+        _add_object_topic(ids, f"{key}:{val}")
+    return ids
+
+
+def question_topic_sets(question: dict) -> tuple[set[str], set[str]]:
+    """Split a question's settle identifiers into `(object_topics, free_topics)`."""
+    obj: set[str] = set()
+    free: set[str] = set()
+    qid = question.get("id")
+    if qid:
+        qid_str = str(qid)
+        obj.add(qid_str)
+        _add_object_topic(obj, f"question:{qid_str}")
+    obj |= _target_object_topics((question.get("conflict") or {}).get("target"))
+    topic = question.get("topic")
+    if topic:
+        topic_str = str(topic)
+        if is_object_topic(topic_str):
+            _add_object_topic(obj, topic_str)
+        else:
+            free.add(topic_str)
+    return obj, free
+
+
+def settle(store, owner: str, *, topics: set | None = None, object_topics: set | None = None,
+           result: str, event: str, at: str) -> list:
+    """A branch was settled: open pending checks and open/queued questions on the same topic resolve
+    (W-2, 2026-12-17 — terminal status `resolved`, so a decided matter is never asked again).
+
+    `object_topics` holds explicit object identifiers (settled decision/booking/question IDs, `TARGETS` conflict
+    targets, or structured `<kind>:<id>` topics). `topics` may hold structured object topics or free-form slugs
+    (e.g. mutually exclusive branch names). Cost-of-delay checks resolve ONLY on `object_topics`, never on free-form
+    slugs; regular checks resolve on `object_topics | free_topics`. Free-form slugs never promote into `object_topics`
+    during transitive closure. Returns the resolved ids."""
+    obj_set: set[str] = set()
+    free_set: set[str] = set()
+    for raw in object_topics or ():
+        if raw:
+            _add_object_topic(obj_set, str(raw))
+    for raw in topics or ():
+        if not raw:
+            continue
+        text = str(raw)
+        if is_object_topic(text):
+            _add_object_topic(obj_set, text)
+        else:
+            free_set.add(text)
+    if not obj_set and not free_set:
+        return []
     resolved, seen = [], set()
     changed = True
     while changed:
@@ -158,37 +235,46 @@ def settle(store, owner: str, *, topics: set, result: str, event: str, at: str) 
         for check in store.all("pending_checks", owner):
             if check["id"] in seen or check.get("status") != "open":
                 continue
-            if (check.get("topic") or "") not in topics:
+            topic = check.get("topic") or ""
+            if not topic:
+                continue
+            if check.get("cost_of_delay"):
+                if topic not in obj_set:
+                    continue
+            elif topic not in obj_set and topic not in free_set:
                 continue
             check.update(status="resolved", result=result, resolved_event=event, resolved_at=at)
             store.put("pending_checks", owner, check)
             resolved.append(check["id"])
             seen.add(check["id"])
-            if check.get("topic"):
-                topics.add(check["topic"])
+            if is_object_topic(topic):
+                _add_object_topic(obj_set, topic)
+            elif topic not in obj_set:
+                free_set.add(topic)
             changed = True
         for question in store.all("undecided", owner):
             if question["id"] in seen or question.get("status") not in ("open", "pending"):
                 continue
-            target = (question.get("conflict") or {}).get("target") or {}
-            known = {question["id"], question.get("topic"),
-                     *(f"{key}:{value}" for key, value in target.items()), *target.values()}
-            if not (set(str(k) for k in known if k) & topics):
+            q_obj, q_free = question_topic_sets(question)
+            hit_obj = bool((q_obj | q_free) & obj_set)
+            hit_free = bool(q_free & free_set)
+            if not (hit_obj or hit_free):
                 continue
             question.update(status="resolved", resolved_event=event, resolved_at=at)
             store.put("undecided", owner, question)
             resolved.append(question["id"])
             seen.add(question["id"])
-            topics |= {str(k) for k in known if k}
+            if hit_obj:
+                obj_set |= q_obj
+            free_set |= q_free
             changed = True
     return resolved
 
 
-def question_topics(question: dict) -> set:
-    """The identifiers a decided question is known by in `settle`: its own id and its conflict target both ways."""
-    target = (question.get("conflict") or {}).get("target") or {}
-    return {question["id"], *(f"{key}:{value}" for key, value in target.items()), *target.values(),
-            *([question["topic"]] if question.get("topic") else [])}
+def question_topics(question: dict) -> set[str]:
+    """The identifiers a decided question is known by in `settle` (only `TARGETS` conflict keys, never bare non-targets)."""
+    obj, free = question_topic_sets(question)
+    return obj | free
 
 
 def answer(store, owner: str, event_id: str, received_at: str, aware) -> dict:
@@ -203,9 +289,10 @@ def answer(store, owner: str, event_id: str, received_at: str, aware) -> dict:
             question.update(status="answered", answer_event=event_id, answered_at=received_at)
             store.put("undecided", owner, question)
             answered.append(question)
-            # W-2 settle gate: the question's topic and its mutually exclusive branches leave the ask pool at once
-            settle(store, owner, topics=question_topics(question), result=f"answered by {event_id}",
-                   event=event_id, at=received_at)
+            # W-2 settle gate: the question's object IDs settle object-bound checks; free slugs settle only regular ones
+            obj_ids, free_ids = question_topic_sets(question)
+            settle(store, owner, topics=free_ids, object_topics=obj_ids,
+                   result=f"answered by {event_id}", event=event_id, at=received_at)
     if answered:
         waiting = pending_questions(store, owner)
         if waiting:

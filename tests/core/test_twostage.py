@@ -15,7 +15,7 @@ from test_a8_transit_facts import NIGHT, VIENNA
 from test_a12_first_part import ASKED, EVENING as BLOCKS, FOOD, NORTH, SECOND, SOUTH
 from tripwright.agents import server_instructions
 from tripwright.agents.assemble import ROOT, build, load_sources
-from tripwright.decide import KIND
+from tripwright.decide import KIND, question_topics
 from tripwright.ledger import PendingCheck
 from tripwright.providers.pages import _extract_date_spans, hours_text_covers_date, valid_hours_segments
 from tripwright.providers.transitous import TransitousProvider
@@ -415,6 +415,188 @@ def test_d_closing_one_branch_resolves_the_exclusive_siblings(service, monkeypat
     service.commit(OWNER, draft["draft_id"], "choose", accept_unverified=True)
     statuses = {check["id"]: check["status"] for check in service.store.all("pending_checks", OWNER)}
     assert statuses == {first: "resolved", second: "resolved"}
+
+
+def test_d_c1_cost_of_delay_checks_sharing_free_slug_do_not_settle_each_other(service, monkeypatch):
+    """C1 probe 1: two unrelated cost_of_delay=True checks sharing a broad free slug (e.g. tromso-nov) must NOT
+    cascade-resolve each other (or ordinary checks on that slug), and the remaining check still enters ask next turn."""
+    fixed(monkeypatch, at("2027-10-01", "09:00"))
+    cable_id = put_check(service, "缆车往返票现在买不买？", urgency="scheduled", cost_of_delay=True,
+                         topic="tromso-nov", ask_after="2027-10-01T09:00:00+02:00", default_choice="先保留缆车票",
+                         facts=dict(price="395 NOK", read_at="2027-10-01T09:00:00+02:00"))
+    hostel_id = put_check(service, "青旅床位要不要先锁一晚？", urgency="scheduled", cost_of_delay=True,
+                          topic="tromso-nov", ask_after="2027-10-01T10:00:00+02:00", default_choice="先锁免费退改床位",
+                          facts=dict(price="480 NOK", read_at="2027-10-01T09:00:00+02:00"))
+    ordinary_id = put_check(service, "晚上去哪家鱼汤店？", urgency="scheduled", cost_of_delay=False,
+                            topic="tromso-nov", ask_after="2027-10-18T08:00:00+02:00", default_choice="码头小馆")
+    empty_prefix_a = put_check(service, "空前缀票 A 买不买？", urgency="scheduled", cost_of_delay=True,
+                               topic="booking:", ask_after="2027-10-01T11:00:00+02:00", default_choice="先保留")
+    empty_prefix_b = put_check(service, "空前缀票 B 买不买？", urgency="scheduled", cost_of_delay=True,
+                               topic="booking:", ask_after="2027-10-01T11:00:00+02:00", default_choice="先保留")
+    turn = service.turn(OWNER, "缆车票已经买好了。", "c1-p1-close")
+    draft = service.propose(OWNER, ctx_id=turn["ctx_id"], base_version=turn["base_version"], plan=airport_plan([], []),
+                            idempotency_key="c1-p1-close",
+                            changes=dict(resolve_pending=[
+                                dict(id=cable_id, status="resolved", result="已出缆车票"),
+                                dict(id=empty_prefix_a, status="resolved", result="已处理 A"),
+                            ]))
+    service.commit(OWNER, draft["draft_id"], "c1-p1-close", accept_unverified=True)
+    assert service.store.get("pending_checks", OWNER, cable_id)["status"] == "resolved"
+    assert service.store.get("pending_checks", OWNER, hostel_id)["status"] == "open"
+    assert service.store.get("pending_checks", OWNER, ordinary_id)["status"] == "open"
+    assert service.store.get("pending_checks", OWNER, empty_prefix_b)["status"] == "open"
+    fixed(monkeypatch, at("2027-10-01", "10:30"))
+    t_next = service.turn(OWNER, "今天下午先逛哪条街？", "c1-p1-next")
+    assert any(entry["id"] == hostel_id for entry in asks(t_next))
+
+
+def test_d_c1_answering_non_target_conflict_does_not_leak_bare_value(service, monkeypatch):
+    """C1 probe 2: answering an undecided question whose conflict.target uses a non-TARGETS key (e.g. place=tromso)
+    must NOT leak the bare value into settle topics or resolve unrelated checks whose topic equals that value."""
+    fixed(monkeypatch, at("2027-10-01", "09:00"))
+    q_place = dict(id="Q-place", kind=KIND, status="open", subject=["*"], scope={}, item_ids=[],
+                   question="码头维护冲突", say="码头维护要改吗？", options=["照旧", "换码头"], recommended=0,
+                   default="照旧", asked=dict(at="2027-10-01T06:00:00+00:00", via="turn"),
+                   since="2027-10-01T06:00:00+00:00",
+                   conflict=dict(target={"place": "tromso"}, plan_says="下午去码头", found="码头维护"))
+    service.store.put("undecided", OWNER, q_place, insert=True)
+    bus_plain = put_check(service, "机场大巴末班几点？", urgency="scheduled", cost_of_delay=False,
+                          topic="tromso", default_choice="坐 22:00 班")
+    ticket_cod = put_check(service, "极光团余位要不要先定？", urgency="scheduled", cost_of_delay=True,
+                           topic="tromso", ask_after="2027-10-01T10:00:00+02:00", default_choice="先看天气")
+    service.turn(OWNER, "下午照原计划走。", "c1-p2-answer")
+    assert service.store.get("undecided", OWNER, "Q-place")["status"] == "answered"
+    assert service.store.get("pending_checks", OWNER, bus_plain)["status"] == "open"
+    assert service.store.get("pending_checks", OWNER, ticket_cod)["status"] == "open"
+    assert "tromso" not in question_topics(q_place) and "place:tromso" not in question_topics(q_place)
+
+
+def test_d_c1_free_slug_closure_and_question_never_settle_cost_of_delay_check(service, monkeypatch):
+    """C1 probe 3 (mixed defense): closing an ordinary cost_of_delay=False check or answering an undecided question on
+    a free slug must never settle a cost_of_delay=True check on that slug, nor promote free slugs during closure."""
+    fixed(monkeypatch, at("2027-10-01", "09:00"))
+    plain_a = put_check(service, "晚饭吃鱼汤还是汉堡？", urgency="scheduled", cost_of_delay=False,
+                        topic="tromso-nov", default_choice="鱼汤")
+    plain_b = put_check(service, "午饭去港口还是市区？", urgency="scheduled", cost_of_delay=False,
+                        topic="tromso-nov", default_choice="港口")
+    cod_ticket = put_check(service, "峡湾游船票现在买不买？", urgency="scheduled", cost_of_delay=True,
+                           topic="tromso-nov", ask_after="2027-10-01T10:00:00+02:00", default_choice="先保留")
+    cod_hotel = put_check(service, "特罗姆瑟住宿要不要先锁？", urgency="scheduled", cost_of_delay=True,
+                          topic="booking:b-stay-27", ask_after="2027-10-01T10:00:00+02:00", default_choice="免费退改")
+    service.store.put("undecided", OWNER,
+                      dict(id="Q-link", kind=KIND, status="pending", subject=["*"], scope={}, item_ids=[],
+                           question="住宿待确认", say="住哪家？", options=["A", "B"], recommended=0, default="A",
+                           topic="tromso-nov", conflict=dict(target={"booking_id": "b-stay-27"}),
+                           asked=dict(at=None, via="query"), since="2027-10-01T06:00:00+00:00"), insert=True)
+    turn = service.turn(OWNER, "晚饭就吃鱼汤。", "c1-p3-close-plain")
+    draft = service.propose(OWNER, ctx_id=turn["ctx_id"], base_version=turn["base_version"], plan=airport_plan([], []),
+                            idempotency_key="c1-p3-close-plain",
+                            changes=dict(resolve_pending=[dict(id=plain_a, status="resolved", result="选了鱼汤")]))
+    service.commit(OWNER, draft["draft_id"], "c1-p3-close-plain", accept_unverified=True)
+    assert service.store.get("pending_checks", OWNER, plain_b)["status"] == "resolved"
+    assert service.store.get("pending_checks", OWNER, cod_ticket)["status"] == "open"
+    assert service.store.get("pending_checks", OWNER, cod_hotel)["status"] == "open"
+
+    # Answering an undecided question with the same free slug settles ordinary checks, never cost_of_delay=True checks
+    fixed(monkeypatch, at("2027-10-01", "09:30"))
+    plain_c = put_check(service, "明天走北岸还是南岸？", urgency="scheduled", cost_of_delay=False,
+                        topic="tromso-nov", default_choice="北岸")
+    cod_ferry = put_check(service, "渡轮早鸟票现在买不买？", urgency="scheduled", cost_of_delay=True,
+                          topic="tromso-nov", ask_after="2027-10-01T11:00:00+02:00", default_choice="先保留")
+    service.store.put("undecided", OWNER,
+                      dict(id="Q-slug", kind=KIND, status="open", subject=["*"], scope={}, item_ids=[],
+                           question="选路线", say="走哪条路？", options=["北岸", "南岸"], recommended=0, default="北岸",
+                           topic="tromso-nov", asked=dict(at="2027-10-01T06:00:00+00:00", via="turn"),
+                           since="2027-10-01T06:00:00+00:00"), insert=True)
+    service.turn(OWNER, "走北岸。", "c1-p3-answer-q")
+    assert service.store.get("undecided", OWNER, "Q-slug")["status"] == "answered"
+    assert service.store.get("pending_checks", OWNER, plain_c)["status"] == "resolved"
+    assert service.store.get("pending_checks", OWNER, cod_ticket)["status"] == "open"
+    assert service.store.get("pending_checks", OWNER, cod_ferry)["status"] == "open"
+
+
+def test_d_c1_object_topics_resolve_cost_of_delay_and_ordinary_siblings_still_settle(service, monkeypatch):
+    """C1 probe 4 (positive invariants): object-level topics (booking:<id> bought/cancelled, decision:<id> decided)
+    still resolve cost_of_delay=True checks, and ordinary cost_of_delay=False siblings on a shared slug still settle."""
+    fixed(monkeypatch, at("2027-10-01", "09:00"))
+    plan = airport_plan([], [])
+    plan["start"], plan["end"] = "2027-10-12", "2027-10-20"
+    for offset, day in enumerate(plan["days"]):
+        day["date"] = f"2027-10-{14 + offset:02d}"
+        for anchor in day.get("anchors", []):
+            anchor["date"] = day["date"]
+    plan["bookings"] = [
+        dict(id="b-ret", date="2027-10-18", kind="train", what="Bergen to Oslo train", subject=["p1"],
+             status="to_buy", why_now="Prices rise near departure"),
+        dict(id="b-stay", date="2027-10-15", kind="hotel", what="Harbour hostel", subject=["p1"],
+             status="to_buy", why_now="Limited free-cancel beds"),
+    ]
+    t0 = service.turn(OWNER, "建个十月行程。", "c1-p4-seed")
+    d0 = service.propose(OWNER, ctx_id=t0["ctx_id"], base_version=0, plan=plan, idempotency_key="c1-p4-seed")
+    service.commit(OWNER, d0["draft_id"], "c1-p4-seed", accept_unverified=True)
+
+    ret_check = put_check(service, "回程火车票买不买？", urgency="scheduled", cost_of_delay=True,
+                          topic="booking:b-ret", ask_after="2027-10-01T10:00:00+02:00", default_choice="暂留标准票")
+    stay_check = put_check(service, "海港青旅订不订？", urgency="scheduled", cost_of_delay=True,
+                           topic="booking:b-stay", ask_after="2027-10-01T10:00:00+02:00", default_choice="暂留免费退改")
+    dec_check = put_check(service, "峡湾一日游船票要不要订？", urgency="scheduled", cost_of_delay=True,
+                          topic="decision:D-fjord", ask_after="2027-10-01T10:00:00+02:00", default_choice="不去")
+    way_bus = put_check(service, "坐大巴去峡湾？", urgency="scheduled", cost_of_delay=False,
+                        topic="way-fjord", ask_after="2027-10-18T08:00:00+02:00", default_choice="大巴")
+    way_boat = put_check(service, "坐船去峡湾？", urgency="scheduled", cost_of_delay=False,
+                         topic="way-fjord", ask_after="2027-10-18T08:00:00+02:00", default_choice="船")
+
+    # Booking bought and booking cancelled both resolve their own cost_of_delay=True checks
+    plan2 = deepcopy(plan)
+    plan2["bookings"][0]["status"] = "bought"
+    plan2["bookings"][1]["status"] = "cancelled"
+    t1 = service.turn(OWNER, "火车票买了，青旅先取消。", "c1-p4-bk")
+    d1 = service.propose(OWNER, ctx_id=t1["ctx_id"], base_version=t1["base_version"], plan=plan2, idempotency_key="c1-p4-bk")
+    service.commit(OWNER, d1["draft_id"], "c1-p4-bk", accept_unverified=True)
+    assert service.store.get("pending_checks", OWNER, ret_check)["status"] == "resolved"
+    assert service.store.get("pending_checks", OWNER, stay_check)["status"] == "resolved"
+    assert service.store.get("pending_checks", OWNER, dec_check)["status"] == "open"
+
+    # Settling decision D-fjord resolves its cost_of_delay=True check
+    d2 = decide(service, dict(id="D-fjord", question="峡湾一日游去不去", options=["去", "不去"], choice="不去",
+                              decided_by="user", subject=["p1"]), key="c1-p4-dec", plan=plan2)
+    service.commit(OWNER, d2["draft_id"], "c1-p4-dec", accept_unverified=True)
+    assert service.store.get("pending_checks", OWNER, dec_check)["status"] == "resolved"
+
+    # Closing one ordinary mutually exclusive sibling still settles the other
+    t3 = service.turn(OWNER, "坐船去。", "c1-p4-way")
+    d3 = service.propose(OWNER, ctx_id=t3["ctx_id"], base_version=t3["base_version"], plan=plan2, idempotency_key="c1-p4-way",
+                         changes=dict(resolve_pending=[dict(id=way_boat, status="resolved", result="选了船")]))
+    service.commit(OWNER, d3["draft_id"], "c1-p4-way", accept_unverified=True)
+    assert service.store.get("pending_checks", OWNER, way_bus)["status"] == "resolved"
+    assert service.store.get("pending_checks", OWNER, way_boat)["status"] == "resolved"
+
+    # Closing an object-scoped cost_of_delay check still settles siblings on the same object ID (both booking: and booking_id:)
+    dup_a = put_check(service, "冰川船票主提醒", urgency="scheduled", cost_of_delay=True,
+                      topic="booking:b-dup", ask_after="2027-10-01T11:00:00+02:00", default_choice="保留")
+    dup_b = put_check(service, "冰川船票副提醒", urgency="scheduled", cost_of_delay=True,
+                      topic="booking_id:b-dup", ask_after="2027-10-01T11:00:00+02:00", default_choice="保留")
+    t4 = service.turn(OWNER, "冰川船票已买。", "c1-p4-obj-close")
+    d4 = service.propose(OWNER, ctx_id=t4["ctx_id"], base_version=t4["base_version"], plan=plan2,
+                         idempotency_key="c1-p4-obj-close",
+                         changes=dict(resolve_pending=[dict(id=dup_a, status="resolved", result="已买")]))
+    service.commit(OWNER, d4["draft_id"], "c1-p4-obj-close", accept_unverified=True)
+    assert service.store.get("pending_checks", OWNER, dup_b)["status"] == "resolved"
+
+    # Answering an undecided question whose conflict.target uses a TARGETS key (booking_id) resolves booking:<id> cost_of_delay
+    fixed(monkeypatch, at("2027-10-01", "09:30"))
+    ferry_check = put_check(service, "夜渡舱位要不要先订？", urgency="scheduled", cost_of_delay=True,
+                            topic="booking:b-ferry", ask_after="2027-10-01T11:00:00+02:00", default_choice="订标准舱")
+    service.store.put("undecided", OWNER,
+                      dict(id="Q-ferry", kind=KIND, status="open", subject=["*"], scope={}, item_ids=[],
+                           question="夜渡舱位冲突", say="舱位换吗？", options=["换", "不换"], recommended=0,
+                           default="换", asked=dict(at="2027-10-01T06:00:00+00:00", via="turn"),
+                           since="2027-10-01T06:00:00+00:00",
+                           conflict=dict(target={"booking_id": "b-ferry"}, plan_says="标准舱", found="改时间")),
+                      insert=True)
+    service.turn(OWNER, "不换，照原舱位。", "c1-p4-q-target")
+    assert service.store.get("undecided", OWNER, "Q-ferry")["status"] == "answered"
+    assert service.store.get("pending_checks", OWNER, ferry_check)["status"] == "resolved"
 
 
 # --- e. a store written by the base schema opens cleanly and keeps old rows as verification checks -------------
