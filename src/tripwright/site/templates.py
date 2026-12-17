@@ -395,6 +395,9 @@ SHARE_FIGURE = """{% macro figure(fig, name) %}{% if fig %}<figure class="plate"
 <div class="livemap" hidden></div>
 {% if fig.legend %}<ul class="key"><li><span class="pin mini fixed"></span>{{ label('要准时','Fixed time') }}</li><li><span class="pin mini visit"></span>{{ label('时间可挪','Time can shift') }}</li><li><span class="pin mini opt"></span>{{ label('几选一','One of several') }}</li></ul>{% endif %}
 <figcaption class="note">{% if fig.square %}<span class="sketch-note">{{ label('位置示意：按经纬度摆放，没有底图；网格每格 ' ~ fig.square ~ '。','Position sketch from coordinates, no base map; grid squares are ' ~ fig.square ~ '.') }}</span>{% else %}<span class="sketch-note">{{ label('没有坐标：钉只按先后排，不表示位置。','No coordinates: the pins stand in order only, not where they are.') }}</span>{% endif %}{% if fig.missing %} {{ label(fig.missing ~ ' 处没有坐标，没画在图上。', fig.missing ~ (' place has no coordinates and is not drawn.' if fig.missing == 1 else ' places have no coordinates and are not drawn.')) }}{% endif %} <span class="live-note" hidden>{{ label('地图底图：OpenStreetMap。钉的号同清单。','Base map: OpenStreetMap. Pin numbers as in the lists.') }}</span></figcaption>
+{% if fig.unplaced %}<ul class="unplaced">
+{% for p in fig.unplaced %}<li><span class="pin mini {{ p.shape }}">{{ p.label }}</span><span class="up-name">{{ label(p.zh, p.en) }}</span>{% if p.href %}{% if p.external %}<a class="gmap" href="{{ p.href }}" target="_blank" rel="noopener noreferrer">{{ label('地图','Map') }} ↗</a>{% else %}<a href="{{ p.href }}" data-lang-link>{{ label('看那天','Open day') }} →</a>{% endif %}{% endif %}</li>
+{% endfor %}</ul>{% endif %}
 </figure>
 {% if fig.live %}<script type="application/json" id="{{ name }}">{{ fig.json|safe }}</script>{% endif %}{% endif %}{% endmacro %}"""
 
@@ -473,12 +476,12 @@ SHARE_LOG = """{% extends 'base' %}{% block main %}
 
 SHARE_DAY = """{% extends 'base' %}{% import 'figure' as f with context %}
 {% macro pin(p, mini=false) %}{% if p %}<span class="pin {{ p.shape }}{% if mini %} mini{% endif %}">{{ p.label }}</span>{% endif %}{% endmacro %}
-{% macro place(item, named=true) %}{% if item.stay %}<span class="pl">{{ t(item.stay) }}</span>{% else %}<span class="pl">{% if named and item.pin %}{{ pin(item.pin) }}{% endif %}<span class="pb">{% if named %}<b>{% if item.name %}{{ t(item.name) }}{% else %}{{ item.local }}{% endif %}</b>{% if item.name %}<small>{{ item.local }}</small>{% endif %}{% else %}<small>{{ item.local }}</small>{% endif %} <a class="gmap" href="{{ item.map_url }}" target="_blank" rel="noopener noreferrer">{{ label('地图','Map') }} ↗</a></span></span>{% endif %}{% endmacro %}
+{% macro place(item, named=true) %}{% if item.stay %}<span class="pl">{{ t(item.stay) }}</span>{% else %}<span class="pl">{% if named and item.pin %}{{ pin(item.pin) }}{% endif %}<span class="pb">{% if named %}<b>{% if item.name %}{{ t(item.name) }}{% else %}{{ item.local }}{% endif %}</b>{% if item.name %}<small>{{ item.local }}</small>{% endif %}{% else %}<small>{{ item.local }}</small>{% endif %} <a class="gmap" href="{{ item.map_url }}" target="_blank" rel="noopener noreferrer">{{ label('地图','Map') }} ↗</a>{% for link in item.links %} <span class="plink-wrap">· <a class="plink" href="{{ link.url }}" target="_blank" rel="noopener noreferrer">{% if link.bilingual %}{{ t(link.label) }}{% else %}{{ link.label }}{% endif %} ↗</a></span>{% endfor %}</span></span>{% endif %}{% endmacro %}
 {% block main %}
 <p class="crumb"><a href="index.html" data-lang-link>← {{ label('总览','Overview') }}</a></p>
 <p class="kicker">{{ t(day.label) }} · {{ t(day.short) }}</p>
 <h1 class="daytitle">{{ t(day.title, day.marks) }}</h1>
-<p class="meta">{% if day.sunset %}{{ label('日落','Sunset') }} {{ day.sunset }}{% endif %}{% if day.stay %}{% if day.sunset %} · {% endif %}{{ label('住处','Stay') }}: {{ t(day.stay) }}{% if day.stay_map %} <a class="gmap" href="{{ day.stay_map }}" target="_blank" rel="noopener noreferrer">{{ label('地图','Map') }} ↗</a>{% endif %}{% endif %}</p>
+<p class="meta">{% if day.sunset %}{{ label('日落','Sunset') }} {{ day.sunset }}{% endif %}{% if day.stay %}{% if day.sunset %} · {% endif %}{{ label('住处','Stay') }}: {{ t(day.stay) }}{% if day.stay_map %} <a class="gmap" href="{{ day.stay_map }}" target="_blank" rel="noopener noreferrer">{{ label('地图','Map') }} ↗</a>{% endif %}{% for link in day.stay_links %} <span class="plink-wrap">· <a class="plink" href="{{ link.url }}" target="_blank" rel="noopener noreferrer">{% if link.bilingual %}{{ t(link.label) }}{% else %}{{ link.label }}{% endif %} ↗</a></span>{% endfor %}{% endif %}</p>
 <div class="day{% if day.figure %} with-figure{% endif %}">
 {% if day.anchors %}
 <section class="blk keytimes">
@@ -496,8 +499,9 @@ SHARE_DAY = """{% extends 'base' %}{% import 'figure' as f with context %}
 <section class="blk">
 <h2>{{ label('要去的地方','Places to go') }}</h2>
 <ul class="glist stops">
-{% for stop in day.stops %}<li class="{{ stop.kind }} {{ stop.certainty }}"><span class="t">{{ stop.start }}{% if stop.end %}<i>–{{ stop.end }}</i>{% endif %}</span><span class="tx">{% for item in stop.spots %}{% if not loop.first %}<span class="or">{{ label('或 ','or ') }}</span>{% endif %}{{ place(item) }}{% endfor %}{% if stop.who %}<span class="who">{{ t(stop.who) }}</span>{% endif %}</span></li>
-{% endfor %}
+{% for stop in day.stops %}{% if stop.spots %}<li class="{{ stop.kind }} {{ stop.certainty }}"><span class="t">{{ stop.start }}{% if stop.end %}<i>–{{ stop.end }}</i>{% endif %}</span><span class="tx">{% for item in stop.spots %}{% if not loop.first %}<span class="or">{{ label('或 ','or ') }}</span>{% endif %}{{ place(item) }}{% endfor %}{% if stop.who %}<span class="who">{{ t(stop.who) }}</span>{% endif %}</span></li>
+{% else %}<li class="{{ stop.kind }} {{ stop.certainty }} unpinned"><span class="t">{{ stop.start }}{% if stop.end %}<i>–{{ stop.end }}</i>{% endif %}</span><span class="tx"><span class="note-stop"><b>{{ t(stop.text, day.marks) }}</b>{% if stop.kind_label %}<span class="who">{{ t(stop.kind_label) }}</span>{% endif %}{% if stop.who %}<span class="who">{{ t(stop.who) }}</span>{% endif %}{% if stop.how %}<small>{{ t(stop.how, day.marks) }}</small>{% endif %}{% if stop.note %}<small>{{ t(stop.note, day.marks) }}</small>{% endif %}</span></span></li>
+{% endif %}{% endfor %}
 </ul>
 </section>
 {% endif %}

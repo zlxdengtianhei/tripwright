@@ -70,6 +70,9 @@ h2{font-size:var(--heading-3-size);font-weight:var(--heading-3-weight);margin:0 
 .key{list-style:none;display:flex;flex-wrap:wrap;gap:var(--step-1) var(--step-4);margin:var(--step-3) 0 0;padding:0;font-size:var(--label-size)}
 .key li{display:inline-flex;align-items:center;gap:var(--step-2)}
 .plate .note{display:block;margin:var(--step-2) 0 0;font-size:var(--label-size);color:var(--ink-2)}
+.unplaced{list-style:none;margin:var(--step-2) 0 0;padding:var(--step-2) 0 0;border-top:1px solid var(--line);display:grid;gap:var(--step-1);font-size:var(--label-size)}
+.unplaced li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--step-1) var(--step-2)}
+.unplaced .up-name{color:var(--ink)}
 .leaflet-marker-icon.pinmark{background:none;border:0;display:grid;place-items:center}
 /* the map library's own controls, set to the scheme's values */
 .plate .leaflet-container{font-family:var(--body-font);font-size:var(--label-size)}
@@ -97,7 +100,9 @@ h2{font-size:var(--heading-3-size);font-weight:var(--heading-3-weight);margin:0 
 .pl .pin{margin-top:var(--step-1)}
 .timeline .pl,.fold .pl{display:block}
 .or{display:block;margin:var(--step-1) 0 var(--step-1) var(--step-7);color:var(--ink-2)}
-.gmap{white-space:nowrap}
+.gmap,.plink,.plink-wrap{white-space:nowrap}
+.note-stop{display:block}
+.note-stop small{display:block;color:var(--ink-2);font-size:var(--label-size)}
 .who{display:inline-block;font-size:var(--label-size);color:var(--ink-2);border:1px solid var(--line);border-radius:var(--r-panel);padding:0 var(--step-2);margin-left:var(--step-1)}
 .legs .seg{display:flex;align-items:center;margin-bottom:var(--step-1)}
 .legs .seg i{display:block;width:12px;border-top:2px solid var(--pin)}

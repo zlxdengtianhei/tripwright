@@ -46,6 +46,9 @@ class Figure:
     def placed(self) -> list[Pin]:
         return [pin for pin in self.pins if pin.lat is not None and pin.lon is not None]
 
+    def unplaced(self) -> list[Pin]:
+        return [pin for pin in self.pins if pin.lat is None or pin.lon is None]
+
     def missing(self) -> int:
         return len(self.pins) - len(self.placed())
 

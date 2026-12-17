@@ -142,7 +142,7 @@ def test_places_keep_names_and_map_links_and_stays_have_none(tmp_path):
     html = (build(tmp_path)["out"] / "2030-07-14.html").read_text()
     assert "Kunsthalle Beispiel, Museumsplatz 1, 1070 Wien" in html
     assert 'href="https://www.google.com/maps/search/?api=1&amp;query=Kunsthalle%20Beispiel%2C%20Museumsplatz%201%2C%201070%20Wien"' in html
-    assert "Café Muster" in html and html.count("google.com/maps/search") == 5  # museum and café in the list of places and in the timeline, the café's candidate
+    assert "Café Muster" in html and html.count("google.com/maps/search") == 7  # museum and café: under the map (unplaced), in places, timeline, and candidate
     assert "U6 → Westbahnhof，换 18 路电车，€2.40" in html
 
 

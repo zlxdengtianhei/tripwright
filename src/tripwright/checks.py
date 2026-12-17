@@ -154,6 +154,64 @@ def fare_totals(trip: Trip, *, day: str | None = None) -> dict:
                 unknown=unknown, estimated=estimated)
 
 
+_STAY_PLACE_KINDS = frozenset({
+    "住宿", "住处", "酒店", "lodging", "hotel", "accommodation", "stay",
+    "青旅", "hostel", "公寓", "apartment", "airbnb",
+    "民宿", "guesthouse", "pension", "home", "家", "residence", "private",
+})
+
+
+def missing_coords_places(plan: Trip | dict | None) -> list[dict]:
+    """Must-go or planned non-stay places without coordinates (they cannot be placed on the share page map)."""
+    if plan is None:
+        return []
+    data = plan.model_dump(mode="json") if isinstance(plan, Trip) else plan
+    planned_ids: set[str] = set()
+    for day in data.get("days") or ():
+        for candidate in (day.get("plans") or ())[:1]:
+            for track in candidate.get("tracks") or ():
+                for block in track.get("blocks") or ():
+                    if block.get("kind") in ("visit", "meal", "flex"):
+                        if block.get("place"):
+                            planned_ids.add(block["place"])
+                        for opt in block.get("options") or ():
+                            planned_ids.add(opt)
+    missing: list[dict] = []
+    seen: set[str] = set()
+    for place in data.get("places") or ():
+        pid = place.get("id")
+        if not pid or pid in seen:
+            continue
+        if str(place.get("kind") or "").strip().casefold() in _STAY_PLACE_KINDS:
+            continue
+        if place.get("coords"):
+            continue
+        if place.get("priority") == "must" or pid in planned_ids:
+            seen.add(pid)
+            missing.append(dict(id=pid, name=place.get("name") or "", name_local=place.get("name_local") or ""))
+    return missing
+
+
+def missing_coords_reminder(plan: Trip | dict | None, language: str = "zh") -> dict | None:
+    """Non-blocking propose receipt reminder for must-go/planned places missing coordinates."""
+    missing = missing_coords_places(plan)
+    if not missing:
+        return None
+    if language == "en":
+        names = ", ".join(p["name_local"] or p["name"] or p["id"] for p in missing)
+        note = (
+            f"{len(missing)} must-go or planned place(s) have no coordinates and will not appear on the public map: {names}. "
+            "Fetch lat/lon from the official site or map and fill places[].coords (does not block commit)."
+        )
+    else:
+        names = "、".join(p["name"] or p["name_local"] or p["id"] for p in missing)
+        note = (
+            f"以下 {len(missing)} 处必去或已排地点没有坐标，公开页地图上画不出来：{names}。"
+            "可从官网或地图取经纬度补进 places[].coords（不拦提交）。"
+        )
+    return dict(places=missing, note=note)
+
+
 def check_plan(store: Store, owner: str, plan: Trip | dict, *, at: str | None = None,
                draft_id: str | None = None) -> dict:
     from tripwright.query import anchor_meaning

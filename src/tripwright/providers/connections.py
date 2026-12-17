@@ -17,13 +17,14 @@ sentence: the query result says where to look for it apart (`how_to_check`, D-61
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, tzinfo
+from datetime import date, datetime, tzinfo
 
 from .base import Itinerary, Leg
 
 WORDS = {
     "zh": dict(walk="步行 {minutes} 分钟（{depart}—{arrive}）", ride="{depart} {line}{origin} → {destination} {arrive}",
-               cancelled="（取消）", none="这段时间没查到班次；不能说没车（这一带或这段日期可能不在数据里）",
+               cancelled="（取消）", carpool_tag="（拼车线，不保证有车）", carpool_warning="拼车线，非固定班次，不保证有车",
+               none="这段时间没查到班次；不能说没车（这一带或这段日期可能不在数据里）",
                departures="查到 {start}—{end} 之间出发的 {count} 条；{end} 之后出发的没查",
                arrivals="查到 {start}—{end} 之间到达的 {count} 条；{start} 之前到达的没查",
                then="，换 ", direct="不用换车", changes="换 {count} 次车", leave="{leave} 出门，{changes}：{rides}；{reach} 到",
@@ -31,7 +32,9 @@ WORDS = {
                some_live="{lines} 是实时，其余按时刻表", basis="（{basis}）",
                resolved="{end}按 {name} 查（你写的是 {said}）", origin="起点", destination="终点", toward="（往 {headsign}）"),
     "en": dict(walk="walk {minutes} min ({depart}–{arrive})", ride="{depart} {line}{origin} → {destination} {arrive}",
-               cancelled=" (cancelled)", none="No connections found in this span; do not say there is no service (this area or date may not be in the data)",
+               cancelled=" (cancelled)", carpool_tag=" (carpool, not guaranteed)",
+               carpool_warning="Carpool line, not a guaranteed scheduled service",
+               none="No connections found in this span; do not say there is no service (this area or date may not be in the data)",
                departures="{count} found departing {start}–{end}; nothing searched after {end}",
                arrivals="{count} found arriving {start}–{end}; nothing searched before {start}",
                then=", then ", direct="no change", changes="{count} change(s)", leave="Leave {leave}, {changes}: {rides}; arrive {reach}",
@@ -61,15 +64,34 @@ def localized(itineraries: list[Itinerary], zone: tzinfo) -> list[Itinerary]:
                                      for leg in itinerary.legs]) for itinerary in itineraries]
 
 
-def leg_view(leg: Leg, zone: tzinfo) -> dict:
+def day_prefix(view: dict, language: str) -> str:
+    """Date prefix for a cross-day leg or connection (empty on the queried day)."""
+    offset = view.get("day_offset")
+    when_date = view.get("depart_date")
+    if not offset or not when_date:
+        return ""
+    if language == "zh":
+        return f"{when_date}（次日）" if offset == 1 else f"{when_date} "
+    return f"{when_date} (next day) " if offset == 1 else f"{when_date} "
+
+
+def leg_view(leg: Leg, zone: tzinfo, *, reference_date: date | None = None) -> dict:
     walk = leg.mode == "walk"
-    view = {"mode": leg.mode, "walk": walk, "line": None if walk else leg.line, "from": leg.origin, "to": leg.destination,
+    carpool = leg.mode == "carpool" or bool(leg.extra.get("carpool"))
+    view = {"mode": "carpool" if carpool else leg.mode, "walk": walk, "line": None if walk else leg.line,
+            "from": leg.origin, "to": leg.destination,
             "depart": clock(leg.depart, zone), "arrive": clock(leg.arrive, zone),
             "depart_at": stamp(leg.depart, zone), "arrive_at": stamp(leg.arrive, zone),
             "minutes": round((leg.arrive - leg.depart).total_seconds() / 60)}
     if not walk:
         view.update(platform=leg.platform, headsign=leg.extra.get("headsign"), operator=leg.extra.get("agencyName"),
                     real_time=bool(leg.extra.get("realTime")), cancelled=bool(leg.extra.get("cancelled")))
+        if carpool:
+            view.update(carpool=True, guaranteed=False)
+    if reference_date is not None:
+        depart_date = leg.depart.astimezone(zone).date()
+        if depart_date != reference_date:
+            view.update(depart_date=depart_date.isoformat(), day_offset=(depart_date - reference_date).days)
     return view
 
 
@@ -77,30 +99,44 @@ def leg_line(leg: dict, language: str, toward: bool = False) -> str:
     """One leg; with `toward`, a ride with a destination sign says which way it runs (“5B（往 Praterstern）”: the
     quality judge of 11-04 found a bus that stops both ways named without its direction)."""
     said = words(language)
+    depart = day_prefix(leg, language) + leg["depart"]
     if leg["walk"]:
-        return said["walk"].format(**leg)
+        return said["walk"].format(**dict(leg, depart=depart))
     sign = said["toward"].format(headsign=leg["headsign"]) if toward and leg.get("headsign") else ""
     named = f"{leg['line']}{sign}" if leg["line"] else sign.strip()
-    text = said["ride"].format(depart=leg["depart"], line=named + ("" if named.endswith("）") else " ") if named else "", origin=leg["from"],
+    if leg.get("carpool") or leg.get("mode") == "carpool":
+        named = (named + said["carpool_tag"]) if named else said["carpool_tag"].strip()
+    text = said["ride"].format(depart=depart, line=named + ("" if named.endswith("）") else " ") if named else "", origin=leg["from"],
                                destination=leg["to"], arrive=leg["arrive"])
     return text + (said["cancelled"] if leg["cancelled"] else "")
 
 
-def connection_view(itinerary: Itinerary, zone: tzinfo, language: str = "zh") -> dict:
-    legs = [leg_view(leg, zone) for leg in itinerary.legs]
+def connection_view(itinerary: Itinerary, zone: tzinfo, language: str = "zh", *, reference_date: date | None = None) -> dict:
+    said = words(language)
+    legs = [leg_view(leg, zone, reference_date=reference_date) for leg in itinerary.legs]
     rides = [leg for leg in legs if not leg["walk"]]
+    has_carpool = any(leg.get("carpool") or leg.get("mode") == "carpool" for leg in rides)
 
     def stop(leg, end):
         return None if leg is None else dict(stop=leg["from" if end == "depart" else "to"], time=leg[end], at=leg[f"{end}_at"],
                                              line=leg["line"])
 
-    return dict(leave=legs[0]["depart"], reach=legs[-1]["arrive"], leave_at=legs[0]["depart_at"], reach_at=legs[-1]["arrive_at"],
+    view = dict(leave=legs[0]["depart"], reach=legs[-1]["arrive"], leave_at=legs[0]["depart_at"], reach_at=legs[-1]["arrive_at"],
                 minutes=round((itinerary.arrive - itinerary.depart).total_seconds() / 60), rides=len(rides),
                 walk_minutes=sum(leg["minutes"] for leg in legs if leg["walk"]),
                 boards=stop(rides[0] if rides else None, "depart"), alights=stop(rides[-1] if rides else None, "arrive"),
                 cancelled=any(leg["cancelled"] for leg in rides), legs=legs,
                 summary="；".join(leg_line(leg, language) for leg in legs) if language == "zh"
                 else "; ".join(leg_line(leg, language) for leg in legs))
+    if has_carpool:
+        view.update(carpool=True, warning=said["carpool_warning"])
+    if reference_date is not None:
+        depart_date = itinerary.depart.astimezone(zone).date()
+        if depart_date != reference_date:
+            offset = (depart_date - reference_date).days
+            view.update(depart_date=depart_date.isoformat(), day_offset=offset, other_day=True,
+                        **({"next_day": True} if offset == 1 else {}))
+    return view
 
 
 def window(itineraries: list[Itinerary], zone: tzinfo, *, start: datetime | None = None, end: datetime | None = None,
@@ -115,10 +151,44 @@ def window(itineraries: list[Itinerary], zone: tzinfo, *, start: datetime | None
         first = min(itinerary.arrive for itinerary in itineraries)
         last = end or max(itinerary.arrive for itinerary in itineraries)
         key = "arrivals"
+        if first.astimezone(zone).date() != last.astimezone(zone).date():
+            start_str = first.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+            end_str = last.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+            return {"from": stamp(first, zone), "to": stamp(last, zone), "by": "arrival",
+                    "count": len(itineraries),
+                    "text": said[key].format(start=start_str, end=end_str, count=len(itineraries))}
     else:
         first = start or min(itinerary.depart for itinerary in itineraries)
         last = max(itinerary.depart for itinerary in itineraries)
         key = "departures"
+        ref_date = first.astimezone(zone).date()
+        other = [it for it in itineraries if it.depart.astimezone(zone).date() != ref_date]
+        if other:
+            same = [it for it in itineraries if it.depart.astimezone(zone).date() == ref_date]
+            next_dates = sorted({it.depart.astimezone(zone).date().isoformat() for it in other})
+            only_next = all((it.depart.astimezone(zone).date() - ref_date).days == 1 for it in other)
+            end_str = last.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+            if language == "zh":
+                day_word = "次日" if only_next else "跨日"
+                if same:
+                    last_same = clock(max(it.depart for it in same), zone)
+                    text = (f"查到 {ref_date.isoformat()} 当天 {len(same)} 条（最晚 {last_same}，当天之后没有更多班次），"
+                            f"另含{day_word} {len(other)} 条（{'、'.join(next_dates)}，至 {end_str}）；{end_str} 之后出发的没查")
+                else:
+                    text = (f"{ref_date.isoformat()} {clock(first, zone)} 之后当天没有查到更多班次；"
+                            f"查到的 {len(other)} 条均在{day_word}（{'、'.join(next_dates)}，至 {end_str}）；{end_str} 之后出发的没查")
+            else:
+                day_word = "the next day" if only_next else "later day(s)"
+                if same:
+                    last_same = clock(max(it.depart for it in same), zone)
+                    text = (f"Found {len(same)} on {ref_date.isoformat()} (latest {last_same}; no more departures that day) "
+                            f"and {len(other)} on {day_word} ({', '.join(next_dates)}, up to {end_str}); nothing searched after {end_str}")
+                else:
+                    text = (f"No more departures found on {ref_date.isoformat()} after {clock(first, zone)}; "
+                            f"all {len(other)} connection(s) found are on {day_word} ({', '.join(next_dates)}, up to {end_str}); "
+                            f"nothing searched after {end_str}")
+            return {"from": stamp(first, zone), "to": stamp(last, zone), "by": "departure",
+                    "count": len(itineraries), "same_day_count": len(same), "other_day_count": len(other), "text": text}
     return {"from": stamp(first, zone), "to": stamp(last, zone), "by": "arrival" if arrive_by else "departure",
             "count": len(itineraries),
             "text": said[key].format(start=clock(first, zone), end=clock(last, zone), count=len(itineraries))}
@@ -146,9 +216,11 @@ def basis_suffix(rides: list[dict], language: str = "zh") -> str:
 
 
 NOTE = {"zh": dict(timetable="以上交通时刻按时刻表，不是实时。",
-                   live="以上交通时刻是实时的。", mixed="以上标“实时”的是实时时刻，其余按时刻表。"),
+                   live="以上交通时刻是实时的。", mixed="以上标“实时”的是实时时刻，其余按时刻表。",
+                   carpool="标“拼车线”的是拼车网络，不是固定班次公交，不保证有车。"),
         "en": dict(timetable="The transit times above are timetable, not real time.",
-                   live="The transit times above are real time.", mixed="Rides marked real time are; the rest is the timetable.")}
+                   live="The transit times above are real time.", mixed="Rides marked real time are; the rest is the timetable.",
+                   carpool="Connections marked carpool are rideshare lines, not scheduled buses, and are not guaranteed.")}
 
 
 def result_note(connections: list[dict], language: str = "zh") -> str | None:
@@ -158,7 +230,11 @@ def result_note(connections: list[dict], language: str = "zh") -> str | None:
         return None
     live = [ride for ride in rides if ride.get("real_time")]
     said = NOTE.get(language, NOTE["en"])
-    return said["timetable"] if not live else (said["live"] if len(live) == len(rides) else said["mixed"])
+    base = said["timetable"] if not live else (said["live"] if len(live) == len(rides) else said["mixed"])
+    if any(view.get("carpool") or any(leg.get("carpool") or leg.get("mode") == "carpool" for leg in view.get("legs", []))
+           for view in connections):
+        return base + (" " if language == "en" else "") + said["carpool"]
+    return base
 
 
 def sentence(view: dict, language: str = "zh", toward: bool = False) -> str:
@@ -166,11 +242,16 @@ def sentence(view: dict, language: str = "zh", toward: bool = False) -> str:
     with `toward` its direction), the arrival, and whether the times are the timetable or real time."""
     said = words(language)
     rides = [leg for leg in view["legs"] if not leg["walk"]]
+    prefix = day_prefix(view, language)
     if not rides:
-        return said["walk_only"].format(minutes=view["minutes"], leave=view["leave"], reach=view["reach"])
+        text = said["walk_only"].format(minutes=view["minutes"], leave=view["leave"], reach=view["reach"])
+        return prefix + text if prefix else text
     shown = said["then"].join(leg_line(leg, language, toward) for leg in rides)
     changes = said["direct"] if len(rides) == 1 else said["changes"].format(count=len(rides) - 1)
-    text = said["leave"].format(leave=view["leave"], changes=changes, rides=shown, reach=view["reach"])
+    if language == "zh":
+        text = said["leave"].format(leave=prefix + view["leave"], changes=changes, rides=shown, reach=view["reach"])
+    else:
+        text = prefix + said["leave"].format(leave=view["leave"], changes=changes, rides=shown, reach=view["reach"])
     return text + basis_suffix(rides, language)
 
 

@@ -27,6 +27,55 @@ STATION_WORDS = {"hbf": "hbf", "hauptbahnhof": "hbf", "bahnhof": "bahnhof", "bah
                  "bf": "bahnhof", "station": "bahnhof"}
 HUB = re.compile(r"hauptbahnhof|bahnhof|bahnhst|\bhbf\b|\bbhf\b|busterminal|busbahnhof|\bzob\b|station|terminal", re.I)
 
+# Single-point recognition table for carpool / organized hitchhiking networks published as BUS in GTFS feeds
+# (not guaranteed fixed-timetable buses). Add new operator or line keywords here; matched case-insensitively
+# with a left word boundary against agency/route/line names (never stop names or headsigns, so a regular bus
+# serving a "P+R Covoiturage" stop is not misclassified).
+CARPOOL_TERMS: tuple[str, ...] = (
+    "covoit",
+    "carpool",
+    "rideshar",
+    "mitfahr",
+    "rezopouce",
+    "rezo pouce",
+    "auto-stop",
+    "autostop",
+    "blablacar daily",
+    "blablalines",
+    "karos",
+    "klaxit",
+)
+_CARPOOL_CHECK_MODES = frozenset({"BUS", "COACH", "FLEX", "OTHER", "ODM", "ON_DEMAND", "CARPOOL"})
+
+
+def _fold_ascii(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)).casefold()
+
+
+def is_carpool_text(text: str | None) -> bool:
+    if not text:
+        return False
+    folded = _fold_ascii(str(text))
+    return any(re.search(rf"(?<![a-z0-9]){re.escape(term)}", folded) for term in CARPOOL_TERMS)
+
+
+def is_carpool_leg(item: dict) -> bool:
+    """Whether a raw MOTIS leg is a carpool/rideshare line rather than a guaranteed fixed-timetable service."""
+    raw_mode = str(item.get("mode") or "").upper()
+    if raw_mode == "CARPOOL":
+        return True
+    if raw_mode not in _CARPOOL_CHECK_MODES:
+        return False
+    return any(
+        is_carpool_text(item.get(field))
+        for field in ("agencyName", "displayName", "routeShortName", "routeLongName", "tripShortName")
+    )
+
+
+def is_carpool(itinerary: Itinerary) -> bool:
+    """Whether an itinerary uses any carpool/rideshare leg."""
+    return any(leg.mode == "carpool" or bool(leg.extra.get("carpool")) for leg in itinerary.legs)
+
 
 def usage_path() -> Path:
     """Where the route searches of the last 24 hours are counted across processes: TRIPWRIGHT_TRANSITOUS_USAGE, else
@@ -336,13 +385,17 @@ def normalize(payload, tz):
                       (depart.astimezone(timezone.utc) + timedelta(seconds=item["duration"])).astimezone(tz))
             if arrive.timestamp() < depart.timestamp():
                 raise ValueError("Negative upstream leg duration")
+            carpool = is_carpool_leg(item)
+            extra = {key: item[key] for key in ("headsign", "agencyName", "realTime", "cancelled", "reservation", "alerts")
+                     if key in item and (key != "headsign" or headsign(item[key]))}
+            if carpool:
+                extra["carpool"] = True
             legs.append(Leg(
-                mode=item["mode"].lower(), origin=item["from"]["name"], destination=item["to"]["name"],
+                mode="carpool" if carpool else item["mode"].lower(), origin=item["from"]["name"], destination=item["to"]["name"],
                 depart=depart, arrive=arrive,
                 line=item.get("displayName") or item.get("routeShortName") or item.get("tripShortName"),
                 platform=item["from"].get("track") or item["from"].get("scheduledTrack"),
-                extra={key: item[key] for key in ("headsign", "agencyName", "realTime", "cancelled", "reservation", "alerts")
-                       if key in item and (key != "headsign" or headsign(item[key]))}))
+                extra=extra))
             previous = arrive
         if not legs or legs[0].depart.timestamp() != start.timestamp() or legs[-1].arrive.timestamp() != end.timestamp():
             raise ValueError("Incomplete upstream itinerary")
@@ -575,8 +628,17 @@ class TransitousProvider(HTTPProvider):
         when = when.replace(tzinfo=tz) if when.tzinfo is None else when.astimezone(tz)
         result = await self._search("plan", origin, destination, when, arrive_by=arrive_by, limit=limit,
                                     fresh=fresh, walk_min=walk_min, extra={}, tz=tz, resolved_ends=resolved_ends)
-        ordered = sorted(result.value, key=lambda itinerary: (itinerary.arrive if arrive_by else itinerary.depart).timestamp(), reverse=arrive_by)[:limit]
-        return replace(result, value=sorted(ordered, key=lambda itinerary: itinerary.depart.timestamp()))
+
+        def _pick_key(itinerary: Itinerary):
+            stamp = (itinerary.arrive if arrive_by else itinerary.depart).timestamp()
+            return (is_carpool(itinerary), -stamp if arrive_by else stamp)
+
+        ordered = sorted(result.value, key=_pick_key)[:limit]
+        chosen = sorted(ordered, key=lambda itinerary: (is_carpool(itinerary), itinerary.depart.timestamp()))
+        query_day = when.astimezone(tz).date()
+        other_days = sorted({it.depart.astimezone(tz).date().isoformat() for it in chosen if it.depart.astimezone(tz).date() != query_day})
+        meta = dict(result.meta, query_date=query_day.isoformat(), **({"other_days": other_days} if other_days else {}))
+        return replace(result, value=chosen, meta=meta)
 
     @budgeted
     async def day(self, origin, destination, day: str, *, timezone_name=None, fresh=False, walk_min=None):
@@ -589,7 +651,7 @@ class TransitousProvider(HTTPProvider):
         result = await self._search("day", origin, destination, start, arrive_by=False, limit=5,
                                     fresh=fresh, walk_min=walk_min, extra=extra, tz=tz)
         seen, output = set(), []
-        for itinerary in sorted(result.value, key=lambda item: (item.depart.timestamp(), item.arrive.timestamp())):
+        for itinerary in sorted(result.value, key=lambda item: (is_carpool(item), item.depart.timestamp(), item.arrive.timestamp())):
             key = (itinerary.depart.timestamp(), itinerary.arrive.timestamp(), tuple(leg.line for leg in itinerary.legs))
             if itinerary.depart.date() == parsed and key not in seen:
                 seen.add(key)
