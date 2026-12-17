@@ -142,8 +142,20 @@ def _context(service: Tripwright, owner: str, *, language: str | None = None, no
                 today=by_date.get(clock.date().isoformat()),
                 upcoming=next((day for day in days if day["date"] > clock.date().isoformat()), None),
                 actions=[booking for booking in trip.get("bookings", []) if booking["status"] in ("to_buy", "to_book", "to_contact")],
-                decisions=decisions, undecided=service.store.all("undecided", owner),
-                pending=service.store.all("pending_checks", owner),
+                decisions=decisions, undecided=[question for question in service.store.all("undecided", owner)
+                                                if question.get("status") in ("open", "pending")],
+                deciding=sorted(
+                    [check for check in service.store.all("pending_checks", owner)
+                     if check.get("status") == "open" and check.get("urgency")],
+                    key=lambda check: (
+                        check.get("urgency") != "now",
+                        not bool(check.get("cost_of_delay")),
+                        check.get("urgency") == "passive",
+                        str(check.get("due_at") or ""),
+                    ),
+                ),
+                pending=[check for check in service.store.all("pending_checks", owner)
+                         if check.get("status") == "open" and not check.get("urgency")],
                 attention=[check for check in checks.get("checks", []) if check["status"] != "passed"])
 
 
