@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import AfterValidator, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from tripwright import consider
+from tripwright import consider, policy
 from tripwright.consider import CONFLICTS_USER, SETTING, USER_LAYER
 from tripwright.evidence import uncounted
 from tripwright.events import Events
@@ -208,7 +208,7 @@ class PendingCheck(Model):
     subject: list[str] = Field(min_length=1)
     scope: Scope = Field(default_factory=Scope)
     source: Source
-    status: Literal["open", "verified", "unverified", "revised"] = "open"
+    status: Literal["open", "verified", "unverified", "revised", "resolved"] = "open"
     result: str | None = None
     evidence_ids: list[str] = Field(default_factory=list)
     consequence: str
@@ -217,6 +217,54 @@ class PendingCheck(Model):
         "Q20: other names of what this check is about (local spelling, Chinese name), given by the host at ingest."))
     asks: list[str] = Field(default_factory=list, description=(
         "Q20: ways the user may ask about this check, given by the host at ingest."))
+    # The three-tier asking model (W-2, 2026-12-17, revised 10:34): urgency None (every check stored before it
+    # existed) stays a plain verification check — never asked, never on the page's pending-decision list.
+    # cost_of_delay=True (tickets to buy, stays to book, free-cancel deadlines, sell-out risk) sets ask_after to now
+    # at ingest (no deferral), asks once on the next user turn, and re-asks only when material facts change (resetting
+    # asked_count to 0) or inside DEADLINE_REASK_WINDOW (48 h) before the deadline. Non-cost-of-delay "scheduled"
+    # waits for ask_after (default due_at - SCHEDULED_DEFAULT_LEAD) and drops to "passive" after one unanswered ask.
+    urgency: Literal["now", "scheduled", "passive"] | None = Field(default=None, description=(
+        "None (default): a fact to verify, not a question to the user. now: asked in this answer (blocks it or "
+        "deadline within ~48 h). scheduled: asked once after ask_after (immediate when cost_of_delay=true, else "
+        "default due_at - 48 h) on a user turn. passive: never asked; shown on the trip page until resolved."))
+    cost_of_delay: bool = Field(default=False, description=(
+        "True when waiting has a real cost (tickets to buy, stays to book, free-cancellation deadline, sell-out risk): "
+        "ask_after defaults to now (no deferral); re-asked only if material facts change or within 48 h of deadline."))
+    ask_after: IsoTime | None = Field(default=None, description=(
+        "Earliest time a scheduled check may be asked; immediate when cost_of_delay=true, else due_at minus 48 h."))
+    asked_count: int = 0
+    asked_at: IsoTime | None = None
+    default_choice: str | None = Field(default=None, description=(
+        "What the plan follows while the user has not answered; asked with the question and shown on the page."))
+    topic: str | None = Field(default=None, description=(
+        "What this check is about: a question id (Q-…), a 'kind:id' target (decision:D-…, block:…, booking:…), or a "
+        "slug shared with its mutually exclusive branches. Settling one of a topic resolves them all."))
+    facts: dict[str, Any] = Field(default_factory=dict, description=(
+        "Current facts reported with the reminder (e.g. price, read_at, availability, free_cancel_until, trend). "
+        "Updating material facts via propose/commit resets asked_count to 0 so the next user turn mentions it once."))
+    asked_facts: dict[str, Any] | None = None
+    asked_due_at: IsoTime | None = None
+    deadline_reminded: bool = False
+
+
+_FACT_TIMESTAMPS = frozenset({"read_at", "checked_at", "fetched_at"})
+
+
+def material_facts(facts: dict | None, due_at: str | None = None) -> dict:
+    """Substantive reminder facts (price, availability, free_cancel_until, deadline, ...), excluding read timestamps
+    so re-checking an unchanged price does not re-trigger asking."""
+    base = {k: v for k, v in (facts or {}).items() if k not in _FACT_TIMESTAMPS}
+    if due_at:
+        base["_due_at"] = due_at
+    return base
+
+
+class PendingCheckUpdate(Model):
+    """Update facts, deadline or default on an open pending check; material fact changes reset asked_count to 0."""
+    id: str = Field(description="ID of an open pending check, e.g. P-261031-k3f9qa.")
+    facts: dict[str, Any] | None = None
+    due_at: IsoTime | None = None
+    default_choice: str | None = None
 
 
 class Relation(Model):
@@ -227,7 +275,7 @@ class Relation(Model):
 
 class Resolution(Model):
     id: str = Field(description="ID of an open pending check, e.g. P-261031-k3f9qa.")
-    status: Literal["verified", "unverified", "revised"]
+    status: Literal["verified", "unverified", "revised", "resolved"]
     result: str = Field(min_length=1, description="What was found; required to close the check.")
     evidence_ids: list[str] = Field(default_factory=list, description="Evidence IDs; verified needs current first-hand evidence.")
 
@@ -335,6 +383,7 @@ class Changes(Model):
     facts: list[Fact] = Field(default_factory=list)
     decisions: list[Decision] = Field(default_factory=list)
     pending_checks: list[PendingCheck] = Field(default_factory=list)
+    update_pending: list[PendingCheckUpdate] = Field(default_factory=list, description="Update facts/deadline on open pending checks (resets asked_count when material facts change).")
     resolve_pending: list[Resolution] = Field(default_factory=list, description="Close open pending checks: {id, status, result, evidence_ids}.")
     retract_interpretation: list[str] = Field(default_factory=list)
     relate: list[Relation] = Field(default_factory=list, description=(
@@ -1467,6 +1516,13 @@ class Ledger:
                     operations["decisions"].append(dict(id=decision.id, **self._said(owner, decision.source, proposal), must=decision.must,
                                                         paths=paths, locks=paths if decision.must else [], replaces=replaced,
                                                         **(dict(refused=refused) if refused else {})))
+                # W-2 settle gate: recording this decision settles every pending item and question on its topic —
+                # its own id and the ids it replaces, so an "undecided about decision D" resolves when D is revised
+                from tripwright.decide import settle
+                settle(self.store, owner, topics={decision.id, f"decision:{decision.id}",
+                                                  *(entry["decision"] for entry in replaced),
+                                                  *(f"decision:{entry['decision']}" for entry in replaced)},
+                       result=f"decided by {decision.id}", event=decision.source.event, at=now())
             operations["stable"] = self._stable_plan(owner, changes, proposal)
             for report in changes.reports:
                 operations["reports"].append(self._report(owner, report, proposal))
@@ -1477,13 +1533,28 @@ class Ledger:
             for answer in changes.confirm_corrections:
                 operations["confirmations"].append(self._confirm(owner, answer, proposal))
                 changed += [answer.id, *(entry["decision"] for entry in operations["confirmations"][-1]["amended"])]
+            at_now = at or now()
             for pending in changes.pending_checks:
                 pending.source = self._source(owner, pending.source)
                 if pending.status != "open":
                     raise ValueError("New pending checks start open; close them with evidence")
+                if pending.cost_of_delay:
+                    if pending.urgency is None:
+                        pending.urgency = "scheduled"
+                    if pending.ask_after is None:
+                        pending.ask_after = (aware(at_now) + policy.COST_OF_DELAY_DEFER).isoformat()
                 self.store.put("pending_checks", owner, pending.model_dump(mode="json"), insert=True)
                 self._audit(owner, pending.source.event, "record_pending", pending.id)
                 changed.append(pending.id)
+            for patch in changes.update_pending:
+                pending = self.store.get("pending_checks", owner, patch.id)
+                if pending["status"] != "open":
+                    raise ValueError(f"Pending check {patch.id} is already closed as {pending['status']}")
+                self._apply_pending_fact_patch(owner, pending, facts=patch.facts, due_at=patch.due_at,
+                                               default_choice=patch.default_choice)
+                changed.append(pending["id"])
+            if plan:
+                self._sync_booking_pending_checks(owner, plan, event=answered, at=at_now)
             for resolution in changes.resolve_pending:
                 pending = self.store.get("pending_checks", owner, resolution.id)
                 status = resolution.status
@@ -1502,6 +1573,12 @@ class Ledger:
                 pending.update(status=status, result=resolution.result, evidence_ids=evidence_ids)
                 self.store.put("pending_checks", owner, pending)
                 self._audit(owner, pending["source"]["event"], "close_pending", pending["id"], {"status": status})
+                # W-2 settle gate: closing one branch resolves the whole topic's siblings
+                if pending.get("topic"):
+                    from tripwright.decide import settle
+                    settle(self.store, owner, topics={pending["topic"]},
+                           result=f"closed with {pending['id']} ({status})",
+                           event=pending["source"]["event"], at=now())
             for relation in changes.relate:
                 self._relate(owner, relation)
             for answer in changes.carry:
@@ -1571,18 +1648,111 @@ class Ledger:
             self._question(owner, Item.model_validate(first), "Two readings in one message (declared by the host): clarify which one is meant",
                            [second["id"]], options=[first["text"], second["text"]])
 
-    def possible_contradictions(self, owner: str, items: list[dict] | None = None) -> list[dict]:
-        """Open possible-contradiction notices among active items, or those touching the given items."""
+    def _apply_pending_fact_patch(self, owner: str, pending: dict, *, facts: dict | None = None,
+                                  due_at: str | None = None, default_choice: str | None = None) -> bool:
+        """Merge updated facts/deadline onto an open PendingCheck and reset asked_count when material facts change."""
+        baseline_facts = pending.get("asked_facts") if pending.get("asked_facts") is not None else (pending.get("facts") or {})
+        baseline_due = pending.get("asked_due_at") or pending.get("due_at")
+        new_facts = dict(pending.get("facts") or {})
+        if facts:
+            new_facts.update(facts)
+        new_due = due_at if due_at is not None else pending.get("due_at")
+        if default_choice is not None:
+            pending["default_choice"] = default_choice
+        changed_material = material_facts(baseline_facts, baseline_due) != material_facts(new_facts, new_due)
+        pending["facts"] = new_facts
+        if due_at is not None:
+            pending["due_at"] = due_at
+        if changed_material:
+            pending["asked_count"] = 0
+            if pending.get("cost_of_delay") and pending.get("urgency") == "passive":
+                pending["urgency"] = "scheduled"
+            old_dl = (baseline_facts or {}).get("free_cancel_until") or baseline_due
+            new_dl = new_facts.get("free_cancel_until") or new_due
+            if old_dl != new_dl:
+                pending["deadline_reminded"] = False
+        self.store.put("pending_checks", owner, pending)
+        self._audit(owner, pending["source"]["event"], "update_pending", pending["id"], {"facts_changed": changed_material})
+        return changed_material
+
+    def _sync_booking_pending_checks(self, owner: str, plan: dict, *, event: str | None, at: str) -> None:
+        """Keep booking-linked PendingChecks (`topic == 'booking:<id>'`) in sync when propose/commit updates bookings:
+        settling a bought/booked/cancelled booking resolves its checks; changing a fare resets asked_count."""
+        from tripwright.decide import settle
+
+        bookings = {b["id"]: b for b in (plan.get("bookings") or []) if isinstance(b, dict) and b.get("id")}
+        if not bookings:
+            return
+        for booking_id, booking in bookings.items():
+            topic = f"booking:{booking_id}"
+            status = booking.get("status")
+            if status in ("bought", "booked", "cancelled"):
+                settle(self.store, owner, topics={topic}, result=f"booking {booking_id} {status}",
+                       event=event or "", at=at)
+                continue
+            fares_list = [f for f in (booking.get("fares") or []) if isinstance(f, dict) and f.get("amount_per_person") is not None]
+            if not fares_list:
+                continue
+            def _fmt_amount(val: Any) -> str:
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    return str(int(val)) if float(val).is_integer() else f"{float(val):g}"
+                return str(val)
+
+            fare_summary = "; ".join(f"{_fmt_amount(f['amount_per_person'])} {f.get('currency') or ''}".strip() for f in fares_list)
+            for pending in self.store.all("pending_checks", owner):
+                if pending.get("status") == "open" and pending.get("topic") == topic and pending.get("cost_of_delay"):
+                    current_price = (pending.get("facts") or {}).get("price")
+                    if current_price != fare_summary:
+                        self._apply_pending_fact_patch(owner, pending, facts={"price": fare_summary})
+
+    def possible_contradictions(self, owner: str, items: list[dict] | None = None, *, subject: list[str] | None = None,
+                                scope: Scope | dict | None = None, places: set[str] | None = None,
+                                dates: set[str] | None = None, limit: int | None = None) -> list[dict]:
+        """Open possible-contradiction notices among active items, or those touching the given items. With
+        `subject`/`scope`/`places`/`dates` (a turn's people, dates and places) only notices relevant to them come
+        back, prioritized by direct date/place match and capped at `limit` — the turn's size diet (W-2, 2026-12-17);
+        `state(view='ledger')` or an unlimited call still gets the full list."""
         active = {item["id"]: item for item in self.store.all("items", owner) if item["status"] == "active"}
-        notices, seen = [], set()
+        bounds = Scope.model_validate(scope) if scope is not None else None
+        place_set = {str(p).casefold() for p in (places or ()) if p and p != "*"}
+        date_objs = []
+        for raw in dates or ():
+            try:
+                date_objs.append(date.fromisoformat(str(raw)))
+            except ValueError:
+                pass
+        ranked: list[tuple[int, int, dict]] = []
+        seen = set()
         for item in items if items is not None else active.values():
             for other_id in item.get("relations", {}).get(POSSIBLE, []):
                 pair = frozenset((item["id"], other_id))
                 if item["id"] in active and other_id in active and pair not in seen:
                     seen.add(pair)
                     first, second = sorted((active[item["id"]], active[other_id]), key=lambda record: list(active).index(record["id"]))
-                    notices.append(contradiction_notice(first, second))
-        return notices
+                    notice = contradiction_notice(first, second)
+                    if subject is not None and not people_overlap(notice["subject"], subject or ["*"]):
+                        continue
+                    n_scope = Scope.model_validate(notice["scope"])
+                    if bounds is not None and not overlaps(n_scope, bounds):
+                        continue
+                    direct_match = 0
+                    if place_set:
+                        n_place = (n_scope.place or "*").casefold()
+                        if n_place != "*":
+                            if n_place not in place_set:
+                                continue
+                            direct_match += 1
+                    if date_objs:
+                        if n_scope.start is not None or n_scope.end is not None:
+                            lo = n_scope.start or date.min
+                            hi = n_scope.end or date.max
+                            if not any(lo <= d <= hi for d in date_objs):
+                                continue
+                            direct_match += 1
+                    ranked.append((-direct_match, len(ranked), notice))
+        ranked.sort(key=lambda entry: (entry[0], entry[1]))
+        notices = [entry[2] for entry in ranked]
+        return notices[:limit] if limit is not None else notices
 
     def current(self, owner: str, *, at: str | None = None) -> dict:
         at = at or now()

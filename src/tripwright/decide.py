@@ -143,6 +143,54 @@ def pending_questions(store, owner: str) -> list[dict]:
                   key=lambda question: question.get("since") or "")
 
 
+def settle(store, owner: str, *, topics: set, result: str, event: str, at: str) -> list:
+    """A branch was settled: every open pending check and every open or queued question on the same topic resolves
+    (W-2, 2026-12-17 — the new terminal status `resolved`, so a decided matter is never asked again). `topics` is a
+    set of identifiers the settled thing is known by: a question id, a decision id, a conflict target as
+    'key:value' or a bare id, or a shared slug a host wrote as a check's `topic`. Resolving an item pulls its own
+    topic and conflict target into the set, so same-topic and mutually exclusive siblings go together. Returns the
+    resolved ids."""
+    topics = {str(topic) for topic in topics if topic}
+    resolved, seen = [], set()
+    changed = True
+    while changed:
+        changed = False
+        for check in store.all("pending_checks", owner):
+            if check["id"] in seen or check.get("status") != "open":
+                continue
+            if (check.get("topic") or "") not in topics:
+                continue
+            check.update(status="resolved", result=result, resolved_event=event, resolved_at=at)
+            store.put("pending_checks", owner, check)
+            resolved.append(check["id"])
+            seen.add(check["id"])
+            if check.get("topic"):
+                topics.add(check["topic"])
+            changed = True
+        for question in store.all("undecided", owner):
+            if question["id"] in seen or question.get("status") not in ("open", "pending"):
+                continue
+            target = (question.get("conflict") or {}).get("target") or {}
+            known = {question["id"], question.get("topic"),
+                     *(f"{key}:{value}" for key, value in target.items()), *target.values()}
+            if not (set(str(k) for k in known if k) & topics):
+                continue
+            question.update(status="resolved", resolved_event=event, resolved_at=at)
+            store.put("undecided", owner, question)
+            resolved.append(question["id"])
+            seen.add(question["id"])
+            topics |= {str(k) for k in known if k}
+            changed = True
+    return resolved
+
+
+def question_topics(question: dict) -> set:
+    """The identifiers a decided question is known by in `settle`: its own id and its conflict target both ways."""
+    target = (question.get("conflict") or {}).get("target") or {}
+    return {question["id"], *(f"{key}:{value}" for key, value in target.items()), *target.values(),
+            *([question["topic"]] if question.get("topic") else [])}
+
+
 def answer(store, owner: str, event_id: str, received_at: str, aware) -> dict:
     """The user's next message after a question was asked is the answer to the one question that is open: mark that
     question answered by this message, and move the earliest pending question to open so the same turn asks it — one
@@ -155,6 +203,9 @@ def answer(store, owner: str, event_id: str, received_at: str, aware) -> dict:
             question.update(status="answered", answer_event=event_id, answered_at=received_at)
             store.put("undecided", owner, question)
             answered.append(question)
+            # W-2 settle gate: the question's topic and its mutually exclusive branches leave the ask pool at once
+            settle(store, owner, topics=question_topics(question), result=f"answered by {event_id}",
+                   event=event_id, at=received_at)
     if answered:
         waiting = pending_questions(store, owner)
         if waiting:

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
-from tripwright import agents, consider, packs, version_brief
+from tripwright import agents, consider, packs, policy, version_brief
 from tripwright import locks as lock_paths
 from tripwright.flow import FULL, PLANNING, SHORT_ROAD, Flow
 from tripwright.checks import check_plan, departure_clock
@@ -53,6 +53,12 @@ WORK_NOTES = dict(
 # on, plan times and services go as archived and unchecked, and the second part is its own message (the user, 2026-10-29:
 # “你先给我终端输出我现在的走法”).
 SEPARATE_PARTS = dict(zh="第二段另发一条，两段标题不并进一条。", en="The second part is its own message.")
+# Channels that cannot run a background agent (the "B" hosts): when checking is going to run past ~90 s, the one
+# permitted exception to "the answer itself, never a work note" is a single progress line, sent once (W-2, 2026-12-17).
+PROGRESS_LINE = dict(
+    zh="后台跑不动的渠道：核查要超过约 90 秒时，允许发一行进度（只发这一次，别的等待不喊话）。",
+    en="On a channel that cannot run background work: when the check runs past ~90 s, one progress line is allowed — "
+       "once, the only exception to no work notes.")
 FIRST_ARCHIVED = dict(
     zh="第一段里的存档时刻与车次（末班、最晚、硬节点）一律写“存档写 X，还没核”，不当结论；问最晚、末班时第一段只给存档值加“没核”，"
        "结论放第二段。",
@@ -65,8 +71,8 @@ ROAD_OPENING = dict(
 # Answer before saving (the user, 2026-10-29: “你先给我终端输出我现在的走法，然后再去更新网站”; baseline 2026-11-19: 8 of 15
 # saves came before the first text). The order of the messages and calls, not a claim that a save already happened.
 SAY_BEFORE_SAVE = dict(
-    zh="先说后存：先在对话里把走法或答案给用户，再 propose/commit；存和更新页面都在回答之后。",
-    en="Answer first: give the walk or the answer in the conversation, then propose/commit; the save and page follow.")
+    zh="先说后存，次序固定：第一段先答→后台取证→propose→改计划交核对员→commit→第二段（存和更新页在第一段后）。",
+    en="Answer first, fixed order: first part → background check → propose → verifier if changed → commit → second part (save/page follow).")
 PLAN_VENUES = dict(
     zh="方案里排了的场馆、缆车、景点等必去处，营业时间与门票价先查一手来源（官网），用 web_evidence（营业时间带回执里的 target）记下再写进方案；查不到的写“没核”。",
     en="For planned venues, cable cars or sights, check official hours and ticket prices and record via web_evidence (with the receipt's target for hours) first, or mark unchecked.")
@@ -146,14 +152,14 @@ REPLY_IN_ENGLISH = "Reply in English: translate the stored text you use; keep pl
 # of 2026-11-11). What comes after waits in after_first_part.
 SEND_AND_END = dict(
     zh="先把 first_part.text 原样发出，作为这一条回复的第一条、也是唯一一条消息，末行是 first_part.later，然后结束这一条；"
-       "发之前不调别的工具、不写别的字。第二段另发一条，两段标题不并进一条。" + WORK_NOTES["zh"] +
-       "能在后台派 researcher 的：唯一可以先做的是在后台派它去查，然后照样原样发出 first_part.text（不加 later 那一行），"
-       "不另写“正在查”这类话；它的报告回来后写第二段。",
+       "发之前不调别的工具、不派子代理、不写别的字。第二段另发一条，两段标题不并进一条。" + WORK_NOTES["zh"] +
+       "能在后台派 researcher 的：先原样发出 first_part.text（不加 later 那一行），随即在后台派它去查并结束这一条，"
+       "不另写“正在查”这类话；它的报告回来后写第二段。" + PROGRESS_LINE["zh"],
     en="Send first_part.text as it is as this reply's first and only message, its last line first_part.later, then end the "
-       "reply; call no other tool and write nothing else first. The second part is its own message; both headings never in one. "
+       "reply; call no other tool, dispatch no subagent and write nothing else first. The second part is its own message; both headings never in one. "
        + WORK_NOTES["en"] +
-       " A background researcher, if you can dispatch one, goes first; then send first_part.text as it is all the same and "
-       "add no “still checking” sentence; its report starts the second part.")
+       " With a background researcher: send first_part.text as it is all the same (without later), then dispatch it in the background and end the reply, "
+       "adding no “still checking” sentence; its report starts the second part. " + PROGRESS_LINE["en"])
 # A first part quotes stored text as written. On a trip stored in Chinese an English one came out half Chinese
 # (2026-11-11), so the host translates that one; every other first part is still sent as it is.
 SEND_IN_ENGLISH = SEND_AND_END["en"].replace("as it is all the same", "that way all the same").replace(
@@ -819,7 +825,8 @@ class Tripwright:
              native_ref: str | None = None, channel: str = "conversation", subject: list[str] | None = None,
              scope: dict | None = None, scenario: str = "plan", focus_keys: list[str] | None = None,
              exclude_keys: list[str] | None = None, speaker: str | None = None, record: dict | None = None,
-             new_trip: str | None = None, trip: str | None = None, points: list | None = None) -> dict:
+             new_trip: str | None = None, trip: str | None = None, points: list | None = None,
+             from_user: bool = True) -> dict:
         self.bound(owner)
         language = message_language(text)
         if trip and new_trip and trip != new_trip:
@@ -917,7 +924,7 @@ class Tripwright:
                 # records none of it (standing.py); the reply says what was recorded, and an undo takes it back.
                 own = [item.get("quote") for item in self.store.all("items", owner)
                        if (item.get("source") or {}).get("event") == event_id]
-                said = standing.items(text, event_id, recorded_quotes=own)
+                said = standing.items(text, event_id, recorded_quotes=own) if from_user else []
                 if said:
                     try:
                         with self.store.attempt():
@@ -938,7 +945,9 @@ class Tripwright:
                 if ineffective:
                     recorded = dict(recorded, not_in_effect=ineffective)
                 # What the last turn asked and this message leaves unanswered takes its default (M1, R-58, R-67).
-                silent = consider.defaults(self.store, owner, self._asked(owner, event_id), record_input, at=now(), language=language)
+                # Non-user turns (wake-up, upgrade, reconnect, researcher report) never count as user silence.
+                silent = (consider.defaults(self.store, owner, self._asked(owner, event_id), record_input, at=now(), language=language)
+                          if from_user else [])
                 if silent:
                     recorded = dict(recorded, defaulted=silent)
                 self.ledger.ensure_profile(owner)
@@ -978,7 +987,11 @@ class Tripwright:
             anchors = self._hard_nodes(owner, plan, subject, scope, at, language=language)
             write = self.write_ref(owner, op)
             pending = memory.pending_entries(self.store, owner)
-            possible = self.ledger.possible_contradictions(owner, context["bundle"]["items"])
+            turn_places, turn_dates = self._turn_places_and_dates(plan, scope, points, text)
+            possible = self.ledger.possible_contradictions(owner, context["bundle"]["items"], subject=subject,
+                                                           scope=scope, places=turn_places or None,
+                                                           dates=turn_dates or None,
+                                                           limit=policy.POSSIBLE_CONTRADICTIONS_LIMIT)
             response = dict(now=self._clock(owner, at, language), request_id=receipt.get("request_id", request_id),
                             receipt=receipt, ctx_id=context_id, base_version=current["number"],
                             snapshot=context["snapshot"],
@@ -1007,7 +1020,8 @@ class Tripwright:
                                   record=dict(carry=[dict(id=entry["id"], status="confirmed or not_used") for entry in pending])))
             told = packs.point_facts(self.store, owner, plan or None, points, anchors, at, language,
                                      person=packs.asker(plan, speaker, subject), words=text) if points is not None and plan else None
-            first = self._quick_first(text, scenario, response["now"], anchors, plan or None, told, language=language)
+            first = (self._quick_first(text, scenario, response["now"], anchors, plan or None, told, language=language)
+                     if from_user else None)
             # A road question with no draft to send opens with a short message instead (round 4 review): the user waits
             # for the walk, not for the lookups. "Road" is the quick scenario or the words of a latest/missed question.
             road = bool(not first and (scenario == "quick" or first_part.asks_latest(text)
@@ -1022,12 +1036,22 @@ class Tripwright:
             cut = recalled["cut"]  # counted before the opening takes its lines out of found: those lines carry the mark too
             recalled = {key: value for key, value in recalled.items() if key != "cut"}
             held = bool(recalled["found"] or recalled.get("catalog"))  # the repository held something (in recall or the opening)
-            decision = decide.answer(self.store, owner, event_id, receipt["received_at"], aware)
+            # W-2: only a message from the user answers an open question — an inspection or system turn must not
+            # consume it, and it asks nothing
+            decision = (decide.answer(self.store, owner, event_id, receipt["received_at"], aware) if from_user
+                        else dict(answered=[], opened=[]))
             decided, opened = decision["answered"], decision["opened"]
             for question in opened:  # the question that waited its turn is asked in this answer, once
                 asked.append(dict(id=question["id"], say=question["say"], default=question["default"],
                                   options=question.get("options"), recommended=question.get("recommended"),
+                                  urgency="now",
                                   then=DECIDED_LEAD[language]))
+            # W-2 urgency filter (computed in consider.pending_asks): `ask` holds only what blocks this turn or reached
+            # its ask moment; non-user turns always return `ask == []` and touch no pending check's asked_count.
+            if not from_user:
+                asked = []
+            else:
+                asked += consider.pending_asks(self.store, owner, at, subject=subject, scope=scope, from_user=from_user)
             if opening is not None and recalled["found"]:
                 # what the repository holds beyond the ledger (the ledger is in consider): places, plan, bookings, checks
                 shown = recall.lines(recalled, language, limit=2, kinds=("place", "plan", "booking", "web", "lookup", "said"))
@@ -1038,9 +1062,8 @@ class Tripwright:
             context.update(points=packs.point_record(told),
                            frame=dict(scenario=scenario, asks_latest=first_part.asks_latest(text)),
                            request_id=request_id, promises_second=bool(first), first_text=first["text"] if first else None,
-                           continues=None,
-                           asked=[*(context.get("asked") or []),
-                                  *[dict(id=question["id"], scope=question.get("scope", {})) for question in opened]])
+                           continues=None, from_user=from_user,
+                           asked=[dict(id=question["id"], scope=question.get("scope", {})) for question in asked])
             self.store.put("contexts", owner, context)
             instructions = self._next(considered, asked, recorded, first=first, second_title=second_title,
                                       latest=first_part.asks_latest(text),
@@ -1303,9 +1326,10 @@ class Tripwright:
 
     def _quick_first(self, text: str, scenario: str, clock: dict, anchors: list[dict], plan: dict | None,
                      told: dict | None, *, language: str | None = None) -> dict | None:
-        """A quick first part only when stored data answers at least one named point, or, when the host could use none
-        of its points, when the service itself reads an intent of the trip in the message."""
-        if scenario != "quick" or told is None or not plan:
+        """A first part whenever stored data answers at least one named point (W-2, 2026-12-17: no longer a
+        `scenario=="quick"` privilege — outside quick a stored place or route the message asks about gives a
+        `[存档未核]` excerpt) or, in quick only, when the service reads an intent of the trip in the message."""
+        if scenario == "system" or told is None or not plan:
             return None
 
         def useful(point):
@@ -1329,6 +1353,10 @@ class Tripwright:
         unread = bool(told["points"]) and all(point["kind"] == "other" for point in told["points"])
         missed = None
         if not any(useful(point) for point in told["points"]):
+            if scenario != "quick":
+                # outside quick the first part comes only from a stored hit on a named point — the service never
+                # guesses an intent there
+                return None
             # the second intent: a missed connection, answered only with what the plan stores for that leg
             missed = first_part.MISSED.search(text) and packs.missed_leg(plan, clock["date"], clock["time"], told.get("person"),
                                                                          language or self.language)
@@ -1351,7 +1379,11 @@ class Tripwright:
         if not kept:
             return None
         language = message_language(text)
-        lines = [FIRST_TITLES[language], *kept[:7]]
+        title = FIRST_TITLES[language]
+        if scenario != "quick":
+            # a stored excerpt outside quick carries its unchecked mark in brackets (W-2)
+            title = ("[存档未核] " if language != "en" else "[stored, unchecked] ") + title
+        lines = [title, *kept[:7]]
         return dict(first, text="\n".join(lines), lines=lines)
 
     def _refused_record(self, record, reason: str, event_id: str, *, language: str) -> dict:
@@ -1431,10 +1463,40 @@ class Tripwright:
                 f"points 里这些地方没认出：{said}。不用再调 turn，按坐标或站名查。"]
 
     def _asked(self, owner: str, event_id: str) -> list[dict]:
-        """What the previous turn asked (the latest context of another message): must-go places, real-time data."""
-        earlier = [context for context in self.store.all("contexts", owner) if context.get("source_event") != event_id]
+        """What the previous user turn asked (the latest user context of another message): must-go places, real-time data."""
+        earlier = [context for context in self.store.all("contexts", owner)
+                   if context.get("source_event") != event_id and context.get("from_user", True)]
         latest = max(earlier, key=lambda context: aware(context["created_at"]), default=None)
         return (latest or {}).get("asked") or []
+
+    @staticmethod
+    def _turn_places_and_dates(plan: dict | None, scope: dict | None, points: list[dict] | None,
+                               text: str | None) -> tuple[set[str], set[str]]:
+        """Places and ISO dates touched by this turn's scope, points or message text, for filtering
+        `possible_contradictions` down to the notices relevant to this turn."""
+        places: set[str] = set()
+        dates: set[str] = set()
+        if isinstance(scope, dict):
+            if scope.get("place") and scope["place"] != "*":
+                places.add(str(scope["place"]))
+            for key in ("start", "end"):
+                if scope.get(key):
+                    dates.add(str(scope[key]))
+        for point in points or []:
+            if isinstance(point, dict) and point.get("place"):
+                places.add(str(point["place"]))
+        msg = text or ""
+        for match in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", msg):
+            dates.add(match)
+        if plan and msg:
+            lowered = msg.casefold()
+            for place in plan.get("places") or []:
+                pid = str(place.get("id") or "")
+                names = [pid, place.get("name"), place.get("name_local"), *(place.get("aliases") or [])]
+                if any(isinstance(name, str) and len(name.strip()) >= 2 and name.strip().casefold() in lowered for name in names):
+                    if pid:
+                        places.add(pid)
+        return places, dates
 
     def _reply_flow(self) -> str:
         return "one" if os.environ.get("TRIPWRIGHT_REPLY_FLOW", "two").lower() == "one" else "two"
@@ -1538,6 +1600,8 @@ class Tripwright:
             optional.append(consider.words(language or self.language)["ask_next"])
         if considered.get("more_how"):
             optional.append(considered["more_how"])
+        if opens or first or road:
+            optional.append(PROGRESS_LINE["en" if en else "zh"])
         separator = " " if en else ""
         for part in optional:
             if len(separator.join([*parts, part])) <= 600:
@@ -2771,7 +2835,8 @@ class Tripwright:
             return dict(version=current["number"], needs_replan=current.get("needs_replan", False),
                         warnings=current.get("warnings", []), text=text, json=day)
         if view == "ledger":
-            return self.ledger.current(owner)
+            return dict(self.ledger.current(owner),
+                        possible_contradictions=self.ledger.possible_contradictions(owner))
         if view == "profile":
             return dict(profile=self.ledger.profile(owner), preferences=[item for item in self.ledger.current(owner)["items"] if item["kind"] == "preference"],
                         memory=memory.memory_data(self.store, owner, trip=self.current_trip(owner), at=now()))

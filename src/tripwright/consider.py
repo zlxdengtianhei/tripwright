@@ -741,6 +741,107 @@ def defaults(store, owner: str, asked: list[dict], record: dict | None, *, at: s
     return found
 
 
+def pending_asks(store, owner: str, at: str, *, subject: list[str] | None = None,
+                 scope: dict | None = None, from_user: bool = True) -> list[dict]:
+    """Single source of truth for urgency-tiered pending-check asks (W-2, revised 2026-12-17).
+
+    - Non-user turns (`from_user=False`): ask nothing and mutate nothing.
+    - Legacy / plain verification checks (`urgency is None`): never asked here.
+    - `cost_of_delay=True` (tickets to buy, stays to book, free-cancel deadlines, sell-out risks): no deferral
+      (`ask_after` defaults to `at`); asked once on the next user turn, then silent unless material facts change
+      (resetting `asked_count=0` in `ledger.apply`) or the clock enters `< policy.DEADLINE_REASK_WINDOW` (48 h)
+      before `facts['free_cancel_until']` or `due_at` (re-asked once via `deadline_reminded`).
+    - `now`: asked in this turn; unanswered gets one last-call reminder inside `policy.NOW_LAST_CALL_WINDOW` (24 h)
+      before `due_at`, then drops to `passive`.
+    - `scheduled` (`cost_of_delay=False`): silent before `ask_after` (default `due_at - policy.SCHEDULED_DEFAULT_LEAD`);
+      asked once on the first user turn in window, then demoted to `passive` if unanswered.
+    - `passive` (`cost_of_delay=False`): never asked; shown only in the trip page's pending-decisions section.
+    - Capped at `policy.ASKS_PER_TURN` (2), prioritizing `now` before `cost_of_delay` before `scheduled`.
+    """
+    from copy import deepcopy
+    from tripwright import policy
+    from tripwright.ledger import Scope, overlaps, people_overlap
+    from tripwright.trip import aware
+
+    if not from_user:
+        return []
+    subjects = subject or ["*"]
+    req_scope = Scope.model_validate(scope or {})
+    now_dt = aware(at)
+    due: list[dict] = []
+    for check in store.all("pending_checks", owner):
+        if check.get("status") != "open" or not check.get("urgency"):
+            continue
+        if not (people_overlap(check["subject"], subjects)
+                and overlaps(Scope.model_validate(check.get("scope") or {}), req_scope)):
+            continue
+        cost = bool(check.get("cost_of_delay"))
+        urgency = check["urgency"]
+        if urgency == "passive" and not cost:
+            continue
+        deadline = check.get("due_at")
+        asked_n = int(check.get("asked_count") or 0)
+        if cost:
+            cancel_dl = (check.get("facts") or {}).get("free_cancel_until") or deadline
+            if asked_n == 0:
+                ask_after = check.get("ask_after")
+                if ask_after is None or aware(ask_after) <= now_dt:
+                    due.append(check)
+            else:
+                in_reask_window = bool(
+                    cancel_dl and not check.get("deadline_reminded")
+                    and now_dt >= aware(cancel_dl) - policy.DEADLINE_REASK_WINDOW
+                )
+                if in_reask_window:
+                    due.append(check)
+            continue
+        last_call = (urgency == "now" and asked_n == 1 and deadline
+                     and now_dt >= aware(deadline) - policy.NOW_LAST_CALL_WINDOW)
+        if asked_n and not last_call:
+            keep_reminder = urgency == "now" and asked_n == 1 and deadline
+            if urgency != "passive" and not keep_reminder:
+                check["urgency"] = "passive"
+                store.put("pending_checks", owner, check)
+            continue
+        ask_after = check.get("ask_after") or (
+            (aware(deadline) - policy.SCHEDULED_DEFAULT_LEAD).isoformat()
+            if urgency == "scheduled" and deadline else None
+        )
+        if last_call or urgency == "now" or (ask_after and aware(ask_after) <= now_dt):
+            due.append(check)
+    due.sort(key=lambda check: (
+        check["urgency"] != "now",
+        not bool(check.get("cost_of_delay")),
+        aware(check["due_at"]) if check.get("due_at") else now_dt,
+    ))
+    emitted = due[: policy.ASKS_PER_TURN]
+    for check in emitted:
+        check["asked_count"] = int(check.get("asked_count") or 0) + 1
+        check["asked_at"] = at
+        check["asked_facts"] = deepcopy(check.get("facts") or {})
+        check["asked_due_at"] = check.get("due_at")
+        if check.get("cost_of_delay"):
+            cancel_dl = (check.get("facts") or {}).get("free_cancel_until") or check.get("due_at")
+            if cancel_dl and now_dt >= aware(cancel_dl) - policy.DEADLINE_REASK_WINDOW:
+                check["deadline_reminded"] = True
+        store.put("pending_checks", owner, check)
+    out = []
+    for check in emitted:
+        entry = dict(
+            id=check["id"], urgency=check["urgency"], say=check["question"],
+            default=check.get("default_choice"), consequence=check.get("consequence"),
+            alternative=check.get("alternative"), by=check.get("due_at"),
+            record=dict(resolve_pending=[dict(id=check["id"], status="resolved",
+                                              result="<what the user decided, or the default taken>")]),
+        )
+        if check.get("cost_of_delay"):
+            entry["cost_of_delay"] = True
+        if check.get("facts"):
+            entry["facts"] = check["facts"]
+        out.append(entry)
+    return out
+
+
 def offer(languages: list[str], language: str = "zh") -> dict:
     """The one line an answer ends with when someone on site has to be asked (D-61 four), and what a draft must hold
     when the user wants one: English and the local languages, names and times as written, nothing invented."""
