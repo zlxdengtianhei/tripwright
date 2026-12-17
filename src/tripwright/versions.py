@@ -393,7 +393,8 @@ class Versions:
             changelog, unexplained = self._changelog(owner, event=answered, flexible=flexible, before=before, plan=plan,
                                                      operations=applied["locks"], changes=changes)
             return dict(self._check(owner, candidate, usages=usages, require_usage=require_usage, sourced=sourced(applied["locks"]), draft_id=draft_id),
-                        crowding=applied["crowding"], possible_contradictions=applied["possible_contradictions"], guard=guard,
+                        crowding=applied["crowding"], possible_contradictions=applied["possible_contradictions"],
+                        schedule_warnings=applied.get("schedule_warnings", []), guard=guard,
                         changelog=changelog, unexplained=unexplained, filled_revisions=filled), applied["locks"]
 
     def _user_locks(self, owner: str) -> list[tuple[dict, str]]:

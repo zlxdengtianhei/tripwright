@@ -893,17 +893,58 @@ def _label(chinese: str, english: str) -> Markup:
     return Markup('<span class="zh" lang="zh-CN">{}</span><span class="en">{}</span>').format(escape(chinese), escape(english))
 
 
+def _pending_view(raw_checks, words: Words) -> tuple[list[dict], list[dict]]:
+    """Split open pending checks for the share page into system-owned ('We're checking') vs user-owned ('Needs your input')."""
+    if not raw_checks:
+        return [], []
+    checking: list[dict] = []
+    user_items: list[dict] = []
+    for check in raw_checks:
+        if not isinstance(check, dict) or check.get("status", "open") != "open":
+            continue
+        raw_q = str(check.get("question") or check.get("text") or "").strip()
+        if not raw_q:
+            continue
+        resolver = check.get("resolver")
+        deadline_raw = str(check.get("deadline") or check.get("due_at") or "").strip()
+        deadline_disp = deadline_raw[:16].replace("T", " ") if deadline_raw else None
+        recheck_raw = str(check.get("recheck_on") or "").strip()
+        recheck_disp = recheck_raw[:16].replace("T", " ") if recheck_raw else None
+        if resolver in ("agent", "unreleased"):
+            zh_parts, en_parts = [], []
+            if recheck_disp:
+                zh_parts.append(f"预计复核：{recheck_disp}")
+                en_parts.append(f"Recheck on: {recheck_disp}")
+            if deadline_disp:
+                zh_parts.append(f"关窗截止：{deadline_disp}")
+                en_parts.append(f"Closing deadline: {deadline_disp}")
+            detail = words.pair(" · ".join(zh_parts), " · ".join(en_parts)) if zh_parts else None
+            checking.append(dict(question=words(raw_q), detail=detail, resolver=resolver))
+        else:
+            default_raw = str(check.get("default_choice") or "").strip()
+            user_items.append(dict(
+                question=words(raw_q),
+                default=words(default_raw) if default_raw else None,
+                deadline=deadline_disp,
+            ))
+    return checking, user_items
+
+
 def _render_pages(plan: dict, rules: Rules, *, english: dict[str, str] | None = None, now: datetime | None = None,
-                  extras: dict | None = None, theme: str | None = None) -> tuple[dict[str, str], list[str], list[dict]]:
+                  extras: dict | None = None, theme: str | None = None,
+                  pending_checks: list[dict] | None = None) -> tuple[dict[str, str], list[str], list[dict]]:
     words = Words(rules, english)
     view = _view(plan, words, extras)
+    raw_pending = pending_checks if pending_checks is not None else ((extras or {}).get("pending_checks") if isinstance(extras, dict) else None)
+    pending_checking, pending_user = _pending_view(raw_pending, words)
     log = _log_view(extras["log"], words) if extras and "log" in extras else None
     clock = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     environment = _environment()
     untranslated = list(words.untranslated)
     scheme = theme or themes.DEFAULT
     common = dict(view, t=_t, label=_label, revised=_hit, style=themes.style(scheme), theme=scheme, script=SHARE_SCRIPT, untranslated=untranslated,
-                  updated=clock.strftime("%Y-%m-%d %H:%M UTC"), log=log)
+                  updated=clock.strftime("%Y-%m-%d %H:%M UTC"), log=log,
+                  pending_checking=pending_checking, pending_user=pending_user)
     pages = {"index.html": environment.get_template("index").render(**dict(common, title=view["trip_title"], current="index"))}
     days = view["days"]
     for index, day in enumerate(days):
@@ -920,11 +961,13 @@ def _render_pages(plan: dict, rules: Rules, *, english: dict[str, str] | None = 
 
 
 def render_pages(plan: dict, rules: Rules, *, english: dict[str, str] | None = None, now: datetime | None = None,
-                 extras: dict | None = None, theme: str | None = None) -> tuple[dict[str, str], list[str]]:
+                 extras: dict | None = None, theme: str | None = None,
+                 pending_checks: list[dict] | None = None) -> tuple[dict[str, str], list[str]]:
     """Page name → HTML, and the rewritten Chinese texts that had no English. `extras`: `intro` and `route` of the home
     page (texts as in the plan: Chinese, with their English in `english`), `changes` (what really changed, see
-    `_changes`) and `extra_links`. `theme`: the look (`tripwright.site.theme`), "atlas" when not given."""
-    pages, untranslated, _ = _render_pages(plan, rules, english=english, now=now, extras=extras, theme=theme)
+    `_changes`), `extra_links` and optional `pending_checks`. `theme`: the look (`tripwright.site.theme`), "atlas" when not given."""
+    pages, untranslated, _ = _render_pages(plan, rules, english=english, now=now, extras=extras, theme=theme,
+                                           pending_checks=pending_checks)
     return pages, untranslated
 
 
@@ -961,7 +1004,7 @@ SWAPPED = ("person name", "lodging", "flight number")
 
 def share_site(plan: dict, out_dir, *, people: list[dict] = (), english: dict[str, str] | None = None,
                privacy_policy: Policy | None = None, now: datetime | None = None, extras: dict | None = None,
-               theme: str | None = None, redact: bool = False) -> dict:
+               theme: str | None = None, redact: bool = False, pending_checks: list[dict] | None = None) -> dict:
     """Build the share pages into `out_dir`: written and scanned in a new folder beside it, swapped in only when clean.
 
     The plan as it is, unless `redact`. On a redacted page a person's name, a stay's name or a flight number that the
@@ -971,7 +1014,8 @@ def share_site(plan: dict, out_dir, *, people: list[dict] = (), english: dict[st
     if not plan or not plan.get("days"):
         raise ValueError("No committed plan with days to share")
     rules = Rules.of(plan, list(people), privacy_policy, redact=redact)
-    pages, untranslated, skipped_links = _render_pages(plan, rules, english=english, now=now, extras=extras, theme=theme)
+    pages, untranslated, skipped_links = _render_pages(plan, rules, english=english, now=now, extras=extras, theme=theme,
+                                                       pending_checks=pending_checks)
     output = Path(out_dir).expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{output.name}.new-", dir=output.parent))

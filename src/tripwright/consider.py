@@ -770,16 +770,22 @@ def pending_asks(store, owner: str, at: str, *, subject: list[str] | None = None
     now_dt = aware(at)
     due: list[dict] = []
     for check in store.all("pending_checks", owner):
-        if check.get("status") != "open" or not check.get("urgency"):
+        if check.get("status") != "open":
+            continue
+        # R-30: checks owned by background agent or waiting on official release go to `verify_todo`, NEVER `turn.ask`.
+        resolver = check.get("resolver")
+        if resolver in ("agent", "unreleased"):
+            continue
+        urgency = check.get("urgency") or ("now" if resolver == "user" else None)
+        if not urgency:
             continue
         if not (people_overlap(check["subject"], subjects)
                 and overlaps(Scope.model_validate(check.get("scope") or {}), req_scope)):
             continue
         cost = bool(check.get("cost_of_delay"))
-        urgency = check["urgency"]
         if urgency == "passive" and not cost:
             continue
-        deadline = check.get("due_at")
+        deadline = check.get("deadline") or check.get("due_at")
         asked_n = int(check.get("asked_count") or 0)
         if cost:
             cancel_dl = (check.get("facts") or {}).get("free_cancel_until") or deadline
@@ -788,31 +794,36 @@ def pending_asks(store, owner: str, at: str, *, subject: list[str] | None = None
                 if ask_after is None or aware(ask_after) <= now_dt:
                     due.append(check)
             else:
+                from tripwright.verify_ledger import parse_date_or_time
+                cancel_dt = parse_date_or_time(cancel_dl, end_of_day=True) if cancel_dl else None
                 in_reask_window = bool(
-                    cancel_dl and not check.get("deadline_reminded")
-                    and now_dt >= aware(cancel_dl) - policy.DEADLINE_REASK_WINDOW
+                    cancel_dt and not check.get("deadline_reminded")
+                    and now_dt >= cancel_dt - policy.DEADLINE_REASK_WINDOW
                 )
                 if in_reask_window:
                     due.append(check)
             continue
-        last_call = (urgency == "now" and asked_n == 1 and deadline
-                     and now_dt >= aware(deadline) - policy.NOW_LAST_CALL_WINDOW)
+        from tripwright.verify_ledger import parse_date_or_time
+        dl_dt = parse_date_or_time(deadline, end_of_day=True) if deadline else None
+        last_call = (urgency == "now" and asked_n == 1 and dl_dt is not None
+                     and now_dt >= dl_dt - policy.NOW_LAST_CALL_WINDOW)
         if asked_n and not last_call:
-            keep_reminder = urgency == "now" and asked_n == 1 and deadline
+            keep_reminder = urgency == "now" and asked_n == 1 and dl_dt is not None
             if urgency != "passive" and not keep_reminder:
                 check["urgency"] = "passive"
                 store.put("pending_checks", owner, check)
             continue
         ask_after = check.get("ask_after") or (
-            (aware(deadline) - policy.SCHEDULED_DEFAULT_LEAD).isoformat()
-            if urgency == "scheduled" and deadline else None
+            (dl_dt - policy.SCHEDULED_DEFAULT_LEAD).isoformat()
+            if urgency == "scheduled" and dl_dt is not None else None
         )
         if last_call or urgency == "now" or (ask_after and aware(ask_after) <= now_dt):
             due.append(check)
+    from tripwright.verify_ledger import parse_date_or_time
     due.sort(key=lambda check: (
-        check["urgency"] != "now",
+        (check.get("urgency") or ("now" if check.get("resolver") == "user" else "")) != "now",
         not bool(check.get("cost_of_delay")),
-        aware(check["due_at"]) if check.get("due_at") else now_dt,
+        parse_date_or_time(check.get("deadline") or check.get("due_at"), end_of_day=True) or now_dt,
     ))
     emitted = due[: policy.ASKS_PER_TURN]
     for check in emitted:
@@ -821,19 +832,23 @@ def pending_asks(store, owner: str, at: str, *, subject: list[str] | None = None
         check["asked_facts"] = deepcopy(check.get("facts") or {})
         check["asked_due_at"] = check.get("due_at")
         if check.get("cost_of_delay"):
-            cancel_dl = (check.get("facts") or {}).get("free_cancel_until") or check.get("due_at")
-            if cancel_dl and now_dt >= aware(cancel_dl) - policy.DEADLINE_REASK_WINDOW:
+            cancel_dl = (check.get("facts") or {}).get("free_cancel_until") or check.get("deadline") or check.get("due_at")
+            cancel_dt = parse_date_or_time(cancel_dl, end_of_day=True) if cancel_dl else None
+            if cancel_dt and now_dt >= cancel_dt - policy.DEADLINE_REASK_WINDOW:
                 check["deadline_reminded"] = True
         store.put("pending_checks", owner, check)
     out = []
     for check in emitted:
+        eff_urgency = check.get("urgency") or ("now" if check.get("resolver") == "user" else None)
         entry = dict(
-            id=check["id"], urgency=check["urgency"], say=check["question"],
+            id=check["id"], urgency=eff_urgency, say=check["question"],
             default=check.get("default_choice"), consequence=check.get("consequence"),
-            alternative=check.get("alternative"), by=check.get("due_at"),
+            alternative=check.get("alternative"), by=check.get("deadline") or check.get("due_at"),
             record=dict(resolve_pending=[dict(id=check["id"], status="resolved",
                                               result="<what the user decided, or the default taken>")]),
         )
+        if check.get("resolver"):
+            entry["resolver"] = check["resolver"]
         if check.get("cost_of_delay"):
             entry["cost_of_delay"] = True
         if check.get("facts"):

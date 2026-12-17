@@ -35,7 +35,7 @@ SMALLEST = 2_000  # a TRIPWRIGHT_TOOL_TEXT_LIMIT below this, or not a whole numb
 NOTE = ("This result was longer than hosts read whole ({limit} characters), so the parts below were shortened; "
         "nothing else was. Each says how to get what was left out.")
 LAST = ("hard_nodes", "ask", "opening_material", "first_part")  # stage 4
-KEPT = {("consider",), ("recall", "catalog", "omitted"), ("trimmed",), ("trips",), ("tell_user",), ("ask_user",)} | {(name,) for name in LAST}  # stage 2 leaves these
+KEPT = {("consider",), ("recall", "catalog", "omitted"), ("trimmed",), ("trips",), ("tell_user",), ("ask_user",), ("verify_todo",)} | {(name,) for name in LAST}  # stage 2 leaves these
 
 Note = dict  # {part, how: a template with {n}, n}
 Step = Callable[[dict], "tuple[dict, Note | None]"]

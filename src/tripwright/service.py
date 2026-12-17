@@ -1132,9 +1132,22 @@ class Tripwright:
             if "after_first_part" in response:
                 response["after_first_part"] = with_use(response["after_first_part"])
             mode = consider.save_mode(self.store, owner, at=at)
+            from tripwright.verify_ledger import build_verify_todos, verify_todo_guide
+
+            verify_todos = build_verify_todos(self.store, owner, at, subject=subject, scope=scope)
             response.update(consider={key: considered[key] for key in ("entries", "more", "more_how") if key in considered},
                             ask=asked, offer=consider.offer(known["languages"], language),
-                            save_mode=dict(mode=mode["mode"], by=mode["by"], how=SAVE_MODE_HOW[language]))
+                            save_mode=dict(mode=mode["mode"], by=mode["by"], how=SAVE_MODE_HOW[language]),
+                            **(dict(verify_todo=verify_todos) if verify_todos else {}))
+            if verify_todos:
+                todo_line = verify_todo_guide(verify_todos, language=language)
+                if todo_line:
+                    if "after_first_part" in response:
+                        sep = " " if language == "en" else ""
+                        response["after_first_part"] = response["after_first_part"] + sep + todo_line
+                    else:
+                        sep = " " if language == "en" else ""
+                        response["next"] = response["next"] + sep + todo_line
             review = self.ledger.needs_review(owner)
             if review:
                 response["review"] = review
@@ -1143,6 +1156,7 @@ class Tripwright:
             response["flow"] = self.flow.turn(owner, clock(), scenario=scenario, language=language,
                                               second=bool(first), latest=first_part.asks_latest(text),
                                               unknown=bool(self._unknown_places(plan, told, language=language)),
+                                              verify_todo=bool(verify_todos),
                                               ids=dict(event_id=event_id, ctx_id=context_id, base_version=current["number"]),
                                               line=SHORT_ROAD[language] if road else None,
                                               full_line=FULL[language]["quick_road"] if road else None)
@@ -1154,7 +1168,8 @@ class Tripwright:
                 lead = ("Then dispatch " if language == "en" else "第一条发出后先派 ") + ("; " if language == "en" else "；").join(
                     f"{entry['role']} ({entry['why']})" if language == "en" else f"{entry['role']}（{entry['why']}）" for entry in named)
                 lead += ". " if language == "en" else "。"
-                response["after_first_part"] = with_use(AFTER_OPEN[language] + whole_sentences(lead + instructions, 700))
+                todo_tail = ((" " if language == "en" else "") + verify_todo_guide(verify_todos, language=language)) if verify_todos else ""
+                response["after_first_part"] = with_use(AFTER_OPEN[language] + whole_sentences(lead + instructions, 700)) + todo_tail
             elif named and scenario in PLANNING:  # on the road the first instruction stays the first part or the answer
                 lead = ("Dispatch " if language == "en" else "先派 ") + ("; " if language == "en" else "；").join(
                     f"{entry['role']} ({entry['why']})" if language == "en" else f"{entry['role']}（{entry['why']}）" for entry in named)
@@ -1670,14 +1685,14 @@ class Tripwright:
         dumped = changes.model_dump(mode="json")
         try:
             with self.store.attempt():
-                applied = self.ledger.apply(owner, dumped, answered=event_id)
+                applied = self.ledger.apply(owner, dumped, answered=event_id, language=language)
         except ValueError as error:
             others = [part for part in TURN_RECORDS if part != "facts" and dumped.get(part)]
             if not (changes.facts and others):
                 raise
             not_recorded += [dict(part=part, records=len(dumped[part]), reason=str(error)) for part in others]
             dumped = Changes(facts=changes.facts).model_dump(mode="json")
-            applied = self.ledger.apply(owner, dumped, answered=event_id)
+            applied = self.ledger.apply(owner, dumped, answered=event_id, language=language)
         warnings = []
         if plan is not None and (changes.facts or changes.items):
             report = check_plan(self.store, owner, Trip.model_validate(plan))
@@ -1694,7 +1709,8 @@ class Tripwright:
         return dumped, dict(changed=applied["changed"], not_recorded=not_recorded, warnings=warnings, needs_replan=bool(warnings),
                             crowding=applied["crowding"], **(dict(replaced=replaced) if replaced else {}),
                             **(dict(alongside=alongside) if alongside else {}),
-                            **(dict(noted=kept_noted) if kept_noted else {}))
+                            **(dict(noted=kept_noted) if kept_noted else {}),
+                            **(dict(schedule_warnings=applied["schedule_warnings"]) if applied.get("schedule_warnings") else {}))
 
     def present_pack(self, owner: str, **arguments) -> dict:
         pack = packs.build(self.store, owner, trip_folder=self.trip_folder(owner), language=self._reply_language(owner), **arguments)
@@ -2364,10 +2380,28 @@ class Tripwright:
         coords_hint = (missing_coords_reminder(draft["plan"], language)
                        if not unchanged_plan and draft["status"] == "proposed" else None)
         from tripwright.contradictions import CONTRADICTIONS_NOTE
+        from tripwright.verify_ledger import scan_plan_unverified
+
+        verify_triage: str | None = None
+        if not unchanged_plan and draft["status"] == "proposed":
+            draft_refs = {
+                c["source_ref"]
+                for c in (draft.get("changes") or {}).get("pending_checks", [])
+                if isinstance(c, dict) and c.get("source_ref")
+            }
+            _, verify_triage = scan_plan_unverified(
+                self.store, owner, draft["plan"], event_id=draft["source_event"],
+                at=now(), language=language, extra_existing_refs=draft_refs,
+            )
+            if verify_triage and "tell_user" in asking:
+                asking["tell_user"]["verify_triage"] = verify_triage
 
         draft_contradictions = draft["checks"].get("possible_contradictions", [])
+        schedule_warnings = draft["checks"].get("schedule_warnings") or []
         response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking, **commit_line,
                     **(dict(missing_coords=coords_hint) if coords_hint else {}),
+                    **(dict(verify_triage=verify_triage) if verify_triage else {}),
+                    **(dict(schedule_warnings=schedule_warnings) if schedule_warnings else {}),
                     checks=draft["checks"], job_id=draft.get("job_id"), usages=draft["usages"], snapshot=draft["snapshot"],
                     **(dict(auto_check=auto_check) if auto_check else {}),
                     **(dict(lock_changes=locks) if locks else {}), changelog=draft.get("changelog", []),

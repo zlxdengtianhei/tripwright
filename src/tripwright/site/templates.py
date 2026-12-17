@@ -246,7 +246,8 @@ INDEX = """{% extends 'base' %}{% import 'macros' as m with context %}{% block m
 <article class="card">
 <h3>{{ check.question }}</h3>
 <p>{{ label('当前默认','Current default') }}: {{ check.default_choice or label('默认未记','no recorded default') }}
-{%- if check.due_at %} · {{ label('截止','Deadline') }}: {{ check.due_at[:16]|replace('T', ' ') }}{% endif %}</p>
+{%- set dl = check.deadline or check.due_at -%}
+{%- if dl %} · {{ label('截止','Deadline') }}: {{ dl[:16]|replace('T', ' ') }}{% endif %}</p>
 {% if check.facts %}
 <p>{{ label('现况','Current facts') }}: {% for k, v in check.facts.items() %}{{ k }}={{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
 {% endif %}
@@ -262,7 +263,10 @@ INDEX = """{% extends 'base' %}{% import 'macros' as m with context %}{% block m
 <a href="decisions.html" data-language-link>{{ label('全部决定','All decisions') }}</a>
 </section>
 <section class="fold">
-<h2>{{ label('待核与冲突','Unverified facts and conflicts') }}</h2>{{ m.checks(attention) }}{% for check in pending %}
+<h2>{{ label('待核与冲突','Unverified facts and conflicts') }}</h2>{{ m.checks(attention) }}{% if checking %}
+<h3>{{ label('我们在核（不用你管）',"We're checking") }}</h3>{% for check in checking %}
+<p>{{ check.question }}{% if check.recheck_on %} · {{ label('复核日','Recheck on') }}: {{ check.recheck_on[:16]|replace('T', ' ') }}{% endif %}{% if check.deadline or check.due_at %} · {{ label('关窗截止','Closing deadline') }}: {{ (check.deadline or check.due_at)[:16]|replace('T', ' ') }}{% endif %}</p>
+{% endfor %}{% endif %}{% for check in pending %}
 <p>{{ check.text or check.question }} · {{ check.consequence or label('后果尚未记录，行动前确认。','Consequences not recorded; confirm before acting.') }}</p>
 {% endfor %}
 </section>
@@ -457,6 +461,25 @@ SHARE_INDEX = """{% extends 'base' %}{% import 'figure' as f with context %}{% b
 <ul class="rows">
 {% for link in extra_links %}<li><a href="{{ link.href }}"><span class="dd">{{ link.slug }}</span><span class="dt"><b>{{ t(link.title) }}</b></span></a></li>
 {% endfor %}</ul>
+</section>{% endif %}{% if pending_checking or pending_user %}
+<section class="blk" id="pending">
+<h2>{{ label('待定与核查','Pending & verification') }}</h2>
+{% if pending_checking %}
+<div class="pending-group" data-group="checking">
+<h3>{{ label('我们在核（不用你管）',"We're checking") }}</h3>
+<ul class="rows">
+{% for item in pending_checking %}<li><span class="dt"><b>{{ t(item.question) }}</b>{% if item.detail %} · {{ t(item.detail) }}{% endif %}</span></li>
+{% endfor %}</ul>
+</div>
+{% endif %}
+{% if pending_user %}
+<div class="pending-group" data-group="user">
+<h3>{{ label('要你确认','Needs your input') }}</h3>
+<ul class="rows">
+{% for item in pending_user %}<li><span class="dt"><b>{{ t(item.question) }}</b>{% if item.default %} · {{ label('当前默认：','Current default: ') }}{{ t(item.default) }}{% endif %}{% if item.deadline %} · {{ label('截止：','Deadline: ') }}{{ item.deadline }}{% endif %}</span></li>
+{% endfor %}</ul>
+</div>
+{% endif %}
 </section>{% endif %}
 {% endblock %}"""
 

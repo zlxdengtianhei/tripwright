@@ -27,8 +27,10 @@ ASKS_PER_TURN = 2                               # max pending-check asks per use
 ZERO_ARCHIVE_MAX_LOOKUPS = 1
 ZERO_ARCHIVE_LOOKUP_SECONDS = 20
 
-# --- Turn size diet ---------------------------------------------------------------------------------
+# --- Turn size diet & R-30 verification ledger ------------------------------------------------------
 POSSIBLE_CONTRADICTIONS_LIMIT = 10
+VERIFY_TODO_LIMIT = 6
+VERIFY_URGENT_WINDOW = timedelta(hours=72)
 
 # --- Prompt template placeholders (`{{policy.NAME}}`, expanded by `tripwright.agents.assemble`) -----
 PROMPT_TOKENS: dict[str, str] = {
