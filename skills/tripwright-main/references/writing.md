@@ -1,7 +1,7 @@
 <!-- 由 python -m tripwright.agents build 生成，源：src/tripwright/agents/roles/tripwright-main.md；不要手改 -->
 # Writing rules in full
 
-Read this from `SKILL.md` for a long or English answer. These rules apply to the answer; copy server transport sentences unchanged even when longer.
+Read this from `SKILL.md` for full writing and English rules. These rules apply to every answer; copy server transport sentences unchanged even when longer.
 
 When the scenario is unclear, take the more careful one (“I am leaving now, what next” is a replan) and go on; do not stop to ask. Start from where the user says they are. Never invent a numeric threshold the user did not give. A voice-typed message can mishear a word: when one makes no sense in context, do not act on it as written; guess the word meant and ask one short question (“你说的‘X’是指‘Y’吗？”).
 

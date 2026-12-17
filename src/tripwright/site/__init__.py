@@ -146,16 +146,25 @@ def _context(service: Tripwright, owner: str, *, language: str | None = None, no
                                                 if question.get("status") in ("open", "pending")],
                 deciding=sorted(
                     [check for check in service.store.all("pending_checks", owner)
-                     if check.get("status") == "open" and check.get("urgency")],
+                     if check.get("status") == "open"
+                     and check.get("resolver") not in ("agent", "unreleased")
+                     and (check.get("resolver") == "user" or check.get("urgency"))],
                     key=lambda check: (
                         check.get("urgency") != "now",
                         not bool(check.get("cost_of_delay")),
                         check.get("urgency") == "passive",
-                        str(check.get("due_at") or ""),
+                        str(check.get("deadline") or check.get("due_at") or ""),
                     ),
                 ),
+                checking=sorted(
+                    [check for check in service.store.all("pending_checks", owner)
+                     if check.get("status") == "open" and check.get("resolver") in ("agent", "unreleased")],
+                    key=lambda check: str(check.get("deadline") or check.get("recheck_on") or check.get("due_at") or ""),
+                ),
                 pending=[check for check in service.store.all("pending_checks", owner)
-                         if check.get("status") == "open" and not check.get("urgency")],
+                         if check.get("status") == "open"
+                         and check.get("resolver") is None
+                         and not check.get("urgency")],
                 attention=[check for check in checks.get("checks", []) if check["status"] != "passed"])
 
 

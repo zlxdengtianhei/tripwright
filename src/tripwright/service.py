@@ -384,16 +384,16 @@ WAITING_STALE = dict(zh="草稿 {draft} 在等用户这句回话（{n} 条没核
 # (replays of 2026-11-22: with “state(view='memory') 可看” and “按坐标或站名查” in the same field, hosts read the plan,
 # the memory and the files for 1 to 6 minutes before writing anything).
 OPEN_FIRST = dict(
-    zh="先写第一条消息，再调别的工具：用一到五行直接答这句话里最急的那件事（怎么走、去哪、选哪个、要不要赶），要能照着走；"
-       "材料用 first_part、opening_material、consider 里的偏好和常识；存档里的时刻写“存档写 X，还没核”，存档里没有的写“没核”。"
-       "两三个选项时标出推荐的。这一条只放第一段；发出去以后接着查、再存，然后另发第二段（标题用 second_part_title，先说和第一段的不同），"
-       "不用等用户回话。" + SEPARATE_PARTS["zh"] + WORK_NOTES["zh"],
-    en="Write the first message before any other tool: one to five lines you can act on that answer the most urgent thing "
-       "this message asks (how to go, where, which one, whether to hurry), from first_part, opening_material, the "
-       "preferences in consider and common sense; stored times go as “the plan stores X, not checked yet”, anything not "
-       "stored as not checked. With two or three options, mark the recommended one. That message is the first part only; "
-       "after it is sent, go on: check, save, then send the second part (heading second_part_title, what differs first) "
-       "without waiting for the user. " + SEPARATE_PARTS["en"] + " " + WORK_NOTES["en"])
+    zh="先写第一条消息，再调别的工具：1—5 行首句直接给能照着走的动作（不用套话与表格；条件写在动作前），"
+       "只照 first_part、opening_material、consider 和常识直出，推演与深查留给第二段；存档时刻写“存档写 X，还没核”，未存写“没核”。"
+       "发完再去核、存，另发第二段（标题 second_part_title，先说不同），不等回话。" + SEPARATE_PARTS["zh"] + WORK_NOTES["zh"],
+    en="Write the first message before any other tool: 1–5 action-first lines you can act on (condition before action; no filler or tables) "
+       "directly from first_part, opening_material, consider and common sense, leaving deep checks for part 2; "
+       "stored times go as “the plan stores X, not checked yet”. Then check, save, and send part 2 "
+       "(heading second_part_title, what differs first) without waiting. " + SEPARATE_PARTS["en"] + " " + WORK_NOTES["en"])
+NON_USER_LEAD = dict(
+    zh="本轮为系统/非用户唤醒：只核对或更新服务端状态，输出末尾不向用户提任何问题（ask 已清空），也不发催办提醒。",
+    en="System/non-user turn: check or update server state only; ask nothing at the end (ask is empty) and send no reminders.")
 RECALL_LIMIT = 6  # entries a turn's `recall` lists
 RECALL_TEXT = 140  # characters of each entry's text in a turn
 # After query(kind="conflict") (decide.py): what the host does with the question, and with the next message.
@@ -518,15 +518,18 @@ def checked_record(record) -> dict:
     return encode_copy(record)
 
 
-def placeholder_sources(record: dict, event_id: str) -> dict:
+def placeholder_sources(record: dict, event_id: str, *, downgraded_verbatim: bool = False) -> dict:
     """Records sent with a turn name their message as "this" (its ID does not exist yet). `record` has passed
-    checked_record."""
+    checked_record. When the turn downgraded `user_verbatim` to `host_restatement` solely because `native_ref` was
+    omitted, align `source.nature` on `"this"` entries so the record is not rejected as a nature upgrade."""
     record = encode_copy(record)
     for part in TURN_RECORDS:
         for entry in record.get(part, []):
             source = entry.setdefault("source", {})
             if source.get("event") in (None, "", "this"):
                 source["event"] = event_id
+                if downgraded_verbatim and source.get("nature") == "user_verbatim":
+                    source["nature"] = "host_restatement"
     return record
 
 
@@ -916,8 +919,13 @@ class Tripwright:
                 if record_input:
                     try:
                         with self.store.attempt():
-                            changes, recorded = self._record(owner, placeholder_sources(record_input, event_id), event_id,
-                                                            language=language)
+                            downgraded_verbatim = nature == "user_verbatim" and not native_ref
+                            changes, recorded = self._record(
+                                owner,
+                                placeholder_sources(record_input, event_id, downgraded_verbatim=downgraded_verbatim),
+                                event_id,
+                                language=language,
+                            )
                     except ValueError as error:
                         refused_record = str(error)
                 # trip60: a standing rule the user says in passing is recorded with the user's words even when the host
@@ -988,16 +996,25 @@ class Tripwright:
             write = self.write_ref(owner, op)
             pending = memory.pending_entries(self.store, owner)
             turn_places, turn_dates = self._turn_places_and_dates(plan, scope, points, text)
-            possible = self.ledger.possible_contradictions(owner, context["bundle"]["items"], subject=subject,
-                                                           scope=scope, places=turn_places or None,
-                                                           dates=turn_dates or None,
-                                                           limit=policy.POSSIBLE_CONTRADICTIONS_LIMIT)
+            from tripwright.contradictions import CONTRADICTIONS_NOTE, compact_turn_notice
+
+            possible = [
+                compact_turn_notice(notice)
+                for notice in self.ledger.possible_contradictions(
+                    owner, context["bundle"]["items"], subject=subject,
+                    scope=scope, places=turn_places or None,
+                    dates=turn_dates or None,
+                    limit=policy.POSSIBLE_CONTRADICTIONS_LIMIT,
+                )
+            ]
             response = dict(now=self._clock(owner, at, language), request_id=receipt.get("request_id", request_id),
                             receipt=receipt, ctx_id=context_id, base_version=current["number"],
                             snapshot=context["snapshot"],
                             write=write, notices=self.open_notices(owner),
                             pack=dict(markdown=shown["markdown"], meta=shown["meta"], tokens=shown["tokens"]),
                             recorded=recorded, possible_contradictions=possible,
+                            **(dict(possible_contradictions_note=CONTRADICTIONS_NOTE["en" if language == "en" else "zh"])
+                               if possible else {}),
                             current_summary=dict(trip=self.current_trip(owner), title=plan.get("title"), days=[day["date"] for day in plan.get("days", [])],
                                                  needs_replan=current.get("needs_replan", False) or recorded["needs_replan"],
                                                  warnings=current.get("warnings", [])),
@@ -1051,7 +1068,8 @@ class Tripwright:
             if not from_user:
                 asked = []
             else:
-                asked += consider.pending_asks(self.store, owner, at, subject=subject, scope=scope, from_user=from_user)
+                asked += consider.pending_asks(self.store, owner, at, subject=subject, scope=scope,
+                                               from_user=from_user, language=language)
             if opening is not None and recalled["found"]:
                 # what the repository holds beyond the ledger (the ledger is in consider): places, plan, bookings, checks
                 shown = recall.lines(recalled, language, limit=2, kinds=("place", "plan", "booking", "web", "lookup", "said"))
@@ -1082,6 +1100,8 @@ class Tripwright:
                              if language == "en" else f"第一条末尾加一行：记下了，以后照做：{quotes}（不对就回“撤回”）。")
                 if language == "en":
                     lead = REPLY_IN_ENGLISH + " " + lead
+                if not from_user:
+                    lead = NON_USER_LEAD["en" if language == "en" else "zh"] + (" " if language == "en" else "") + lead
                 response = dict(next=lead, first_part=first, opening_material=opening, second_part_title=second_title,
                                 after_first_part=AFTER_OPEN[language] + instructions, **response)
             elif first and self._reply_flow() == "two":
@@ -1090,7 +1110,9 @@ class Tripwright:
                 response = dict(next=send, first_part=first, second_part_title=second_title,
                                 after_first_part=AFTER_FIRST[language] + instructions, **response)
             else:
-                response = dict(next=instructions, first_part=first, second_part_title=second_title, **response)
+                lead_text = (NON_USER_LEAD["en" if language == "en" else "zh"] + (" " if language == "en" else "") + instructions
+                             if not from_user else instructions)
+                response = dict(next=lead_text, first_part=first, second_part_title=second_title, **response)
             if road and not opens:
                 response["opening_material"] = opening
             if decided:
@@ -1115,9 +1137,22 @@ class Tripwright:
             if "after_first_part" in response:
                 response["after_first_part"] = with_use(response["after_first_part"])
             mode = consider.save_mode(self.store, owner, at=at)
+            from tripwright.verify_ledger import build_verify_todos, verify_todo_guide
+
+            verify_todos = build_verify_todos(self.store, owner, at, subject=subject, scope=scope)
             response.update(consider={key: considered[key] for key in ("entries", "more", "more_how") if key in considered},
                             ask=asked, offer=consider.offer(known["languages"], language),
-                            save_mode=dict(mode=mode["mode"], by=mode["by"], how=SAVE_MODE_HOW[language]))
+                            save_mode=dict(mode=mode["mode"], by=mode["by"], how=SAVE_MODE_HOW[language]),
+                            **(dict(verify_todo=verify_todos) if verify_todos else {}))
+            if verify_todos:
+                todo_line = verify_todo_guide(verify_todos, language=language)
+                if todo_line:
+                    if "after_first_part" in response:
+                        sep = " " if language == "en" else ""
+                        response["after_first_part"] = response["after_first_part"] + sep + todo_line
+                    else:
+                        sep = " " if language == "en" else ""
+                        response["next"] = response["next"] + sep + todo_line
             review = self.ledger.needs_review(owner)
             if review:
                 response["review"] = review
@@ -1126,6 +1161,7 @@ class Tripwright:
             response["flow"] = self.flow.turn(owner, clock(), scenario=scenario, language=language,
                                               second=bool(first), latest=first_part.asks_latest(text),
                                               unknown=bool(self._unknown_places(plan, told, language=language)),
+                                              verify_todo=bool(verify_todos),
                                               ids=dict(event_id=event_id, ctx_id=context_id, base_version=current["number"]),
                                               line=SHORT_ROAD[language] if road else None,
                                               full_line=FULL[language]["quick_road"] if road else None)
@@ -1137,7 +1173,8 @@ class Tripwright:
                 lead = ("Then dispatch " if language == "en" else "第一条发出后先派 ") + ("; " if language == "en" else "；").join(
                     f"{entry['role']} ({entry['why']})" if language == "en" else f"{entry['role']}（{entry['why']}）" for entry in named)
                 lead += ". " if language == "en" else "。"
-                response["after_first_part"] = with_use(AFTER_OPEN[language] + whole_sentences(lead + instructions, 700))
+                todo_tail = ((" " if language == "en" else "") + verify_todo_guide(verify_todos, language=language)) if verify_todos else ""
+                response["after_first_part"] = with_use(AFTER_OPEN[language] + whole_sentences(lead + instructions, 700)) + todo_tail
             elif named and scenario in PLANNING:  # on the road the first instruction stays the first part or the answer
                 lead = ("Dispatch " if language == "en" else "先派 ") + ("; " if language == "en" else "；").join(
                     f"{entry['role']} ({entry['why']})" if language == "en" else f"{entry['role']}（{entry['why']}）" for entry in named)
@@ -1577,9 +1614,15 @@ class Tripwright:
                 parts.append("New plan: call state(view='blank') for the full Trip/Day/notes/tracks/blocks shape, then "
                              "propose(plan=...) and commit." if en else
                              "新建计划：先调 state(view='blank') 看完整字段结构（含 days[].notes 与 plans[].tracks[].blocks[] 示例），再 propose(plan=...)、commit。")
-        refused = [line["fix"] for line in recorded.get("not_recorded", []) if line.get("part") == "record"]
+        refused = [line for line in recorded.get("not_recorded", []) if line.get("part") == "record"]
+        refused_extra = 0
         if refused:
-            parts.append(("record: " if en else "record 没记：") + refused[0])
+            reason = str(refused[0].get("reason") or "").strip()
+            fix = str(refused[0].get("fix") or "").strip()
+            parts.append((f"record ({reason}): {fix}" if reason else f"record: {fix}") if en else
+                         (f"record 没记（{reason}）：{fix}" if reason else f"record 没记：{fix}"))
+            if opens and reason:
+                refused_extra = min(len(reason), 160) + 4
         if recorded.get("replaced") and not opens:
             w = consider.words(language or self.language)
             parts.append(("Say what changed: " if en else "回答里说一句这次改了什么：")
@@ -1603,11 +1646,12 @@ class Tripwright:
         if opens or first or road:
             optional.append(PROGRESS_LINE["en" if en else "zh"])
         separator = " " if en else ""
+        cap = 600 + refused_extra
         for part in optional:
-            if len(separator.join([*parts, part])) <= 600:
+            if len(separator.join([*parts, part])) <= cap:
                 parts.append(part)
         # The first/title/refusal instructions are mandatory; a pathological server-side refusal is still bounded.
-        return separator.join(parts)[:600]
+        return separator.join(parts)[:cap]
 
     def _record(self, owner: str, record: dict, event_id: str | None = None, *, language: str) -> tuple[dict, dict]:
         """Apply what a message states in the same transaction as its receipt, so this turn's package already has it.
@@ -1650,14 +1694,14 @@ class Tripwright:
         dumped = changes.model_dump(mode="json")
         try:
             with self.store.attempt():
-                applied = self.ledger.apply(owner, dumped, answered=event_id)
+                applied = self.ledger.apply(owner, dumped, answered=event_id, language=language)
         except ValueError as error:
             others = [part for part in TURN_RECORDS if part != "facts" and dumped.get(part)]
             if not (changes.facts and others):
                 raise
             not_recorded += [dict(part=part, records=len(dumped[part]), reason=str(error)) for part in others]
             dumped = Changes(facts=changes.facts).model_dump(mode="json")
-            applied = self.ledger.apply(owner, dumped, answered=event_id)
+            applied = self.ledger.apply(owner, dumped, answered=event_id, language=language)
         warnings = []
         if plan is not None and (changes.facts or changes.items):
             report = check_plan(self.store, owner, Trip.model_validate(plan))
@@ -1674,7 +1718,8 @@ class Tripwright:
         return dumped, dict(changed=applied["changed"], not_recorded=not_recorded, warnings=warnings, needs_replan=bool(warnings),
                             crowding=applied["crowding"], **(dict(replaced=replaced) if replaced else {}),
                             **(dict(alongside=alongside) if alongside else {}),
-                            **(dict(noted=kept_noted) if kept_noted else {}))
+                            **(dict(noted=kept_noted) if kept_noted else {}),
+                            **(dict(schedule_warnings=applied["schedule_warnings"]) if applied.get("schedule_warnings") else {}))
 
     def present_pack(self, owner: str, **arguments) -> dict:
         pack = packs.build(self.store, owner, trip_folder=self.trip_folder(owner), language=self._reply_language(owner), **arguments)
@@ -2343,14 +2388,36 @@ class Tripwright:
 
         coords_hint = (missing_coords_reminder(draft["plan"], language)
                        if not unchanged_plan and draft["status"] == "proposed" else None)
+        from tripwright.contradictions import CONTRADICTIONS_NOTE
+        from tripwright.verify_ledger import scan_plan_unverified
+
+        verify_triage: str | None = None
+        if not unchanged_plan and draft["status"] == "proposed":
+            draft_refs = {
+                c["source_ref"]
+                for c in (draft.get("changes") or {}).get("pending_checks", [])
+                if isinstance(c, dict) and c.get("source_ref")
+            }
+            _, verify_triage = scan_plan_unverified(
+                self.store, owner, draft["plan"], event_id=draft["source_event"],
+                at=now(), language=language, extra_existing_refs=draft_refs,
+            )
+            if verify_triage and "tell_user" in asking:
+                asking["tell_user"]["verify_triage"] = verify_triage
+
+        draft_contradictions = draft["checks"].get("possible_contradictions", [])
+        schedule_warnings = draft["checks"].get("schedule_warnings") or []
         response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking, **commit_line,
                     **(dict(missing_coords=coords_hint) if coords_hint else {}),
+                    **(dict(verify_triage=verify_triage) if verify_triage else {}),
+                    **(dict(schedule_warnings=schedule_warnings) if schedule_warnings else {}),
                     checks=draft["checks"], job_id=draft.get("job_id"), usages=draft["usages"], snapshot=draft["snapshot"],
                     **(dict(auto_check=auto_check) if auto_check else {}),
                     **(dict(lock_changes=locks) if locks else {}), changelog=draft.get("changelog", []),
                     warnings=draft["checks"]["conflicts"] if unchanged_plan else [],
                     not_recorded=draft.get("not_recorded", []), notice=notice, crowding=draft["checks"].get("crowding", []),
-                    possible_contradictions=draft["checks"].get("possible_contradictions", []),
+                    possible_contradictions=draft_contradictions,
+                    **(dict(possible_contradictions_note=CONTRADICTIONS_NOTE[language]) if draft_contradictions else {}),
                     **(dict(settings_noted=draft["settings_noted"]) if draft.get("settings_noted") else {}),
                     verify=dict(pack_id=draft["verify"]["pack"]["pack_id"], tokens=draft["verify"]["tokens"],
                                 how=f"state(view='pack', draft_id='{draft['id']}') returns the wide pack and the complete candidate for the verifier"))

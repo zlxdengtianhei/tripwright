@@ -31,7 +31,7 @@ Flughafen Wien Bahnhof
 ```
 The unavailable live facts stay in the last section; the timetable facts were checked by the agent. A partial result instead copies its first line “查到的班次里最后开的是：…” and the window sentence, without asserting a last train.
 
-“我刚从南边的岩馆出来，有点饿，还想去市区看看万圣节活动。是不是得赶紧去机场？” Bad: the plan's airport lines with the clock changed; nothing on food, the event or where the user is. Good: `turn` with `points` [{kind: at, said: 刚从南边的岩馆出来, place: 岩馆编号}, {kind: eat, said: 有点饿}, {kind: do, said: 市区万圣节活动}, {kind: go, said: 是不是得赶紧去机场, place: 机场编号}]; an earlier lookup tonight is stored, so its first part is:
+“我刚从南边的岩馆出来，有点饿，还想去市区看看万圣节活动。是不是得赶紧去机场？” Bad: the plan's airport lines with the clock changed; nothing on food, the event or where the user is. Good: `turn` with `points` [{kind: at, said: "刚从南边的岩馆出来", place: 岩馆编号}, {kind: eat, said: "有点饿"}, {kind: do, said: "市区万圣节活动"}, {kind: go, said: "是不是得赶紧去机场", place: 机场编号}]; an earlier lookup tonight is stored, so its first part is:
 ```text
 去维也纳机场：今晚不用赶，夜里一直有车；火车最后一班 00:53 REX 7，Wien Hauptbahnhof 开（21:01 查过）
 按现在 21:52 算，你在南边的岩馆（你说的“刚从南边的岩馆出来”）

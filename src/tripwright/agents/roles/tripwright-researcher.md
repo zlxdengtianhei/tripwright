@@ -17,6 +17,7 @@ targets: [skill, claude, codex]
 claude:
   disallowedTools: Write, Edit, NotebookEdit, mcp__tripwright__turn, mcp__tripwright__propose, mcp__tripwright__commit
   model: sonnet
+  effort: low
   background: true
 ---
 

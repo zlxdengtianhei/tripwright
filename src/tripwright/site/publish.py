@@ -415,10 +415,15 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
             if not settings.get("off"):
                 _, build = _roots(data_dir)
                 site_base = connection.get("pages_url") or pages_url(connection["repo_url"])
+                share_pending = [
+                    check for check in (store.all("pending_checks", owner) if current else [])
+                    if check.get("status") == "open" and (check.get("resolver") is not None or check.get("urgency") is not None)
+                ]
                 built = share_site(plan, build / trip, people=people, english=settings.get("english"),
                                    extras=dict(intro=settings.get("intro"), route=settings.get("route"),
                                                changes=settings.get("changes"), extra_links=settings.get("extra_links"),
                                                pages_url=site_base),
+                                   pending_checks=share_pending or None,
                                    theme=settings.get("theme"), now=clock, redact=bool(settings.get("redact")))
                 skipped_links = built["skipped_links"] or None
                 for name in {old, path} - {None}:

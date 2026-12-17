@@ -34,6 +34,26 @@ def iso_time(value: str) -> str:
 IsoTime = Annotated[str, AfterValidator(iso_time)]
 
 
+def iso_date_or_time(value: str) -> str:
+    """An ISO date (`YYYY-MM-DD`) or ISO datetime with timezone offset."""
+    if isinstance(value, str) and len(value.strip()) == 10 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+        try:
+            date.fromisoformat(value.strip())
+            return value.strip()
+        except ValueError:
+            pass
+    try:
+        aware(value)
+    except ValueError:
+        raise ValueError(
+            f"must be an ISO date (YYYY-MM-DD) or ISO time with timezone offset (e.g. 2030-06-10T09:00:00+02:00), got {value!r}"
+        ) from None
+    return value
+
+
+IsoDateOrTime = Annotated[str, AfterValidator(iso_date_or_time)]
+
+
 STANDING_KEY = "interaction:said-"  # standing.KEY; kept here so the ledger needs no import of standing
 
 class Scope(Model):
@@ -117,6 +137,13 @@ class Item(Model):
         "Q20: two or three ways the user may ask about this later, in the languages they speak; stored with the "
         "record and searched, so a question in the user's words finds it."))
     origin: SkipJsonSchema[dict | None] = None
+
+    @field_validator("key")
+    @classmethod
+    def nonempty_key(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("key must be nonempty")
+        return value
 
     @field_validator("check")
     @classmethod
@@ -245,6 +272,19 @@ class PendingCheck(Model):
     asked_facts: dict[str, Any] | None = None
     asked_due_at: IsoTime | None = None
     deadline_reminded: bool = False
+    # R-30 server-side verification ledger (2026-12-17): distinguishes who resolves the check and its closing window.
+    # All optional with None defaults so legacy SQLite rows remain 100% compatible.
+    resolver: Literal["agent", "user", "unreleased"] | None = Field(default=None, description=(
+        "Who resolves this check: 'agent' (verify on official site via verify_todo, never mixed into user ask), "
+        "'user' (only user knows; asked once in turn.ask), 'unreleased' (official info not out yet; silent until recheck_on)."))
+    deadline: IsoDateOrTime | None = Field(default=None, description=(
+        "Earliest closing window (card review, booking, or free-cancel cutoff); prioritized over due_at in verify_todo."))
+    recheck_on: IsoDateOrTime | None = Field(default=None, description=(
+        "Date/time when an 'unreleased' (or deferred 'agent') check should enter verify_todo."))
+    priority_tier: Literal[1, 2, 3, 4] | None = Field(default=None, description=(
+        "1: pass/card/eligibility/booking/price; 2: timetable/hours/holiday; 3: weather/gear; 4: other."))
+    source_ref: str | None = Field(default=None, description=(
+        "Idempotent plan reference (e.g. plan:block:<id>:note) when auto-logged by propose."))
 
 
 _FACT_TIMESTAMPS = frozenset({"read_at", "checked_at", "fetched_at"})
@@ -260,10 +300,14 @@ def material_facts(facts: dict | None, due_at: str | None = None) -> dict:
 
 
 class PendingCheckUpdate(Model):
-    """Update facts, deadline or default on an open pending check; material fact changes reset asked_count to 0."""
+    """Update facts, deadline, resolver, recheck date or default on an open pending check; material fact changes reset asked_count to 0."""
     id: str = Field(description="ID of an open pending check, e.g. P-261031-k3f9qa.")
     facts: dict[str, Any] | None = None
     due_at: IsoTime | None = None
+    deadline: IsoDateOrTime | None = None
+    recheck_on: IsoDateOrTime | None = None
+    resolver: Literal["agent", "user", "unreleased"] | None = None
+    priority_tier: Literal[1, 2, 3, 4] | None = None
     default_choice: str | None = None
 
 
@@ -502,16 +546,12 @@ def offered(item: dict) -> bool:
     return not user_layer((item.get("source") or {}).get("basis")) and item.get("strength") in ("prefer", "optional")
 
 
-def contradiction_notice(first: dict, second: dict) -> dict:
-    """A non-blocking notice for two undeclared, overlapping items of one message: the service cannot tell whether
-    they are two readings of one intention, so both stay active (the default) until the host or user says otherwise."""
-    return dict(kind="possible_contradiction", item_ids=[first["id"], second["id"]], quotes=[first["quote"], second["quote"]],
-                readings=[f"Both hold together: {first['text']} / {second['text']}",
-                          f"Only one is meant: {first['text']} or {second['text']}"],
-                default="Keep both active (the first reading) until the user says otherwise.", blocking=False,
-                resolve="Ask the user if unsure. Then propose changes.relate with relation exclusive_with (the items become pending "
-                        "with one question) or compatible_with (the notice clears).",
-                subject=sorted(set(first["subject"]) | set(second["subject"])), scope=first["scope"])
+def contradiction_notice(first: dict, second: dict, *, direct_opposite: bool = False) -> dict:
+    """A compact non-blocking notice for two undeclared overlapping items of one message or two
+    cross-message active records asserting direct opposite facts on the same entity."""
+    from tripwright.contradictions import build_notice
+
+    return build_notice(first, second, direct_opposite=direct_opposite)
 
 
 def audit_event(record: dict) -> str:
@@ -1334,7 +1374,7 @@ class Ledger:
         return dict(id=entry.id, reason=entry.reason)
 
     def apply(self, owner: str, changes: Changes | dict, *, answered: str | None = None, at: str | None = None,
-              plan: dict | None = None) -> dict:
+              plan: dict | None = None, language: str = "zh") -> dict:
         """The proposal the changes come with (`Proposal`): `answered`, the message it answers, from which alone user
         decisions, reports and confirmations are admitted; `at`, when it was made, which a correction it opens records
         as asked; `plan`, its candidate, whose people count only while no plan is committed. Returns `locks`, the
@@ -1534,25 +1574,42 @@ class Ledger:
                 operations["confirmations"].append(self._confirm(owner, answer, proposal))
                 changed += [answer.id, *(entry["decision"] for entry in operations["confirmations"][-1]["amended"])]
             at_now = at or now()
+            from tripwright.verify_ledger import lazy_schedule_warning
+
+            schedule_warnings: list[dict] = []
+            active_plan = plan if plan is not None else self._plan(owner)
             for pending in changes.pending_checks:
                 pending.source = self._source(owner, pending.source)
                 if pending.status != "open":
                     raise ValueError("New pending checks start open; close them with evidence")
-                if pending.cost_of_delay:
+                if pending.resolver == "user" and pending.urgency is None:
+                    pending.urgency = "now"
+                if pending.cost_of_delay and pending.resolver not in ("agent", "unreleased"):
                     if pending.urgency is None:
                         pending.urgency = "scheduled"
                     if pending.ask_after is None:
                         pending.ask_after = (aware(at_now) + policy.COST_OF_DELAY_DEFER).isoformat()
-                self.store.put("pending_checks", owner, pending.model_dump(mode="json"), insert=True)
+                dumped_pending = pending.model_dump(mode="json")
+                self.store.put("pending_checks", owner, dumped_pending, insert=True)
                 self._audit(owner, pending.source.event, "record_pending", pending.id)
                 changed.append(pending.id)
+                warn = lazy_schedule_warning(dumped_pending, plan=active_plan, at=at_now, language=language)
+                if warn:
+                    schedule_warnings.append(warn)
             for patch in changes.update_pending:
                 pending = self.store.get("pending_checks", owner, patch.id)
                 if pending["status"] != "open":
                     raise ValueError(f"Pending check {patch.id} is already closed as {pending['status']}")
-                self._apply_pending_fact_patch(owner, pending, facts=patch.facts, due_at=patch.due_at,
-                                               default_choice=patch.default_choice)
+                self._apply_pending_fact_patch(
+                    owner, pending, facts=patch.facts, due_at=patch.due_at,
+                    deadline=patch.deadline, recheck_on=patch.recheck_on,
+                    resolver=patch.resolver, priority_tier=patch.priority_tier,
+                    default_choice=patch.default_choice,
+                )
                 changed.append(pending["id"])
+                warn = lazy_schedule_warning(pending, plan=active_plan, at=at_now, language=language)
+                if warn:
+                    schedule_warnings.append(warn)
             if plan:
                 self._sync_booking_pending_checks(owner, plan, event=answered, at=at_now)
             for resolution in changes.resolve_pending:
@@ -1621,6 +1678,7 @@ class Ledger:
                         changed.append(item["id"])
         return {"changed": changed, "revision": self.revision(owner), "crowding": crowding, "alongside": alongside,
                 "possible_contradictions": self.possible_contradictions(owner),
+                "schedule_warnings": schedule_warnings,
                 "locks": {part: entries for part, entries in operations.items() if entries}}
 
     def _relate(self, owner: str, relation: Relation):
@@ -1652,8 +1710,10 @@ class Ledger:
                            [second["id"]], options=[first["text"], second["text"]])
 
     def _apply_pending_fact_patch(self, owner: str, pending: dict, *, facts: dict | None = None,
-                                  due_at: str | None = None, default_choice: str | None = None) -> bool:
-        """Merge updated facts/deadline onto an open PendingCheck and reset asked_count when material facts change."""
+                                  due_at: str | None = None, deadline: str | None = None,
+                                  recheck_on: str | None = None, resolver: str | None = None,
+                                  priority_tier: int | None = None, default_choice: str | None = None) -> bool:
+        """Merge updated facts/deadline/resolver onto an open PendingCheck and reset asked_count when material facts change."""
         baseline_facts = pending.get("asked_facts") if pending.get("asked_facts") is not None else (pending.get("facts") or {})
         baseline_due = pending.get("asked_due_at") or pending.get("due_at")
         new_facts = dict(pending.get("facts") or {})
@@ -1662,6 +1722,16 @@ class Ledger:
         new_due = due_at if due_at is not None else pending.get("due_at")
         if default_choice is not None:
             pending["default_choice"] = default_choice
+        if deadline is not None:
+            pending["deadline"] = deadline
+        if recheck_on is not None:
+            pending["recheck_on"] = recheck_on
+        if resolver is not None:
+            pending["resolver"] = resolver
+            if resolver == "user" and pending.get("urgency") is None:
+                pending["urgency"] = "now"
+        if priority_tier is not None:
+            pending["priority_tier"] = priority_tier
         changed_material = material_facts(baseline_facts, baseline_due) != material_facts(new_facts, new_due)
         pending["facts"] = new_facts
         if due_at is not None:
@@ -1712,11 +1782,17 @@ class Ledger:
     def possible_contradictions(self, owner: str, items: list[dict] | None = None, *, subject: list[str] | None = None,
                                 scope: Scope | dict | None = None, places: set[str] | None = None,
                                 dates: set[str] | None = None, limit: int | None = None) -> list[dict]:
-        """Open possible-contradiction notices among active items, or those touching the given items. With
-        `subject`/`scope`/`places`/`dates` (a turn's people, dates and places) only notices relevant to them come
-        back, prioritized by direct date/place match and capped at `limit` — the turn's size diet (W-2, 2026-12-17);
-        `state(view='ledger')` or an unlimited call still gets the full list."""
-        active = {item["id"]: item for item in self.store.all("items", owner) if item["status"] == "active"}
+        """Open possible-contradiction notices among active items/facts, or those touching the given items.
+        Combines:
+          1. Undeclared same-message overlapping items linked via `possible_contradiction_with`;
+          2. Cross-message direct opposite-polarity facts/items on the same concrete entity/topic.
+        With `subject`/`scope`/`places`/`dates` only relevant notices come back, prioritizing direct opposite
+        facts and direct date/place matches and capped at `limit`."""
+        from tripwright.contradictions import is_direct_opposite, is_system_setting
+
+        active_items = {item["id"]: item for item in self.store.all("items", owner) if item["status"] == "active"}
+        active_facts = {fact["id"]: fact for fact in self.store.all("facts", owner) if fact["status"] == "active"}
+        order_index = {rid: idx for idx, rid in enumerate([*active_items, *active_facts])}
         bounds = Scope.model_validate(scope) if scope is not None else None
         place_set = {str(p).casefold() for p in (places or ()) if p and p != "*"}
         date_objs = []
@@ -1725,37 +1801,78 @@ class Ledger:
                 date_objs.append(date.fromisoformat(str(raw)))
             except ValueError:
                 pass
-        ranked: list[tuple[int, int, dict]] = []
-        seen = set()
-        for item in items if items is not None else active.values():
+        ranked: list[tuple[int, int, int, dict]] = []
+        seen: set[frozenset[str]] = set()
+
+        def _consider_pair(first: dict, second: dict, *, direct_opposite: bool) -> None:
+            pair = frozenset((first["id"], second["id"]))
+            if pair in seen:
+                return
+            seen.add(pair)
+            a, b = sorted((first, second), key=lambda record: order_index.get(record["id"], 0))
+            notice = contradiction_notice(a, b, direct_opposite=direct_opposite)
+            if subject is not None and not people_overlap(notice["subject"], subject or ["*"]):
+                return
+            n_scope = Scope.model_validate(notice["scope"])
+            if bounds is not None and not overlaps(n_scope, bounds):
+                return
+            direct_match = 0
+            if place_set:
+                n_place = (n_scope.place or "*").casefold()
+                if n_place != "*":
+                    if n_place not in place_set:
+                        return
+                    direct_match += 1
+            if date_objs:
+                if n_scope.start is not None or n_scope.end is not None:
+                    lo = n_scope.start or date.min
+                    hi = n_scope.end or date.max
+                    if not any(lo <= d <= hi for d in date_objs):
+                        return
+                    direct_match += 1
+            ranked.append((0 if direct_opposite else 1, -direct_match, len(ranked), notice))
+
+        # 1. Existing same-message POSSIBLE links among active items
+        for item in items if items is not None else active_items.values():
             for other_id in item.get("relations", {}).get(POSSIBLE, []):
-                pair = frozenset((item["id"], other_id))
-                if item["id"] in active and other_id in active and pair not in seen:
-                    seen.add(pair)
-                    first, second = sorted((active[item["id"]], active[other_id]), key=lambda record: list(active).index(record["id"]))
-                    notice = contradiction_notice(first, second)
-                    if subject is not None and not people_overlap(notice["subject"], subject or ["*"]):
+                if item["id"] in active_items and other_id in active_items:
+                    _consider_pair(active_items[item["id"]], active_items[other_id], direct_opposite=False)
+
+        # 2. Cross-message direct opposite-polarity facts/items on the same concrete entity
+        scoped_ids = {item["id"] for item in items} if items is not None else None
+        candidates = [
+            rec for rec in (*active_items.values(), *active_facts.values())
+            if not is_system_setting(rec)
+        ]
+        for idx, first in enumerate(candidates):
+            f_event = (first.get("source") or {}).get("event")
+            f_scope = Scope.model_validate(first.get("scope") or {})
+            for second in candidates[idx + 1:]:
+                if (second.get("source") or {}).get("event") == f_event:
+                    continue
+                if scoped_ids is not None:
+                    # Include if touching turn's bundle items, or involving active facts / note settings
+                    touches = (
+                        first["id"] in scoped_ids
+                        or second["id"] in scoped_ids
+                        or first["id"] in active_facts
+                        or second["id"] in active_facts
+                        or first.get("kind") == SETTING
+                        or second.get("kind") == SETTING
+                    )
+                    if not touches:
                         continue
-                    n_scope = Scope.model_validate(notice["scope"])
-                    if bounds is not None and not overlaps(n_scope, bounds):
-                        continue
-                    direct_match = 0
-                    if place_set:
-                        n_place = (n_scope.place or "*").casefold()
-                        if n_place != "*":
-                            if n_place not in place_set:
-                                continue
-                            direct_match += 1
-                    if date_objs:
-                        if n_scope.start is not None or n_scope.end is not None:
-                            lo = n_scope.start or date.min
-                            hi = n_scope.end or date.max
-                            if not any(lo <= d <= hi for d in date_objs):
-                                continue
-                            direct_match += 1
-                    ranked.append((-direct_match, len(ranked), notice))
-        ranked.sort(key=lambda entry: (entry[0], entry[1]))
-        notices = [entry[2] for entry in ranked]
+                if declared(first, second) or compatible(first, second):
+                    continue
+                if not people_overlap(first.get("subject") or ["*"], second.get("subject") or ["*"]):
+                    continue
+                if not overlaps(f_scope, Scope.model_validate(second.get("scope") or {})):
+                    continue
+                if is_direct_opposite(first, second):
+                    _consider_pair(first, second, direct_opposite=True)
+
+        ranked.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        notices = [entry[3] for entry in ranked]
         return notices[:limit] if limit is not None else notices
 
     def current(self, owner: str, *, at: str | None = None) -> dict:
@@ -1793,7 +1910,7 @@ class Ledger:
         items = [item for item in selected if item["id"] not in hidden]
         facts = [fact for fact in view["facts"] if fact["status"] == "active" and relevant(fact) and aware(fact["true_from"]) <= aware(at)]
         pending = [pending for pending in view["pending_checks"] if pending["status"] == "open" and relevant(pending)]
-        pending.sort(key=lambda pending: (aware(pending["due_at"]) > aware(at), pending["due_at"]))
+        pending.sort(key=lambda entry: (aware(entry.get("due_at") or at) > aware(at), entry.get("due_at") or at))
         profile = view["profile"]
         return dict(subject=subject, scope=scope.model_dump(mode="json"), scenario=scenario, compiled_at=at,
                     revision=self.revision(owner), items=items, facts=facts,

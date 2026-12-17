@@ -38,7 +38,7 @@ class Events:
             receipt = dict(event_id=event_id, request_id=request_id, received_text=text, nature=nature,
                            verbatim=nature == "user_verbatim", received_at=now(), native_ref=native_ref)
             if downgraded:
-                receipt["note"] = "No native message reference was supplied; recorded as host_restatement."
+                receipt["note"] = "No native message reference was supplied; recorded as host_restatement (pass native_ref to keep user_verbatim)."
             self.store.put("events", owner, dict(id=event_id, request_id=request_id, received=incoming, receipt=receipt), insert=True)
             return receipt
 

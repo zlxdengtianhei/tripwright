@@ -111,7 +111,9 @@ def test_records_change_only_their_status_and_journals_only_grow(tmp_path):
                    # resolved_* only when the settle gate fires
                    "urgency", "cost_of_delay", "ask_after", "asked_count", "asked_at", "default_choice", "topic",
                    "facts", "asked_facts", "asked_due_at", "deadline_reminded",
-                   "resolved_event", "resolved_at"}
+                   "resolved_event", "resolved_at",
+                   # R-30 (2026-12-17): server-side verification ledger fields written with the check record
+                   "resolver", "deadline", "recheck_on", "priority_tier", "source_ref"}
         blocks = [block for block in changes.split("COMMIT") if block.strip()]  # newest first
         assert blocks, "the check record has a history"
         changed = lambda block: {row[1:].split(":")[0] for row in block.splitlines()

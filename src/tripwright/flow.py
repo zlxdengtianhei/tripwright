@@ -26,12 +26,14 @@ WHY = {
     "zh": dict(researcher_second="第二段要核的事实交查询员（后台）",
                researcher_latest="今晚最晚的车交查询员查",
                researcher_unknown="有没存的地方：交查询员查",
+               researcher_verify="verify_todo 有待核项：交查询员按关窗截止逐项核实",
                researcher_quick="路上快问：你自己查（设计如此）；宿主能开后台 worker 时也可以交查询员",
                verifier="草稿改了计划：提交前交核对员从完整资料包核一遍",
                fares="有要买的票：另派一次查询员只查票价与优惠"),
     "en": dict(researcher_second="The facts the second part checks go to the researcher (in the background)",
                researcher_latest="Tonight's latest connection goes to the researcher",
                researcher_unknown="A place is not stored: the researcher looks it up",
+               researcher_verify="verify_todo has open checks: dispatch the researcher to verify by closing deadline",
                researcher_quick="On the road you look it up yourself (by design); a host with background workers may hand it to the researcher",
                verifier="The draft changes the plan: before commit, the verifier checks it from the wide pack",
                fares="Tickets still to buy: dispatch the researcher once more for fares and discounts only"),
@@ -155,7 +157,8 @@ class Flow:
         return line if given else None
 
     def turn(self, owner: str, at: datetime, *, scenario: str, language: str,
-             second: bool, latest: bool, unknown: bool, ids: dict | None = None, line: str | None = None,
+             second: bool, latest: bool, unknown: bool, verify_todo: bool = False,
+             ids: dict | None = None, line: str | None = None,
              full_line: str | None = None) -> dict:
         """flow for a turn. Nothing here names a recorder: since round 4 the main agent records what the message states
         itself, in `turn`'s `record`, and only a lookup or a check of a draft is dispatched. `line` replaces this turn's
@@ -165,12 +168,16 @@ class Flow:
         mode = mode_of(scenario)
         why = WHY[language]
         dispatch = []
-        for reason, needed in (("researcher_second", second), ("researcher_latest", latest), ("researcher_unknown", unknown)):
+        for reason, needed in (("researcher_second", second), ("researcher_latest", latest),
+                               ("researcher_unknown", unknown), ("researcher_verify", verify_todo)):
             if needed:
                 # On the road the main agent looks things up itself (2026-11-12 live runs: 3 of 3 right in 15-20 s; the
                 # user: "直接询问、直接回答"); the researcher is an option for hosts with background workers, not a step.
-                dispatch.append(dict(role="tripwright-researcher", why=why["researcher_quick" if mode == "quick" else reason],
-                                     **({"optional": True} if mode == "quick" else {})))
+                # For server-tracked verify_todo items, background researcher dispatch is non-optional.
+                is_optional = mode == "quick" and reason != "researcher_verify"
+                dispatch.append(dict(role="tripwright-researcher",
+                                     why=why["researcher_quick" if is_optional else reason],
+                                     **({"optional": True} if is_optional else {})))
                 break
         missed = (("tripwright-researcher" in seen.named and "query" not in seen.did)
                   or ("tripwright-verifier" in seen.named and "verify" not in seen.did and seen.committed_since_turn))
