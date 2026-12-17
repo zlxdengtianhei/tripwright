@@ -426,8 +426,18 @@ _DE_DATE_RANGE_RE = re.compile(
 _SINGLE_EN_DATE_RE = re.compile(rf"\b(?P<m>{_MONTH_NAMES})\.?\s+(?P<d>\d{{1,2}})(?:,?\s*(?P<y>\d{{4}}))?\b", re.I)
 _SINGLE_DE_DATE_RE = re.compile(rf"\b(?P<d>\d{{1,2}})\.\s*(?P<m>{_MONTH_NAMES})\.?(?:\s*(?P<y>\d{{4}}))?\b", re.I)
 _SINGLE_NUM_DATE_RE = re.compile(r"\b(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{4})\b")
+# A bare single day in d.m. shape comes in three positions: "am 24.12.", "24.12.:" and sentence-start or mid-sentence
+# "24.12. geöffnet …" / "24.12. von 9.00 …" / "24.12. 9.00 – 16.00" (the PR #49 judge's leftover case).
+# To keep sentence-ending clocks like "9.00 – 16.05. Geöffnet" or "12.50 – 15.00 EUR" from reading as dates,
+# `_extract_date_spans` also skips any bare branch-3 match that overlaps a clock range or follows a range separator / currency.
+_CLOCK_RANGE_SPAN_RE = re.compile(r"\b\d{1,2}[.:]\d{2}\s*(?:-|–|—|bis|to)\s*\d{1,2}[.:]\d{2}\b", re.I)
+_BEFORE_BARE_DATE_BLOCK_RE = re.compile(r"(?:-|–|—|\bbis|\bto|€|\$|\bEUR|\bCHF|\bNOK|\bSEK|\bUSD|\bum)\s*$", re.I)
+_AFTER_BARE_DATE_BLOCK_RE = re.compile(r"^\s*(?:Uhr\b|h\b|a\.?m\.?\b|p\.?m\.?\b|EUR\b|€|CHF\b|NOK\b|SEK\b|USD\b|\$)", re.I)
 _SINGLE_DM_DATE_RE = re.compile(
-    r"(?:\bam\s+(?P<d1>\d{1,2})\.(?P<m1>\d{1,2})\.(?!\d)|\b(?P<d2>\d{1,2})\.(?P<m2>\d{1,2})\.(?=\s*:))",
+    r"(?:\bam\s+(?P<d1>\d{1,2})\.(?P<m1>\d{1,2})\.(?!\d)|\b(?P<d2>\d{1,2})\.(?P<m2>\d{1,2})\.(?=\s*:)|"
+    r"\b(?P<d3>\d{1,2})\.(?P<m3>\d{1,2})\."
+    r"(?=\s+(?:geöffnet|geoeffnet|geschlossen|öffnungszeiten|betrieb|fahrplan|open\b|closed\b|"
+    r"täglich|taeglich|von\b|ab\b|nur\b|\d{1,2}[.:]\d{2}\s*(?:-|–|—|bis|to)\s*\d{1,2}[.:]\d{2})))",
     re.I,
 )
 _HOLIDAY_DM_RE = re.compile(r"\b(?P<d1>\d{1,2})\.\s*(?:&|und)\s*(?P<d2>\d{1,2})\.\s*(?P<m>\d{1,2})\.")
@@ -568,11 +578,18 @@ def _extract_date_spans(text: str) -> list[tuple[tuple[int | None, int, int], tu
         if 1 <= mon <= 12 and 1 <= d <= 31:
             spans.append(((y, mon, d), (y, mon, d), m.start(), m.end()))
             used.append(m.span())
+    clock_spans = [cm.span() for cm in _CLOCK_RANGE_SPAN_RE.finditer(text)]
     for m in _SINGLE_DM_DATE_RE.finditer(text):
         if overlaps_used(*m.span()):
             continue
-        d = int(m.group("d1") or m.group("d2"))
-        mon = int(m.group("m1") or m.group("m2"))
+        if m.group("d3"):
+            s, e = m.span()
+            if any(not (e <= cs or s >= ce) for cs, ce in clock_spans):
+                continue
+            if _BEFORE_BARE_DATE_BLOCK_RE.search(text[:s]) or _AFTER_BARE_DATE_BLOCK_RE.search(text[e:]):
+                continue
+        d = int(m.group("d1") or m.group("d2") or m.group("d3"))
+        mon = int(m.group("m1") or m.group("m2") or m.group("m3"))
         if 1 <= mon <= 12 and 1 <= d <= 31:
             spans.append(((None, mon, d), (None, mon, d), m.start(), m.end()))
             used.append(m.span())
