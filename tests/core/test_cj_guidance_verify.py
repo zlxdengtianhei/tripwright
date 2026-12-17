@@ -152,7 +152,7 @@ def cj_service(tmp_path):
 
 def test_block1_cross_message_direct_opposite_facts_and_d74_negative_controls(cj_service):
     _seed(cj_service)
-    # Message 1: negative claim on Pass X
+    # Message 1: structured negative claim on Pass X (explicit names + bool value; D-74 / D-107)
     t1 = cj_service.turn(
         OWNER,
         "我目前拿不到阿尔卑斯通票 X。",
@@ -165,6 +165,8 @@ def test_block1_cross_message_direct_opposite_facts_and_d74_negative_controls(cj
                 dict(
                     key="note:card-alpine-x-old",
                     kind="setting",
+                    names=["阿尔卑斯通票 X"],
+                    value=False,
                     text="拿不到阿尔卑斯通票 X",
                     quote="我目前拿不到阿尔卑斯通票 X。",
                     strength="must",
@@ -176,7 +178,7 @@ def test_block1_cross_message_direct_opposite_facts_and_d74_negative_controls(cj
     )
     assert not t1["recorded"]["not_recorded"]
 
-    # Message 2: later positive claim on Pass X WITHOUT declaring supersedes/same_object_as
+    # Message 2: later structured positive claim on Pass X WITHOUT declaring supersedes/same_object_as
     t2 = cj_service.turn(
         OWNER,
         "刚办下来，已经有阿尔卑斯通票 X 了。",
@@ -189,6 +191,8 @@ def test_block1_cross_message_direct_opposite_facts_and_d74_negative_controls(cj
                 dict(
                     key="note:card-alpine-x-new",
                     kind="setting",
+                    names=["阿尔卑斯通票 X"],
+                    value=True,
                     text="已经有阿尔卑斯通票 X",
                     quote="刚办下来，已经有阿尔卑斯通票 X 了。",
                     strength="must",
@@ -205,7 +209,7 @@ def test_block1_cross_message_direct_opposite_facts_and_d74_negative_controls(cj
     assert len(hit["item_ids"]) == 2 and len(hit["quotes"]) == 2
     assert "possible_contradictions_note" in t2
 
-    # D-74 negative controls: Pass Y (different code) and idiom ("没问题") must NOT produce spurious contradictions
+    # D-74 / D-107 negative controls: Pass Y (distinct names) and prose idiom ("没问题") produce 0 spurious conflicts
     t3 = cj_service.turn(
         OWNER,
         "不过我拿不到阿尔卑斯通票 Y，另外缆车早班没问题。",
@@ -218,6 +222,8 @@ def test_block1_cross_message_direct_opposite_facts_and_d74_negative_controls(cj
                 dict(
                     key="note:card-alpine-y",
                     kind="setting",
+                    names=["阿尔卑斯通票 Y"],
+                    value=False,
                     text="拿不到阿尔卑斯通票 Y",
                     quote="拿不到阿尔卑斯通票 Y",
                     strength="must",
@@ -246,24 +252,26 @@ def _turn_pair(service: Tripwright, owner: str, item1: dict, item2: dict) -> dic
     t_seed = service.turn(owner, "建立 2027 虚构行程框架。", f"{owner}-seed", speaker="u1")
     d = service.propose(owner, ctx_id=t_seed["ctx_id"], base_version=0, plan=_alpine_plan(), idempotency_key=f"{owner}-seed")
     service.commit(owner, d["draft_id"], f"{owner}-seed", accept_unverified=True)
+    rec1 = {"strength": "must", "subject": ["u1"], "source": dict(event="this", basis="user_explicit"), **item1}
+    rec2 = {"strength": "must", "subject": ["u1"], "source": dict(event="this", basis="user_explicit"), **item2}
     t1 = service.turn(
         owner,
-        item1.get("quote") or item1["text"],
+        rec1.get("quote") or rec1["text"],
         f"{owner}-m1",
         speaker="u1",
         nature="user_verbatim",
         native_ref=f"msg:{owner}-m1",
-        record=dict(items=[dict(strength="must", subject=["u1"], source=dict(event="this", basis="user_explicit"), **item1)]),
+        record=dict(items=[rec1]),
     )
     assert not t1["recorded"]["not_recorded"], t1["recorded"]
     t2 = service.turn(
         owner,
-        item2.get("quote") or item2["text"],
+        rec2.get("quote") or rec2["text"],
         f"{owner}-m2",
         speaker="u1",
         nature="user_verbatim",
         native_ref=f"msg:{owner}-m2",
-        record=dict(items=[dict(strength="must", subject=["u1"], source=dict(event="this", basis="user_explicit"), **item2)]),
+        record=dict(items=[rec2]),
     )
     assert not t2["recorded"]["not_recorded"], t2["recorded"]
     return t2
@@ -366,6 +374,176 @@ def _turn_pair(service: Tripwright, owner: str, item1: dict, item2: dict) -> dic
             dict(key="note:fpb-a", kind="setting", value=False, text="青年卡持有", quote="青年卡持有"),
             dict(key="note:fpb-b", kind="setting", value=True, text="学生卡办好了", quote="学生卡办好了"),
         ),
+        # Round-2 judge counterexamples (D-107): non-possession English/Chinese phrases, unconfirmed prose,
+        # distinct dates in prose, and shared scope.place across distinct entities must ALL yield 0 conflicts.
+        (
+            "r2-en-have-plan-same-place",
+            dict(
+                key="note:r2-plan-a",
+                kind="setting",
+                text="I don't have the Icicle Pass yet",
+                quote="I don't have the Icicle Pass yet",
+                scope=dict(place="p-glacier"),
+            ),
+            dict(
+                key="note:r2-plan-b",
+                kind="setting",
+                text="I have a plan for the Icicle Pass",
+                quote="I have a plan for the Icicle Pass",
+                scope=dict(place="p-glacier"),
+            ),
+        ),
+        (
+            "r2-en-have-suggestion-same-names",
+            dict(
+                key="note:r2-sug-a",
+                kind="setting",
+                text="I don't have the Icicle Pass yet",
+                quote="I don't have the Icicle Pass yet",
+                names=["Icicle Pass"],
+            ),
+            dict(
+                key="note:r2-sug-b",
+                kind="setting",
+                text="I have a suggestion about the Icicle Pass",
+                quote="I have a suggestion about the Icicle Pass",
+                names=["Icicle Pass"],
+            ),
+        ),
+        (
+            "r2-zh-you-yiwen-same-place",
+            dict(
+                key="note:r2-yw-a",
+                kind="setting",
+                text="没有瑞士半价卡",
+                quote="没有瑞士半价卡",
+                scope=dict(place="p-glacier"),
+            ),
+            dict(
+                key="note:r2-yw-b",
+                kind="setting",
+                text="瑞士半价卡有疑问",
+                quote="瑞士半价卡有疑问",
+                scope=dict(place="p-glacier"),
+            ),
+        ),
+        (
+            "r2-zh-you-bianhua-same-names",
+            dict(
+                key="note:r2-bh-a",
+                kind="setting",
+                text="我现在拿不到冰川通票 X",
+                quote="我现在拿不到冰川通票 X",
+                names=["冰川通票 X"],
+            ),
+            dict(
+                key="note:r2-bh-b",
+                kind="setting",
+                text="冰川通票 X 的情况有变化",
+                quote="冰川通票 X 的情况有变化",
+                names=["冰川通票 X"],
+            ),
+        ),
+        (
+            "r2-zh-you-jianyi-same-names",
+            dict(
+                key="note:r2-jy-a",
+                kind="setting",
+                text="没有瑞士半价卡",
+                quote="没有瑞士半价卡",
+                names=["瑞士半价卡"],
+            ),
+            dict(
+                key="note:r2-jy-b",
+                kind="setting",
+                text="瑞士半价卡有建议要改",
+                quote="瑞士半价卡有建议要改",
+                names=["瑞士半价卡"],
+            ),
+        ),
+        (
+            "r2-zh-lift-still-to-confirm-same-names",
+            dict(
+                key="note:r2-cfm-a",
+                kind="setting",
+                text="雪场 A 缆车不开放",
+                quote="雪场 A 缆车不开放",
+                names=["雪场 A 缆车"],
+            ),
+            dict(
+                key="note:r2-cfm-b",
+                kind="setting",
+                text="雪场 A 缆车开放的事还要确认",
+                quote="雪场 A 缆车开放的事还要确认",
+                names=["雪场 A 缆车"],
+            ),
+        ),
+        (
+            "r2-mm-dd-different-dates-plain",
+            dict(
+                key="note:r2-dt1-a",
+                kind="setting",
+                text="缆车 11-19 不开放",
+                quote="缆车 11-19 不开放",
+            ),
+            dict(
+                key="note:r2-dt1-b",
+                kind="setting",
+                text="缆车 11-20 开放",
+                quote="缆车 11-20 开放",
+            ),
+        ),
+        (
+            "r2-mm-dd-different-dates-same-place",
+            dict(
+                key="note:r2-dt2-a",
+                kind="setting",
+                text="雪场 A 缆车 11-19 之后不开放",
+                quote="雪场 A 缆车 11-19 之后不开放",
+                scope=dict(place="p-glacier"),
+            ),
+            dict(
+                key="note:r2-dt2-b",
+                kind="setting",
+                text="雪场 A 缆车 11-20 照常开放",
+                quote="雪场 A 缆车 11-20 照常开放",
+                scope=dict(place="p-glacier"),
+            ),
+        ),
+        (
+            "r2-zh-month-day-different-dates",
+            dict(
+                key="note:r2-dt3-a",
+                kind="setting",
+                text="2 月 20 日缆车不开放",
+                quote="2 月 20 日缆车不开放",
+            ),
+            dict(
+                key="note:r2-dt3-b",
+                kind="setting",
+                text="2 月 22 日缆车开放",
+                quote="2 月 22 日缆车开放",
+            ),
+        ),
+        (
+            "r2-bool-distinct-entity-same-place",
+            dict(
+                key="note:r2-bool-a",
+                kind="setting",
+                value=False,
+                text="青年卡持有",
+                quote="青年卡持有",
+                scope=dict(place="p-glacier"),
+            ),
+            dict(
+                key="note:r2-bool-b",
+                kind="setting",
+                value=True,
+                text="学生卡办好了",
+                quote="学生卡办好了",
+                scope=dict(place="p-glacier"),
+            ),
+        ),
     ],
 )
 def test_block1_c1_2_d74_false_positive_counterexamples(cj_service, case_id, item1, item2):
@@ -378,47 +556,87 @@ def test_block1_c1_2_d74_false_positive_counterexamples(cj_service, case_id, ite
 @pytest.mark.parametrize(
     "case_id,item1,item2",
     [
+        # names overlap + bool flip
         (
-            "pos-glacier-pass-x",
-            dict(key="note:gp-1", kind="setting", text="我现在拿不到冰川通票 X", quote="我现在拿不到冰川通票 X"),
-            dict(key="note:gp-2", kind="setting", text="已经有冰川通票 X 了", quote="已经有冰川通票 X 了"),
-        ),
-        (
-            "pos-resort-a-lift-place",
+            "pos-names-bool-glacier-pass-x",
             dict(
-                key="note:lift-1",
+                key="note:pass-old",
                 kind="setting",
-                text="雪场 A 缆车 11-19 之后不开放",
-                quote="雪场 A 缆车 11-19 之后不开放",
-                scope=dict(place="p-glacier"),
+                names=["冰川通票 X"],
+                value=False,
+                text="我现在拿不到冰川通票 X",
+                quote="我现在拿不到冰川通票 X",
             ),
             dict(
-                key="note:lift-2",
+                key="note:pass-new",
                 kind="setting",
-                text="雪场 A 缆车照常开放",
-                quote="雪场 A 缆车照常开放",
-                scope=dict(place="p-glacier"),
+                names=["冰川通票 X"],
+                value=True,
+                text="已经有冰川通票 X 了",
+                quote="已经有冰川通票 X 了",
             ),
         ),
+        # names overlap (trimmed + casefolded) + bool flip (True -> False)
         (
-            "pos-resort-a-lift-exact",
-            dict(key="note:lift-ex-1", kind="setting", text="雪场 A 缆车不开放", quote="雪场 A 缆车不开放"),
-            dict(key="note:lift-ex-2", kind="setting", text="雪场 A 缆车照常开放", quote="雪场 A 缆车照常开放"),
+            "pos-names-casefold-bool-icicle",
+            dict(
+                key="note:icicle-old",
+                kind="setting",
+                names=["  Icicle Pass  "],
+                value=True,
+                text="持有 Icicle Pass",
+                quote="持有 Icicle Pass",
+            ),
+            dict(
+                key="note:icicle-new",
+                kind="setting",
+                names=["icicle pass"],
+                value=False,
+                text="没有 Icicle Pass",
+                quote="没有 Icicle Pass",
+            ),
         ),
+        # names overlap + enum flip on overlapping date scope
         (
-            "pos-go-not-go-exact",
-            dict(key="note:go-1", kind="setting", text="这次不去霞慕尼了", quote="这次不去霞慕尼了"),
-            dict(key="note:go-2", kind="setting", text="要去霞慕尼", quote="要去霞慕尼"),
+            "pos-names-enum-lift-overlapping-dates",
+            dict(
+                key="note:lift-old",
+                kind="setting",
+                names=["雪场 A 缆车"],
+                value="closed",
+                text="雪场 A 缆车 2027-02-20 不开放",
+                quote="雪场 A 缆车 2027-02-20 不开放",
+                scope=dict(start="2027-02-20", end="2027-02-22", place="p-glacier"),
+            ),
+            dict(
+                key="note:lift-new",
+                kind="setting",
+                names=["雪场 A 缆车"],
+                value="open",
+                text="雪场 A 缆车 2027-02-20 照常开放",
+                quote="雪场 A 缆车 2027-02-20 照常开放",
+                scope=dict(start="2027-02-20", end="2027-02-20", place="p-glacier"),
+            ),
         ),
+        # names overlap + case/whitespace-normalized enum flip
         (
-            "pos-swiss-half-fare-bool-flip",
-            dict(key="note:alpha", kind="setting", value=False, text="瑞士半价卡持有", quote="我还没有瑞士半价卡"),
-            dict(key="note:omega", kind="setting", value=True, text="瑞士半价卡办好了", quote="刚办下来，瑞士半价卡办好了"),
-        ),
-        (
-            "pos-swiss-half-fare-note-possession",
-            dict(key="note:half-old", kind="setting", text="没有瑞士半价卡", quote="没有瑞士半价卡"),
-            dict(key="note:half-new", kind="setting", text="有瑞士半价卡了", quote="有瑞士半价卡了"),
+            "pos-names-enum-swiss-half-casefold",
+            dict(
+                key="note:half-old",
+                kind="setting",
+                names=["瑞士半价卡"],
+                value="  MISSING  ",
+                text="没有瑞士半价卡",
+                quote="没有瑞士半价卡",
+            ),
+            dict(
+                key="note:half-new",
+                kind="setting",
+                names=["瑞士半价卡"],
+                value="Held",
+                text="已持有瑞士半价卡",
+                quote="已持有瑞士半价卡",
+            ),
         ),
     ],
 )
@@ -427,6 +645,248 @@ def test_block1_c1_1_direct_opposite_positive_matrix(cj_service, case_id, item1,
     t2 = _turn_pair(cj_service, owner, item1, item2)
     assert len(t2["possible_contradictions"]) == 1, f"{case_id} missed opposite: {t2['possible_contradictions']}"
     assert t2["possible_contradictions"][0].get("basis") == "direct_opposite_facts"
+
+
+@pytest.mark.parametrize(
+    "case_id,key,item_val,fact_val,scope",
+    [
+        ("cross-table-bool", "pass:swiss-half", False, True, {}),
+        (
+            "cross-table-enum",
+            "lift:glacier-a",
+            "closed",
+            "open",
+            dict(start="2027-02-20", end="2027-02-20"),
+        ),
+    ],
+)
+def test_block1_c1_1_cross_table_item_fact_exact_key_opposite(cj_service, case_id, key, item_val, fact_val, scope):
+    owner = f"cj-{case_id}"
+    t_seed = cj_service.turn(owner, "建立 2027 虚构行程框架。", f"{owner}-seed", speaker="u1")
+    d = cj_service.propose(owner, ctx_id=t_seed["ctx_id"], base_version=0, plan=_alpine_plan(), idempotency_key=f"{owner}-seed")
+    cj_service.commit(owner, d["draft_id"], f"{owner}-seed", accept_unverified=True)
+
+    t1 = cj_service.turn(
+        owner,
+        f"初始状态记录 {key}。",
+        f"{owner}-m1",
+        speaker="u1",
+        nature="user_verbatim",
+        native_ref=f"msg:{owner}-m1",
+        record=dict(
+            items=[
+                dict(
+                    key=key,
+                    kind="constraint",
+                    value=item_val,
+                    text=f"{key} 初始状态",
+                    quote=f"初始状态记录 {key}。",
+                    strength="must",
+                    subject=["u1"],
+                    scope=scope,
+                    source=dict(event="this", basis="user_explicit"),
+                )
+            ]
+        ),
+    )
+    assert not t1["recorded"]["not_recorded"], t1["recorded"]
+
+    t2 = cj_service.turn(
+        owner,
+        f"后续事实更新 {key}。",
+        f"{owner}-m2",
+        speaker="u1",
+        nature="user_verbatim",
+        native_ref=f"msg:{owner}-m2",
+        record=dict(
+            facts=[
+                dict(
+                    key=key,
+                    value=fact_val,
+                    text=f"{key} 最新事实",
+                    subject=["u1"],
+                    scope=scope,
+                    true_from="2027-02-10T10:00:00+01:00",
+                    invalidated_by="user_update",
+                    source=dict(event="this", basis="user_explicit"),
+                )
+            ]
+        ),
+    )
+    assert not t2["recorded"]["not_recorded"], t2["recorded"]
+    assert len(t2["possible_contradictions"]) == 1
+    hit = t2["possible_contradictions"][0]
+    assert hit.get("basis") == "direct_opposite_facts"
+    assert any(rid.startswith("I-") for rid in hit["item_ids"])
+    assert any(rid.startswith("F-") for rid in hit["item_ids"])
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        ("open", "closed"),
+        ("available", "unavailable"),
+        ("eligible", "ineligible"),
+        ("valid", "expired"),
+        ("held", "missing"),
+        ("yes", "no"),
+        ("going", "not_going"),
+        ("active", "inactive"),
+        ("true", "false"),
+    ],
+)
+def test_block1_c1_1_all_nine_opposite_value_pairs_symmetric(cj_service, left, right):
+    from tripwright.contradictions import OPPOSITE_VALUE_PAIRS, is_direct_opposite
+
+    assert len(OPPOSITE_VALUE_PAIRS) == 9
+    assert frozenset({left, right}) in OPPOSITE_VALUE_PAIRS
+
+    # Symmetric forward and reverse checks through real turn() pipeline
+    for direction, v1, v2 in (("fwd", left, right), ("rev", right, left)):
+        owner = f"cj-enum-{left}-{direction}"
+        t2 = _turn_pair(
+            cj_service,
+            owner,
+            dict(key=f"note:e-{left}-1", kind="setting", names=[f"实体-{left}"], value=v1, text=f"{left}:{v1}", quote=f"{left}:{v1}"),
+            dict(key=f"note:e-{left}-2", kind="setting", names=[f"实体-{left}"], value=v2, text=f"{left}:{v2}", quote=f"{left}:{v2}"),
+        )
+        assert len(t2["possible_contradictions"]) == 1, f"{left}/{right} ({direction}) missed"
+        assert t2["possible_contradictions"][0].get("basis") == "direct_opposite_facts"
+
+    # Case/whitespace symmetry and identical-value non-contradiction
+    rec_a = {"key": "k:enum", "kind": "constraint", "value": f" {left.upper()} "}
+    rec_b = {"key": "k:enum", "kind": "constraint", "value": f" {right} "}
+    assert is_direct_opposite(rec_a, rec_b) is True
+    assert is_direct_opposite(rec_b, rec_a) is True
+    assert is_direct_opposite(rec_a, {"key": "k:enum", "kind": "constraint", "value": left}) is False
+    assert is_direct_opposite(rec_b, {"key": "k:enum", "kind": "constraint", "value": right}) is False
+
+
+def test_block1_c1_2_d107_structured_negative_controls(cj_service):
+    from tripwright.contradictions import is_direct_opposite
+
+    # 1. Non-overlapping date scopes (2027-11-19 vs 2027-11-20) even with same names & opposite enum -> 0 conflicts
+    t_dates = _turn_pair(
+        cj_service,
+        "cj-neg-dates",
+        dict(
+            key="note:lift-1119",
+            kind="setting",
+            names=["雪场 A 缆车"],
+            value="closed",
+            text="11-19 缆车不开放",
+            quote="11-19 缆车不开放",
+            scope=dict(start="2027-11-19", end="2027-11-19"),
+        ),
+        dict(
+            key="note:lift-1120",
+            kind="setting",
+            names=["雪场 A 缆车"],
+            value="open",
+            text="11-20 缆车开放",
+            quote="11-20 缆车开放",
+            scope=dict(start="2027-11-20", end="2027-11-20"),
+        ),
+    )
+    assert t_dates["possible_contradictions"] == []
+    assert cj_service.state("cj-neg-dates", view="ledger")["possible_contradictions"] == []
+
+    # 2. Disjoint subjects (u1 vs u2) even with same names & bool flip -> 0 conflicts
+    t_subj = _turn_pair(
+        cj_service,
+        "cj-neg-subject",
+        dict(
+            key="note:pass-u1",
+            kind="setting",
+            names=["冰川通票 X"],
+            value=False,
+            subject=["u1"],
+            text="Lin 没有冰川通票 X",
+            quote="Lin 没有冰川通票 X",
+        ),
+        dict(
+            key="note:pass-u2",
+            kind="setting",
+            names=["冰川通票 X"],
+            value=True,
+            subject=["u2"],
+            text="Bo 有冰川通票 X",
+            quote="Bo 有冰川通票 X",
+        ),
+    )
+    assert t_subj["possible_contradictions"] == []
+
+    # 3. Non-opposite string values even with identical names -> 0 conflicts
+    for idx, (val1, val2) in enumerate((("cautious", "proactive"), ("question", "plan"))):
+        t_str = _turn_pair(
+            cj_service,
+            f"cj-neg-nonopp-{idx}",
+            dict(key=f"note:no-{idx}-a", kind="setting", names=["冰川通票 X"], value=val1, text=f"状态 {val1}", quote=f"状态 {val1}"),
+            dict(key=f"note:no-{idx}-b", kind="setting", names=["冰川通票 X"], value=val2, text=f"状态 {val2}", quote=f"状态 {val2}"),
+        )
+        assert t_str["possible_contradictions"] == []
+
+    # 4. Prose-only value=None even with shared names AND shared scope.place -> 0 conflicts
+    t_prose = _turn_pair(
+        cj_service,
+        "cj-neg-prose-only",
+        dict(
+            key="note:prose-a",
+            kind="setting",
+            names=["雪场 A 缆车"],
+            scope=dict(place="p-glacier"),
+            text="雪场 A 缆车不开放",
+            quote="雪场 A 缆车不开放",
+        ),
+        dict(
+            key="note:prose-b",
+            kind="setting",
+            names=["雪场 A 缆车"],
+            scope=dict(place="p-glacier"),
+            text="雪场 A 缆车照常开放",
+            quote="雪场 A 缆车照常开放",
+        ),
+    )
+    assert t_prose["possible_contradictions"] == []
+
+    # 5. System setting save_mode (and source:* prefix) -> 0 conflicts even on opposite values
+    t_sys = _turn_pair(
+        cj_service,
+        "cj-neg-save-mode",
+        dict(key="save_mode", kind="setting", value="cautious", strength="prefer", text="保存模式改为保守", quote="保存模式改为保守"),
+        dict(key="save_mode", kind="setting", value="proactive", strength="prefer", text="保存模式改为积极", quote="保存模式改为积极"),
+    )
+    assert t_sys["possible_contradictions"] == []
+    assert is_direct_opposite(
+        {"key": "save_mode", "kind": "setting", "value": False},
+        {"key": "save_mode", "kind": "setting", "value": True},
+    ) is False
+    assert is_direct_opposite(
+        {"key": "source:realtime", "kind": "setting", "value": "active"},
+        {"key": "source:realtime", "kind": "setting", "value": "inactive"},
+    ) is False
+
+    # 6. Cross-type values, substring non-exact strings, and empty key/names -> 0 conflicts
+    assert is_direct_opposite(
+        {"key": "k:type", "kind": "constraint", "value": True},
+        {"key": "k:type", "kind": "constraint", "value": "false"},
+    ) is False
+    assert is_direct_opposite(
+        {"key": "k:type", "kind": "constraint", "value": 0},
+        {"key": "k:type", "kind": "constraint", "value": 1},
+    ) is False
+    assert is_direct_opposite(
+        {"key": "k:type", "kind": "constraint", "value": False},
+        {"key": "k:type", "kind": "constraint", "value": 1},
+    ) is False
+    assert is_direct_opposite(
+        {"key": "k:sub", "kind": "constraint", "value": "not open"},
+        {"key": "k:sub", "kind": "constraint", "value": "open"},
+    ) is False
+    assert is_direct_opposite(
+        {"key": "   ", "kind": "constraint", "names": ["", "  "], "value": False},
+        {"key": "   ", "kind": "constraint", "names": ["", "  "], "value": True},
+    ) is False
 
 
 def test_block1_record_link_verbatim_alignment_and_missing_key_receipt(cj_service):
