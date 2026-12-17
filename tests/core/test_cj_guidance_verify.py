@@ -241,6 +241,194 @@ def test_block1_cross_message_direct_opposite_facts_and_d74_negative_controls(cj
     assert t3["possible_contradictions"][0]["item_ids"] == hit["item_ids"]
 
 
+def _turn_pair(service: Tripwright, owner: str, item1: dict, item2: dict) -> dict:
+    """Record two items in separate turns for an isolated owner and return the second turn response."""
+    t_seed = service.turn(owner, "建立 2027 虚构行程框架。", f"{owner}-seed", speaker="u1")
+    d = service.propose(owner, ctx_id=t_seed["ctx_id"], base_version=0, plan=_alpine_plan(), idempotency_key=f"{owner}-seed")
+    service.commit(owner, d["draft_id"], f"{owner}-seed", accept_unverified=True)
+    t1 = service.turn(
+        owner,
+        item1.get("quote") or item1["text"],
+        f"{owner}-m1",
+        speaker="u1",
+        nature="user_verbatim",
+        native_ref=f"msg:{owner}-m1",
+        record=dict(items=[dict(strength="must", subject=["u1"], source=dict(event="this", basis="user_explicit"), **item1)]),
+    )
+    assert not t1["recorded"]["not_recorded"], t1["recorded"]
+    t2 = service.turn(
+        owner,
+        item2.get("quote") or item2["text"],
+        f"{owner}-m2",
+        speaker="u1",
+        nature="user_verbatim",
+        native_ref=f"msg:{owner}-m2",
+        record=dict(items=[dict(strength="must", subject=["u1"], source=dict(event="this", basis="user_explicit"), **item2)]),
+    )
+    assert not t2["recorded"]["not_recorded"], t2["recorded"]
+    return t2
+
+
+@pytest.mark.parametrize(
+    "case_id,item1,item2",
+    [
+        # Judge FP1: undecided -> decided (shared key prefix, no scope.place)
+        (
+            "fp1-plain",
+            dict(key="note:fp1-a", kind="setting", text="我还没确定去不去霞慕尼", quote="我还没确定去不去霞慕尼"),
+            dict(key="note:fp1-b", kind="setting", text="定了，要去霞慕尼", quote="定了，要去霞慕尼"),
+        ),
+        # Judge FP1 variant: undecided -> decided even with identical scope.place
+        (
+            "fp1-same-place",
+            dict(
+                key="note:fp1p-a",
+                kind="setting",
+                text="我还没确定去不去霞慕尼",
+                quote="我还没确定去不去霞慕尼",
+                scope=dict(place="p-glacier"),
+            ),
+            dict(
+                key="note:fp1p-b",
+                kind="setting",
+                text="定了，要去霞慕尼",
+                quote="定了，要去霞慕尼",
+                scope=dict(place="p-glacier"),
+            ),
+        ),
+        # Interrogative sentence ending with question mark even with identical scope.place
+        (
+            "fp1-question-mark",
+            dict(
+                key="note:fp1q-a",
+                kind="setting",
+                text="雪场 A 缆车开放吗？",
+                quote="雪场 A 缆车开放吗？",
+                scope=dict(place="p-glacier"),
+            ),
+            dict(
+                key="note:fp1q-b",
+                kind="setting",
+                text="雪场 A 缆车不开放",
+                quote="雪场 A 缆车不开放",
+                scope=dict(place="p-glacier"),
+            ),
+        ),
+        # Judge FP2: English non-possession idiom ("have a question") with shared key prefix
+        (
+            "fp2-plain",
+            dict(
+                key="note:fp2-a",
+                kind="setting",
+                text="I don't have the Icicle Pass yet",
+                quote="I don't have the Icicle Pass yet",
+            ),
+            dict(
+                key="note:fp2-b",
+                kind="setting",
+                text="I have a question about the Icicle Pass",
+                quote="I have a question about the Icicle Pass",
+            ),
+        ),
+        # Judge FP2 variant: same explicit names must STILL produce 0 contradictions
+        (
+            "fp2-same-names",
+            dict(
+                key="note:fp2n-a",
+                kind="setting",
+                text="I don't have the Icicle Pass yet",
+                quote="I don't have the Icicle Pass yet",
+                names=["Icicle Pass"],
+            ),
+            dict(
+                key="note:fp2n-b",
+                kind="setting",
+                text="I have a question about the Icicle Pass",
+                quote="I have a question about the Icicle Pass",
+                names=["Icicle Pass"],
+            ),
+        ),
+        # Judge FP3: distinct cards with shared key prefix note:fp3-a / note:fp3-b
+        (
+            "fp3-distinct-cards",
+            dict(key="note:fp3-a", kind="setting", text="青年卡不符合条件", quote="青年卡不符合条件"),
+            dict(key="note:fp3-b", kind="setting", text="学生卡符合条件", quote="学生卡符合条件"),
+        ),
+        # Judge FP4: distinct days with shared key prefix note:fp4-a / note:fp4-b
+        (
+            "fp4-distinct-days",
+            dict(key="note:fp4-a", kind="setting", text="第一天没有雪", quote="第一天没有雪"),
+            dict(key="note:fp4-b", kind="setting", text="第三天有雪", quote="第三天有雪"),
+        ),
+        # Boolean flip negative control: distinct entities with shared key prefix must NOT match by key stem
+        (
+            "fp-bool-distinct-entity",
+            dict(key="note:fpb-a", kind="setting", value=False, text="青年卡持有", quote="青年卡持有"),
+            dict(key="note:fpb-b", kind="setting", value=True, text="学生卡办好了", quote="学生卡办好了"),
+        ),
+    ],
+)
+def test_block1_c1_2_d74_false_positive_counterexamples(cj_service, case_id, item1, item2):
+    owner = f"cj-{case_id}"
+    t2 = _turn_pair(cj_service, owner, item1, item2)
+    assert t2["possible_contradictions"] == [], f"{case_id} falsely flagged: {t2['possible_contradictions']}"
+    assert cj_service.state(owner, view="ledger")["possible_contradictions"] == []
+
+
+@pytest.mark.parametrize(
+    "case_id,item1,item2",
+    [
+        (
+            "pos-glacier-pass-x",
+            dict(key="note:gp-1", kind="setting", text="我现在拿不到冰川通票 X", quote="我现在拿不到冰川通票 X"),
+            dict(key="note:gp-2", kind="setting", text="已经有冰川通票 X 了", quote="已经有冰川通票 X 了"),
+        ),
+        (
+            "pos-resort-a-lift-place",
+            dict(
+                key="note:lift-1",
+                kind="setting",
+                text="雪场 A 缆车 11-19 之后不开放",
+                quote="雪场 A 缆车 11-19 之后不开放",
+                scope=dict(place="p-glacier"),
+            ),
+            dict(
+                key="note:lift-2",
+                kind="setting",
+                text="雪场 A 缆车照常开放",
+                quote="雪场 A 缆车照常开放",
+                scope=dict(place="p-glacier"),
+            ),
+        ),
+        (
+            "pos-resort-a-lift-exact",
+            dict(key="note:lift-ex-1", kind="setting", text="雪场 A 缆车不开放", quote="雪场 A 缆车不开放"),
+            dict(key="note:lift-ex-2", kind="setting", text="雪场 A 缆车照常开放", quote="雪场 A 缆车照常开放"),
+        ),
+        (
+            "pos-go-not-go-exact",
+            dict(key="note:go-1", kind="setting", text="这次不去霞慕尼了", quote="这次不去霞慕尼了"),
+            dict(key="note:go-2", kind="setting", text="要去霞慕尼", quote="要去霞慕尼"),
+        ),
+        (
+            "pos-swiss-half-fare-bool-flip",
+            dict(key="note:alpha", kind="setting", value=False, text="瑞士半价卡持有", quote="我还没有瑞士半价卡"),
+            dict(key="note:omega", kind="setting", value=True, text="瑞士半价卡办好了", quote="刚办下来，瑞士半价卡办好了"),
+        ),
+        (
+            "pos-swiss-half-fare-note-possession",
+            dict(key="note:half-old", kind="setting", text="没有瑞士半价卡", quote="没有瑞士半价卡"),
+            dict(key="note:half-new", kind="setting", text="有瑞士半价卡了", quote="有瑞士半价卡了"),
+        ),
+    ],
+)
+def test_block1_c1_1_direct_opposite_positive_matrix(cj_service, case_id, item1, item2):
+    owner = f"cj-{case_id}"
+    t2 = _turn_pair(cj_service, owner, item1, item2)
+    assert len(t2["possible_contradictions"]) == 1, f"{case_id} missed opposite: {t2['possible_contradictions']}"
+    assert t2["possible_contradictions"][0].get("basis") == "direct_opposite_facts"
+
+
 def test_block1_record_link_verbatim_alignment_and_missing_key_receipt(cj_service):
     _seed(cj_service)
     # 2a: nature="user_verbatim" without native_ref downgrades receipt to host_restatement (by design),
@@ -498,6 +686,64 @@ def test_block2_g5_2_closing_window_72h_priority_and_lazy_schedule_warning(cj_se
     assert all(entry.get("resolver") != "agent" for entry in t["ask"])
 
 
+def test_block2_place_auto_scan_not_urgent_and_ranks_after_real_24h_deadline(cj_service, monkeypatch):
+    """Auto-scanned place-level unverified price note on a trip 10 days away must anchor due_at to trip_start
+    (urgent_72h=False) and rank strictly behind a host-recorded tier-1 check with a real 24h closing deadline."""
+    _pin_clock(monkeypatch, "2027-02-10T10:00:00+01:00")
+    plan = _alpine_plan(start="2027-02-20", end="2027-02-22")
+    plan["places"][1]["price"] = {"note": "票价没核"}
+
+    t0 = cj_service.turn(OWNER, "建立距出发 10 天的冰川滑雪计划。", "place-due-seed", speaker="u1")
+    d = cj_service.propose(OWNER, ctx_id=t0["ctx_id"], base_version=0, plan=plan, idempotency_key="place-due-p1")
+    assert d["status"] == "proposed"
+    committed = cj_service.commit(OWNER, d["draft_id"], "place-due-c1", accept_unverified=True)
+    assert committed["accepted"] is True
+
+    # Host records a real tier-1 check closing in 24 hours (2027-02-11T10:00:00+01:00)
+    t1 = cj_service.turn(
+        OWNER,
+        "补充一条 24 小时内关窗的办卡待核。",
+        "place-due-t1",
+        speaker="u1",
+        record=dict(
+            pending_checks=[
+                _pending_payload(
+                    "青年滑雪通票线上审核 24h 关窗",
+                    resolver="agent",
+                    priority_tier=1,
+                    deadline="2027-02-11T10:00:00+01:00",
+                )
+            ]
+        ),
+    )
+    assert t1["recorded"]["not_recorded"] == []
+    todos = t1.get("verify_todo") or []
+    assert len(todos) == 2
+    auto_item = next(item for item in todos if item.get("ref") == "plan:place:p-glacier:price_note")
+    host_item = next(item for item in todos if "24h 关窗" in item["what"])
+    assert auto_item["urgent_72h"] is False
+    assert auto_item.get("deadline") == "2027-02-20T09:00:00+00:00"
+    assert host_item["urgent_72h"] is True
+    assert todos.index(host_item) < todos.index(auto_item)
+
+    # Dateless synthetic plan falls back cleanly to due_at=None with urgent_72h=False
+    from tripwright.verify_ledger import build_verify_todos, scan_plan_unverified
+
+    dateless_owner = "cj-dateless"
+    created, _ = scan_plan_unverified(
+        cj_service.store,
+        dateless_owner,
+        {"places": [{"id": "p-x", "name": "无日期雪场", "price": {"note": "票价没核"}}]},
+        event_id="E-dateless",
+        at="2027-02-10T10:00:00+01:00",
+    )
+    assert len(created) == 1
+    row = cj_service.store.get("pending_checks", dateless_owner, created[0])
+    assert row["due_at"] is None
+    dateless_todos = build_verify_todos(cj_service.store, dateless_owner, "2027-02-10T10:00:00+01:00")
+    assert len(dateless_todos) == 1 and dateless_todos[0]["urgent_72h"] is False
+
+
 def test_block2_g5_3_holiday_unreleased_silent_before_recheck_then_todo_never_ask(cj_service, monkeypatch):
     """G5-3: unreleased holiday timetable stays silent before recheck_on, enters verify_todo on/after recheck_on,
     triggers researcher dispatch, and never bothers the user in turn.ask."""
@@ -605,6 +851,31 @@ def test_block2_g5_4_user_only_pass_activation_asks_once_and_splits_trip_pages(c
     unverified_sec = site_html.split("Unverified facts", 1)[1]
     assert "首次刷卡激活" in deciding_sec and "冰川缆车官网分档票价" not in deciding_sec
     assert "我们在核（不用你管）" in unverified_sec and "冰川缆车官网分档票价" in unverified_sec
+    # When legacy `pending` is empty, INDEX does NOT emit an empty "要你确认 / Needs your input" heading
+    assert "<h3>" not in unverified_sec.split("我们在核（不用你管）", 1)[1]
+
+    # When a legacy open pending check (resolver=None, urgency=None) exists, INDEX renders the matching heading
+    cj_service.store.put(
+        "pending_checks",
+        OWNER,
+        dict(
+            id="P-legacy-input",
+            question="旧版待确认事项",
+            due_at="2027-02-19T09:00:00+01:00",
+            responsible="user",
+            subject=["u1"],
+            scope={},
+            source=dict(event="E-legacy", basis="agent_inference"),
+            status="open",
+            consequence="出行前需确认",
+            alternative="先按默认排",
+        ),
+        insert=True,
+    )
+    site_dir2 = build_site(cj_service, OWNER, tmp_path / "site2", now=datetime(2027, 2, 10, 10, 0, tzinfo=timezone.utc))
+    unverified_sec2 = (site_dir2 / "index.html").read_text(encoding="utf-8").split("Unverified facts", 1)[1]
+    assert "要你确认" in unverified_sec2 and "Needs your input" in unverified_sec2
+    assert unverified_sec2.index("要你确认") < unverified_sec2.index("旧版待确认事项")
 
 
 def test_block2_verify_todo_zero_bytes_when_empty(cj_service, monkeypatch):

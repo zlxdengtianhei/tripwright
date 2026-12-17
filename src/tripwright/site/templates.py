@@ -266,9 +266,10 @@ INDEX = """{% extends 'base' %}{% import 'macros' as m with context %}{% block m
 <h2>{{ label('待核与冲突','Unverified facts and conflicts') }}</h2>{{ m.checks(attention) }}{% if checking %}
 <h3>{{ label('我们在核（不用你管）',"We're checking") }}</h3>{% for check in checking %}
 <p>{{ check.question }}{% if check.recheck_on %} · {{ label('复核日','Recheck on') }}: {{ check.recheck_on[:16]|replace('T', ' ') }}{% endif %}{% if check.deadline or check.due_at %} · {{ label('关窗截止','Closing deadline') }}: {{ (check.deadline or check.due_at)[:16]|replace('T', ' ') }}{% endif %}</p>
-{% endfor %}{% endif %}{% for check in pending %}
+{% endfor %}{% endif %}{% if pending %}
+<h3>{{ label('要你确认','Needs your input') }}</h3>{% for check in pending %}
 <p>{{ check.text or check.question }} · {{ check.consequence or label('后果尚未记录，行动前确认。','Consequences not recorded; confirm before acting.') }}</p>
-{% endfor %}
+{% endfor %}{% endif %}
 </section>
 {% endblock %}"""
 

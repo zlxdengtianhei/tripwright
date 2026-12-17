@@ -39,6 +39,7 @@ _TIER3_RE = re.compile(
 
 _PRICE_NOTE_RE = re.compile(r"票价|门票|雪票|价格|收费|费用|\b(?:price|fare|ticket|fee|cost)\b", re.IGNORECASE)
 _HOURS_NOTE_RE = re.compile(r"营业|开放|关门|闭馆|时间|几点|\b(?:hours|open|opening|closing)\b", re.IGNORECASE)
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def parse_date_or_time(raw: str | None, *, end_of_day: bool = True) -> datetime | None:
@@ -298,6 +299,32 @@ def _snippet(text: str, limit: int = 80) -> str:
     return clean if len(clean) <= limit else clean[: limit - 1] + "…"
 
 
+def _valid_iso_date(raw: Any) -> str | None:
+    text = str(raw or "").strip()[:10]
+    if not _ISO_DATE_RE.fullmatch(text):
+        return None
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return None
+    return text
+
+
+def _trip_start_date(plan: dict) -> str | None:
+    """Return 10-char ISO start date from `plan["start"]` or earliest `days[].date`, else None."""
+    start = _valid_iso_date(plan.get("start"))
+    if start:
+        return start
+    day_dates = sorted(
+        d
+        for day in (plan.get("days") or [])
+        if isinstance(day, dict)
+        for d in (_valid_iso_date(day.get("date")),)
+        if d is not None
+    )
+    return day_dates[0] if day_dates else None
+
+
 def scan_plan_unverified(
     store,
     owner: str,
@@ -322,6 +349,7 @@ def scan_plan_unverified(
     existing_refs = {c["source_ref"] for c in existing_open if c.get("source_ref")} | set(extra_existing_refs or ())
     existing_questions = {str(c.get("question") or "").strip().casefold() for c in existing_open}
     places_by_id = {p["id"]: p for p in (plan.get("places") or []) if isinstance(p, dict) and p.get("id")}
+    trip_start = _trip_start_date(plan)
 
     # Candidate entries: (source_ref, label, text, day_date, place_id, subject, block_evidence_ids)
     candidates: list[tuple[str, str, str, str | None, str | None, list[str], list[str]]] = []
@@ -379,7 +407,8 @@ def scan_plan_unverified(
             "place": place_id or "*",
             "channel": "*",
         }
-        due_iso = f"{day_date}T09:00:00+00:00" if day_date and len(day_date) == 10 else at
+        effective_day = _valid_iso_date(day_date) or trip_start
+        due_iso = f"{effective_day}T09:00:00+00:00" if effective_day else None
         record = {
             "id": check_id,
             "question": question,
