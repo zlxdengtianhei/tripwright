@@ -2210,7 +2210,12 @@ class Tripwright:
         commit_line = (dict(commit=COMMIT_PLAIN[language].format(draft=draft["id"]))
                        if draft["status"] == "proposed" and not ask and self.versions.verifier_allows_plain_commit(owner, draft)
                        else {})
+        from tripwright.checks import missing_coords_reminder
+
+        coords_hint = (missing_coords_reminder(draft["plan"], language)
+                       if not unchanged_plan and draft["status"] == "proposed" else None)
         response = dict(draft_id=draft["id"], base_version=draft["base_version"], status=draft["status"], **asking, **commit_line,
+                    **(dict(missing_coords=coords_hint) if coords_hint else {}),
                     checks=draft["checks"], job_id=draft.get("job_id"), usages=draft["usages"], snapshot=draft["snapshot"],
                     **(dict(lock_changes=locks) if locks else {}), changelog=draft.get("changelog", []),
                     warnings=draft["checks"]["conflicts"] if unchanged_plan else [],

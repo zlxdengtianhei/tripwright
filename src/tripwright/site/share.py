@@ -38,7 +38,7 @@ import json
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from jinja2 import DictLoader, Environment, select_autoescape
 from markupsafe import Markup, escape
@@ -297,6 +297,62 @@ def _json(data) -> str:
     return json.dumps(data, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
+def map_url_for(local: str, coords=None) -> str:
+    """Google Maps link: exact coordinates when stored (e.g. a trailhead), else a search by the local name."""
+    if coords and len(coords) >= 2 and coords[0] is not None and coords[1] is not None:
+        lat = f"{float(coords[0]):.6f}".rstrip("0").rstrip(".")
+        lon = f"{float(coords[1]):.6f}".rstrip("0").rstrip(".")
+        return f"https://www.google.com/maps/search/?api=1&query={lat},{lon}"
+    return "https://www.google.com/maps/search/?api=1&query=" + quote(local)
+
+
+_MD_LINK = re.compile(r"^\[([^\]]+)\]\((https?://[^\s)]+)\)$")
+_PREFIX_LINK = re.compile(r"^(.+?)\s*[:：]\s*(https?://\S+)$")
+
+
+def _safe_http_url(raw: str) -> str | None:
+    candidate = raw.strip()
+    parsed = urlparse(candidate)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    if any(ch.isspace() for ch in candidate):
+        return None
+    return candidate
+
+
+def _place_links(raw_links, words: Words, map_url: str) -> list[dict]:
+    """Safe http/https links from place.links; non-web schemes (tel:, mailto:, javascript:) and non-URLs are dropped."""
+    out: list[dict] = []
+    seen = {map_url}
+    for entry in raw_links or ():
+        if not isinstance(entry, str):
+            continue
+        text = entry.strip()
+        if not text:
+            continue
+        label_raw: str | None = None
+        url: str | None = None
+        if match := _MD_LINK.fullmatch(text):
+            label_raw, url = match.group(1).strip(), _safe_http_url(match.group(2))
+        elif match := _PREFIX_LINK.fullmatch(text):
+            if not text.lower().startswith(("http://", "https://")):
+                label_raw, url = match.group(1).strip(), _safe_http_url(match.group(2))
+            else:
+                url = _safe_http_url(text)
+        else:
+            url = _safe_http_url(text)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        host = (urlparse(url).hostname or url).removeprefix("www.")
+        if label_raw:
+            bilingual = words(label_raw)
+            out.append(dict(url=url, label=bilingual if bilingual is not None else host, bilingual=bilingual is not None))
+        else:
+            out.append(dict(url=url, label=host, bilingual=False))
+    return out
+
+
 def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
     rules = words.rules
     extras = extras or {}
@@ -328,13 +384,16 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
         name = words(place.get("name"))
         if name is not None and name.zh == local:
             name = None
-        return dict(id=identifier, stay=None, local=local, name=name, coords=list(place.get("coords") or []) or None,
-                    map_url="https://www.google.com/maps/search/?api=1&query=" + quote(local))
+        coords = list(place.get("coords") or []) or None
+        url = map_url_for(local, coords)
+        return dict(id=identifier, stay=None, local=local, name=name, coords=coords,
+                    map_url=url, links=_place_links(place.get("links"), words, url))
 
     def block_view(block: dict, quiet: bool = False, arriving: bool = False) -> dict:
         place = place_view(block.get("place"))
         kind = KINDS.get(block.get("kind"), (str(block.get("kind") or ""), str(block.get("kind") or "")))
         scrub = _quiet if quiet else (lambda item: item)
+        has_text = False
         if place and place["stay"]:
             title = place["stay"]
         elif place:
@@ -342,6 +401,7 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
         else:
             # a segment that starts or ends at the stay is written as any other, without what pins the stay to a point
             title = scrub(words(block.get("text")))
+            has_text = title is not None
             title = title or (words.pair("回住处", "Back to the lodging") if quiet and arriving else None) \
                 or (words.pair("从住处出发", "From the lodging") if quiet else None) or words.pair(*kind)
         how = []
@@ -358,7 +418,7 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
         text = words(block.get("text")) if place else None
         return dict(key=str(block.get("kind") or ""), certainty=str(block.get("certainty") or ""),
                     start=block.get("start"), end=block.get("end"), kind=words.pair(*kind),
-                    title=title, text=scrub(text), place=place,
+                    title=title, has_text=has_text, text=scrub(text), place=place,
                     how=words.pair(" · ".join(item.zh for item in how), " · ".join(item.en for item in how)) if how else None,
                     note=scrub(words(block.get("note"))),
                     options=[view for view in map(place_view, block.get("options") or []) if view and not view["stay"]])
@@ -403,21 +463,32 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
                         legs.append(dict(block, who=label))
                     continue
                 items = [item for item in ([block["place"]] if block["place"] else block["options"]) if item and not item["stay"]]
-                signature = (block["start"], block["end"], tuple(item["id"] for item in items))
-                if items and signature not in seen:
-                    seen.add(signature)
-                    stops.append(dict(start=block["start"], end=block["end"], kind=block["key"], certainty=block["certainty"],
-                                      spots=items, who=label))
+                if items:
+                    signature = (block["start"], block["end"], tuple(item["id"] for item in items))
+                    if signature not in seen:
+                        seen.add(signature)
+                        stops.append(dict(start=block["start"], end=block["end"], kind=block["key"], certainty=block["certainty"],
+                                          spots=items, who=label))
+                elif not block["place"] and not block["options"] and block["key"] in ("flex", "visit", "meal") and block["has_text"]:
+                    # A placeless flex/visit/meal block (e.g. a hiking loop or walking route) stays visible in time order
+                    # under "Places to go", without taking a map pin number.
+                    signature = (block["start"], block["end"], block["key"], block["title"].en)
+                    if signature not in seen:
+                        seen.add(signature)
+                        stops.append(dict(start=block["start"], end=block["end"], kind=block["key"], certainty=block["certainty"],
+                                          spots=[], text=block["title"], note=block["note"], how=block["how"],
+                                          kind_label=block["kind"], who=label))
         return sorted(stops, key=lambda row: row["start"] or ""), sorted(legs, key=lambda row: row["start"] or "")
 
     def pinned(stops: list[dict], legs: list[dict]) -> dict | None:
         """Number the places to go (the same numbers on the map and in the lists), mark the two ends of each leg, and
-        draw the day's figure."""
-        if not stops:
+        draw the day's figure. Placeless blocks (empty `spots`) stay unnumbered."""
+        place_stops = [stop for stop in stops if stop["spots"]]
+        if not place_stops:
             return None
-        labels = fig.number_stops(stops)
+        labels = fig.number_stops(place_stops)
         pins, path, branches, last = [], [], [], None
-        for stop, numbers in zip(stops, labels):
+        for stop, numbers in zip(place_stops, labels):
             stop["spots"] = [dict(item, pin=dict(label=label, shape=form)) for item, (label, form) in zip(stop["spots"], numbers)]
             for item, (label, form) in zip(stop["spots"], numbers):
                 coords = item["coords"] or [None, None]
@@ -429,7 +500,7 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
             elif last:
                 branches += [(last, label) for label, _ in numbers]
         for leg in legs:
-            leg["ends"] = fig.leg_ends(leg, stops, labels, legs)
+            leg["ends"] = fig.leg_ends(leg, place_stops, labels, legs)
         return drawn(fig.Figure(pins=pins, path=path, branches=branches))
 
     def split_title(title: Text | None) -> tuple[Text | None, Text | None]:
@@ -447,10 +518,10 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
     for number, raw in enumerate(raw_days, 1):
         short, long, label, chip = _date_words(raw["date"], number)
         base = places.get(raw.get("base"))
-        stay, stay_map = None, None
+        stay, stay_map, stay_links = None, None, []
         if base is not None and is_stay(base) and not rules.redact:
             shown = place_view(base["id"])
-            stay, stay_map = shown["name"] or words(shown["local"]), shown["map_url"]
+            stay, stay_map, stay_links = shown["name"] or words(shown["local"]), shown["map_url"], shown["links"]
         elif base is not None:
             stay = stay_phrase(base) if is_stay(base) else words.pair(
                 f"过夜：{redact(str(base.get('name') or base.get('name_local')), rules.zh)}",
@@ -467,7 +538,8 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
         days.append(dict(
             date=raw["date"], short=short, long=long, label=label, chip=chip, title=words(raw.get("title")) or long,
             head=None, rest=None,
-            area=words(raw.get("area")), sunset=raw.get("sunset"), stay=stay, stay_map=stay_map, notes=words(raw.get("notes")), rain=words(raw.get("rain_plan")),
+            area=words(raw.get("area")), sunset=raw.get("sunset"), stay=stay, stay_map=stay_map, stay_links=stay_links,
+            notes=words(raw.get("notes")), rain=words(raw.get("rain_plan")),
             anchors=[dict(time=anchor.get("time"), text=words(anchor.get("text")),
                           at=datetime.fromisoformat(f"{raw['date']}T{anchor.get('time')}").replace(tzinfo=zone).isoformat())
                      for anchor in sorted(raw.get("anchors", []), key=lambda anchor: anchor.get("time") or "")],
@@ -496,8 +568,10 @@ def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
 def drawn(figure: fig.Figure) -> dict:
     """A figure as the template takes it: the sketch, the data for the real map, and what the caption must say."""
     svg, square = fig.sketch(figure)
-    return dict(svg=svg, square=square, missing=figure.missing(), placed=len(figure.placed()), legend=figure.legend,
-                json=_json(fig.data(figure)), live=bool(figure.placed()))
+    unplaced = [dict(label=pin.label, shape=pin.shape, zh=pin.names[0], en=pin.names[1],
+                     href=pin.href, external=pin.external) for pin in figure.unplaced()]
+    return dict(svg=svg, square=square, missing=figure.missing(), unplaced=unplaced, placed=len(figure.placed()),
+                legend=figure.legend, json=_json(fig.data(figure)), live=bool(figure.placed()))
 
 
 def _changes(changes) -> dict[str, tuple[tuple[str, str], ...]]:

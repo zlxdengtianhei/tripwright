@@ -40,11 +40,13 @@ def _item_checks(checks: list[dict], identifier: str) -> list[dict]:
 
 
 def _place(place: dict) -> dict:
+    from .share import map_url_for
+
     view = deepcopy(place)
     private = str(place.get("kind", "")).casefold() in {"住宿", "lodging", "hotel", "accommodation"}
     if private:
         view.update(name="Private stay", name_local="Private stay", coords=None, hours=None, reason=None)
-    view["map_url"] = ("https://www.google.com/maps/search/?api=1&query=" + quote(place["name_local"])) if not private else None
+    view["map_url"] = map_url_for(place["name_local"], place.get("coords")) if not private else None
     return view
 
 

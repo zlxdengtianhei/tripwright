@@ -1550,8 +1550,11 @@ def candidate_views(routes, primary: dict | None, target: dict, tz: ZoneInfo, la
 
 
 def transit_summary(shown: list[dict], window: dict, language: str) -> str:
-    rides = [f"{ride_text(view, language)}" + (f"（{view['leave']} 出门，{view['reach']} 到）" if language == "zh"
-                                                 else f" (leave {view['leave']}, arrive {view['reach']})") for view in shown]
+    def _leave(view: dict) -> str:
+        return views.day_prefix(view, language) + view["leave"]
+
+    rides = [f"{ride_text(view, language)}" + (f"（{_leave(view)} 出门，{view['reach']} 到）" if language == "zh"
+                                                 else f" (leave {_leave(view)}, arrive {view['reach']})") for view in shown]
     return window["text"] + ("：" if language == "zh" else ": ") + ("、" if language == "zh" else ", ").join(rides) if rides else window["text"]
 
 
@@ -3783,7 +3786,9 @@ class QueryRouter:
             tz = ZoneInfo(name) if "/" in name or name == "UTC" else aware(arguments["when"]).tzinfo
             when = aware(arguments["when"])
             arrive_by = bool(arguments.get("arrive_by"))
-            itineraries = sorted(sourced.value, key=lambda itinerary: itinerary.depart)
+            from tripwright.providers.transitous import is_carpool
+
+            itineraries = sorted(sourced.value, key=lambda itinerary: (is_carpool(itinerary), itinerary.depart))
             meta = self._meta(sourced, [sourced])
             notes = self._coverage(meta, language)
             if pair is not None and not itineraries and not any(note["kind"] in ("not_yet", "too_old") for note in notes):
@@ -3799,13 +3804,21 @@ class QueryRouter:
             if not itineraries and any(note["kind"] in ("not_yet", "too_old") for note in notes):
                 span = dict(span, text=next(note["text"] for note in notes if note["kind"] in ("not_yet", "too_old")))
             region = feed_region(self._feeds(meta))
-            connections = [views.connection_view(itinerary, tz, language) for itinerary in itineraries]
+            ref_date = when.astimezone(tz).date() if until_info is None else None
+            connections = [views.connection_view(itinerary, tz, language, reference_date=ref_date) for itinerary in itineraries]
+            cross_day = {}
+            if ref_date is not None and any(c.get("other_day") for c in connections):
+                cross_day = dict(
+                    query_date=ref_date.isoformat(),
+                    same_day_connections=[c for c in connections if not c.get("other_day")],
+                    other_day_connections=[c for c in connections if c.get("other_day")],
+                )
             # A9: an until window tells every departure it found; a plain lookup tells the first TOLD.
             told = [views.sentence(view, language) for view in (connections if until_info is not None else connections[:TOLD])]
             ends = (end_name(plan, arguments["origin"], meta.get("origin")), end_name(plan, arguments["destination"], meta.get("destination")))
             reports, offer = trip_sources(self.store, owner, plan, region, language)
             prefix = ([assumed_tz["text"]] if assumed_tz else []) + head_sentences(meta, notes, language)
-            shown = dict(timezone=name, connections=connections, window=span, coverage=notes, offer=offer,
+            shown = dict(timezone=name, **cross_day, connections=connections, window=span, coverage=notes, offer=offer,
                          how_to_check=how_to_check(connections[0] if connections else None, ends, region, notes, language, reports),
                          searched=searched(meta), note=views.result_note(connections, language),
                          sentences=prefix + told + [span["text"]],

@@ -25,8 +25,10 @@ def test_the_page_shows_people_the_stay_its_address_and_flights_as_the_plan_has_
     for shown in ("Fiona Example", "Kasimir Beispiel", "Hotel Fictiva Rosengarten", "Musterweg 17", "QX 4821", "QX4821 起飞"):
         assert shown in text, shown
     assert "Hotel Fictiva Rosengarten, Musterweg 17, 1070 Wien" in day
-    # the stay has a map link to its exact address, in the day's line and where the timeline goes back to it
-    assert "query=Hotel%20Fictiva%20Rosengarten%2C%20Musterweg%2017%2C%201070%20Wien" in day
+    # the stay has coordinates, so its map link uses coordinates (while its full address stays printed above);
+    # places without coordinates still fall back to searching by local name
+    assert "query=48.201234,16.351234" in day
+    assert "query=Kunsthalle%20Beispiel%2C%20Museumsplatz%201%2C%201070%20Wien" in day
     assert "步行 4 分钟" in day or "4 min walk" in day
     for code in ("Traveler A", "旅伴 A", "a hotel in 1070 Wien"):
         assert code not in text, code
