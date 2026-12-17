@@ -94,7 +94,8 @@ def test_first_part_only_for_a_quick_question_with_a_stored_answer(seeded, monke
     # a road question with no first part still has a second part: the checked answer after the short opening message
     assert empty["first_part"] is None and empty["second_part_title"] == "After checking"
     planned = seeded.turn("alice", "What about this place?", scenario="plan", points=[point])
-    assert planned["first_part"] is None
+    # W-2 (2026-12-17): a stored hit outside the quick scenario still opens with a first part, tagged unchecked
+    assert planned["first_part"]["lines"][0].startswith("[stored, unchecked]")
 
 
 def test_query_result_keeps_both_parts_in_front_of_a_host_that_skipped_the_first(seeded, monkeypatch):
