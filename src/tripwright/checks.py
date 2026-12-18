@@ -107,8 +107,19 @@ def _evidence_current(evidence: dict, *, day: str, place: str | None, fact: str,
     return evidence.get("date") == day and evidence.get("place_id") == place and fact in (evidence.get("facts") or [])
 
 
+WebIndex = dict[tuple[str, str | None, str | None], list[dict]]
+
+
+def _web_index(store: Store, owner: str) -> WebIndex:
+    index: WebIndex = {}
+    for row in store.web_evidence(owner, bound_types=tuple(WEB_TARGET_TYPES.values())):
+        key = (row["type"], row.get("date"), row.get("place_id"))
+        index.setdefault(key, []).append(row)
+    return index
+
+
 def evidence_status(store: Store, owner: str, evidence_ids: list[str], *, day: str, place: str | None,
-                    fact: str, at: str, binding: dict | None = None) -> bool:
+                    fact: str, at: str, binding: dict | None = None, web_index: WebIndex | None = None) -> bool:
     for evidence_id in evidence_ids:
         try:
             evidence = store.get("evidence", owner, evidence_id)
@@ -121,7 +132,9 @@ def evidence_status(store: Store, owner: str, evidence_ids: list[str], *, day: s
         return True
     expected_web_type = WEB_TARGET_TYPES.get(fact)
     if expected_web_type is not None and binding is not None:
-        for evidence in store.where("evidence", owner, "kind", ["web"]):
+        candidates = (web_index.get((expected_web_type, day, place), ()) if web_index is not None
+                      else store.web_evidence(owner, web_type=expected_web_type, date=day, place_id=place))
+        for evidence in candidates:
             if (evidence.get("type") == expected_web_type
                     and evidence.get("read_from", "page") == "page"
                     and bool(evidence.get("counts_as_checked"))
@@ -232,6 +245,7 @@ def check_plan(store: Store, owner: str, plan: Trip | dict, *, at: str | None = 
         status = "conflict" if group_total > limit else "unverified" if totals["unknown"] or totals["estimated"] else "passed"
         checks.append(conclusion(f"budget:{currency}", status, f"Group {currency} {group_total:g}; limit {limit:g}"))
     wanted = {}
+    web_index = None
     for day in trip.days:
         first_day_check = len(checks)
         day_id = str(day.date)
@@ -286,9 +300,11 @@ def check_plan(store: Store, owner: str, plan: Trip | dict, *, at: str | None = 
                             obligations.add("ticket_applicability")
                     if outdoor(block.model_dump(mode="json"), places.get(block.place)):
                         obligations.add("weather")
+                    if web_index is None and not obligations.isdisjoint(WEB_TARGET_TYPES):
+                        web_index = _web_index(store, owner)
                     for fact in sorted(obligations):
                         passed = evidence_status(store, owner, block.evidence_ids, day=day_id, place=block.place, fact=fact, at=at,
-                                                 binding=snapshot(serialized, dict(block_id=block.id, date=day_id)))
+                                                 binding=snapshot(serialized, dict(block_id=block.id, date=day_id)), web_index=web_index)
                         # where and when the fact is about: a block moved to another time or place is another unknown
                         about = {key: value for key in ("place", "start", "end", "origin", "destination")
                                  if (value := getattr(block, key)) is not None}
