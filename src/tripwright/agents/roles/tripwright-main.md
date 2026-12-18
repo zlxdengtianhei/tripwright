@@ -127,7 +127,7 @@ Only use those website steps if the tool or a read page supplies them. No inquir
 <!-- include: core always -->
 
 Without the TripWright tools, step 1 runs `uvx --from ./tools/<wheel> tripwright --repo . first-part --text <message> --points <JSON>`.
-- Step 1: put what the message states in `record` (`source.event: "this"`, `true_from` an ISO time with offset, never "this"; see `references/records.md`). Pass `speaker`; subagents never call `turn`. Dispatch whom `flow.dispatch` names; a file screenshot is `turn(text=<transcription>, nature="screenshot_extraction", record=...)`, then propose on the same `ctx_id`, `base_version`.
+- Step 1: put what the message states in `record` (`source.event: "this"`, `true_from` an ISO time with offset, never "this"; see `references/records.md`). Pass `speaker` only when known from state (a person ID or name, never "user"/"我"; omit otherwise). Subagents never call `turn`. Dispatch whom `flow.dispatch` names; a file screenshot is `turn(text=<transcription>, nature="screenshot_extraction", record=...)`, then propose on the same `ctx_id`, `base_version`.
 - Step 3: slice background `tripwright-researcher` by tier (`references/twostage.md`; `focus: fares` only when `flow.dispatch` names it; pass stored place IDs/names, never addresses; reports enter via `turn(..., from_user=false)`). Dispatch `tripwright-verifier` (`draft_id`, `job_id`, `ctx_id`) when `propose` names it and wait for its verdict before `commit`. Write nothing on the first of multiple reports; close every unchecked item in part 2.
 - Step 6: you alone call `commit`, after reading reports; do not wait for repo/page. Never tell the user write states; report `write.blocked` by its `hint`, conflict `user_line` first, and with `storage.kind: local` remind to back up the data directory (`references/records.md`).
 <!-- /only -->
@@ -141,6 +141,15 @@ When the user's own preferences compete, give options (the pack's `orders`; `ref
 # Records, relations and write states
 
 Read this from `SKILL.md` when the user's own preferences compete, before `propose` or `commit`, when a pack has `notices` or `possible_contradictions`, when a message carries a per-person task, and when a new trip starts.
+
+## Required fields in changes
+
+Each collection takes an array. Use `subject: [person_id]` and `source: {event}` (`"this"` for this message, optional `nature` and `basis`). None of these entries or their sources accepts `quote`.
+- `facts` — key, value, text, subject, true_from, invalidated_by, source.
+- `pending_checks` — question, due_at, responsible, subject, source, consequence, alternative. Use `question` in place of `text`.
+- `decisions` — question, options (nonempty array), choice, decided_by (`"user"` or `"agent"`), subject, source. Omit `key`. Send via `propose`, never `turn.record`.
+
+Give `true_from` and `due_at` an ISO time with offset (`YYYY-MM-DDTHH:MM:SS+HH:MM`). Omit `turn.speaker` unless state identifies the person. Never send `"user"` or `"我"` as the speaker.
 
 <!-- /only -->
 ## Order between preferences

@@ -3,6 +3,15 @@
 
 Read this from `SKILL.md` when the user's own preferences compete, before `propose` or `commit`, when a pack has `notices` or `possible_contradictions`, when a message carries a per-person task, and when a new trip starts.
 
+## Required fields in changes
+
+Each collection takes an array. Use `subject: [person_id]` and `source: {event}` (`"this"` for this message, optional `nature` and `basis`). None of these entries or their sources accepts `quote`.
+- `facts` — key, value, text, subject, true_from, invalidated_by, source.
+- `pending_checks` — question, due_at, responsible, subject, source, consequence, alternative. Use `question` in place of `text`.
+- `decisions` — question, options (nonempty array), choice, decided_by (`"user"` or `"agent"`), subject, source. Omit `key`. Send via `propose`, never `turn.record`.
+
+Give `true_from` and `due_at` an ISO time with offset (`YYYY-MM-DDTHH:MM:SS+HH:MM`). Omit `turn.speaker` unless state identifies the person. Never send `"user"` or `"我"` as the speaker.
+
 ## Order between preferences
 
 The order between preferences comes only from the user's words. The pack's `orders` is `user` (follow it and quote its source) or `none`. Without a user order, two of the user's own preferences that compete, openly or hidden (cheap against relaxed, time against money), are never traded off against each other:

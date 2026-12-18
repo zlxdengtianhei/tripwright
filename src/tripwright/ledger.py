@@ -467,6 +467,26 @@ class Changes(Model):
         "or revision explains."))
 
 
+_CHANGE_HINTS = {
+    "facts": 'Hint facts shape: {key, value, text, subject:[person_id], true_from:"YYYY-MM-DDTHH:MM:SS+HH:MM", '
+             'invalidated_by, source:{event}} (omit quote from both fact and source)',
+    "pending_checks": 'Hint pending_checks shape: {question, due_at:"YYYY-MM-DDTHH:MM:SS+HH:MM", responsible, '
+                      'subject:[person_id], source:{event}, consequence, alternative} (use question, not text; '
+                      'optional: resolver, recheck_on, urgency, cost_of_delay)',
+    "decisions": 'Hint decisions shape: {question, options:[...], choice, decided_by:"user"|"agent", '
+                 'subject:[person_id], source:{event}} (no key or quote)',
+}
+
+
+def changes_validation_message(error: ValidationError, prefix: str = "changes") -> str:
+    """Keep field errors first. Custom value validators already explain how to fix the value."""
+    problems = input_problems(error, prefix)
+    parts = dict.fromkeys(detail["loc"][0] for detail in error.errors()
+                          if detail["loc"] and detail["type"] != "value_error")
+    problems.extend(_CHANGE_HINTS[part] for part in parts if part in _CHANGE_HINTS)
+    return "; ".join(problems)
+
+
 def overlaps(first: Scope, second: Scope) -> bool:
     if first.start and second.end and first.start > second.end:
         return False

@@ -23,7 +23,8 @@ def prepare_new_trip(service, owner: str, trip: str) -> None:
     """Before a trip opens: every earlier write must be in the canonical branch, so the old trip's generation never
     needs replaying after the index switches to the new one."""
     if service.committer is None:
-        raise ValueError("Opening a new trip needs a trip repository (tripwright --repo <folder>)")
+        raise ValueError("Opening a new trip needs a trip repository (tripwright --repo <folder>); "
+                         "in single-trip mode, omit new_trip and continue in the active trip")
     layout.trip_folder(trip)
     if trip == service.current_trip(owner):
         raise ValueError(f"{trip} is already the current trip")

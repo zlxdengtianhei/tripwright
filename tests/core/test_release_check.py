@@ -5,6 +5,7 @@ import importlib.util
 import inspect
 import json
 import secrets
+import subprocess
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -269,7 +270,8 @@ def test_inspector_smoke_calls_and_report(payloads, monkeypatch, tmp_path, failu
     monkeypatch.setattr(release, "service", lambda: nullcontext(url))
     calls = []
 
-    def external(command):
+    def external(command, *, timeout):
+        assert timeout == 180
         assert command[:7] == ["npx", "-y", release.INSPECTOR_PACKAGE, "--cli", url, "--transport", "http"]
         i = len(calls)
         calls.append(command[7:])
@@ -317,6 +319,35 @@ def test_main_require_l1_passes_when_all_four_l1_pass(tmp_path, monkeypatch):
     assert {name for name, check in result["checks"].items() if check["status"] == "passed"} == {
         "conformance_server-initialize", "conformance_ping", "conformance_tools-list", "inspector_smoke",
     }
+
+
+def test_report_records_commit_before_writing_inside_checkout(tmp_path, monkeypatch):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "seed")
+    monkeypatch.setattr(release, "REPO", tmp_path)
+    out = tmp_path / "l1-report"
+    assert release.main(["--out", str(out), "--skip", "codex", "--skip", "conformance"]) == 0
+    assert json.loads((out / "result.json").read_text())["commit"] == git("rev-parse", "HEAD")
+    assert release.source_commit(tmp_path).endswith("+dirty")
+
+
+def test_npx_timeouts_leave_codex_budget_intact(monkeypatch, tmp_path, payloads):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command[0], kwargs["timeout"]))
+        stdout = json.dumps(payloads.pop(0)) if "--cli" in command else ""
+        return CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr(release, "service", lambda: nullcontext("http://localhost"))
+    monkeypatch.setattr(release.subprocess, "run", run)
+    release.conformance("ping")
+    release.inspector_smoke()
+    release.codex_message("http://localhost", "model", tmp_path, "hello")
+    assert calls == [("npx", 180)] * 6 + [("codex", 900)]
 
 
 def test_workflow_includes_mcp_l1_job():

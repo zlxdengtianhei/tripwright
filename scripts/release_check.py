@@ -157,19 +157,19 @@ def service(moment: datetime = MOMENT):
                 process.communicate()
 
 
-def external(command: list[str], cwd: Path | None = None) -> tuple[subprocess.CompletedProcess, float]:
+def external(command: list[str], cwd: Path | None = None, timeout: int = 900) -> tuple[subprocess.CompletedProcess, float]:
     started = time.monotonic()
     # npx otherwise saves the command line (including the local URL key) in npm debug logs.
     env = dict(os.environ, npm_config_logs_max="0") if command[0] == "npx" else None
     done = subprocess.run(command, cwd=cwd or REPO, env=env, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=900)
+                          capture_output=True, text=True, timeout=timeout)
     return done, round(time.monotonic() - started, 2)
 
 
 def conformance(scenario: str) -> tuple[dict, str]:
     with service() as url:
         command = ["npx", "-y", CONFORMANCE_PACKAGE, "server", "--url", url, "--scenario", scenario]
-        done, seconds = external(command)
+        done, seconds = external(command, timeout=180)
     raw = "$ " + " ".join(command) + "\n" + done.stdout + done.stderr
     status = "passed" if done.returncode == 0 else "failed"
     return dict(status=status, reason=f"exit code {done.returncode}", seconds=seconds), raw
@@ -232,7 +232,7 @@ def inspector_smoke() -> tuple[dict, str]:
         for name, args in calls:
             method = "tools/call" if args else "tools/list"
             command = ["npx", "-y", INSPECTOR_PACKAGE, "--cli", url, "--transport", "http", "--method", method, *args]
-            done, elapsed = external(command)
+            done, elapsed = external(command, timeout=180)
             seconds += elapsed
             raw.extend(["$ " + " ".join(command), done.stdout, done.stderr])
             if done.returncode:
@@ -332,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="repeat to skip multiple groups; conformance skips all npx checks")
     parser.add_argument("--require-l1", action="store_true", help="require all conformance and Inspector checks")
     arguments = parser.parse_args(argv)
+    commit = source_commit(REPO)  # The report itself may create untracked files in this checkout.
     arguments.out.mkdir(parents=True, exist_ok=True)
     checks = {}
     # Keep --skip conformance usable on hosts that cannot run npx.
@@ -355,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
             checks[name] = unavailable(arguments.out, name, "codex not found; Codex checks not verified")
         else:
             checks[name] = execute(arguments.out, name, lambda stem=stem: codex_scenario(stem, arguments.model))
-    write_json(arguments.out / "result.json", dict(commit=source_commit(REPO), model=arguments.model,
+    write_json(arguments.out / "result.json", dict(commit=commit, model=arguments.model,
                conformance_version=CONFORMANCE_VERSION, inspector_version=INSPECTOR_VERSION, checks=checks))
     for status, label in (("passed", "passed"), ("failed", "failed"), ("not_verified", "not verified")):
         print(label + ": " + (", ".join(name for name, check in checks.items() if check["status"] == status) or "none"))
