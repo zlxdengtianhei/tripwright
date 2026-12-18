@@ -214,6 +214,13 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).translate(SAME).casefold()).strip()
 
 
+def _plain_lines(text: str) -> str:
+    """Keep clause boundaries on plain-text pages while normalizing each line like plain()."""
+    text = unicodedata.normalize("NFKC", text).translate(SAME).casefold()
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(line.strip() for line in re.sub(r"[ \t\f\v]+", " ", text).split("\n"))
+
+
 _CLOCK_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b")
 _TABLE_SEP_RE = re.compile(r"[:;|\n]")
 
@@ -229,7 +236,8 @@ _QUOTE_TOKEN_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d+\b|[^\W\d_]{2,}", re.UN
 _CLAUSE_BREAK_RE = re.compile(r"(?:(?<!\d)\.(?!\d)|[;!?\n|。；！？,，])")
 _NEG_OR_CLOSED = {
     "not", "no", "never", "closed", "except", "without", "unavailable", "suspended",
-    "nicht", "kein", "keine", "geschlossen", "ruhetag", "ruhetage", "ausser",
+    "nicht", "kein", "keine", "keinen", "keinem", "keiner", "keines",
+    "geschlossen", "ruhetag", "ruhetage", "ausser",
     "ferme", "fermee", "fermes", "fermees", "sauf", "pas", "non",
     "chiuso", "chiusa", "chiusi", "chiuse", "stangt", "stangd", "stangda", "inte", "ej",
     "lukket", "stengt", "cerrado", "cerrada", "cerrados", "cerradas", "gesloten",
@@ -258,6 +266,19 @@ def _elided_from(wanted: list[str], tokens: list[str], start: int) -> bool:
     return True
 
 
+def _negated_prefix(text: str, start: int) -> bool:
+    prefix = text[max(0, start - 80):start]
+    clause = _CLAUSE_BREAK_RE.split(prefix)[-1]
+    return any(_is_neg_or_closed(t) for t in _QUOTE_TOKEN_RE.findall(clause))
+
+
+def _literal_hours_match(quote: str, text: str) -> bool:
+    # Let spaces in the quote span line wraps, but inspect the prefix on the original lines.
+    # A later occurrence can be valid even when the first one was an exception.
+    pattern = r"\s+".join(map(re.escape, quote.split(" ")))
+    return any(not _negated_prefix(text, m.start()) for m in re.finditer(rf"(?={pattern})", text))
+
+
 def _table_quote_on(pq: str, pt: str) -> bool:
     """Match an opening-hours quote that leaves out words between table/column cells.
 
@@ -280,9 +301,7 @@ def _table_quote_on(pq: str, pt: str) -> bool:
         if tokens[start] != wanted[0]:
             continue
         # A match starting at "Sundays" can still drop "Not open on" in the same clause.
-        prefix = pt[max(0, match.start() - 80):match.start()]
-        clause_prefix = _CLAUSE_BREAK_RE.split(prefix)[-1]
-        if not _is_neg_or_closed(wanted[0]) and any(_is_neg_or_closed(t) for t in _QUOTE_TOKEN_RE.findall(clause_prefix)):
+        if not _is_neg_or_closed(wanted[0]) and _negated_prefix(pt, match.start()):
             continue
         span = [token for token, seen in zip(tokens[start:], found[start:]) if seen.start() - match.start() <= window_span]
         if _elided_from(wanted, span, 0):
@@ -295,11 +314,17 @@ def quote_on(quote: str, text: str) -> bool:
     if not pq:
         return False
     pt = plain(text)
+    if not _CLOCK_RE.search(pq):
+        return pq in pt or _normalize_ranges(pq) in _normalize_ranges(pt)
+
+    pt_lines = _plain_lines(text)
+    starts_closed = _is_neg_or_closed(_QUOTE_TOKEN_RE.search(pq).group())
     if pq in pt:
-        return True
-    if _normalize_ranges(pq) in _normalize_ranges(pt):
-        return True
-    return _table_quote_on(pq, pt)
+        return starts_closed or _literal_hours_match(pq, pt_lines)
+    normalized = _normalize_ranges(pq)
+    if normalized in _normalize_ranges(pt):
+        return starts_closed or _literal_hours_match(normalized, _normalize_ranges(pt_lines))
+    return _table_quote_on(pq, pt_lines)
 
 
 # --- Clock-time, date/season/weekday, and opening-hours / ticket-price extraction (Route A, PR #48) -----------------
@@ -479,8 +504,12 @@ _WD_SINGLE_RE = re.compile(rf"\b(?P<w>{_WD_NAMES})s?\b", re.I)
 _DAILY_RE = re.compile(r"\b(?:daily|every\s*day|all\s*days|täglich|taeglich|jeden\s*tag|7\s*days)\b", re.I)
 _WEEKDAYS_WORD_RE = re.compile(r"\b(?:weekdays?|week\s+days?|wochentags?)\b", re.I)
 _WEEKENDS_WORD_RE = re.compile(r"\b(?:weekends?|wochenenden?)\b", re.I)
-_CLOSED_BEFORE_RE = re.compile(r"(?:closed|geschlossen|ruhetag|zu)\s*(?:on\s+|am\s+|:\s*)?$", re.I)
-_CLOSED_AFTER_RE = re.compile(r"^\s*(?:closed|geschlossen|ruhetag)\b", re.I)
+_CLOSED_TERM = (
+    r"\b(?:not\s+open|closed|except|geschlossen|nicht\s+ge(?:ö|oe)ffnet|ruhetag|zu|außer|ausser|"
+    r"ferm[ée]e?s?|sauf|chius[oiae]|st[äa]ng(?:t|da?)|cerrad[oa]|gesloten)\b"
+)
+_CLOSED_BEFORE_RE = re.compile(rf"{_CLOSED_TERM}\s*(?:(?:on|am|an|le|les)\s+|:\s*)?$", re.I)
+_CLOSED_AFTER_RE = re.compile(rf"^\s*(?::\s*)?{_CLOSED_TERM}", re.I)
 _CLOSED_CLAUSE_RE = re.compile(r"\b(?:closed\s+during|ist\s+.*geschlossen|will\s+be\s+closed|heiliger\s+abend\s+geschlossen)\b", re.I)
 _EXCEPTION_RE = re.compile(
     r"\b(?:special\s+holiday|spezielle\s+öffnungszeiten|weihnachtsfeiertag|christmas|heilig(?:er\s+)?abend|"
@@ -1198,6 +1227,18 @@ def can_adopt_hours_excerpt(host_quote: str, excerpt: str | None, *, target_date
     host_clocks = extract_clock_keys(host_quote)
     if not host_clocks or not find_time_ranges(host_quote):
         return False, "the quote contains no explicit opening-hours time range to match against the page"
+    host_open, _ = _extract_weekdays(host_quote)
+    _, page_closed = _extract_weekdays(excerpt)
+    if page_closed:
+        if host_open & page_closed:
+            return False, "claimed weekday is marked closed on the fetched page"
+        if target_date:
+            try:
+                weekday = Date.fromisoformat(target_date).weekday()
+            except ValueError:
+                return False, f"invalid target date: {target_date}"
+            if weekday in page_closed:
+                return False, f"the fetched page marks the weekday covering {target_date} as closed"
     matched = valid_hours_segments(excerpt, target_date)
     if not matched:
         if target_date:

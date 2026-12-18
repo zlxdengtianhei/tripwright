@@ -45,6 +45,43 @@ def test_an_airport_has_its_chinese_names_and_a_wrong_alias_is_left_out_of_the_t
         links.code("新座")
 
 
+@pytest.mark.parametrize("given", [
+    "Colmar (FRA)", "Atlantis (USA)", "Hallstatt (AUT)", "Bellagio (ITA)", "Colmar, FRA", "Atlantis, USA",
+    "San Jose (USA)", "San Jose, USA",
+])
+@pytest.mark.parametrize("resolve, error", [(links.code, ValueError), (links.fare_place, links.UnmatchedPlace)])
+def test_country_suffix_cannot_turn_an_unknown_or_ambiguous_place_into_an_airport(given, resolve, error):
+    with pytest.raises(error):
+        resolve(given)
+
+
+@pytest.mark.parametrize("resolve", [links.code, links.fare_place])
+@pytest.mark.parametrize("given, expected", [
+    ("SAN JOSE, us", "SJC"), ("LA PAZ, bo", "LPB"), ("SAN JOSE (SJC)", "SJC"), ("LA PAZ (LPB)", "LPB"),
+])
+def test_qualified_capitalized_name_takes_priority_over_a_three_letter_word(resolve, given, expected):
+    assert resolve(given) == expected
+
+
+@pytest.mark.parametrize("resolve", [links.code, links.fare_place])
+def test_place_controls_preserve_known_places_and_refuse_conflicts(resolve):
+    for given, expected in [
+        ("London (LHR)", "LHR"), ("Frankfurt (FRA)", "FRA"), ("Paris, FRA", "PAR"), ("New York, USA", "NYC"),
+        ("San Jose (SJC)", "SJC"), ("NEW YORK (JFK)", "JFK"), ("LEON, es", "LEN"),
+    ]:
+        assert resolve(given) == expected
+    for given in ("SAN JOSE (USA)", "SAN JOSE (SJC) (SJO)", "Portland, US", "Basel, US", "Basel, CH"):
+        with pytest.raises(ValueError):
+            resolve(given)
+
+
+@pytest.mark.parametrize("given, error", [("Portland, US", links.UnmatchedPlace), ("London LHR LGW", ValueError)])
+def test_fare_place_explains_how_to_record_without_a_place(given, error):
+    with pytest.raises(error, match="omit place") as exc:
+        links.fare_place(given, field="place")
+    assert type(exc.value) is error
+
+
 def test_a_code_written_in_a_name_is_taken_only_when_it_belongs_to_that_place():
     """"Paris, FRA" is Paris, not Frankfurt; "London (LHR)" is Heathrow; "New York, USA" is New York."""
     assert links.code("Paris, FRA") == "PAR" and links.code("New York, USA") == "NYC"
