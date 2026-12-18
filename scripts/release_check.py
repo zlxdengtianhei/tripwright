@@ -3,13 +3,13 @@
 
 Each check seeds demo-coords on the clock its scenario writes in `now` (2030-06-10T20:30:00+02:00 when the scenario
 writes none), starts an HTTP server on 127.0.0.1 with a random URL key, and stops it afterwards. Conformance invokes
-``npx -y @modelcontextprotocol/conformance@0.1.16``; Codex checks invoke the
-separately installed, already logged-in ``codex`` CLI (model gpt-6-luna by default).
+``npx -y @modelcontextprotocol/conformance@0.1.16``. Inspector exercises tools over HTTP via npx.
+Codex checks invoke the separately installed, already logged-in ``codex`` CLI (model gpt-6-luna by default).
 Thus npx/network access and Codex login are prerequisites for those respective checks.
 
 result.json separates passed, failed and not_verified checks and contains Codex
 observations; each check's redacted raw output is in <check>.txt. Failures make the
-exit code 1; unavailable or skipped checks alone do not. No global Codex config changes.
+exit code 1. With --require-l1, skipped or unavailable MCP checks also fail the run.
 """
 from __future__ import annotations
 
@@ -40,13 +40,18 @@ from chat_host import REPO, seed_database, source_commit  # noqa: E402
 CONFORMANCE_VERSION = "0.1.16"
 CONFORMANCE_PACKAGE = f"@modelcontextprotocol/conformance@{CONFORMANCE_VERSION}"
 CONFORMANCE_SCENARIOS = ("server-initialize", "ping", "tools-list")
+INSPECTOR_VERSION = "2.19.0"
+INSPECTOR_PACKAGE = f"@modelcontextprotocol/inspector@{INSPECTOR_VERSION}"
+L1_CHECKS = tuple(f"conformance_{s}" for s in CONFORMANCE_SCENARIOS) + ("inspector_smoke",)
 CODEX_SCENARIOS = ("s1_first_use_en", "s2_on_the_road_zh", "s3_change_and_remember_zh")
 MOMENT = datetime.fromisoformat("2030-06-10T20:30:00+02:00")
 SCENARIO_DIRECTORY = REPO / "scripts" / "chat_scenarios"
 
 
 def redact(text: str) -> str:
-    return re.sub(r"/mcp/[^\s\"'<>]+", "/mcp/***", text)
+    # Commands, nested JSON strings and percent-encoded URLs can all appear in CLI errors.
+    slash = r"(?:\\*/|%2[fF])"
+    return re.sub(rf"{slash}mcp{slash}[^\s\"'<>\\]+", "/mcp/***", text)
 
 
 def write_json(path: Path, data) -> None:
@@ -154,7 +159,10 @@ def service(moment: datetime = MOMENT):
 
 def external(command: list[str], cwd: Path | None = None) -> tuple[subprocess.CompletedProcess, float]:
     started = time.monotonic()
-    done = subprocess.run(command, cwd=cwd or REPO, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
+    # npx otherwise saves the command line (including the local URL key) in npm debug logs.
+    env = dict(os.environ, npm_config_logs_max="0") if command[0] == "npx" else None
+    done = subprocess.run(command, cwd=cwd or REPO, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=900)
     return done, round(time.monotonic() - started, 2)
 
 
@@ -165,6 +173,80 @@ def conformance(scenario: str) -> tuple[dict, str]:
     raw = "$ " + " ".join(command) + "\n" + done.stdout + done.stderr
     status = "passed" if done.returncode == 0 else "failed"
     return dict(status=status, reason=f"exit code {done.returncode}", seconds=seconds), raw
+
+
+def parse_json_output(raw: str) -> dict:
+    """Ignore CLI notices before the first JSON object."""
+    try:
+        payload = json.loads(raw[raw.index("{"):])
+    except ValueError as error:
+        raise ValueError("expected an Inspector JSON object") from error
+    return payload
+
+
+def validate_inspector_results(tools_payload: dict, state_payload: dict, turn_user_payload: dict,
+                               turn_nonuser_payload: dict, trips_payload: dict) -> tuple[bool, dict, list[str]]:
+    errors = []
+    tools = tools_payload.get("tools")
+    count = len(tools) if isinstance(tools, list) else 0
+    size = len(json.dumps({"tools": tools}, ensure_ascii=False).encode("utf-8"))
+    if tools_payload.get("isError"):
+        errors.append("tools/list: isError")
+    if count != 7 or size > 20_000:
+        errors.append(f"tools/list: expected 7 tools within 20000 bytes, got {count} in {size} bytes")
+
+    def content(name, payload):
+        if payload.get("isError"):
+            errors.append(f"{name}: isError")
+        data = payload.get("structuredContent")
+        if not isinstance(data, dict):
+            errors.append(f"{name}: expected structuredContent object")
+            return {}
+        return data
+
+    if type(content("state", state_payload).get("number")) is not int:
+        errors.append("state: expected integer number")
+    next_step = content("user turn", turn_user_payload).get("next")
+    if not isinstance(next_step, str) or not next_step.strip():
+        errors.append("user turn: expected nonempty next")
+    if (content("non-user turn", turn_nonuser_payload).get("ask") or []) != []:
+        errors.append("non-user turn: expected no questions")
+    if not isinstance(content("state(trips)", trips_payload).get("trips"), list):
+        errors.append("state(trips): expected trips list")
+    return not errors, dict(tools_count=count, tools_bytes=size), errors
+
+
+def inspector_smoke() -> tuple[dict, str]:
+    calls = [
+        ("tools/list", []),
+        ("state", ["--tool-name", "state"]),
+        ("user turn", ["--tool-name", "turn", "--tool-arg", "text=Check trip status",
+                       "--tool-arg", "scenario=status", "--tool-arg", "from_user=true"]),
+        ("non-user turn", ["--tool-name", "turn", "--tool-arg", "text=[system wakeup] status sync",
+                           "--tool-arg", "scenario=plan", "--tool-arg", "from_user=false"]),
+        ("state(trips)", ["--tool-name", "state", "--tool-arg", "view=trips"]),
+    ]
+    outputs, raw, errors = [], [], []
+    seconds = 0.0
+    with service() as url:
+        for name, args in calls:
+            method = "tools/call" if args else "tools/list"
+            command = ["npx", "-y", INSPECTOR_PACKAGE, "--cli", url, "--transport", "http", "--method", method, *args]
+            done, elapsed = external(command)
+            seconds += elapsed
+            raw.extend(["$ " + " ".join(command), done.stdout, done.stderr])
+            if done.returncode:
+                errors.append(f"{name}: exit code {done.returncode}")
+            try:
+                outputs.append(parse_json_output(done.stdout))
+            except ValueError as error:
+                errors.append(f"{name}: {error}")
+                outputs.append({})
+    _, summary, issues = validate_inspector_results(*outputs)
+    errors.extend(issues)
+    return dict(status="failed" if errors else "passed",
+                reason="; ".join(errors) or "all five Inspector calls passed",
+                seconds=round(seconds, 2), **summary), "\n".join(raw)
 
 
 async def state_number_async(url: str) -> int:
@@ -246,30 +328,45 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model", default="gpt-6-luna")
-    parser.add_argument("--skip", choices=("conformance", "codex"))
+    parser.add_argument("--skip", action="append", default=[], choices=("conformance", "inspector", "codex"),
+                        help="repeat to skip multiple groups; conformance skips all npx checks")
+    parser.add_argument("--require-l1", action="store_true", help="require all conformance and Inspector checks")
     arguments = parser.parse_args(argv)
     arguments.out.mkdir(parents=True, exist_ok=True)
     checks = {}
-    for scenario in CONFORMANCE_SCENARIOS:
-        name = f"conformance_{scenario}"
-        if arguments.skip == "conformance":
+    # Keep --skip conformance usable on hosts that cannot run npx.
+    for name in L1_CHECKS:
+        if "conformance" in arguments.skip:
             checks[name] = unavailable(arguments.out, name, "skipped by --skip conformance")
+        elif name == "inspector_smoke" and "inspector" in arguments.skip:
+            checks[name] = unavailable(arguments.out, name, "skipped by --skip inspector")
         elif not shutil.which("npx"):
-            checks[name] = unavailable(arguments.out, name, "npx not found; conformance not verified")
+            checks[name] = unavailable(arguments.out, name, "npx not found")
+        elif name == "inspector_smoke":
+            checks[name] = execute(arguments.out, name, inspector_smoke)
         else:
+            scenario = name.removeprefix("conformance_")
             checks[name] = execute(arguments.out, name, lambda scenario=scenario: conformance(scenario))
     for stem in CODEX_SCENARIOS:
         name = f"codex_{stem}"
-        if arguments.skip == "codex":
+        if "codex" in arguments.skip:
             checks[name] = unavailable(arguments.out, name, "skipped by --skip codex")
         elif not shutil.which("codex"):
             checks[name] = unavailable(arguments.out, name, "codex not found; Codex checks not verified")
         else:
             checks[name] = execute(arguments.out, name, lambda stem=stem: codex_scenario(stem, arguments.model))
     write_json(arguments.out / "result.json", dict(commit=source_commit(REPO), model=arguments.model,
-               conformance_version=CONFORMANCE_VERSION, checks=checks))
+               conformance_version=CONFORMANCE_VERSION, inspector_version=INSPECTOR_VERSION, checks=checks))
     for status, label in (("passed", "passed"), ("failed", "failed"), ("not_verified", "not verified")):
         print(label + ": " + (", ".join(name for name, check in checks.items() if check["status"] == status) or "none"))
+    if arguments.require_l1:
+        missing = [name for name in L1_CHECKS if checks[name]["status"] != "passed"]
+        if missing:
+            for name in missing:
+                check = checks[name]
+                reason = check.get("reason", check["status"])
+                print(redact(f"Required L1 check {name} {check['status']}: {reason}"), file=sys.stderr)
+            return 1
     return int(any(check["status"] == "failed" for check in checks.values()))
 
 if __name__ == "__main__":
