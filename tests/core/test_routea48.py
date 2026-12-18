@@ -23,6 +23,7 @@ import time
 import httpx
 import pytest
 
+from tripwright.providers import pages
 from tripwright.providers.pages import PageReader, hours_excerpt, page_text
 from tripwright.query import QueryRouter
 from tripwright.service import Tripwright
@@ -313,6 +314,87 @@ def test_alpha_negative_ambiguous_city_place_does_not_autobind(env):
 
 
 # 2. Beta: paraphrased / reformatted quotes + PR #46 verdict item 3 --------------------------------------------------
+
+SUNDAY_CLOSED = "Not open on Sundays. Open 9.00 to 22.00"
+
+
+@pytest.mark.parametrize("quote, text", [
+    ("Sundays: 09:00-17:00", "Except Sundays: 09:00-17:00"),
+    ("Sundays: 09:00-17:00", "Not open on Sundays: 09:00-17:00"),
+    ("Sonntag: 09:00-17:00", "Außer Sonntag: 09:00-17:00"),
+    ("Sundays: 09:00-17:00", "Except Sundays: 09:00 - 17:00"),
+    ("Sundays: 09:00-17:00", "Except Sundays: 09:00-17:00; Closed Sundays: 09:00-17:00"),
+    ("Sundays: 09:00-17:00", "Except Sundays:\n09:00-17:00"),
+])
+def test_hours_quote_cannot_drop_a_leading_exception(quote, text):
+    assert not pages.quote_on(quote, text)
+
+
+@pytest.mark.parametrize("word", ["keinen", "keinem", "keiner", "keines"])
+def test_hours_table_cannot_skip_inflected_negation(word):
+    assert not pages.quote_on("Sonntag: 9.00 bis 22.00", f"Am Sonntag {word} Betrieb. Mo-Sa: 9.00 bis 22.00")
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"])
+def test_hours_table_starts_a_new_clause_on_a_new_line(end):
+    text = f"Not open on Sundays{end}Climbing: Bistro: Mo - Sa: 9.00 to 22.00"
+    assert pages.quote_on("Climbing: Mo - Sa: 9.00 to 22.00", text)
+
+
+@pytest.mark.parametrize("quote, text", [
+    ("Closed on Sundays: 09:00-17:00", "Closed on Sundays: 09:00-17:00"),
+    ("Sundays", "Except Sundays"),
+    ("Open 9.00 to 22.00", SUNDAY_CLOSED),
+    ("9.00 to 22.00", SUNDAY_CLOSED),
+    ("Open 09:00-17:00", "Open 09:00-17:00 (closed Sundays)"),
+    ("Open 09:00-17:00", "Not Open 09:00-17:00\nOpen 09:00-17:00"),
+    ("Mo - Fr 08:00 - 23:00", "Mo - Fr\n08:00 - 23:00"),
+    ("Mo-Fr 08:00-23:00", "Closed Sundays\nMo - Fr\n08:00 - 23:00"),
+])
+def test_hours_controls_preserve_honest_quotes(quote, text):
+    assert pages.quote_on(quote, text)
+
+
+def test_hours_controls_do_not_join_sunday_to_the_next_line():
+    assert not pages.quote_on("Sundays: 9.00 to 22.00", "Not open on Sundays\nOpen 9.00 to 22.00")
+
+
+@pytest.mark.parametrize("text", [
+    "Sundays: closed", "Sonntags: geschlossen", "Nicht geöffnet am Sonntag", "Nicht geoeffnet an Sonntag",
+    "Except Sundays", "Außer Sonntag", "Ausser Sonntag", "Fermé le Sunday", "Fermées les Sundays",
+    "Sauf Sunday", "Sunday: chiuso", "Sunday: stängd", "Sunday: cerrado", "Sunday: gesloten",
+])
+def test_hours_recognize_closed_weekdays(text):
+    assert pages._extract_weekdays(text) == (set(), {6})
+
+
+@pytest.mark.parametrize("text", [SUNDAY_CLOSED, "Except Sundays: 09:00-17:00"])
+def test_hours_segments_exclude_closed_sundays(text):
+    assert not pages.valid_hours_segments(text, "2027-04-11")
+
+
+@pytest.mark.parametrize("quote, day", [("Sundays: 9:00-22:00", None), ("Open 9:00-22:00", "2027-04-11")])
+def test_hours_adoption_explains_the_weekday_conflict(quote, day):
+    ok, reason = pages.can_adopt_hours_excerpt(quote, SUNDAY_CLOSED, target_date=day)
+    assert not ok and "closed" in reason
+
+
+@pytest.mark.parametrize("text, quote, day, expected", [
+    (SUNDAY_CLOSED, "Sundays: 9.00 to 22.00", None, False),
+    (SUNDAY_CLOSED, "Sundays: 9.00 to 22.00", "2027-04-11", False),
+    ("Except Sundays: 09:00-17:00", "Sundays: 09:00-17:00", "2027-04-11", False),
+    (SUNDAY_CLOSED, "Open 9.00 to 22.00", "2027-04-10", True),
+])
+def test_hours_web_evidence_respects_closures(env, monkeypatch, text, quote, day, expected):
+    trip, fetched = env
+    monkeypatch.setitem(PAGES, BOULDER, (200, "text/plain", text))
+    trip.turn("alice", "Check the climbing hall hours.", "t1", scenario="plan")
+    result = web(trip, type="opening_hours", read_from="page", url=BOULDER, place="Felsblock",
+                 quote=quote, claim=quote, **({"date": day} if day else {}))
+    assert BOULDER in fetched
+    assert result["status"] == ("sourced" if expected else "unverified")
+    assert result["counts_as_checked"] is expected
+
 
 def test_beta_paraphrased_hours_adopts_verbatim_page_excerpt_and_commits_plainly(env):
     trip, _ = env

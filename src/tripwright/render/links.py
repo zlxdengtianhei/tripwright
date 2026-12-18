@@ -111,6 +111,49 @@ ALIAS_DOMINANT = 10  # a city's alias beats another city's own name only at 10 t
 DOMINANT = 5  # of cities sharing a name, a link takes the biggest only when its page rank is 5 times the next one's
 
 
+# ISO 3166-1 alpha-3 (iso-codes 4.18). Some country suffixes are also real airport codes.
+_ISO3_COUNTRIES = frozenset("""
+    ABW AFG AGO AIA ALA ALB AND ARE ARG ARM ASM ATA ATF ATG AUS AUT AZE BDI BEL BEN BES BFA BGD BGR
+    BHR BHS BIH BLM BLR BLZ BMU BOL BRA BRB BRN BTN BVT BWA CAF CAN CCK CHE CHL CHN CIV CMR COD COG
+    COK COL COM CPV CRI CUB CUW CXR CYM CYP CZE DEU DJI DMA DNK DOM DZA ECU EGY ERI ESH ESP EST ETH
+    FIN FJI FLK FRA FRO FSM GAB GBR GEO GGY GHA GIB GIN GLP GMB GNB GNQ GRC GRD GRL GTM GUF GUM GUY
+    HKG HMD HND HRV HTI HUN IDN IMN IND IOT IRL IRN IRQ ISL ISR ITA JAM JEY JOR JPN KAZ KEN KGZ KHM
+    KIR KNA KOR KWT LAO LBN LBR LBY LCA LIE LKA LSO LTU LUX LVA MAC MAF MAR MCO MDA MDG MDV MEX MHL
+    MKD MLI MLT MMR MNE MNG MNP MOZ MRT MSR MTQ MUS MWI MYS MYT NAM NCL NER NFK NGA NIC NIU NLD NOR
+    NPL NRU NZL OMN PAK PAN PCN PER PHL PLW PNG POL PRI PRK PRT PRY PSE PYF QAT REU ROU RUS RWA SAU
+    SDN SEN SGP SGS SHN SJM SLB SLE SLV SMR SOM SPM SRB SSD STP SUR SVK SVN SWE SWZ SXM SYC SYR TCA
+    TCD TGO THA TJK TKL TKM TLS TON TTO TUN TUR TUV TWN TZA UGA UKR UMI URY USA UZB VAT VCT VEN VGB
+    VIR VNM VUT WLF WSM YEM ZAF ZMB ZWE
+""".split())
+
+
+def _is_trailing_iso3(item: str, text: str) -> bool:
+    return item in _ISO3_COUNTRIES and bool(re.search(rf"(?:,\s*{item}|\(\s*{item}\s*\))\s*$", text))
+
+
+def _name_hits(name: str) -> set[tuple[str, str]]:
+    names = flight_places()["names"]
+    return names.get(folded(name), set()) | names.get("".join(name_words(name)), set())
+
+
+def _matches_place(item: str, name: str, found: str | None) -> bool:
+    if not found or not _known_code(item):
+        return False
+    if isinstance(found, Unsure):
+        return any(related(item, code) for _, code in _name_hits(name))
+    return related(item, found)
+
+
+def _place_before_codes(text: str, capitals: bool) -> str | None:
+    """Resolve a whole name before reading words like SAN or PAZ as codes."""
+    paren = re.fullmatch(r"(?P<name>[^()]+?)\s*\(\s*(?P<code>[A-Z]{3})\s*\)", text)
+    if paren and _matches_place(paren["code"], paren["name"], flight_place(paren["name"])):
+        return paren["code"]
+    if capitals or QUALIFIED.match(text):
+        return flight_place(text)
+    return None
+
+
 def code(value: str) -> str:
     """An IATA airport or city code for a flight link. A three-letter code passes as it is; four letters are looked up
     as a name first ("Rome", "ROME", "oslo") and otherwise pass as Skyscanner's own city code when all one case
@@ -133,7 +176,7 @@ def code(value: str) -> str:
         if text.isupper() or text.islower():
             return text.upper()  # a Skyscanner city code (lond); "York" in title case is a name, refused below
     capitals = not any(char.islower() for char in text)
-    found = flight_place(text) if capitals else None  # "NEW YORK", "SAN FRANCISCO": a name, not the code NEW or SAN
+    found = _place_before_codes(text, capitals)
     if found is not None and not isinstance(found, Unsure):
         return found
     if isinstance(found, Unsure):
@@ -216,7 +259,11 @@ def fare_place(value: str, *, field: str = "place") -> str:
     `ValueError`."""
     def _refuse_unsure(why: str) -> None:
         if field == "place":
-            raise UnmatchedPlace(f"arguments.place needs a city name or IATA city code, got {value!r}: {why}", reason=why)
+            raise UnmatchedPlace(
+                f"arguments.place needs a city name or IATA city code, got {value!r}: {why}; "
+                "omit place to record the fare anyway (reminders then clear by date)",
+                reason=why,
+            )
         raise UnmatchedPlace(
             f"arguments.{field} needs a city or airport name or 3-letter IATA code, got {value!r}: {why}; "
             f"or omit from/to to record the fare anyway",
@@ -261,13 +308,16 @@ def fare_place(value: str, *, field: str = "place") -> str:
             return result
         _refuse_fare_place(value, refused(text), field=field)
     capitals = not any(char.islower() for char in text)
-    if capitals and (result := _from_table(text)):
+    result = _place_before_codes(text, capitals)
+    if isinstance(result, Unsure):
+        _refuse_unsure(result)
+    if result:
         return result
     written = sorted(set(WRITTEN_CODE.findall(text)))
     if len(written) > 1 and (not capitals or sum(1 for item in written if _known_code(item)) > 1):
         if field == "place":
             raise ValueError(f"arguments.place takes one city name or IATA code, got {value!r}: it holds more than one "
-                             "code; pass one city name or IATA city code")
+                             "code; pass one city name or IATA city code; or omit place to record the fare anyway")
         raise ValueError(
             f"arguments.{field} takes one city or airport name or 3-letter IATA code, got {value!r}: it holds more "
             f"than one code; pass one city or airport name or 3-letter IATA code, or omit from/to to record the fare anyway"
@@ -280,20 +330,16 @@ def fare_place(value: str, *, field: str = "place") -> str:
                 return result
         else:
             other = flight_place(rest)
-            if other is not None and not isinstance(other, Unsure):
-                if _known_code(item) and related(item, other):
-                    return item
-                return other
+            if _matches_place(item, rest, other):
+                return item
             if isinstance(other, Unsure):
-                table = flight_places()
-                rest_hits = table["names"].get(folded(rest), set()) | table["names"].get("".join(name_words(rest)), set())
-                if _known_code(item) and any(related(item, place[1]) for place in rest_hits):
-                    return item
                 _refuse_unsure(other)
-            # `rest` is unknown in flight_places.tsv: ignore an all-caps word ("SAN GIMIGNANO") or a trailing
-            # comma-separated 3-letter country code ("Atlantis, USA", "Colmar, FRA").
-            if not capitals and not re.search(rf",\s*{item}\s*$", text) and (result := _known_code(item)):
-                return result
+            if other is not None:
+                return other
+            # An unknown town can carry a country suffix or contain a word like SAN.
+            if not capitals and not _is_trailing_iso3(item, text) and not re.search(rf",\s*{item}\s*$", text):
+                if result := _known_code(item):
+                    return result
     if not capitals and (result := _from_table(text)):
         return result
     if result := _ground(text):
@@ -306,9 +352,13 @@ def within(written: str, text: str) -> str:
     that place's or one of its airports ("Paris, FRA": PAR; "New York, USA": NYC)."""
     rest = re.sub(r"^[\s,.;:()\-–—]+|[\s,.;:()\-–—]+$", "", WRITTEN_CODE.sub(" ", text, count=1))
     other = flight_place(rest) if re.search(r"[A-Za-z\u4e00-\u9fff]{2}", rest) else None
-    if other is None or isinstance(other, Unsure) or related(written, other):
-        return written
-    return other
+    if isinstance(other, Unsure):
+        if _matches_place(written, rest, other):
+            return written
+        unplaced(text, other)
+    if other is None and _is_trailing_iso3(written, text):
+        unplaced(text, refused(rest))
+    return written if other is None or related(written, other) else other
 
 
 def related(one: str, other: str) -> bool:
@@ -367,9 +417,8 @@ def flight_place(text: str) -> str | None:
 
 def placed(text: str, country: str | None) -> str | None:
     table = flight_places()
-    places, names = table["places"], table["names"]
-    hits = {place for place in names.get(folded(text), set()) | names.get("".join(name_words(text)), set())
-            if country is None or places[place][0] == country}
+    places = table["places"]
+    hits = {place for place in _name_hits(text) if country is None or places[place][0] == country}
     cities = sorted((place for place in hits if place[0] == "city"), key=lambda place: -places[place][1])
     if cities:
         # a city's own name before another's alias: "Victoria" is Victoria, Canada, and an old name of Hong Kong, five
