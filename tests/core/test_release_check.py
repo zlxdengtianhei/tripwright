@@ -4,11 +4,14 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import json
+import secrets
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
+from subprocess import CompletedProcess
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("release_check", ROOT / "scripts/release_check.py")
@@ -191,3 +194,139 @@ def test_codex_runs_without_the_logged_in_accounts_app_connectors(monkeypatch, t
     release.codex_message("http://127.0.0.1:1/mcp/key", "model", tmp_path, "again", thread="thread-1")
     for command in seen:
         assert command[command.index("--disable") + 1] == "apps"
+
+
+def test_redact_strips_mcp_key_from_cmd_and_json(tmp_path):
+    key = secrets.token_urlsafe(32)
+    url = f"http://127.0.0.1/mcp/{key}?format=json"
+    raw = f"$ check --url {url}\nstderr: GET {url}\n" + json.dumps({"url": url})
+    assert release.redact(raw).count("/mcp/***") == 3
+    assert key not in release.redact(raw)
+    assert key not in release.redact(url.replace("/", "%2F"))
+    assert key not in release.redact(url.replace("/", r"\/"))
+
+    def fail():
+        raise RuntimeError(f'--url="{url}"')
+
+    check = release.execute(tmp_path, "error", fail)
+    release.write_json(tmp_path / "result.json", check)
+    assert json.loads((tmp_path / "result.json").read_text())["status"] == "failed"
+    assert all(key not in path.read_text() for path in tmp_path.iterdir())
+
+
+@pytest.fixture
+def payloads():
+    return [
+        {"tools": [{"name": str(i)} for i in range(7)]},
+        *[{"isError": False, "structuredContent": data} for data in
+          ({"number": 0}, {"next": "continue"}, {"ask": []}, {"trips": []})],
+    ]
+
+
+def test_validate_inspector_results_happy_path(payloads):
+    # The limit is inclusive and measured in UTF-8 bytes.
+    size = len(json.dumps(payloads[0]).encode())
+    payloads[0]["tools"][0]["name"] += "é" + "x" * (20_000 - size - 2)
+    ok, summary, errors = release.validate_inspector_results(*payloads)
+    assert ok and not errors
+    assert summary == {"tools_count": 7, "tools_bytes": 20_000}
+    payloads[0]["tools"][0]["name"] += "x"
+    assert not release.validate_inspector_results(*payloads)[0]
+
+
+@pytest.mark.parametrize("index,patch", [
+    (0, {"tools": [{}] * 6}),
+    (0, {"tools": "1234567"}),
+    (0, {"tools": [{"name": "é" * 1500}] * 7}),
+    *((i, {"isError": True}) for i in range(5)),
+    (1, {"structuredContent": {}}),
+    (1, {"structuredContent": {"number": True}}),
+    (2, {"structuredContent": {}}),
+    (2, {"structuredContent": {"next": ""}}),
+    (2, {"structuredContent": {"next": 1}}),
+    (3, {"structuredContent": {"ask": ["reply"]}}),
+    (3, {"structuredContent": None}),
+    (4, {"structuredContent": {}}),
+    (4, {"structuredContent": {"trips": {}}}),
+])
+def test_validate_inspector_results_rejects_bad_payloads(payloads, index, patch):
+    payloads[index].update(patch)
+    ok, _, errors = release.validate_inspector_results(*payloads)
+    assert not ok and errors
+
+
+def test_parse_json_output_handles_leading_noise_and_rejects_invalid():
+    assert release.parse_json_output('npm warn\n{"tools": []}\n') == {"tools": []}
+    for text in ("command failed", "{invalid}", '[]'):
+        with pytest.raises(ValueError, match="JSON"):
+            release.parse_json_output(text)
+
+
+@pytest.mark.parametrize("failure", [None, "exit", "invalid"])
+def test_inspector_smoke_calls_and_report(payloads, monkeypatch, tmp_path, failure):
+    key = secrets.token_urlsafe(32)
+    url = f"http://127.0.0.1/mcp/{key}"
+    monkeypatch.setattr(release, "service", lambda: nullcontext(url))
+    calls = []
+
+    def external(command):
+        assert command[:7] == ["npx", "-y", release.INSPECTOR_PACKAGE, "--cli", url, "--transport", "http"]
+        i = len(calls)
+        calls.append(command[7:])
+        stdout = "invalid" if i == 2 and failure == "invalid" else json.dumps(payloads[i])
+        rc = 1 if i == 2 and failure == "exit" else 0
+        return CompletedProcess(command, rc, stdout, f"stderr {url}"), 1.0
+
+    monkeypatch.setattr(release, "external", external)
+    check = release.execute(tmp_path, "smoke", release.inspector_smoke)
+    assert check["status"] == ("failed" if failure else "passed"), check
+    assert check["reason"] and check["seconds"] == 5
+    assert calls[0] == ["--method", "tools/list"]
+    assert [args[3] for args in calls[1:]] == ["state", "turn", "turn", "state"]
+    assert "from_user=true" in calls[2] and "from_user=false" in calls[3]
+    assert "view=trips" in calls[4]
+    report = (tmp_path / "smoke.txt").read_text()
+    assert key not in report and report.count("stderr ") == 5
+
+
+def test_main_require_l1_fails_on_not_verified_and_failed(tmp_path, monkeypatch, capsys):
+    args = ["--out", str(tmp_path), "--skip", "codex"]
+    monkeypatch.setattr(release.shutil, "which", lambda _: None)
+    assert release.main(args) == 0
+    assert release.main([*args, "--require-l1"]) == 1
+    assert "npx" in capsys.readouterr().err
+    monkeypatch.setattr(release.shutil, "which", lambda name: name)
+    monkeypatch.setattr(release, "conformance", lambda _: (dict(status="passed"), ""))
+    monkeypatch.setattr(release, "inspector_smoke", lambda: (dict(status="failed", reason="bad result"), ""))
+    assert release.main([*args, "--require-l1"]) == 1
+    assert release.main(args) == 1
+    monkeypatch.setattr(release, "inspector_smoke", lambda: (dict(status="passed"), ""))
+    for group in ("inspector", "conformance"):
+        assert release.main([*args, "--skip", group, "--require-l1"]) == 1
+        assert "skipped" in capsys.readouterr().err
+
+
+def test_main_require_l1_passes_when_all_four_l1_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.shutil, "which", lambda name: name)
+    monkeypatch.setattr(release, "conformance", lambda _: (dict(status="passed"), ""))
+    monkeypatch.setattr(release, "inspector_smoke", lambda: (dict(status="passed"), ""))
+    assert release.main(["--out", str(tmp_path), "--skip", "codex", "--require-l1"]) == 0
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert result["conformance_version"] == release.CONFORMANCE_VERSION
+    assert result["inspector_version"] == release.INSPECTOR_VERSION
+    assert {name for name, check in result["checks"].items() if check["status"] == "passed"} == {
+        "conformance_server-initialize", "conformance_ping", "conformance_tools-list", "inspector_smoke",
+    }
+
+
+def test_workflow_includes_mcp_l1_job():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/test.yml").read_text())["jobs"]
+    assert "pytest" in jobs and "mcp-l1" in jobs
+    job = jobs["mcp-l1"]
+    assert not job.get("needs") and job["timeout-minutes"] == 15
+    assert any(step.get("uses") == "actions/setup-node@v4" and step["with"]["node-version"] == "22"
+               for step in job["steps"])
+    assert any("scripts/release_check.py" in cmd and "--require-l1" in cmd and "--skip codex" in cmd
+               for cmd in (step.get("run", "") for step in job["steps"]))
+    assert any(step.get("if") == "always()" and "l1-report/result.json" in step.get("run", "")
+               for step in job["steps"])
