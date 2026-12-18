@@ -226,13 +226,30 @@ def _normalize_ranges(text: str) -> str:
 _QUOTE_TOKEN_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d+\b|[^\W\d_]{2,}", re.UNICODE)
 
 
+_CLAUSE_BREAK_RE = re.compile(r"(?:(?<!\d)\.(?!\d)|[;!?\n|。；！？,，])")
+_NEG_OR_CLOSED = {
+    "not", "no", "never", "closed", "except", "without", "unavailable", "suspended",
+    "nicht", "kein", "keine", "geschlossen", "ruhetag", "ruhetage", "ausser",
+    "ferme", "fermee", "fermes", "fermees", "sauf", "pas", "non",
+    "chiuso", "chiusa", "chiusi", "chiuse", "stangt", "stangd", "stangda", "inte", "ej",
+    "lukket", "stengt", "cerrado", "cerrada", "cerrados", "cerradas", "gesloten",
+}
+_CJK_CLOSURES = ("闭馆", "休馆", "不开放", "不营业", "停业", "暂停开放", "暂停营业",
+                 "定休", "休業", "休館", "閉館", "公休", "闭园", "歇业")
+
+
+def _is_neg_or_closed(token: str) -> bool:
+    """Match whole words, except where a single token can contain a whole CJK phrase."""
+    folded = "".join(c for c in unicodedata.normalize("NFKD", token) if not unicodedata.combining(c)).casefold()
+    return folded in _NEG_OR_CLOSED or any(word in token for word in _CJK_CLOSURES)
+
+
 def _elided_from(wanted: list[str], tokens: list[str], start: int) -> bool:
-    """Whether `wanted` is `tokens[start:]` with some tokens left out, none of them a clock time: a quote may drop
-    words between its parts, never a time (dropping one would attach a later time to an earlier label)."""
+    """Dropping a clock time or closure can attach a later range to the wrong day."""
     position = start
     for item in wanted:
         while position < len(tokens) and tokens[position] != item:
-            if _CLOCK_RE.fullmatch(tokens[position]):
+            if _CLOCK_RE.fullmatch(tokens[position]) or _is_neg_or_closed(tokens[position]):
                 return False
             position += 1
         if position == len(tokens):
@@ -248,7 +265,7 @@ def _table_quote_on(pq: str, pt: str) -> bool:
     22.00', so a host quoting 'Climbing: Mo - So: 9.00 to 22.00' misses a strict substring check. Only enabled when
     the quote carries a cell separator and clock times. The quote must be the page's own words with some left out,
     the way a quotation uses an ellipsis: every word, number and time in the page's order, within one compact
-    window, no time skipped. A quote that reorders the page (swapped ranges or weekdays, a label moved), adds a
+    window, no time or negation skipped. A quote that reorders the page (swapped ranges or weekdays, a label moved), adds a
     word, changes or reverses a time, or skips a time to join a label to another range returns False
     (pr45-review R3: the earlier bag-of-tokens check let swapped ranges and an added word through). A host whose
     quote misses gets `page_excerpt` and copies the page's own words.
@@ -261,6 +278,11 @@ def _table_quote_on(pq: str, pt: str) -> bool:
     tokens = [match.group() for match in found]
     for start, match in enumerate(found):
         if tokens[start] != wanted[0]:
+            continue
+        # A match starting at "Sundays" can still drop "Not open on" in the same clause.
+        prefix = pt[max(0, match.start() - 80):match.start()]
+        clause_prefix = _CLAUSE_BREAK_RE.split(prefix)[-1]
+        if not _is_neg_or_closed(wanted[0]) and any(_is_neg_or_closed(t) for t in _QUOTE_TOKEN_RE.findall(clause_prefix)):
             continue
         span = [token for token, seen in zip(tokens[start:], found[start:]) if seen.start() - match.start() <= window_span]
         if _elided_from(wanted, span, 0):
