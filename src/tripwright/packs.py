@@ -127,9 +127,9 @@ def bound_plan(store: Store, owner: str, snapshot: dict) -> dict | None:
     raise ValueError(f"Snapshot plan version {version_id} is not in the store")
 
 
-def changed_days(before: dict | None, after: dict) -> list[str]:
+def changed_days(before: dict | None, after: dict | None) -> list[str]:
     old = {str(day["date"]): day for day in (before or {}).get("days", [])}
-    new = {str(day["date"]): day for day in after.get("days", [])}
+    new = {str(day["date"]): day for day in (after or {}).get("days", [])}
     return sorted(day for day in old.keys() | new.keys() if old.get(day) != new.get(day))
 
 
@@ -207,6 +207,8 @@ def stored_since(versions: list[dict], day: str, anchor: dict) -> dict | None:
     committed: the time has been stored, not checked, since then."""
     since = None
     for version in versions:
+        if not version.get("plan"):
+            break
         found = next((candidate for entry in version["plan"].get("days", []) if str(entry["date"]) == day
                       for candidate in entry.get("anchors", []) if candidate["id"] == anchor["id"]), None)
         if found is None or found["time"] != anchor["time"]:

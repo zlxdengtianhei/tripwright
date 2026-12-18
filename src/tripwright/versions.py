@@ -299,11 +299,15 @@ class Versions:
         used = [answered[unknown_key(check)] for check in brought if unknown_key(check) in answered]
         return waiting, max(used, key=lambda event: aware(event["receipt"]["received_at"]), default=None)
 
-    def _check(self, owner: str, plan: Trip, *, usages: list[dict], require_usage: bool,
+    def _check(self, owner: str, plan: Trip | None, *, usages: list[dict], require_usage: bool,
                sourced: set[tuple[str, str]] = frozenset(), draft_id: str | None = None) -> dict:
         """All checks of a candidate. Facts stay as committed (D-53): a bought or booked booking and a hard node change
         only in the fields `sourced` names, the ones this proposal's admitted user reports and confirmed corrections
         change; a user lock is a must."""
+        if plan is None:
+            return dict(checks=[], conflicts=[], unverified=[], verified=False, checked_at=now(),
+                        coverage="Deterministic checks only; no plan committed yet.", activity_coverage=[],
+                        usages=[], applicable_items=[], undecided=self.ledger.compile(owner)["undecided"])
         report = check_plan(self.store, owner, plan, draft_id=draft_id)
         serialized = plan.model_dump(mode="json")
         previous = self._previous_plan(owner)
@@ -368,14 +372,20 @@ class Versions:
         report["verified"] = bool(report["checks"]) and all(check["status"] == "passed" for check in report["checks"])
         return report
 
-    def _preview(self, owner: str, candidate: Trip, changes: Changes, usages: list[dict] | None, *, require_usage: bool,
+    def _preview(self, owner: str, candidate: Trip | None, changes: Changes, usages: list[dict] | None, *, require_usage: bool,
                  answered: str, at: str, auto_revisions: bool = False, draft_id: str | None = None) -> tuple[dict, dict]:
         """The checks of a candidate with the changes applied in a preview, and the lock operations they admitted; the
         report's `guard` holds the commit's own refusals (D-52)."""
         with self.store.preview():
             self._stabilize_locks(owner)
             base, flexible, before = self._user_locks(owner), self._flexible(owner), self.current(owner)["plan"]
-            plan = candidate.model_dump(mode="json")
+            plan = candidate.model_dump(mode="json") if candidate is not None else None
+            if plan is None:
+                if any(decision.locked_paths or decision.parts for decision in changes.decisions):
+                    raise ValueError("Decisions with locked_paths or parts need a plan; send a plan or omit those fields")
+                for field in ("reports", "corrections", "confirm_corrections"):
+                    if getattr(changes, field):
+                        raise ValueError(f"changes.{field} needs a plan; send a plan or omit {field}")
             filled = []
             if auto_revisions and before is not None:
                 for decision, path in flexible:
@@ -407,7 +417,7 @@ class Versions:
         return [(decision, path) for decision in self.ledger.current(owner)["decisions"] for path in decision["locked_paths"]
                 if user_part(decision, path) and not binding(decision, path)]
 
-    def _changelog(self, owner: str, *, event: str | None, flexible: list[tuple[dict, str]], before: dict | None, plan: dict,
+    def _changelog(self, owner: str, *, event: str | None, flexible: list[tuple[dict, str]], before: dict | None, plan: dict | None,
                    operations: dict, changes) -> tuple[list[dict], list[str]]:
         """The change log of a proposal (D-53) and what it refuses. Each changed field of the plan (`plan_changes`) is
         attributed: to the user when this proposal's user decision, report or confirmed correction holds it (basis: the
@@ -416,6 +426,22 @@ class Versions:
         decided earlier without marking it a must (`flexible`, judged on the base plan with the comparator) that no user
         record of this proposal holds needs a revision with a reason for that decision; without one it is refused."""
         changes = Changes.model_validate(changes or {})
+        reasons = {revision.decision: revision.reason for revision in changes.revisions}
+        for decision_id in reasons:
+            if not any(decision["id"] == decision_id for decision, _ in flexible):
+                # an item's ID or key (2026-11-12: a host named both): say how an item is replaced
+                item = next((entry["id"] for entry in self.store.all("items", owner)
+                             if entry["status"] == "active" and decision_id in (entry["id"], entry["key"])), None)
+                item = (f"; {decision_id} is a recorded condition, not a decision: to replace or narrow it, record the new "
+                        f"statement in items with exclusive_with naming {item}, and the user is asked which one stays"
+                        if item else
+                        f"; {decision_id} is not an active recorded condition; revisions take decision IDs (D-…); to replace "
+                        "or narrow a recorded condition, record the new statement in items with exclusive_with naming that "
+                        "item's ID or key" if decision_id.startswith("I-") else "")
+                raise ValueError(f"changes.revisions: {decision_id} is not a current decision of the user without must; a must "
+                                 f"changes only by the user's new decision, report or confirmed correction{item}")
+        if plan is None:
+            return [], []
         said = []
         for part in ("reports", "confirmations"):
             for entry in operations.get(part, []):
@@ -437,20 +463,6 @@ class Versions:
                                   | held(path, record["locked_paths"][path], (record.get("placement") or {}).get(path)) for path in line["paths"]))
             said.append((names, dict(by="user", basis=dict(event=line["event"], decision=line["id"]),
                                      why=record.get("reason") or f"{record['question']}: {record['choice']}")))
-        reasons = {revision.decision: revision.reason for revision in changes.revisions}
-        for decision_id in reasons:
-            if not any(decision["id"] == decision_id for decision, _ in flexible):
-                # an item's ID or key (2026-11-12: a host named both): say how an item is replaced
-                item = next((entry["id"] for entry in self.store.all("items", owner)
-                             if entry["status"] == "active" and decision_id in (entry["id"], entry["key"])), None)
-                item = (f"; {decision_id} is a recorded condition, not a decision: to replace or narrow it, record the new "
-                        f"statement in items with exclusive_with naming {item}, and the user is asked which one stays"
-                        if item else
-                        f"; {decision_id} is not an active recorded condition; revisions take decision IDs (D-…); to replace "
-                        "or narrow a recorded condition, record the new statement in items with exclusive_with naming that "
-                        "item's ID or key" if decision_id.startswith("I-") else "")
-                raise ValueError(f"changes.revisions: {decision_id} is not a current decision of the user without must; a must "
-                                 f"changes only by the user's new decision, report or confirmed correction{item}")
         refused, revised = [], []
         for decision, path in flexible if before is not None else []:
             try:
@@ -482,7 +494,7 @@ class Versions:
                                 why=revision[1] if revision else changes.why, **(dict(revises=revision[0]) if revision else {})))
         return entries, refused
 
-    def _guard(self, owner: str, *, event: str | None, base: list[tuple[dict, str]], before: dict | None, plan: dict,
+    def _guard(self, owner: str, *, event: str | None, base: list[tuple[dict, str]], before: dict | None, plan: dict | None,
                operations: dict, changes: dict) -> tuple[list[str], dict | None]:
         """The commit's own check of user locks (D-52), anchored on the version the proposal is based on and run after the
         ledger recorded the changes, whatever it recorded: `base` holds the user locks before, `plan` is the plan to be
@@ -496,6 +508,10 @@ class Versions:
         - order: the message is older than the one that last changed a lock (`Ledger.in_order`), or a confirmation's
           message came before the correction was asked.
         Returns the refusals and what the version records: the message and the locks it changed or created."""
+        if plan is None:
+            if before is not None:
+                raise ValueError("A ledger-only draft cannot remove a committed plan")
+            return [], None
         after = self._user_locks(owner)
         after_held = [held(path, decision["locked_paths"][path], (decision.get("placement") or {}).get(path)) for decision, path in after]
         covering = []
@@ -600,14 +616,18 @@ class Versions:
                 raise ValueError("Stale version; call turn again")
             # Plans get stable IDs before anything compares them: locks and later versions identify plans by ID and
             # position, never by display name.
-            serialized = identify(Trip.model_validate(plan if plan is not None else current["plan"]).model_dump(mode="json"),
-                                  self._previous_plan(owner))
-            candidate = Trip.model_validate(serialized)
+            raw_plan = plan if plan is not None else current["plan"]
+            serialized = candidate = None
+            if raw_plan is not None:
+                serialized = identify(Trip.model_validate(raw_plan).model_dump(mode="json"), self._previous_plan(owner))
+                candidate = Trip.model_validate(serialized)
             changes_model = Changes.model_validate(changes or {}).model_copy(deep=True)
             for decision in changes_model.decisions:
+                decision.placement = {}
+                if serialized is None:
+                    continue
                 decision.locked_paths = {stable_path(serialized, path): expected for path, expected in decision.locked_paths.items()}
                 decision.parts = {stable_path(serialized, path): who for path, who in decision.parts.items()}
-                decision.placement = {}
                 for path in decision.locked_paths:
                     try:
                         where = snapshot(serialized, path)
@@ -615,7 +635,7 @@ class Versions:
                         where = None
                     if where:
                         decision.placement[path] = where
-            people = {person.id for person in candidate.people}
+            people = {person.id for person in candidate.people} if candidate is not None else set()
             for record in [*changes_model.items, *changes_model.facts, *changes_model.decisions, *changes_model.pending_checks]:
                 if not set(record.subject) <= people | {"*"}:
                     raise ValueError("Ledger subject is outside trip people")
@@ -656,7 +676,7 @@ class Versions:
                 report = dict(report, conflicts=[])
             draft = dict(id=draft_id, ctx_id=ctx_id, base_version=base_version, base_version_id=current["id"], revision=context["revision"],
                          snapshot=context.get("snapshot"),
-                         source_event=context["source_event"], plan=candidate.model_dump(mode="json"),
+                         source_event=context["source_event"], plan=candidate.model_dump(mode="json") if candidate is not None else None,
                          changes=changes_model.model_dump(mode="json"), usages=report["usages"], checks=report, ledger_only=without_plan,
                          ask=[] if without_plan else brought_in(known, report),
                          not_recorded=not_recorded, require_usage=not without_plan, idempotency_key=idempotency_key, request=deepcopy(request),
@@ -679,7 +699,9 @@ class Versions:
         if self.current(owner)["number"] != draft["base_version"] or self.ledger.revision(owner) != draft["revision"] or self.fresh(owner, draft.get("snapshot")):
             raise ValueError("Draft version or ledger changed")
         target_draft_id = None if ledger_only(draft) else draft["id"]
-        candidate, notes = await self.requery(owner, draft["plan"], draft_id=target_draft_id) if self.requery else (draft["plan"], [])
+        candidate, notes = draft["plan"], []
+        if candidate is not None and self.requery:
+            candidate, notes = await self.requery(owner, candidate, draft_id=target_draft_id)
         with self.store.transaction():
             if self.current(owner)["number"] != draft["base_version"] or self.ledger.revision(owner) != draft["revision"] or self.fresh(owner, draft.get("snapshot")):
                 raise ValueError("Draft version or ledger changed")
@@ -692,7 +714,8 @@ class Versions:
                 changelog, unexplained = self._changelog(owner, event=draft["source_event"], flexible=flexible, before=before, plan=candidate,
                                                          operations=operations, changes=draft["changes"])
                 refused = refusals(operations) + guard + unexplained
-                report = self._check(owner, Trip.model_validate(candidate), usages=draft["request"]["usages"], require_usage=draft["require_usage"],
+                plan = Trip.model_validate(candidate) if candidate is not None else None
+                report = self._check(owner, plan, usages=draft["request"]["usages"], require_usage=draft["require_usage"],
                                      sourced=sourced(operations), draft_id=target_draft_id)
             known = set() if ledger_only(draft) else self.known_unknowns(owner)
             page_checks = [note for note in notes if note.get("fact") in ("opening_hours", "price")]
@@ -783,11 +806,14 @@ class Versions:
                 # D-51: a decision that only touches an old lock refuses the whole proposal, also a ledger-only one.
                 raise ValueError("Commit refused: " + "; ".join(refusals(applied["locks"])))
             # Drafts stored before plan IDs existed get them the way propose assigns them now.
-            plan = Trip.model_validate(identify(deepcopy(draft["plan"]), self._previous_plan(owner)))
-            if not ledger_only(draft) and not replaying and draft.get("restored_from") is None:
+            plan = plan_dump = None
+            if draft["plan"] is not None:
+                plan = Trip.model_validate(identify(deepcopy(draft["plan"]), self._previous_plan(owner)))
+                plan_dump = plan.model_dump(mode="json")
+            if plan_dump is not None and not ledger_only(draft) and not replaying and draft.get("restored_from") is None:
                 from tripwright.evidence import bind_web_evidence_for_plan
 
-                bind_web_evidence_for_plan(self.store, owner, plan.model_dump(mode="json"), at=now())
+                bind_web_evidence_for_plan(self.store, owner, plan_dump, at=now())
             checks = self._check(owner, plan, usages=draft["request"]["usages"], require_usage=draft["require_usage"],
                                  sourced=sourced(applied["locks"]))
             unchanged_plan = ledger_only(draft)
@@ -799,11 +825,11 @@ class Versions:
                 checks = dict(checks, conflicts=[])
             # D-52: the commit's own check against the version it is based on, whatever the ledger recorded; it refuses
             # what the current locks no longer see, also in a ledger-only proposal. Its reasons follow the comparator's.
-            guard, authorized = self._guard(owner, event=draft["source_event"], base=base, before=before, plan=plan.model_dump(mode="json"),
+            guard, authorized = self._guard(owner, event=draft["source_event"], base=base, before=before, plan=plan_dump,
                                             operations=applied["locks"], changes=draft["changes"])
             # D-53: what the user decided without a must changes only with the user's record or the agent's reason.
             changelog, unexplained = self._changelog(owner, event=draft["source_event"], flexible=flexible, before=before,
-                                                     plan=plan.model_dump(mode="json"), operations=applied["locks"], changes=draft["changes"])
+                                                     plan=plan_dump, operations=applied["locks"], changes=draft["changes"])
             conflicts = [check["id"] + lock_reason(check) for check in checks["conflicts"]] if not unchanged_plan else []
             if restoring:
                 conflicts, guard, unexplained = [], [], []
@@ -833,7 +859,7 @@ class Versions:
                                      "propose again, or declare they change nothing with result(job_id, ack_events=[...])")
             version = dict(id=version_id or identifier("V"), number=draft["base_version"] + 1, base_version=draft["base_version"],
                            base_version_id=self.current(owner)["id"],
-                           source_event=draft["source_event"], plan=plan.model_dump(mode="json"), checks=checks,
+                           source_event=draft["source_event"], plan=plan_dump, checks=checks,
                            ctx_id=draft["ctx_id"], usages=checks["usages"], draft_id=draft_id,
                            needs_replan=bool(checks["conflicts"]),
                            planning_status="needs_replan" if checks["conflicts"] else "current",

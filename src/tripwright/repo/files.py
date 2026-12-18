@@ -209,7 +209,8 @@ def check(repository, *, rev: str = "HEAD", language: str = "zh") -> dict:
     trip = generation["trip"]
     others = other_states({key: value for key, value in trips_on_disk(files).items() if key != trip}, snapshot)
     versions = generation["tables"]["versions"]
-    zone = max(versions, key=lambda version: version["number"])["plan"]["timezone"] if versions and versions[-1].get("plan") else generation["config"].get("timezone")
+    latest = max(versions, key=lambda version: version["number"], default=None)
+    zone = latest["plan"]["timezone"] if latest and latest.get("plan") else generation["config"].get("timezone")
     expected = generated(generation["tables"], repository.owner, trip=trip, snapshot=snapshot,
                          notices=notices_from(info["trailers"]), others=others, language=language, zone=zone)
     # `tripwright init` writes no front screen: the first write generates it. Until the tool has written anything, a

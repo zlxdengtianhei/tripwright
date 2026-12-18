@@ -2137,7 +2137,8 @@ class Tripwright:
                                         changes=records, idempotency_key=key)
             if ledger["status"] != "proposed" or ledger.get("not_recorded"):
                 return arguments, dict(committed=False, draft_id=ledger["draft_id"], reason=ledger.get("notice") or ledger["status"])
-            version = self._commit_tool(owner, ledger["draft_id"], key)
+            plan = arguments.get("plan")
+            version = self._commit_tool(owner, ledger["draft_id"], key, first_trip=plan.get("id") if isinstance(plan, dict) else None)
         except ValueError as error:
             return arguments, dict(committed=False, reason=str(error))
         return dict(arguments, changes=rest or None), dict(committed=True, draft_id=ledger["draft_id"], version=version["number"],
@@ -2439,7 +2440,7 @@ class Tripwright:
                                                                accept_unverified=accept_unverified, wait=wait))
 
     def _commit_tool(self, owner: str, draft_id: str, idempotency_key: str | None = None, *, accept_unverified: bool = False,
-                     ask_first: bool = False, wait: float | None = None) -> dict:
+                     ask_first: bool = False, wait: float | None = None, first_trip: str | None = None) -> dict:
         self.bound(owner)
         try:
             draft = self.store.get("drafts", owner, draft_id)
@@ -2459,6 +2460,14 @@ class Tripwright:
             version = self.versions.commit(owner, draft_id, idempotency_key, accept_unverified=accept_unverified,
                                            ask_first=ask_first)
             if prior is None:
+                if self.committer and version["plan"] is None and not self.current_trip(owner):
+                    # Without a trip folder Git would acknowledge the write but store no ledger.
+                    if not isinstance(first_trip, str) or not first_trip:
+                        raise ValueError("Open a trip with turn(new_trip=...) before saving ledger records without a plan")
+                    folder = layout.trip_folder(first_trip)
+                    if (self.repository.root / folder).exists():
+                        raise ValueError(f"Select the existing trip with turn(trip={first_trip!r}) before saving records")
+                    self.committer.set_head(self.committer.head_record()["commit"], trip=first_trip)
                 draft = self.store.get("drafts", owner, draft_id)
                 context = self.store.get("contexts", owner, draft["ctx_id"])
                 prior = self.outbox.add(owner, kind="commit", tool="commit", key=idempotency_key, draft_id=draft_id,

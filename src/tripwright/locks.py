@@ -367,11 +367,13 @@ def _without(record: dict, *names: str) -> dict:
     return {name: value for name, value in record.items() if name not in names}
 
 
-def plan_objects(document: dict) -> dict[str, tuple[str, dict]]:
+def plan_objects(document: dict | None) -> dict[str, tuple[str, dict]]:
     """Every object of a plan by the target a report names ('trip:<id>', 'person:u1', 'place:gym-a', 'booking:entry',
     'fare:F0', 'day:2031-03-01', 'anchor:a1', 'block:d1'), with the name its fields have in `held` and its fields. A
     booking lists its fares and a day its anchors by ID (each is an object of its own); a day lists its plans' ID, name
     and note; a block's `position` is where it sits (`blocks`)."""
+    if not document:
+        return {}
     found = {f"trip:{document.get('id')}": ("trip", _without(document, "people", "places", "bookings", "days"))}
     for kind, key in (("person", "people"), ("place", "places")):
         for record in document.get(key, []):
@@ -399,11 +401,13 @@ def _same(field: str, old, new) -> bool:
     return old == new
 
 
-def plan_changes(before: dict | None, after: dict) -> list[dict]:
+def plan_changes(before: dict | None, after: dict | None) -> list[dict]:
     """What a new plan changes, one line per field of each object: {target, field, change, old, new, name}; `change` is
     changed, added or removed, and an object only one side has is one line with field None. `name` is the field's name
     in `held` and `changed_items` (`block:d1/start`, `where:block:d1` for a block's position, `trip/timezone`), for the
     caller to match against decisions; it is not shown. A first plan is one line for the trip."""
+    if after is None:
+        return []
     if before is None:
         return [dict(target=f"trip:{after.get('id')}", field=None, change="added", old=None, new=None, name="trip")]
     old_objects, new_objects = plan_objects(before), plan_objects(after)
