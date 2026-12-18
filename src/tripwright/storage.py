@@ -300,6 +300,13 @@ class Store:
             normalized = Trip.model_validate(visible).model_dump(mode="json")
             if normalized != Trip.model_validate(current["plan"]).model_dump(mode="json"):
                 raise ValueError("Export view differs from its version snapshot")
+        elif current:
+            try:
+                empty = all(yaml.safe_load((source / name).read_text()) == [] for name in ("places.yaml", "bookings.yaml"))
+            except (FileNotFoundError, yaml.YAMLError) as error:
+                raise ValueError("Export view differs from its version snapshot") from error
+            if not empty or any((source / "days").glob("*.yaml")):
+                raise ValueError("Export view differs from its version snapshot")
         for version in snapshot["versions"]:
             if version.get("plan") is not None:
                 Trip.model_validate(version["plan"])

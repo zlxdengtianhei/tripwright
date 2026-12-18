@@ -14,7 +14,7 @@ from tripwright.adapters.mcp import create_server
 from tripwright.repo import files, index, layout, workspace
 from tripwright.repo.migrate import export_store
 from tripwright.service import Tripwright
-from tripwright.storage import TABLES, Store
+from tripwright.storage import TABLES, Store, now
 
 WORDS = "Prefer a slow pace."
 SOURCE = dict(event="this", basis="user_explicit")
@@ -205,30 +205,158 @@ def test_database_migration_needs_a_trip_id_then_preserves_both_versions(service
     assert loaded["tables"]["decisions"][0]["choice"] == "slow"
 
 
-def test_git_needs_a_destination_before_acknowledging_the_first_ledger_version(tmp_path, plan):
-    repo = workspace.init(tmp_path / "unselected")
+def test_empty_changes_before_the_first_plan(service):
+    draft = propose(service)
+    result = asyncio.run(service.versions.deep_check("alice", {"draft_id": draft["draft_id"]}))
+    assert not result["checks"]["conflicts"] and not result["checks"]["verified"]
+    version = service.commit("alice", draft["draft_id"])
+    assert version["number"] == 1 and version["plan"] is None
+
+
+@pytest.mark.parametrize("target", ["places.yaml", "bookings.yaml", "days/2030-06-10.yaml", "malformed", "planned_day"])
+def test_import_rejects_files_that_disagree_with_the_version(service, plan, tmp_path, target):
+    service.commit("alice", propose(service, decisions=[DECISION])["draft_id"])
+    if target == "planned_day":
+        draft = service.propose("alice", ctx_id=service.turn("alice", "Make a plan.")["ctx_id"], plan=plan)
+        service.commit("alice", draft["draft_id"], accept_unverified=True)
+    path = service.store.export("alice", tmp_path / "export")
+    if target == "planned_day":
+        day = next((path / "days").glob("*.yaml"))
+        day.write_text(yaml.safe_dump(dict(yaml.safe_load(day.read_text()), title="Changed outside the snapshot")))
+    elif target == "malformed":
+        (path / "places.yaml").write_text("[")
+    else:
+        (path / target).write_text("- id: unexpected\n")
+    with closing(Store(tmp_path / "copy.sqlite")) as copy:
+        with pytest.raises(ValueError, match="Export view differs from its version snapshot"):
+            copy.import_directory("alice", path)
+        assert not any(copy.all(table, "alice") for table in TABLES)
+
+
+@pytest.fixture
+def git_service(tmp_path):
+    repo = workspace.init(tmp_path / "repo")
     with closing(Store(repo.state_path)) as store:
         service = Tripwright(store, repository=repo, commit_wait=0)
         try:
-            ctx = service.turn("local", WORDS)["ctx_id"]
-            draft = service.propose("local", ctx_id=ctx, changes=dict(items=[ITEM]))
-            with pytest.raises(ValueError, match="new_trip"):
-                service.commit("local", draft["draft_id"])
-            assert not store.all("versions", "local") and not store.all("items", "local")
-            proposal = service.propose("local", ctx_id=ctx, plan=plan, changes=dict(items=[ITEM]))
-            assert proposal["recorded_first"]["committed"]
-            service.committer.flush()
-            loaded = repo.load()
-            assert not loaded["problems"] and loaded["trip"] == plan["id"]
-            [version] = loaded["tables"]["versions"]
-            assert version["plan"] is None
-            [item] = loaded["tables"]["items"]
-            assert item["text"] == WORDS
-            saved = service.commit("local", proposal["draft_id"], accept_unverified=True)
-            service.committer.flush()
-            assert [v["plan"] for v in repo.load()["tables"]["versions"]] == [None, saved["plan"]]
+            yield service
         finally:
             service.jobs.stop()
+
+
+def assert_refused_without_writes(service, ctx, reason, **arguments):
+    service.committer.flush()
+    head = service.repository.git.rev()
+    before = {table: service.store.all(table, "local") for table in TABLES}
+    arguments.setdefault("changes", dict(items=[ITEM]))
+    with pytest.raises(ValueError, match=reason):
+        service.propose("local", ctx_id=ctx, **arguments)
+    for table in TABLES:
+        assert service.store.all(table, "local") == before[table], table
+    service.committer.flush()
+    assert service.committer.blocked() is None
+    assert service.repository.git.rev() == head
+
+
+def test_git_needs_a_destination_before_acknowledging_the_first_ledger_version(git_service, plan):
+    service = git_service
+    repo = service.repository
+    ctx = service.turn("local", WORDS)["ctx_id"]
+    assert_refused_without_writes(service, ctx, "new_trip")
+    for table in ("versions", "items", "drafts", "jobs"):
+        assert service.store.all(table, "local") == []
+    proposal = service.propose("local", ctx_id=ctx, plan=plan, changes=dict(items=[ITEM]))
+    assert proposal["recorded_first"]["committed"]
+    service.committer.flush()
+    loaded = repo.load()
+    assert not loaded["problems"] and loaded["trip"] == plan["id"]
+    [version] = loaded["tables"]["versions"]
+    assert version["plan"] is None
+    [item] = loaded["tables"]["items"]
+    assert item["text"] == WORDS
+    saved = service.commit("local", proposal["draft_id"], accept_unverified=True)
+    service.committer.flush()
+    assert [v["plan"] for v in repo.load()["tables"]["versions"]] == [None, saved["plan"]]
+
+
+@pytest.mark.parametrize("planned", [False, True])
+def test_another_trips_requirements_cannot_land_in_the_active_trip(git_service, plan, planned):
+    service = git_service
+    active = "2030-06-trip-a"
+    turn = service.turn("local", "Start trip A.", new_trip=active)
+    if planned:
+        draft = service.propose("local", ctx_id=turn["ctx_id"], plan=dict(plan, id=active))
+        service.commit("local", draft["draft_id"], accept_unverified=True)
+    ctx = service.turn("local", WORDS)["ctx_id"]
+    assert_refused_without_writes(service, ctx, "plan.id must be the current trip", plan=dict(plan, id="2031-09-trip-b"))
+    loaded = service.repository.load()
+    assert loaded["trip"] == active and not loaded["tables"]["items"]
+    assert len(loaded["tables"]["versions"]) == int(planned)
+
+
+@pytest.mark.parametrize("wanted, reason", [
+    ("2030-06-dup", 'turn\\(trip="2030-06-fjord"\\)'),
+    ("2030-06-fjord", "already exists"),
+])
+def test_unselected_trip_checks_dates_and_existing_folders_before_saving(git_service, plan, wanted, reason):
+    repo = git_service.repository
+    existing = "2030-06-fjord"
+    relative = layout.trip_folder(existing) + "/trip.yaml"
+    path = repo.root / relative
+    path.parent.mkdir(parents=True)
+    metadata = dict(id=existing)
+    if wanted != existing:
+        metadata.update(start="2030-06-10", end="2030-06-10")
+    path.write_text(layout.dump(metadata))
+    repo.git.commit("Open another trip", add=[relative], remove=[], when=now())
+    ctx = git_service.turn("local", WORDS)["ctx_id"]
+    assert_refused_without_writes(git_service, ctx, reason, plan=dict(plan, id=wanted))
+    assert git_service.current_trip("local") is None
+    assert not (repo.root / layout.trip_folder("2030-06-dup")).exists()
+    assert yaml.safe_load(path.read_text()) == metadata
+
+
+@pytest.mark.parametrize("wanted", ["", "  ", "../escape", ".hidden", "sub/dir", 42])
+@pytest.mark.parametrize("changes", [{}, dict(items=[ITEM])], ids=["plan", "plan-and-requirement"])
+def test_bad_trip_id_cannot_start_a_write(git_service, plan, wanted, changes):
+    ctx = git_service.turn("local", WORDS)["ctx_id"]
+    assert_refused_without_writes(git_service, ctx, "plan.id|Trip ID", plan=dict(plan, id=wanted), changes=changes)
+    assert git_service.current_trip("local") is None
+
+
+@pytest.mark.parametrize("arguments, reason", [
+    (dict(plan={}), "plan.id"),
+    (dict(plan="invalid"), "Invalid plan"),
+    (dict(plan={"id": "test-trip"}, days=[]), "Send either the complete plan"),
+])
+def test_invalid_proposal_shape_cannot_select_a_trip(git_service, arguments, reason):
+    ctx = git_service.turn("local", WORDS)["ctx_id"]
+    assert_refused_without_writes(git_service, ctx, reason, **arguments)
+
+
+@pytest.mark.parametrize("missing", ["only", "older", "latest"])
+def test_check_reports_missing_digest_without_adopting_a_manual_plan(git_service, plan, missing):
+    service = git_service
+    repo = service.repository
+    ctx = service.turn("local", WORDS, new_trip=plan["id"])["ctx_id"]
+    first = service.propose("local", ctx_id=ctx, changes=dict(items=[ITEM]))
+    service.commit("local", first["draft_id"])
+    if missing != "only":
+        draft = service.propose("local", ctx_id=service.turn("local", "Make a plan.")["ctx_id"], plan=plan)
+        service.commit("local", draft["draft_id"], accept_unverified=True)
+    service.committer.flush()
+    relative = layout.trip_folder(plan["id"]) + "/plan/versions.jsonl"
+    log = repo.root / relative
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert rows[0]["plan_digest"] is None
+    damaged = rows[-1] if missing == "latest" else rows[0]
+    del damaged["plan_digest"]
+    log.write_text("".join(layout.line(row) for row in rows))
+    repo.git.commit("Remove digest", add=[relative], remove=[], when=now())
+    result = files.check(repo)
+    assert result["ok"] is False
+    assert f"plan/versions.jsonl: the plan of {damaged['id']} is not in this history" in result["problems"]
+    assert repo.load()["manual_plan"] is None
 
 
 def test_git_sync_and_replay_onto_the_first_plan(tmp_path, monkeypatch):
