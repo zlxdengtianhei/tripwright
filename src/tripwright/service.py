@@ -32,6 +32,7 @@ from tripwright.versions import Versions, commit_key, ledger_only, proposal_key
 # What a turn may record from the message it receives (CONTRACTS 1.3): first-hand facts, items, their relations and the
 # answer about imported long-term entries. Decisions lock plan parts and go through propose and commit.
 TURN_RECORDS = ("items", "facts", "relate", "carry", "pending_checks")
+PLAN_PATCHES = ("days", "places", "bookings", "blocks")
 SKELETON = {"quick": "quick", "status": "quick"}
 FRAME_MINUTES = packs.STEP_MINUTES  # S4h-a: a quick latest question's frame holds for lookups this long after its turn
 # D-20: a second prohibition under the key of one in force; both hold, and the host sees the old one to replace it if meant
@@ -579,6 +580,13 @@ def normalize_record_people(record, plan: dict | None, root: str):
             if part == "items" and isinstance(source, dict) and "long_term" in source and "long_term" not in entry:
                 entry["long_term"] = source.pop("long_term")
     return result
+
+
+def plan_patch(arguments: dict) -> dict:
+    patch = {key: arguments[key] for key in PLAN_PATCHES if arguments.get(key) is not None}
+    if patch and arguments.get("plan") is not None:
+        raise ValueError("Send either the complete plan or days/places/bookings/blocks patches, not both")
+    return patch
 
 
 def merged_plan(current: dict | None, days=None, places=None, bookings=None) -> dict:
@@ -1970,6 +1978,8 @@ class Tripwright:
         restoring = arguments.get("restore_version") is not None and arguments.get("ctx_id")
         arguments = dict(arguments, idempotency_key=arguments.get("idempotency_key") or (
             f"restore:{arguments['ctx_id']}:{arguments['restore_version']}" if restoring else proposal_key(arguments)))
+        if arguments.get("restore_version") is None:
+            self._preflight_repo_destination(owner, arguments)
         arguments, first = self._requirements_first(owner, arguments)
         if restoring:
             # the host decided which version the user wants back: one call does it (2026-11-28), no commit after it
@@ -2111,6 +2121,43 @@ class Tripwright:
         return any((record.get("source") or {}).get("event") == event_id
                    for table in ("items", "facts", "decisions") for record in self.store.all(table, owner))
 
+    def _preflight_repo_destination(self, owner: str, arguments: dict, *, first_trip: str | None = None) -> None:
+        """Check the destination before a split requirements commit can select a trip or change its ledger."""
+        if self.repository is None:
+            return
+        self.bound(owner)
+        patch = plan_patch(arguments)
+        plan = arguments.get("plan")
+        trip = self.current_trip(owner)
+        incoming_dates = trips.plan_dates(plan, days=patch.get("days"), bookings=patch.get("bookings"))
+        if arguments.get("restore_version") is None and incoming_dates:
+            mismatch = trips.date_mismatch(
+                self._trips(owner), trip, incoming_dates,
+                kind="plan", current_has_plan=bool(self.versions.current(owner)["plan"]),
+                language="en" if self._reply_language(owner) == "en" else "zh",
+            )
+            if mismatch is not None:
+                raise ValueError(mismatch["say"])
+        if plan is not None:
+            if not isinstance(plan, dict) or "id" not in plan:
+                checked_plan(plan)
+            wanted = plan["id"]
+        elif first_trip is not None:
+            wanted = first_trip
+        elif not patch and self.committer is not None and not trip:
+            raise ValueError("Open a trip with turn(new_trip=...) before saving ledger records without a plan")
+        else:
+            return
+        if not isinstance(wanted, str) or not wanted.strip():
+            raise ValueError("plan.id must be a non-empty trip ID")
+        folder = layout.trip_folder(wanted)
+        if trip and wanted != trip:
+            raise ValueError(
+                f"plan.id must be the current trip {trip!r}; switch with turn(trip={wanted!r}) or open a new trip with turn(new_trip=...)"
+            )
+        if not trip and (self.repository.root / folder).exists():
+            raise ValueError(f"Trip {wanted!r} already exists; select it with turn(trip={wanted!r})")
+
     def _requirements_first(self, owner: str, arguments: dict) -> tuple[dict, dict | None]:
         """A draft that both records what the message states and changes the plan: the records are committed first,
         as their own ledger-only version, and the plan is proposed on top of it (2026-11-12, the user: "these
@@ -2119,7 +2166,7 @@ class Tripwright:
         no plan check, as a turn's record needs none. When they cannot be committed alone, they stay in the draft."""
         changes = arguments.get("changes") or {}
         records = {part: changes[part] for part in TURN_RECORDS if changes.get(part)}
-        if not records or all(arguments.get(part) is None for part in ("plan", "days", "places", "bookings", "blocks", "restore_version")):
+        if not records or all(arguments.get(part) is None for part in ("plan", *PLAN_PATCHES, "restore_version")):
             return arguments, None
         key = f"{arguments.get('idempotency_key')}:requirements"
         done = next((draft for draft in self.store.all("drafts", owner) if draft.get("idempotency_key") == key), None)
@@ -2132,19 +2179,21 @@ class Tripwright:
         context = self.store.get("contexts", owner, arguments.get("ctx_id")) if arguments.get("ctx_id") else None
         if context is None or self._message_recorded(owner, context["source_event"]):
             return arguments, None  # already in the ledger (the turn recorded it): nothing to put first
+        plan = arguments.get("plan")
+        first_trip = plan.get("id") if isinstance(plan, dict) else None
         try:
             ledger = self._propose_tool(owner, ctx_id=arguments.get("ctx_id"), base_version=arguments.get("base_version"),
-                                        changes=records, idempotency_key=key)
+                                        changes=records, idempotency_key=key, first_trip=first_trip)
             if ledger["status"] != "proposed" or ledger.get("not_recorded"):
                 return arguments, dict(committed=False, draft_id=ledger["draft_id"], reason=ledger.get("notice") or ledger["status"])
-            version = self._commit_tool(owner, ledger["draft_id"], key)
+            version = self._commit_tool(owner, ledger["draft_id"], key, first_trip=first_trip)
         except ValueError as error:
             return arguments, dict(committed=False, reason=str(error))
         return dict(arguments, changes=rest or None), dict(committed=True, draft_id=ledger["draft_id"], version=version["number"],
                                                             parts=sorted(records),
                                                             **({k: version[k] for k in ("settings_not_in_effect", "settings_noted") if k in version}))
 
-    def _propose_tool(self, owner: str, **arguments) -> dict:
+    def _propose_tool(self, owner: str, *, first_trip: str | None = None, **arguments) -> dict:
         self.bound(owner)
         changes = arguments.get("changes")
         if isinstance(changes, dict) and isinstance(changes.get("withdraw"), list):
@@ -2153,31 +2202,16 @@ class Tripwright:
                                                            if isinstance(entry, dict) else entry for entry in changes["withdraw"]])
         if isinstance(arguments.get("changes"), dict) and "reinstate" in arguments["changes"]:
             arguments["changes"] = {key: value for key, value in arguments["changes"].items() if key != "reinstate"}  # the service's only
-        restored = arguments.pop("restore_version", None)
+        restored = arguments.get("restore_version")
         if restored is not None:
             arguments = self._restored(owner, restored, arguments)
-        partial = [name for name in ("days", "places", "bookings", "blocks") if arguments.get(name) is not None]
-        for name in ("days", "places", "bookings", "blocks"):
-            if name not in partial:
-                arguments.pop(name, None)
-        current_before = self.versions.current(owner)["plan"]
-        patch = None
-        if partial:
-            if arguments.get("plan") is not None:
-                raise ValueError("Send either the complete plan or days/places/bookings/blocks patches, not both")
-            patch = {name: arguments.pop(name) for name in partial}
-            incoming_dates = trips.plan_dates(days=patch.get("days"), bookings=patch.get("bookings"))
-        else:
-            incoming_dates = trips.plan_dates(arguments.get("plan"))
-        if self.repository is not None and restored is None and incoming_dates:
-            mismatch = trips.date_mismatch(
-                self._trips(owner), self.current_trip(owner), incoming_dates,
-                kind="plan", current_has_plan=bool(current_before),
-                language="en" if self._reply_language(owner) == "en" else "zh",
-            )
-            if mismatch is not None:
-                raise ValueError(mismatch["say"])
-        if patch is not None:
+        self._preflight_repo_destination(owner, arguments, first_trip=first_trip)
+        arguments.pop("restore_version", None)
+        patch = plan_patch(arguments)
+        for name in PLAN_PATCHES:
+            arguments.pop(name, None)
+        if patch:
+            current_before = self.versions.current(owner)["plan"]
             arguments["plan"] = merged_plan(current_before, days=patch.get("days") or [], places=patch.get("places") or [],
                                             bookings=patch.get("bookings") or [])
             if "blocks" in patch:  # after the whole days, so a block of a day sent whole can still be changed
@@ -2228,12 +2262,6 @@ class Tripwright:
                 copied_items.append(entry)
             if settings_noted:
                 arguments["changes"] = dict(arguments["changes"], items=copied_items)
-        trip = self.current_trip(owner)
-        if self.repository is not None and arguments.get("plan") is not None and trip and arguments["plan"].get("id") != trip:
-            wanted = arguments["plan"].get("id")
-            raise ValueError(
-                f"plan.id must be the current trip {trip!r}; switch with turn(trip={wanted!r}) or open a new trip with turn(new_trip=...)"
-            )
         self.take_in()
         before_ev = {record["id"] for record in self.store.all("evidence", owner)}
         draft = self.versions.propose(owner, restore_from=restored, **arguments)
@@ -2439,7 +2467,7 @@ class Tripwright:
                                                                accept_unverified=accept_unverified, wait=wait))
 
     def _commit_tool(self, owner: str, draft_id: str, idempotency_key: str | None = None, *, accept_unverified: bool = False,
-                     ask_first: bool = False, wait: float | None = None) -> dict:
+                     ask_first: bool = False, wait: float | None = None, first_trip: str | None = None) -> dict:
         self.bound(owner)
         try:
             draft = self.store.get("drafts", owner, draft_id)
@@ -2459,6 +2487,14 @@ class Tripwright:
             version = self.versions.commit(owner, draft_id, idempotency_key, accept_unverified=accept_unverified,
                                            ask_first=ask_first)
             if prior is None:
+                if self.committer and version["plan"] is None and not self.current_trip(owner):
+                    # Without a trip folder Git would acknowledge the write but store no ledger.
+                    if not isinstance(first_trip, str) or not first_trip:
+                        raise ValueError("Open a trip with turn(new_trip=...) before saving ledger records without a plan")
+                    folder = layout.trip_folder(first_trip)
+                    if (self.repository.root / folder).exists():
+                        raise ValueError(f"Select the existing trip with turn(trip={first_trip!r}) before saving records")
+                    self.committer.set_head(self.committer.head_record()["commit"], trip=first_trip)
                 draft = self.store.get("drafts", owner, draft_id)
                 context = self.store.get("contexts", owner, draft["ctx_id"])
                 prior = self.outbox.add(owner, kind="commit", tool="commit", key=idempotency_key, draft_id=draft_id,

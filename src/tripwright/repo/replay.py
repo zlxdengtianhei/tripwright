@@ -124,7 +124,9 @@ def _commit(scratch, owner: str, op: dict, data: dict) -> dict | None:
     current = versions.current(owner)
     snapshot = take(scratch, owner)
     redone = None
-    if not ledger_only(draft) and current["id"] != draft.get("base_version_id"):
+    if ledger_only(draft):
+        draft["plan"] = deepcopy(current["plan"])
+    elif current["id"] != draft.get("base_version_id"):
         clash = _redo(scratch, owner, draft, current)
         if clash:
             return clash

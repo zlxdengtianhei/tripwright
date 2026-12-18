@@ -18,6 +18,8 @@ def export_store(source: Store, owner: str, root: str | Path, *, remote: str | N
     versions = sorted(tables["versions"], key=lambda version: version["number"])
     if not versions:
         raise ValueError(f"The database has no committed trip for {owner!r}")
+    if versions[-1]["plan"] is None:
+        raise ValueError("Commit the first plan to give the trip an ID before migrating, or use 'tripwright export' for a ledger snapshot")
     trip = versions[-1]["plan"]["id"]
     repository = workspace.init(root, trip=trip, remote=remote)
     repository.owner = owner

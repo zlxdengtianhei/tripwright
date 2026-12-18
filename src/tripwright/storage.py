@@ -253,7 +253,7 @@ class Store:
             snapshot = {table: self.all(table, owner) for table in TABLES}
         versions = snapshot["versions"]
         current = max(versions, key=lambda version: version["number"], default={})
-        plan = current.get("plan", {})
+        plan = current.get("plan") or {}
         metadata = {key: value for key, value in plan.items() if key not in ("days", "places", "bookings")}
         metadata["export_format"] = 1
         metadata["version"] = current.get("number", 0)
@@ -286,7 +286,7 @@ class Store:
         for table in TABLES:
             snapshot[table] = [json.loads(line) for line in (source / "ledger" / f"{table}.jsonl").read_text().splitlines() if line]
         current = max(snapshot["versions"], key=lambda version: version["number"], default={})
-        if current:
+        if current and current.get("plan") is not None:
             visible = {key: value for key, value in metadata.items() if key not in ("version", "export_format")}
             visible["places"] = yaml.safe_load((source / "places.yaml").read_text())
             visible["bookings"] = yaml.safe_load((source / "bookings.yaml").read_text())
@@ -300,7 +300,15 @@ class Store:
             normalized = Trip.model_validate(visible).model_dump(mode="json")
             if normalized != Trip.model_validate(current["plan"]).model_dump(mode="json"):
                 raise ValueError("Export view differs from its version snapshot")
-            for version in snapshot["versions"]:
+        elif current:
+            try:
+                empty = all(yaml.safe_load((source / name).read_text()) == [] for name in ("places.yaml", "bookings.yaml"))
+            except (FileNotFoundError, yaml.YAMLError) as error:
+                raise ValueError("Export view differs from its version snapshot") from error
+            if not empty or any((source / "days").glob("*.yaml")):
+                raise ValueError("Export view differs from its version snapshot")
+        for version in snapshot["versions"]:
+            if version.get("plan") is not None:
                 Trip.model_validate(version["plan"])
         with self.transaction():
             if any(self.all(table, owner) for table in TABLES):

@@ -279,10 +279,11 @@ def trip_tables(files: dict[str, str], *, plans: dict[str, dict] | None = None) 
             plan = current_plan
         if plan is not None and plan_digest(plan) != row.get("plan_digest"):
             plan = None
-        if plan is None:
+        if plan is None and ("plan_digest" not in row or row["plan_digest"] is not None):
             problems.append(f"plan/versions.jsonl: the plan of {version['id']} is not in this history")
         version["plan"] = plan
         tables["versions"].append(version)
-    latest = lines[-1]["plan_digest"] if lines else None
-    manual = current_plan if current_plan is not None and plan_digest(current_plan) != latest else None
+    has_latest_digest = bool(lines and "plan_digest" in lines[-1])
+    latest = lines[-1].get("plan_digest") if lines else None
+    manual = current_plan if current_plan is not None and (not lines or (has_latest_digest and plan_digest(current_plan) != latest)) else None
     return dict(tables=tables, problems=problems, manual_plan=manual)
