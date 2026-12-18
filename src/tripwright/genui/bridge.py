@@ -13,6 +13,7 @@ from tripwright import storage
 from tripwright.genui.compiler import CanvasGuardError, CompiledPage, compile_pagedoc
 from tripwright.genui.guard import PriceLedger
 from tripwright.genui.schema import PageDoc
+from tripwright.guidance import GuidancePack, GuidanceRouter, TopicTracker, load_pack
 from tripwright.ports.storage import ALL_TABLES, StoragePort
 
 _FAILURE_LOCK = threading.Lock()
@@ -179,6 +180,62 @@ def _subpage_entries(
     return out
 
 
+def _resolve_topic_key(rec: dict, pack: GuidancePack) -> str | None:
+    return rec.get("topic_key") or next(
+        (c.topic_key for c in pack.topic_tracker.clusters if c.default_slug == rec.get("slug")), None
+    )
+
+
+def _topic_tracker(service: Any, pack: GuidancePack) -> TopicTracker:
+    # Restore works directly with the store. TopicTracker selects the sidecar or StoragePort backend.
+    return TopicTracker(pack.topic_tracker, getattr(service, "store", service),
+                        cooldown_turns=pack.meta.default_cooldown_turns)
+
+
+def handle_turn(service: Any, owner: str, text: str, request_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+    """Only add a page cue to an eligible user turn. Native guidance remains owned by the service."""
+    result = service.turn(owner, text, request_id, **kwargs)
+    if not kwargs.get("from_user", True) or kwargs.get("scenario") == "system" or not isinstance(result, dict):
+        return result
+    if getattr(service, "repository", None) is not None and not service.current_trip(owner):
+        return result
+
+    from tripwright.service import message_language
+
+    event_id = (result.get("receipt") or {}).get("event_id")
+    if request_id and event_id:
+        # A retry receives a fresh context for the original event, even after later writes.
+        contexts = service.store.where("contexts", owner, "source_event", [event_id])
+        if contexts and contexts[0]["id"] != result.get("ctx_id"):
+            return result
+    turn_no = max(1, len(service.store.all("events", owner)))
+    trip_id, snapshot = _trip_snapshot_from_service(service, owner)
+    fare_count = len(PriceLedger.from_trip_snapshot(snapshot).fares)
+    records = _load_canvases(service.store, owner)
+    subpages = _subpage_entries(service.store, owner, records, trip_id=trip_id)
+    pack = load_pack(allow_missing=True)
+    cue = _topic_tracker(service, pack).observe(
+        owner, trip_id, text, turn_no, fare_count=fare_count,
+        existing_pages={e["slug"]: e["url"] or e["planned_url"] for e in subpages},
+        allow_auto_budget=kwargs.get("scenario", "plan") != "quick",
+    )
+    if cue is None:
+        return result
+    lang = message_language(text)
+    signals = dict(cue.as_signals(), topic_label=cue.title_en if lang == "en" else cue.title_zh,
+                   owner=owner, trip_id=trip_id)
+    dispatch = GuidanceRouter(pack).evaluate("turn.page_cue", "trip_local", signals, lang, turn_no,
+                                             history_state={}, skip_native_owned=True)
+    instruction = dispatch.slots.get("turn.page_cue.text")
+    if not instruction:
+        return result
+    return dict(result, page_cue=dict(
+        action=cue.action, topic_key=cue.topic_key, slug=cue.slug, kind=cue.kind, hits=cue.hits,
+        fare_n=cue.fare_n, text=instruction,
+        role_ref=dispatch.role_refs[0] if dispatch.role_refs else "tripwright-main/pages.md",
+    ))
+
+
 def handle_propose(service: Any, owner: str, *, canvases: list[dict[str, Any]] | None = None, **kwargs: Any) -> dict[str, Any]:
     """Handle propose(..., canvases=[...]) and restore_version canvas rollback linkage."""
     restore_version = kwargs.get("restore_version")
@@ -194,7 +251,8 @@ def handle_propose(service: Any, owner: str, *, canvases: list[dict[str, Any]] |
                 cur = service.versions.current(owner)
                 if isinstance(cur, dict) and isinstance(cur.get("number"), int):
                     new_ver = cur["number"]
-            _mark_superseded_after_version(service.store, owner, restore_version, new_version=new_ver)
+            _mark_superseded_after_version(service.store, owner, restore_version, new_version=new_ver,
+                                           current_trip=service.current_trip(owner))
         return result
 
     if not isinstance(canvases, list):
@@ -313,6 +371,7 @@ def handle_propose(service: Any, owner: str, *, canvases: list[dict[str, Any]] |
                 "fallback_markdown": compiled.fallback_markdown,
                 "updated_at": storage.now(),
             }
+        record["topic_key"] = doc.topic_key
         _save_canvas(service.store, owner, record)
         receipts.append({
             "slug": record["slug"],
@@ -327,12 +386,32 @@ def handle_propose(service: Any, owner: str, *, canvases: list[dict[str, Any]] |
     return dict(result, canvases=receipts)
 
 
+def _sync_page_topics(store: Any, owner: str, before: list[dict], changed: list[dict], pack: GuidancePack) -> None:
+    """Refresh only affected topics. Another slug may still be active for the same topic."""
+    live = {r["id"]: r for r in _live_records(before)}
+    affected = set()
+    for rec in changed:
+        previous = live.get(rec["id"])
+        for page in (previous, rec):
+            if page and (key := _resolve_topic_key(page, pack)):
+                affected.add((page.get("trip_id") or "trip", key))
+        live[rec["id"]] = rec
+    if affected:
+        tracker = _topic_tracker(store, pack)
+        active = {(r.get("trip_id") or "trip", _resolve_topic_key(r, pack))
+                  for r in live.values() if r.get("status") == "active"}
+        for trip_id, key in affected:
+            mark = tracker.mark_page_created if (trip_id, key) in active else tracker.mark_page_removed
+            mark(owner, trip_id, key)
+
+
 def _mark_superseded_after_version(
     store: Any,
     owner: str,
     restore_version: int,
     *,
     new_version: int | None = None,
+    current_trip: str | None = None,
 ) -> list[str]:
     """Restore each live canvas slug to its exact state at or before restore_version,
     and snapshot that restored state at new_version so future restores back to new_version stay exact."""
@@ -346,7 +425,7 @@ def _mark_superseded_after_version(
         if rkind not in ("live", "history"):
             continue
         key = (str(rec.get("trip_id") or "trip"), str(rec.get("slug") or ""))
-        if not key[1]:
+        if not key[1] or (current_trip and key[0] != current_trip):
             continue
         if rkind == "live":
             live_by_key[key] = rec
@@ -359,7 +438,7 @@ def _mark_superseded_after_version(
                 if prev is None or int(prev.get("version_id") or 0) <= ver:
                     best_hist[key] = rec
 
-    touched: list[str] = []
+    touched: list[dict] = []
     now_iso = storage.now()
     for key in sorted(all_keys):
         trip_id, slug = key
@@ -382,7 +461,7 @@ def _mark_superseded_after_version(
                     version_id=new_version,
                 )
                 _save_canvas(store, owner, hist_rec)
-            touched.append(slug)
+            touched.append(restored)
         elif live is not None:
             ver = live.get("version_id")
             if live.get("status") == "active" and isinstance(ver, int) and ver > restore_version:
@@ -403,7 +482,7 @@ def _mark_superseded_after_version(
                         version_id=new_version,
                     )
                     _save_canvas(store, owner, hist_rec)
-                touched.append(slug)
+                touched.append(updated)
             elif isinstance(new_version, int) and live.get("status") in ("deleted", "superseded_by_undo"):
                 hist_rec = dict(
                     live,
@@ -412,7 +491,42 @@ def _mark_superseded_after_version(
                     version_id=new_version,
                 )
                 _save_canvas(store, owner, hist_rec)
-    return touched
+    if touched:
+        _sync_page_topics(store, owner, records, touched, load_pack(allow_missing=True))
+    return [rec["slug"] for rec in touched]
+
+
+def _publication_guidance(service: Any, owner: str, draft_id: str, result: dict, activated: list[dict],
+                          pack: GuidancePack) -> dict:
+    page = result.get("page") or {}
+    slugs = {rec["slug"] for rec in activated}
+    published = [entry for entry in page.get("subpages") or []
+                 if entry["slug"] in slugs and entry.get("published") is True
+                 and isinstance(entry.get("url"), str) and entry["url"].startswith(("https://", "http://"))]
+    if not published:
+        return result
+    lang = getattr(service, "language", "zh")
+    try:
+        draft = service.store.get("drafts", owner, draft_id)
+        context = service.store.get("contexts", owner, draft["ctx_id"])
+        lang = context.get("language") or context.get("lang") or lang
+    except (ValueError, KeyError):
+        pass  # Older drafts may no longer have a context.
+    entry = published[0]
+    title = entry["title"]
+    signals = dict(owner=owner, trip_id=activated[0]["trip_id"], subpages_changed=len(published),
+                   title_zh=title.get("zh"), title_en=title.get("en"), subpage_url=entry["url"],
+                   main_url=page.get("public_url") or "")
+    turn_no = max(1, len(service.store.all("events", owner)))
+    dispatch = GuidanceRouter(pack).evaluate("commit.after_publish", "turn_only", signals, lang, turn_no,
+                                             history_state={}, skip_native_owned=True)
+    say = dispatch.slots.get("commit.tell_user.page_say")
+    if not say:
+        return result
+    if entry["url"] not in say:
+        # Never pass along a truncated link when a long title or URL exceeds the card budget.
+        say = entry["url"]
+    return dict(result, tell_user=dict(result.get("tell_user") or {}, page_say=say))
 
 
 def handle_commit(
@@ -432,7 +546,8 @@ def handle_commit(
         else (result.get("version") if isinstance(result, dict) and isinstance(result.get("version"), int) else service.versions.current(owner).get("number"))
     )
     records = _load_canvases(service.store, owner)
-    changed = False
+    activated: list[dict] = []
+    deleted: list[dict] = []
     now_iso = storage.now()
     for rec in records:
         if _record_kind(rec) == "draft" and rec.get("draft_id") == draft_id and rec.get("status") in ("staged", "staged_delete"):
@@ -456,10 +571,10 @@ def handle_commit(
             _save_canvas(service.store, owner, live_rec)
             _save_canvas(service.store, owner, hist_rec)
             _save_canvas(service.store, owner, done_draft)
-            changed = True
+            (activated if new_status == "active" else deleted).append(live_rec)
 
     refreshed = _load_canvases(service.store, owner)
-    if changed or any(r.get("status") == "active" for r in _live_records(refreshed)):
+    if activated or deleted or any(r.get("status") == "active" for r in _live_records(refreshed)):
         current = service.versions.current(owner)
         trip_id = service.current_trip(owner) or (current.get("plan") or {}).get("id")
         base_url = (result.get("page") or {}).get("public_url") if isinstance(result, dict) else None
@@ -468,6 +583,11 @@ def handle_commit(
             page = dict(result.get("page") or {})
             page["subpages"] = subpages
             result = dict(result, page=page)
+    if activated or deleted:
+        pack = load_pack(allow_missing=True)
+        _sync_page_topics(service.store, owner, records, activated + deleted, pack)
+        if activated and isinstance(result, dict):
+            result = _publication_guidance(service, owner, draft_id, result, activated, pack)
     return result
 
 
@@ -517,7 +637,6 @@ def handle_state(
         try:
             return service.state(owner, view, date, draft_id, role)
         except Exception:
-            from tripwright.guidance import GuidanceRouter, load_pack
             doc = GuidanceRouter(load_pack()).get_role_doc(role)
             return {
                 "role": role,

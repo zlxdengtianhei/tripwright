@@ -221,8 +221,9 @@ role_ref = "tripwright-main/pages.md"
 resource_uri = "tripwright://guidance/pages"
 follow_signal = "tool:propose.canvases"
 vars = ["hits", "topic_label", "fare_n", "slug", "kind", "zh", "en", "topic_key"]
-template_zh = "用户第 {hits} 次问到“{topic_label}”（已存 {fare_n} 条价格证据）：本轮在 propose(canvases=[{{slug:'{slug}', kind:'{kind}', title:{{zh:'{zh}',en:'{en}'}}, topic_key:'{topic_key}', pin_nav:true, spec:...}}]) 生成站点页（$fare 绑真账本，未核项标 $assumption），不建本地 HTML。"
-template_en = "User asked about '{topic_label}' #{hits} times ({fare_n} fares stored): declare a site page via propose(canvases=[{{slug:'{slug}', kind:'{kind}', title:{{zh:'{zh}',en:'{en}'}}, topic_key:'{topic_key}', pin_nav:true, spec:...}}]) using $fare/$assumption; never write local HTML."
+template_zh = "用户第 {hits} 次问到“{topic_label}”（已存 {fare_n} 条价格证据）：用 propose(canvases=[{{slug:'{slug}',kind:'{kind}',title:'{zh}',topic_key:'{topic_key}',pin_nav:true,blocks:[...]}}]) 建站点页。绑 fare_id，未核标 assumption。见 state(view='role',role='tripwright-main/pages.md')，勿写本地 HTML。"
+max_chars_en = 420
+template_en = "User asked about '{topic_label}' #{hits} times ({fare_n} fares stored). Use propose(canvases=[{{slug:'{slug}',kind:'{kind}',title:{{zh:'{zh}',en:'{en}'}},topic_key:'{topic_key}',pin_nav:true,blocks:[...]}}]) for a site page. Bind fare_id or mark assumption. See state(view='role',role='tripwright-main/pages.md'). No local HTML."
 retire_when = "Models reliably create site-mounted canvases via propose(canvases) on multi-option topics."
 
 [[card]]
@@ -238,9 +239,9 @@ cooldown_turns = 3
 role_ref = "tripwright-main/pages.md"
 resource_uri = "tripwright://guidance/pages"
 follow_signal = "tool:propose.canvases"
-vars = ["zh", "existing_url", "slug"]
+vars = ["zh", "en", "existing_url", "slug"]
 template_zh = "站点已有“{zh}”（{existing_url}）：在 propose(canvases=[{{slug:'{slug}', ...}}]) 原位更新该页，不另起新路径。"
-template_en = "Site already has '{zh}' ({existing_url}): update it in place via propose(canvases=[{{slug:'{slug}', ...}}]); do not create a duplicate path."
+template_en = "Site already has '{en}' ({existing_url}): update it in place via propose(canvases=[{{slug:'{slug}', ...}}]); do not create a duplicate path."
 retire_when = "Models check turn.site_pages and update existing slugs without reminders."
 
 [[card]]
@@ -254,9 +255,9 @@ when = "subpages_changed > 0"
 max_chars = 120
 cooldown_turns = 0
 follow_signal = "output:contains_subpage_url"
-vars = ["title_zh", "subpage_url", "main_url"]
-template_zh = "“{title_zh}”已挂进行程站点顶部导航：{subpage_url}（与行程主页 {main_url} 同源同步）。请在第二段直接给出该链接。"
-template_en = "'{title_zh}' is mounted in the trip site navigation: {subpage_url} (synced with {main_url}). Share this URL in part 2."
+vars = ["title_zh", "title_en", "subpage_url", "main_url"]
+template_zh = "“{title_zh}”已发布到行程站点。请在第二段给出链接 {subpage_url}"
+template_en = "'{title_en}' is live on the trip site. Share this link in part 2: {subpage_url}"
 retire_when = "Client UI displays newly published subpage links automatically."
 
 [[card]]

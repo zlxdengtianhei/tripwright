@@ -20,7 +20,7 @@ from pydantic import ValidationError, WithJsonSchema
 from tripwright import fit
 from tripwright.agents import server_instructions
 from tripwright.events import SourceNature
-from tripwright.genui.bridge import handle_commit, handle_propose, handle_state
+from tripwright.genui.bridge import handle_commit, handle_propose, handle_state, handle_turn
 from tripwright.trip import input_problems
 
 if TYPE_CHECKING:
@@ -86,17 +86,17 @@ BookingsArgument = Annotated[Any, WithJsonSchema({
 })]
 ObjectList = Annotated[Any, WithJsonSchema({"type": "array", "items": {"type": "object"}})]
 TripArgument = Annotated[str | None, WithJsonSchema({
-    "type": ["string", "null"],
+    "anyOf": [{"type": "string"}, {"type": "null"}],
     "description": (
-        "Folder-name trip ID (ASCII letters/digits/._-, e.g. '2027-03-paris') to switch to an existing trip listed in "
+        "Folder-name trip ID (ASCII letters/digits/._-) to switch to an existing trip listed in "
         "turn's trips or state(view='trips'), or open a new trip. The server never switches trips from message text: "
         "check trips when more than one exists and call turn(trip='<id>') when the user means another trip."
     ),
 })]
 NewTripArgument = Annotated[str | None, WithJsonSchema({
-    "type": ["string", "null"],
+    "anyOf": [{"type": "string"}, {"type": "null"}],
     "description": (
-        "Folder-name trip ID (ASCII letters/digits/._-, e.g. '2027-03-paris'; not a display title) to open a new trip "
+        "Folder-name trip ID (ASCII letters/digits/._-; not a display title) to open a new trip "
         "or switch to an existing trip in the repository."
     ),
 })]
@@ -125,31 +125,35 @@ QueryArguments = Annotated[dict[str, Any], WithJsonSchema({
     ),
 })]
 # view="role" (G1, 2026-11-13): a role's steps for a host without the skill files; the tool description has no room for it
-RoleArgument = Annotated[str | None, WithJsonSchema({"type": ["string", "null"], "description": (
+RoleArgument = Annotated[str | None, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}], "description": (
     "view='role' only: tripwright-main, tripwright-researcher or tripwright-verifier, "
     "<role>/<file> for a reference it lists, or single. Returns that role's steps, to do a role flow.dispatch names yourself "
     "when you cannot dispatch it; single returns the order in which one agent does the roles.")})]
 # the verifier's verdict handed back to the service (analysis 5.14, 2026-11-13)
-ReportArgument = Annotated[dict | None, WithJsonSchema({"type": ["object", "null"], "description": (
+ReportArgument = Annotated[dict | None, WithJsonSchema({"description": (
     "The verifier only, after checking the draft: {verdict: passed|conflict|incomplete, unchecked: [one sentence per item it "
     "could not check], conflicts: [one sentence per conflict]}. Recorded on the draft; commit then refuses a conflict and "
     "treats unchecked lines like unverified facts. Recorded only for a completed result."),
-    "properties": {"verdict": {"type": "string", "enum": ["passed", "conflict", "incomplete"]},
+    "anyOf": [{"type": "object", "properties": {
+                   "verdict": {"type": "string", "enum": ["passed", "conflict", "incomplete"]},
                    "unchecked": {"type": "array", "items": {"type": "string"}},
-                   "conflicts": {"type": "array", "items": {"type": "string"}}}})]
+                   "conflicts": {"type": "array", "items": {"type": "string"}}}}, {"type": "null"}]})]
 # one block changed without the whole day (analysis 5.21, 2026-11-13)
-BlocksArgument = Annotated[Any, WithJsonSchema({"type": ["array", "null"], "description": (
+BlocksArgument = Annotated[Any, WithJsonSchema({"description": (
     "Change or delete single blocks of the current plan by ID, instead of sending the whole day: each item is {id, the "
     "fields to set (start, end, place, text, kind, note, ...; null removes one)} or {id, delete: true}; add date and plan "
     "(the option's name) only when an ID is in more than one place. Block IDs come from state(view='day'). Not with plan; "
-    "applied after days."), "items": {"type": "object", "properties": {"id": {"type": "string"}, "delete": {"type": "boolean"}}}})]
-CanvasesArgument = Annotated[Any, WithJsonSchema({"type": ["array", "null"], "description": (
+    "applied after days."),
+    "anyOf": [{"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "delete": {"type": "boolean"}}}},
+              {"type": "null"}]})]
+CanvasesArgument = Annotated[Any, WithJsonSchema({"description": (
     "Create, update or delete PageDoc v1 pages by slug (module, topic or graph): "
     "{slug, kind, title, pin_nav?, controls?, formulas?, blocks?} or {slug, delete: true}."),
-    "items": {"type": "object", "properties": {"slug": {"type": "string"}, "delete": {"type": "boolean"}}}})]
+    "anyOf": [{"type": "array", "items": {"type": "object", "properties": {"slug": {"type": "string"}, "delete": {"type": "boolean"}}}},
+              {"type": "null"}]})]
 # "undo" (analysis 5.13, 2026-11-13); the propose description has no room left for it
-RestoreArgument = Annotated[int | None, WithJsonSchema({"type": ["integer", "null"], "description": (
-    "Go back to this version (2026-11-28: you decide which one the user means, from turn's `versions` and the conversation; "
+RestoreArgument = Annotated[int | None, WithJsonSchema({"anyOf": [{"type": "integer"}, {"type": "null"}], "description": (
+    "Go back to this version (you decide which one the user means, from turn's `versions` and the conversation; "
     "the service does not read their words): with ctx_id it saves in this one call, no commit, and returns undo.say. "
     "The version's whole plan becomes the plan, and everything the turns after it recorded is taken back; entries only an "
     "earlier undo took back, which that version had, come back. Send no plan or patches with it.")})]
@@ -348,7 +352,7 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
              focus_keys: list[str] | None = None, exclude_keys: list[str] | None = None, speaker: str | None = None,
              record: RecordArguments | None = None, new_trip: NewTripArgument = None, trip: TripArgument = None,
              points: ObjectList | None = None, from_user: bool = True) -> dict[str, Any]:
-        return ready().turn(identity(), text, request_id, nature=nature, native_ref=native_ref, channel=channel,
+        return handle_turn(ready(), identity(), text, request_id, nature=nature, native_ref=native_ref, channel=channel,
                             subject=subject, scope=scope, scenario=scenario, focus_keys=focus_keys,
                             exclude_keys=exclude_keys, speaker=speaker, record=record or None, new_trip=new_trip,
                             trip=trip, points=points, from_user=from_user)
@@ -368,7 +372,7 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
                 bookings: BookingsArgument | None = None, changes: RecordArguments | None = None,
                 usages: UsageArguments | None = None, restore_version: RestoreArgument = None,
                 blocks: BlocksArgument = None, canvases: CanvasesArgument = None) -> dict[str, Any]:
-        """Creates a draft from ctx_id; nothing is saved until commit. plan is a complete trip (shape state(view='plan').plan). days (whole days by date, as state(view='day').json returns one), places and bookings (by id) patch the plan; not with plan. Without them the draft changes only the ledger. Q20: a place may carry aliases and asks, a record names and asks (other names; ways the user may ask), stored and searched. The service validates changes/usages; records keep their IDs and cite this turn's event. With usages or revisions omitted, the service records which applicable conditions/decisions were touched (filled_by=service) and sets no precedence between preferences; so is a condition left out. Names in speaker/subject resolve to trip person IDs. A choice the user did not state goes in changes.items with source.basis='agent_inference'. Only a user decision with must=true locks. Refused: a changed user decision without changes.revisions; a changed must, booked item or hard node this message's words do not carry; competing preferences before the user chose. Returns draft_id, checks, refusals and the unverified facts it brings in (ask_user while they wait for an answer, else tell_user)."""
+        """Creates a draft from ctx_id; saved only on commit. plan is a complete trip (shape state(view='plan').plan). days (whole days by date, as state(view='day').json returns one), places and bookings (by id) patch the plan; not with plan. Without them the draft changes only the ledger. A place may carry aliases and asks, a record names and asks (other names; ways the user may ask), stored and searched. The service validates changes/usages; records keep their IDs and cite this turn's event. With usages or revisions omitted, the service records which applicable conditions/decisions were touched (filled_by=service) and sets no precedence between preferences; so is a condition left out. Names in speaker/subject resolve to trip person IDs. A choice the user did not state goes in changes.items with source.basis='agent_inference'. Only a user decision with must=true locks. Refused: a changed user decision without changes.revisions; a changed must, booked item or hard node this message's words do not carry; competing preferences before the user chose. Returns draft_id, checks, refusals and the unverified facts it brings in (ask_user while they wait for an answer, else tell_user)."""
         return handle_propose(ready(), identity(), canvases=canvases, ctx_id=ctx_id, base_version=base_version, idempotency_key=idempotency_key,
                                plan=plan, days=days, places=places, bookings=bookings, changes=changes, usages=usages,
                                **({"restore_version": restore_version} if restore_version is not None else {}),

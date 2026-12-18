@@ -85,7 +85,7 @@ class SQLiteTopicBackend:
             self.connection = connection_or_path.connection
         else:
             raise TypeError("SQLiteTopicBackend needs a sqlite3.Connection, a path, or a Store-like object")
-        self.lock = threading.RLock()
+        self.lock = getattr(connection_or_path, "lock", None) or threading.RLock()
         with self.lock:
             self.connection.execute(
                 "CREATE TABLE IF NOT EXISTS guidance_topic_hits ("
@@ -188,6 +188,11 @@ class StoragePortTopicBackend:
             self.store.put(self.TABLE, owner, payload)
 
 
+# Used only when an explicit page request names no configured subject.
+_COMPARISON_PAGE = TopicCluster("comparison", "comparison", "compare", "方案对比", "Comparison",
+                                ("做个对比页", "比价页"), ("compare page", "comparison page"))
+
+
 class TopicTracker:
     """Zero-model repeated-topic counter with memory, SQLite and StoragePort (PG/SQLite) persistence backends."""
 
@@ -213,6 +218,7 @@ class TopicTracker:
         turn_no: int,
         *,
         fare_count: int = 0,
+        allow_auto_budget: bool = True,
         option_count: int | None = None,
         existing_pages: Iterable[str] | dict[str, str] | None = None,
     ) -> PageCue | None:
@@ -223,7 +229,12 @@ class TopicTracker:
         explicit = self._explicit_request(normalized)
         pages = _page_map(existing_pages)
         matches: list[tuple[TopicCluster, list[str], TopicState]] = []
-        for cluster in self.config.clusters:
+        clusters = self.config.clusters
+        if explicit and clusters:
+            clusters = (*clusters, _COMPARISON_PAGE)
+        for cluster in clusters:
+            if cluster is _COMPARISON_PAGE and matches:
+                break
             matched = [word for word in (*cluster.keywords_zh, *cluster.keywords_en) if word and _normalize(word) in normalized]
             if not matched:
                 continue
@@ -241,7 +252,7 @@ class TopicTracker:
             matches.append((cluster, matched, state))
 
         budget_cluster = next((cluster for cluster in self.config.clusters if cluster.default_slug == "budget"), None)
-        if budget_cluster is not None and fare_count >= self.config.budget_min_fares and "budget" not in pages:
+        if allow_auto_budget and budget_cluster is not None and fare_count >= self.config.budget_min_fares and "budget" not in pages:
             state = self.backend.get(owner, trip_id, budget_cluster.topic_key)
             cue = self._cue_if_allowed(owner, trip_id, budget_cluster, state, turn_no, "create", "", fare_count)
             if cue is not None:
@@ -269,6 +280,13 @@ class TopicTracker:
         """Mark that the host actually created the page; later observations stay silent instead of nagging."""
         state = self.backend.get(owner, trip_id, topic_key)
         state.page_exists = True
+        state.updated_at = time.time()
+        self.backend.put(owner, trip_id, topic_key, state)
+
+    def mark_page_removed(self, owner: str, trip_id: str, topic_key: str) -> None:
+        """Allow future creation without resetting the conversation or cooldown."""
+        state = self.backend.get(owner, trip_id, topic_key)
+        state.page_exists = False
         state.updated_at = time.time()
         self.backend.put(owner, trip_id, topic_key, state)
 
