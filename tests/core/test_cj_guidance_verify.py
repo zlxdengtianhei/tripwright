@@ -247,6 +247,24 @@ def test_block1_cross_message_direct_opposite_facts_and_d74_negative_controls(cj
     assert t3["possible_contradictions"][0]["item_ids"] == hit["item_ids"]
 
 
+@pytest.mark.parametrize("left, right, opposite", [
+    ("reopen", "closed", False),
+    ("reopen", "open", False),
+    ("open", "closed", True),
+])
+def test_structured_opposites_match_whole_values(cj_service, left, right, opposite):
+    def item(key, value):
+        text = f"Demo Hall: {value}"
+        return dict(key=key, kind="setting", names=["Demo Hall"], value=value, text=text, quote=text)
+
+    turn = _turn_pair(cj_service, OWNER, item("note:hall-old", left), item("note:hall-new", right))
+    hits = turn["possible_contradictions"]
+    if opposite:
+        assert len(hits) == 1 and hits[0]["basis"] == "direct_opposite_facts"
+    else:
+        assert hits == []
+
+
 def _turn_pair(service: Tripwright, owner: str, item1: dict, item2: dict) -> dict:
     """Record two items in separate turns for an isolated owner and return the second turn response."""
     t_seed = service.turn(owner, "建立 2027 虚构行程框架。", f"{owner}-seed", speaker="u1")

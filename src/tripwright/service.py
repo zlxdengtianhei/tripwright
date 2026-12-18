@@ -1360,13 +1360,14 @@ class Tripwright:
         # the catalog (catalog.py): a row for every entry the repository holds, so the host can pick by meaning what
         # the lexical top few missed; computed from the same entries, without this message's own records
         listed = catalog.build(found["pool"]["entries"], at=aware(at), zone=zone, language=language, scores=found["pool"]["scores"])
-        texts = [recall.pushed(entry["text"], RECALL_TEXT, language) for entry in found["found"]]
+        texts = [recall.pushed(entry["text"], RECALL_TEXT, language, already_cut=bool(entry.get("truncated")))
+                 for entry in found["found"]]
         # `cut`: the ids of the entries pushed cut, for RECALL_CUT; the turn takes it out before the host sees the block
         return dict(found=[dict({key: entry[key] for key in ("found", "id", "source", "path", "line", "commit", "snippet",
                                                               "snippet_line", "snippet_exact", "cited_as") if key in entry},
                                 text=text, **({} if entry["in_force"] else dict(in_force=False)))
                            for entry, (text, _) in zip(found["found"], texts)],
-                    cut=[entry["id"] for entry, (_, cut) in zip(found["found"], texts) if cut],
+                    cut=list(dict.fromkeys(entry["id"] for entry, (_, is_cut) in zip(found["found"], texts) if is_cut)),
                     **(dict(catalog=listed) if listed["lines"] or listed["omitted"] else {}))
 
     def _quick_first(self, text: str, scenario: str, clock: dict, anchors: list[dict], plan: dict | None,

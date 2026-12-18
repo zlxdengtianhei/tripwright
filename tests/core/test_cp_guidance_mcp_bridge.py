@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 from pydantic import ValidationError
 
+from tripwright import fit
 from tripwright.adapters.mcp import create_server
 from tripwright.genui.compiler import compile_pagedoc
 from tripwright.genui.guard import PriceLedger
@@ -235,6 +236,60 @@ def test_only_published_absolute_link_preserves_native_say(seeded, url, monkeypa
         assert url in tell["page_say"] and "Budget" in tell["page_say"]
     else:
         assert "page_say" not in tell
+
+
+def commit_custom_page(call, **changes):
+    page = dict(slug="my-budget-v2", title="Demo", blocks=[dict(type="markdown_note", body="Demo")])
+    draft = stage(call, dict(page, **changes))
+    call("commit", draft_id=draft["draft_id"], accept_unverified=True)
+
+
+def test_custom_page_update_preserves_topic_in_live_and_restored_version(seeded):
+    call = client(seeded)
+    commit_custom_page(call, topic_key="budget_calc")
+    assert topic(seeded).page_exists
+    commit_custom_page(call, title="Updated")
+    assert topic(seeded).page_exists
+    draft = stage(call, dict(slug="my-budget-v2", delete=True))
+    call("commit", draft_id=draft["draft_id"], accept_unverified=True)
+    assert not topic(seeded).page_exists
+    call("propose", ctx_id=call("turn", text="Undo")["ctx_id"], restore_version=3)
+    assert topic(seeded).page_exists
+
+
+def test_custom_page_explicit_topic_replaces_previous_topic(seeded):
+    call = client(seeded)
+    commit_custom_page(call, topic_key="budget_calc")
+    assert topic(seeded).page_exists
+    commit_custom_page(call, topic_key="gear_compare")
+    assert not topic(seeded).page_exists
+    assert topic(seeded, "gear_compare").page_exists
+
+
+@pytest.mark.parametrize("removal", ["delete", "undo"])
+def test_custom_page_recreation_does_not_inherit_an_inactive_topic(seeded, removal):
+    call = client(seeded)
+    commit_custom_page(call, topic_key="budget_calc")
+    assert topic(seeded).page_exists
+    if removal == "delete":
+        draft = stage(call, dict(slug="my-budget-v2", delete=True))
+        call("commit", draft_id=draft["draft_id"], accept_unverified=True)
+    else:
+        call("propose", ctx_id=call("turn", text="Undo")["ctx_id"], restore_version=1)
+    assert not topic(seeded).page_exists
+    commit_custom_page(call, title="New page")
+    assert not topic(seeded).page_exists
+
+
+def test_fit_trims_ordinary_list_even_when_page_cue_has_the_largest_list():
+    cue = dict(action="create", hints=["hint" * 100] * 8)
+    payload = dict(page_cue=cue, options=["option" * 50] * 6)
+    budget = fit.size(payload) - 300
+    out = fit.fit("turn", payload, budget=budget)
+    assert fit.size(out) <= budget
+    assert out["page_cue"] == cue
+    assert len(out["options"]) < len(payload["options"])
+    assert [part["part"].split()[0] for part in out["trimmed"]["parts"]] == ["options"]
 
 
 def test_portable_nullable_schemas(service):

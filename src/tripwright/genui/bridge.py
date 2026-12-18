@@ -546,6 +546,7 @@ def handle_commit(
         else (result.get("version") if isinstance(result, dict) and isinstance(result.get("version"), int) else service.versions.current(owner).get("number"))
     )
     records = _load_canvases(service.store, owner)
+    existing_live = {r["id"]: r for r in _live_records(records)}
     activated: list[dict] = []
     deleted: list[dict] = []
     now_iso = storage.now()
@@ -554,14 +555,19 @@ def handle_commit(
             new_status = "deleted" if rec["status"] == "staged_delete" else "active"
             trip_id = str(rec.get("trip_id") or "trip")
             slug = str(rec["slug"])
+            live_id = f"cv:{trip_id}:{slug}"
             live_rec = dict(
                 rec,
-                id=f"cv:{trip_id}:{slug}",
+                id=live_id,
                 record_kind="live",
                 status=new_status,
                 version_id=version_num,
                 updated_at=now_iso,
             )
+            if new_status == "active" and rec.get("topic_key") is None:
+                prev_live = existing_live.get(live_id)
+                if prev_live is not None and prev_live.get("status") == "active" and prev_live.get("topic_key"):
+                    live_rec["topic_key"] = prev_live["topic_key"]
             hist_rec = dict(
                 live_rec,
                 id=f"cvhist:{trip_id}:{version_num}:{slug}",

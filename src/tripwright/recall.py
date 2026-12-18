@@ -276,7 +276,11 @@ def short(text: str, terms: set[str] | None = None, limit: int = TEXT_LIMIT) -> 
     folded = fold(text)
     starts = [folded.find(term) for term in terms or () if not term.startswith("§") and folded.find(term) > 0]
     start = max(0, min(starts) - 60) if starts else 0
-    return ("…" if start else "") + text[start:start + limit - 1] + "…"
+    lead = "…" if start else ""
+    avail = max(1, limit - len(lead))
+    if start + avail >= len(text):
+        return lead + text[start:]
+    return lead + text[start:start + avail - 1] + "…"
 
 
 # Ends a text a turn pushed cut (`pushed`): without it a cut entry read as the whole of what the repository holds, and
@@ -284,13 +288,14 @@ def short(text: str, terms: set[str] | None = None, limit: int = TEXT_LIMIT) -> 
 CUT = dict(zh="（已截）", en=" (cut)")
 
 
-def pushed(text: str, limit: int, language: str = "zh") -> tuple[str, bool]:
-    """A text as a turn pushes it, `limit` characters at most: whole when it fits, else its beginning ending in
-    "…" and CUT; the flag says whether it was cut (`query(kind="saved", arguments={ids})` gives the whole)."""
+def pushed(text: str, limit: int, language: str = "zh", *, already_cut: bool = False) -> tuple[str, bool]:
+    """Mark cuts at either stage: even a short hit may be just the tail of a long entry."""
     whole = re.sub(r"\s+", " ", str(text or "")).strip()
-    if len(whole) <= limit:
+    if len(whole) <= limit and not already_cut:
         return whole, False
     mark = CUT["en" if language == "en" else "zh"]
+    if len(whole) + len(mark) <= limit:
+        return whole + mark, True
     return short(whole, None, limit - len(mark)) + mark, True
 
 
@@ -625,7 +630,10 @@ def rank(entries: list[dict], query: set[str], *, plan: dict | None, at: datetim
         # `passage`, `passage_line` and `origin` are the index's working copies for cutting the snippet; the hit
         # carries the result (`snippet`, `snippet_line`, `cited_as`) instead
         shown = {key: value for key, value in entry.items() if key not in ("haystack", "terms", "passage", "passage_line", "origin", "day")}
+        raw_norm = re.sub(r"\s+", " ", str(entry.get("text") or "")).strip()
         shown["text"] = short(entry["text"], matched)
+        if len(raw_norm) > TEXT_LIMIT:
+            shown["truncated"] = True
         shown["why"] = sorted(term.removeprefix("§") for term in matched)[:6]
         shown["score"] = round(score, 2)
         found.append(shown)
