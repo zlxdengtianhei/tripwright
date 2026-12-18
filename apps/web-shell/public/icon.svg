@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="TripWright">
+  <rect width="64" height="64" rx="12" fill="#F5F3EE"/>
+  <rect x="2" y="2" width="60" height="60" rx="10" fill="none" stroke="#DDD7CC" stroke-width="2"/>
+  <path d="M20 44 L32 16 L44 44" fill="none" stroke="#1F3A52" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="16" r="4.5" fill="#B85A2B"/>
+  <line x1="24" y1="35" x2="40" y2="35" stroke="#1F3A52" stroke-width="3" stroke-linecap="round"/>
+</svg>

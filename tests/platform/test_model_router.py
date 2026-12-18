@@ -1,0 +1,420 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from tripwright.platform.model_router import (
+    BYOK_GUIDANCE,
+    CLAUDE_HAIKU_MODEL,
+    CLAUDE_SONNET_MODEL,
+    HAIKU_MAX_INPUT_TOKENS,
+    VERTEX_FAST_MODEL,
+    BudgetExceededError,
+    ByokConfig,
+    HaikuInputLimitError,
+    MemorySpendBackend,
+    ModelResponse,
+    ModelRouter,
+    ProviderError,
+    SpendLedger,
+)
+
+
+class FakeProvider:
+    def __init__(self, name, vendor, *, configured=True, error=None, default_model="fake-custom"):
+        self.name = name
+        self.vendor = vendor
+        self._configured = configured
+        self.error = error
+        self.default_model = default_model
+        self.calls = []
+        self.api_key = "fake-test-key-0000"
+
+    def configured(self):
+        return self._configured
+
+    async def complete(self, request):
+        self.calls.append(request)
+        if self.error is not None:
+            raise self.error
+        return ModelResponse(
+            provider=self.name,
+            model=request.model,
+            text="ok",
+            input_tokens=request.input_tokens,
+            output_tokens=11,
+            cost_usd=0.0,
+        )
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def messages():
+    return [{"role": "user", "content": "hello"}]
+
+
+def router_with(claude, vertex, **kwargs):
+    return ModelRouter(
+        {"claude_platform": claude, "gcp_vertex": vertex},
+        ledger=SpendLedger(MemorySpendBackend(), site_daily_limit_usd=2.0, user_rate_per_minute=100),
+        **kwargs,
+    )
+
+
+def test_claude_platform_is_primary_and_uses_ephemeral_cache():
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex)
+    response = run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert response.provider == "claude_platform"
+    assert response.model == CLAUDE_HAIKU_MODEL
+    assert claude.calls[0].cache_control == {"type": "ephemeral"}
+    assert vertex.calls == []
+
+
+def test_reasoning_tier_uses_sonnet_on_claude_platform():
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex)
+    response = run(router.complete("reasoning", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert response.model == CLAUDE_SONNET_MODEL
+
+
+def test_haiku_85k_hard_guardrail_upgrades_instead_of_crossing_price_cliff():
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex)
+    response = run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=HAIKU_MAX_INPUT_TOKENS + 1))
+    assert response.provider == "claude_platform"
+    assert response.model == CLAUDE_SONNET_MODEL
+    assert claude.calls[0].model == CLAUDE_SONNET_MODEL
+
+
+def test_haiku_85k_error_policy_intercepts_before_provider_call():
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex, haiku_overflow="error")
+    with pytest.raises(HaikuInputLimitError):
+        run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=HAIKU_MAX_INPUT_TOKENS + 1))
+    assert claude.calls == []
+    assert vertex.calls == []
+
+
+def test_missing_claude_key_falls_back_to_vertex_flash_lite_without_cache_control():
+    claude = FakeProvider("claude_platform", "anthropic", configured=False)
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex)
+    response = run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert response.provider == "gcp_vertex"
+    assert response.model == VERTEX_FAST_MODEL
+    assert vertex.calls[0].cache_control is None
+
+
+def test_claude_429_falls_back_to_vertex_and_cache_headers_stay_isolated():
+    claude = FakeProvider(
+        "claude_platform",
+        "anthropic",
+        error=ProviderError("claude_platform", "rate limited", status_code=429, retryable=True),
+    )
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex)
+    response = run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert response.provider == "gcp_vertex"
+    assert claude.calls[0].cache_control == {"type": "ephemeral"}
+    assert vertex.calls[0].cache_control is None
+    assert any(row.get("event") == "fallback" and row.get("provider") == "claude_platform" for row in router.telemetry)
+
+
+def test_site_daily_two_dollar_circuit_breaker_blocks_before_paid_call():
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex, pricing={CLAUDE_HAIKU_MODEL: (10000.0, 0.0)})
+    with pytest.raises(BudgetExceededError) as caught:
+        run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=1000))
+    assert caught.value.kind == "site_daily_cost"
+    assert BYOK_GUIDANCE in str(caught.value)
+    assert claude.calls == []
+    assert vertex.calls == []
+
+
+def test_byok_repr_exception_and_telemetry_never_leak_plaintext_key(monkeypatch, caplog):
+    key = "fake-test-key-0000"
+    byok = ByokConfig(provider="openai_compatible", api_key=key, model="fake-byok-model", base_url="https://example.invalid")
+    provider = FakeProvider("byok_openai_compatible", "openai-compatible", default_model="fake-byok-model")
+    provider.api_key = key
+    router = router_with(FakeProvider("claude_platform", "anthropic"), FakeProvider("gcp_vertex", "vertex"))
+    monkeypatch.setattr(router, "_byok_provider", lambda config: provider)
+
+    response = run(router.complete("fast", messages(), system_prefix="stable prefix", byok=byok, input_tokens=100))
+    assert response.provider == "byok_openai_compatible"
+    assert provider.calls[0].cache_control is None
+
+    provider.error = ProviderError("byok_openai_compatible", f"upstream echoed {key}")
+    with pytest.raises(ProviderError) as caught:
+        run(router.complete("fast", messages(), system_prefix="stable prefix", byok=byok, input_tokens=100))
+    serialized = repr(byok) + str(byok) + str(byok.safe_dict()) + str(router.telemetry) + str(caught.value) + caplog.text
+    assert key not in serialized
+    assert "***redacted***" in str(caught.value)
+
+
+def test_self_hosted_openai_compatible_registry_can_disable_official_priority():
+    custom = FakeProvider("my_openai", "openai-compatible", default_model="self-hosted-model")
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = ModelRouter(
+        {"claude_platform": claude, "gcp_vertex": vertex, "my_openai": custom},
+        provider_order=["my_openai"],
+        official_cloud=False,
+        ledger=SpendLedger(MemorySpendBackend(), user_rate_per_minute=100),
+    )
+    response = run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert response.provider == "my_openai"
+    assert response.model == "self-hosted-model"
+
+
+def test_health_circuit_opens_after_repeated_retryable_failures():
+    claude = FakeProvider(
+        "claude_platform",
+        "anthropic",
+        error=ProviderError("claude_platform", "upstream unavailable", status_code=500, retryable=True),
+    )
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex, circuit_breaker_threshold=2, circuit_breaker_seconds=60)
+    run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert len(claude.calls) == 2
+    run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert len(claude.calls) == 2
+    assert len(vertex.calls) == 3
+    assert any(row.get("event") == "circuit_open" for row in router.telemetry)
+
+
+def test_user_daily_limit_is_enforced_separately_from_site_breaker():
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = ModelRouter(
+        {"claude_platform": claude, "gcp_vertex": vertex},
+        ledger=SpendLedger(MemorySpendBackend(), site_daily_limit_usd=2.0, user_daily_limit_usd=0.01, user_rate_per_minute=100),
+        pricing={CLAUDE_HAIKU_MODEL: (1000.0, 0.0)},
+    )
+    with pytest.raises(BudgetExceededError) as caught:
+        run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert caught.value.kind == "user_daily_cost"
+
+
+def test_multimodal_prefers_vertex_neover_fast_claude():
+    from tripwright.platform.model_router import VERTEX_MULTIMODAL_MODEL
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex)
+    response = run(router.complete("multimodal", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert response.provider == "gcp_vertex"
+    assert response.model == VERTEX_MULTIMODAL_MODEL
+    assert claude.calls == []
+
+
+def test_negative_token_counts_cannot_bypass_guardrail_or_ledger():
+    router = router_with(FakeProvider("claude_platform", "anthropic"), FakeProvider("gcp_vertex", "vertex"))
+    with pytest.raises(ValueError):
+        run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=-1))
+    with pytest.raises(ValueError):
+        run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=1, max_output_tokens=0))
+
+
+def test_provider_timeout_is_retryable_and_falls_back():
+    claude = FakeProvider("claude_platform", "anthropic", error=TimeoutError("slow upstream"))
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex)
+    response = run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    assert response.provider == "gcp_vertex"
+
+
+def test_haiku_exact_85000_vs_85001_boundary_and_lying_caller_tokens():
+    claude = FakeProvider("claude_platform", "anthropic")
+    vertex = FakeProvider("gcp_vertex", "vertex")
+    router = router_with(claude, vertex)
+    at_limit = run(router.complete("fast", messages(), system_prefix="s", input_tokens=85_000))
+    assert at_limit.model == CLAUDE_HAIKU_MODEL
+    over_limit = run(router.complete("fast", messages(), system_prefix="s", input_tokens=85_001))
+    assert over_limit.model == CLAUDE_SONNET_MODEL
+    # Caller cannot bypass the 85k guardrail by self-reporting a tiny input_tokens
+    huge = [{"role": "user", "content": "x" * 400_000}]
+    estimated_upgrade = run(router.complete("fast", huge, system_prefix="s", input_tokens=10))
+    assert estimated_upgrade.model == CLAUDE_SONNET_MODEL
+
+
+def test_claude_credit_exhaustion_400_402_fallback_and_cache_token_billing_and_vertex_pricing():
+    import httpx
+    from tripwright.platform.model_router import (
+        AnthropicMessagesProvider,
+        DEFAULT_MODEL_PRICING,
+        VertexAIProvider,
+    )
+
+    assert DEFAULT_MODEL_PRICING[VERTEX_FAST_MODEL] == (0.10, 0.40)
+
+    def vok(_req):
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": "vertex-ok"}]}}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5},
+            },
+        )
+
+    for status, msg in (
+        (400, "Your credit balance is too low to access the Anthropic API."),
+        (402, "billing_error"),
+    ):
+        a_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r, s=status, m=msg: httpx.Response(s, json={"type": "error", "error": {"message": m}}))
+        )
+        v_client = httpx.AsyncClient(transport=httpx.MockTransport(vok))
+        router = ModelRouter(
+            {
+                "claude_platform": AnthropicMessagesProvider("sk-test", client=a_client),
+                "gcp_vertex": VertexAIProvider(api_key="g-test", client=v_client),
+            },
+            ledger=SpendLedger(MemorySpendBackend(), site_daily_limit_usd=2.0, user_rate_per_minute=100),
+        )
+        resp = run(router.complete("fast", messages(), system_prefix="sys"))
+        assert resp.provider == "gcp_vertex"
+        assert resp.model == VERTEX_FAST_MODEL
+
+    # 50k cache write tokens must be billed (1.25x input price), not near $0
+    cache_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={
+                    "content": [{"type": "text", "text": "ok"}],
+                    "usage": {
+                        "input_tokens": 20,
+                        "cache_creation_input_tokens": 50_000,
+                        "cache_read_input_tokens": 10_000,
+                        "output_tokens": 10,
+                    },
+                },
+            )
+        )
+    )
+    router = ModelRouter(
+        {"claude_platform": AnthropicMessagesProvider("sk-test", client=cache_client)},
+        ledger=SpendLedger(MemorySpendBackend(), site_daily_limit_usd=2.0, user_rate_per_minute=100),
+    )
+    resp = run(router.complete("fast", messages(), system_prefix="sys"))
+    assert resp.cache_creation_input_tokens == 50_000
+    assert resp.cache_read_input_tokens == 10_000
+    assert resp.cost_usd > 0.05
+
+
+def test_byok_empty_key_private_url_vertex_header_and_traceback_redaction(monkeypatch, caplog):
+    import io
+    import logging
+    import traceback
+    import httpx
+    from tripwright.platform.model_router import VertexAIProvider
+
+    with pytest.raises(ValueError):
+        ByokConfig("vertex", "")
+    with pytest.raises(ValueError):
+        ByokConfig("vertex", "   ")
+    with pytest.raises(ValueError):
+        ByokConfig("openai", "sk-123\n456")
+    with pytest.raises(ValueError):
+        ByokConfig("openai", "sk-123", base_url="http://169.254.169.254/latest/meta-data")
+    with pytest.raises(ValueError):
+        ByokConfig("openai", "sk-123", base_url="http://127.0.0.1:8080")
+
+    # Vertex API key sent in x-goog-api-key header, never query string (INFO log stays clean)
+    captured = []
+    def mock_v(req):
+        captured.append((str(req.url), req.headers.get("x-goog-api-key"), req.headers.get("authorization")))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": "ok"}]}}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2},
+            },
+        )
+    monkeypatch.setenv("GOOGLE_ACCESS_TOKEN", "OFFICIAL-ENV-TOKEN")
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    root_log = logging.getLogger()
+    root_log.addHandler(handler)
+    old_level = root_log.level
+    root_log.setLevel(logging.INFO)
+    try:
+        secret = "AIza-USER-SECRET-HEADER-999"
+        v_provider = VertexAIProvider(api_key=secret, access_token="", client=httpx.AsyncClient(transport=httpx.MockTransport(mock_v)))
+        router = ModelRouter({}, byok_provider_factory=lambda _c: v_provider)
+        resp = run(router.complete("fast", messages(), system_prefix="sys", byok=ByokConfig("vertex", secret)))
+        assert resp.text == "ok"
+        assert captured[0][1] == secret
+        assert captured[0][2] is None
+        assert secret not in captured[0][0]
+        assert secret not in buf.getvalue()
+    finally:
+        root_log.removeHandler(handler)
+        root_log.setLevel(old_level)
+
+    # Cause chain / traceback must never expose secret
+    secret_cause = "sk-CAUSE-" + "LEAK-789"
+    class BoomProvider:
+        name = "byok_custom"
+        vendor = "anthropic"
+        api_key = secret_cause
+        def configured(self): return True
+        async def complete(self, _req): raise RuntimeError("boom key=" + secret_cause)
+
+    router = ModelRouter({}, byok_provider_factory=lambda _c: BoomProvider())
+    cfg = ByokConfig("anthropic", secret_cause)
+    with pytest.raises(ProviderError) as exc_info:
+        run(router.complete("fast", messages(), system_prefix="sys", byok=cfg))
+    tb = "".join(traceback.format_exception(exc_info.value))
+    assert secret_cause not in str(exc_info.value)
+    assert secret_cause not in tb
+
+
+def test_r2_byok_ssrf_encoded_ips_cgnat_and_extra_headers_redaction():
+    import httpx
+    from tripwright.platform.model_router import OpenAICompatibleProvider
+
+    for bad_url in (
+        "https://127.1/v1",
+        "https://2130706433/v1",
+        "https://0x7f000001/v1",
+        "https://100.64.0.1/v1",
+    ):
+        with pytest.raises(ValueError):
+            ByokConfig("openai", "sk-fiktiv-test-999", base_url=bad_url)
+
+    hdr_secret = "x-custom-secret-token-987654"
+    def echo_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text=f"upstream failed with header={hdr_secret}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(echo_handler))
+    prov = OpenAICompatibleProvider(
+        "byok_openai_compatible",
+        "https://api.example.com/v1",
+        "sk-byok-key-12345",
+        client=client,
+        headers={"X-Custom-Auth": hdr_secret},
+    )
+    router = ModelRouter({}, byok_provider_factory=lambda _cfg: prov)
+    with pytest.raises(ProviderError) as exc_info:
+        run(
+            router.complete(
+                "fast",
+                messages(),
+                system_prefix="sys",
+                byok=ByokConfig("openai", "sk-byok-key-12345", base_url="https://api.example.com/v1", extra_headers={"X-Custom-Auth": hdr_secret}),
+            )
+        )
+    assert hdr_secret not in str(exc_info.value)
+    assert "***redacted***" in str(exc_info.value)
+
+

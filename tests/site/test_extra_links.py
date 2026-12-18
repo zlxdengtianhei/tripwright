@@ -349,8 +349,9 @@ def test_invalid_hrefs_are_skipped_not_rendered_and_explained_in_publish_receipt
     assert "duplicate" in skipped["good-calc"].lower()
 
     files = remote_files(bare)
+    assert "index.html" in files and "seehausen-27" not in files["index.html"] and "../budget-2027/#calc" not in files["index.html"]
     for name, html in files.items():
-        if name.endswith(".html"):
+        if name.startswith("seehausen-27/") and name.endswith(".html"):
             assert "../budget-2027/#calc" in html
             for forbidden in ("other.example.org", "javascript:", "../dup-2027/", "../missing-2027/", key_val_1, key_val_2, key_val_3):
                 assert forbidden not in html, (name, forbidden)

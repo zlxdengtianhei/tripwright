@@ -1375,11 +1375,11 @@ def test_block3_instructions_style_guide_reply3_lines_and_budgets(cj_service):
     assert "第一段只照 `turn` 回包已有材料直出，推演与深查留给第二段" in skill_text
     assert "子代理报告无论是什么语言，主会话一律用用户的语言答复" in skill_text
 
-    # tools/list hard cap <= 19,450 B and 7 tools
+    # tools/list global hard cap <= 20,000 B and 7 tools (includes propose.canvases + state(view="canvases") within the +623 B headroom PR #52 reserved)
     tools = asyncio.run(create_server(cj_service).list_tools())
     assert len(tools) == 7
     doc = {"tools": [t.model_dump(by_alias=True, exclude_none=True) for t in tools]}
-    assert len(json.dumps(doc, ensure_ascii=False).encode("utf-8")) <= 19450
+    assert len(json.dumps(doc, ensure_ascii=False).encode("utf-8")) <= 20000
 
     # OPEN_FIRST slimmed with action-first style anchor
     assert "条件写在动作前" in OPEN_FIRST["zh"]

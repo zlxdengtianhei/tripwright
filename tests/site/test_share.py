@@ -376,7 +376,7 @@ def test_publish_uses_a_random_committed_subpath_and_fixed_identity(tmp_path, pu
     assert layout.parse("share.yaml", (repo / "trips/2030-07-fiktiv/share.yaml").read_text())["path"] == path
     files = remote_files(bare)
     assert f"{path}/index.html" in files and files["robots.txt"].startswith("User-agent:")
-    assert ".nojekyll" in files and "index.html" not in files
+    assert ".nojekyll" in files and "index.html" in files and path not in files["index.html"] and "noindex" in files["index.html"]
     # the page in full: names, the stay and its address as the plan has them; a booking's own reference never
     day = files[f"{path}/2030-07-14.html"]
     assert "Fiona Example" in day and "Hotel Fictiva Rosengarten, Musterweg 17, 1070 Wien" in day
@@ -435,7 +435,7 @@ def test_two_trips_have_isolated_directories_and_no_root_index(tmp_path, public)
     files = remote_files(bare)
     assert one != two and "只改第一趟" in files[f"{one}/2030-07-14.html"]
     assert {name: text for name, text in files.items() if name.startswith(one + "/")} != before
-    assert f"{two}/index.html" in files and "index.html" not in files
+    assert f"{two}/index.html" in files and "index.html" in files and one not in files["index.html"] and two not in files["index.html"]
 
 
 def test_rename_and_off_remove_the_old_directory_without_later_commits(tmp_path, public):
@@ -482,4 +482,4 @@ def test_per_trip_repository_is_an_explicit_skip(tmp_path, public):
     share_settings(repo, "2030-07-fiktiv", repository="git@example.test:other/pages.git")
     outcome = publish(repo, data_dir=data)
     assert outcome["status"] == "separate_repository" and not outcome["ok"]
-    assert len(remote_files(bare)) == 2
+    assert set(remote_files(bare)) == {"robots.txt", ".nojekyll", "index.html"}

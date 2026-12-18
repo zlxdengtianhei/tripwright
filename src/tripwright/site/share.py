@@ -2,8 +2,8 @@
 
 A home page (intro, route, map, one row per day) and one page per day: key times, a figure, places to go with a map
 link each, how to get around, then the details folded. The places to go carry numbered pins, the same on the figure
-(`figure`); the look is a scheme (`theme`). Decisions, memory, messages, evidence, fares and bookings are never read
-into it.
+(`figure`); the look is a scheme (`theme`). The home page includes booking tasks and return times from selected public fields.
+Private references are used only by the privacy scan.
 
 By default the page shows the plan as the private repository has it (the user, 2026-12-12: privacy is not the main
 burden; the trip, the search results, the travellers and the addresses go public, because a wrong address on the way
@@ -513,6 +513,54 @@ def _extra_links(raw, words: Words, *, pages_url: str | None = None) -> tuple[li
     return links, skipped
 
 
+_RETURN_TEXT = re.compile(
+    r"返程|回程|离境|航班|起飞|火车|列车|机场|\b(?:return|depart(?:s|ure|ing)?|flights?|trains?|airports?)\b", re.I
+)
+
+
+def _essentials_view(plan: dict, words: Words) -> tuple[list[dict], list[dict]]:
+    """Project only public scalar fields. Never stringify a whole booking or nested record."""
+    from tripwright.checks import departure_clock
+
+    tickets, returns = [], []
+    days = plan.get("days") or []
+    last = days[-1] if len(days) >= 2 else {}
+
+    def field(item, key):
+        value = item.get(key)
+        return words(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+
+    def add_return(item, description):
+        latest = field(item, "latest_departure")
+        travel = item.get("travel_minutes")
+        if not latest and item.get("time") and isinstance(travel, int):
+            latest = words(departure_clock(item["time"], item.get("buffer_minutes") or 0, travel,
+                                           day=last.get("date"), zone=plan.get("timezone")))
+        returns.append(dict(date=field(last, "date"), text=description,
+                            time=field(item, "departure_time") or field(item, "time") or field(item, "departure"),
+                            latest_departure=latest, buffer_minutes=field(item, "buffer_minutes")))
+
+    for anchor in last.get("anchors") or []:
+        text = anchor.get("text") or ""
+        if (anchor.get("kind") in {"flight", "train", "return", "transport"}
+                or isinstance(text, str) and _RETURN_TEXT.search(text)):
+            add_return(anchor, field(anchor, "text") or field(anchor, "kind"))
+
+    for booking in plan.get("bookings") or []:
+        status = str(booking.get("status") or "").strip().casefold()
+        if status in {"cancelled", "canceled"}:
+            continue
+        if status not in {"booked", "bought", "contacted", "confirmed", "done"}:
+            what = field(booking, "what")
+            if what:
+                tickets.append(dict(what=what, date=field(booking, "date"), due=field(booking, "due"),
+                                    status=field(booking, "status"), why_now=field(booking, "why_now")))
+        if (last and booking.get("date") == last.get("date")
+                and booking.get("kind") in {"flight", "train", "transport", "机票", "车票"}):
+            add_return(booking, field(booking, "route") or field(booking, "what") or field(booking, "kind"))
+    return tickets, returns
+
+
 def _view(plan: dict, words: Words, extras: dict | None = None) -> dict:
     rules = words.rules
     extras = extras or {}
@@ -930,22 +978,53 @@ def _pending_view(raw_checks, words: Words) -> tuple[list[dict], list[dict]]:
     return checking, user_items
 
 
+def _mount_canvases(records, trip_id, view, words: Words, theme, *, has_log, has_pending) -> dict[str, str]:
+    """Use one set of accepted links across the share templates and interactive pages."""
+    from .islands import render_canvas_pages_from_records
+
+    title = view["trip_title"]
+    meta = dict(trip_id=trip_id, title=dict(zh=title.zh, en=title.en),
+                dates=[day["date"] for day in view["days"]], share_nav=dict(log=has_log, pending=has_pending))
+    slugs = {rec["slug"] for rec in records if rec.get("pin_nav", True)}
+    hrefs = {f"{slug}.html" for slug in slugs}
+    links = []
+    for link in view["extra_links"]:
+        if link["slug"] in slugs or link["href"].removeprefix("./") in hrefs:
+            view["skipped_links"].append(dict(slug=link["slug"], why="duplicate canvas link"))
+        else:
+            links.append(link)
+    pages, pinned = render_canvas_pages_from_records(
+        records, trip_meta=meta, theme=theme, rules=words.rules.zh,
+        extra_links=[dict(href=link["href"], title=dict(zh=link["title"].zh, en=link["title"].en)) for link in links],
+    )
+    view["extra_links"] = [
+        dict(slug=p["slug"], href=p["href"], title=words(p["title"]["zh"], p["title"]["en"])) for p in pinned
+    ] + links
+    return pages
+
+
 def _render_pages(plan: dict, rules: Rules, *, english: dict[str, str] | None = None, now: datetime | None = None,
                   extras: dict | None = None, theme: str | None = None,
                   pending_checks: list[dict] | None = None) -> tuple[dict[str, str], list[str], list[dict]]:
     words = Words(rules, english)
     view = _view(plan, words, extras)
+    tickets, returns = _essentials_view(plan, words)
     raw_pending = pending_checks if pending_checks is not None else ((extras or {}).get("pending_checks") if isinstance(extras, dict) else None)
     pending_checking, pending_user = _pending_view(raw_pending, words)
     log = _log_view(extras["log"], words) if extras and "log" in extras else None
     clock = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     environment = _environment()
-    untranslated = list(words.untranslated)
     scheme = theme or themes.DEFAULT
+    pages = {}
+    if extras and extras.get("canvases"):
+        pages = _mount_canvases(extras["canvases"], plan["id"], view, words, scheme,
+                                has_log=bool(log), has_pending=bool(pending_checking or pending_user))
+    untranslated = list(words.untranslated)
     common = dict(view, t=_t, label=_label, revised=_hit, style=themes.style(scheme), theme=scheme, script=SHARE_SCRIPT, untranslated=untranslated,
                   updated=clock.strftime("%Y-%m-%d %H:%M UTC"), log=log,
-                  pending_checking=pending_checking, pending_user=pending_user)
-    pages = {"index.html": environment.get_template("index").render(**dict(common, title=view["trip_title"], current="index"))}
+                  pending_checking=pending_checking, pending_user=pending_user,
+                  essentials_tickets=tickets, essentials_return=returns)
+    pages["index.html"] = environment.get_template("index").render(**dict(common, title=view["trip_title"], current="index"))
     days = view["days"]
     for index, day in enumerate(days):
         pages[f"{day['date']}.html"] = environment.get_template("day").render(

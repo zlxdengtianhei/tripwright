@@ -1,0 +1,276 @@
+# TripWright GuidancePack v1 Default Pack (MIT Open Source)
+# All examples below use 100% generic placeholders; zero personal trip data.
+
+[meta]
+schema_version = "1.0"
+pack_id = "tripwright.default"
+pack_version = "2026-12-17.1"
+owner = "tripwright-core"
+max_dynamic_chars_per_turn = 600
+max_cards_per_turn = 2
+default_cooldown_turns = 5
+low_adoption_min_sends = 20
+low_adoption_min_rate = 0.05
+low_adoption_window_days = 14
+
+[static_refs]
+core_instructions_ref = "agents/core.yaml"
+resource_prefix = "tripwright://guidance/"
+
+[static_refs.role_docs]
+style = "tripwright-main"
+verify = "tripwright-main/verify.md"
+pages = "tripwright-main/pages.md"
+
+[topic_tracker]
+enabled = true
+budget_min_fares = 3
+default_repeat_threshold = 2
+min_options_or_vars = 2
+window_turns = 20
+explicit_request_keywords_zh = ["计算器", "算一下总价", "花费计算", "做个对比页", "比价页", "对比一下"]
+explicit_request_keywords_en = ["calculator", "cost breakdown", "compare page", "comparison page"]
+
+[[topic_tracker.cluster]]
+topic_key = "budget_calc"
+default_slug = "budget"
+kind = "module"
+title_zh = "预算与花费计算器"
+title_en = "Budget Calculator"
+keywords_zh = ["预算", "花费", "总价", "人均", "分摊", "算账", "多少钱", "一共多少", "费用", "开销", "总费用"]
+keywords_en = ["budget", "total cost", "per person", "split cost", "expenses", "how much", "cost"]
+fare_types = ["fare", "stay", "pass", "rental", "transit"]
+
+[[topic_tracker.cluster]]
+topic_key = "gear_compare"
+default_slug = "gear-compare"
+kind = "compare"
+title_zh = "装备与雪具租赁比价"
+title_en = "Gear Rental Comparison"
+keywords_zh = ["租雪具", "雪板", "头盔", "雪鞋", "租装备", "雪具店", "租车", "装备租赁", "租借"]
+keywords_en = ["ski rental", "gear rental", "helmet", "boots", "rental shop", "car rental"]
+fare_types = ["rental"]
+
+[[topic_tracker.cluster]]
+topic_key = "pass_compare"
+default_slug = "pass-compare"
+kind = "compare"
+title_zh = "通票与单日票比价"
+title_en = "Pass vs Day Ticket Comparison"
+keywords_zh = ["通票", "雪票", "多日票", "青年卡", "半价卡", "分区票", "交通卡", "城市卡", "套票", "周票", "月票", "季票", "缆车票"]
+keywords_en = ["ski pass", "day ticket", "multi-day pass", "rail pass", "youth card", "city pass", "transit pass", "lift pass"]
+fare_types = ["pass", "fare"]
+
+[[topic_tracker.cluster]]
+topic_key = "stay_route_compare"
+default_slug = "stay-route-compare"
+kind = "compare"
+title_zh = "住宿与路线方案对比"
+title_en = "Stay & Route Comparison"
+keywords_zh = ["住哪", "民宿对比", "酒店对比", "路线对比", "包车还是火车", "住哪个区", "订哪家酒店", "住处", "青旅", "换乘方案", "怎么走划算", "火车还是大巴", "坐火车还是飞"]
+keywords_en = ["where to stay", "hotel comparison", "route comparison", "train vs van", "which hotel", "train vs bus", "train vs flight"]
+fare_types = ["stay", "transit"]
+
+
+[[topic_tracker.cluster]]
+topic_key = "outdoor_climbing"
+default_slug = "outdoor-climbing"
+kind = "compare"
+title_zh = "攀岩抱石与户外活动对比"
+title_en = "Climbing & Outdoor Activities Comparison"
+keywords_zh = ["攀岩", "抱石", "攀岩馆", "户外活动", "徒步路线", "绳索课程"]
+keywords_en = ["climbing", "bouldering", "climbing gym", "outdoor activities", "hiking route", "ropes course"]
+fare_types = ["activity", "rental", "transit"]
+
+[guards]
+forbidden_urging_words_zh = ["尽快", "赶紧", "抓紧", "务必", "别忘了", "以免涨价", "切勿错过"]
+forbidden_urging_words_en = ["ASAP", "hurry", "don't forget", "before prices rise", "act fast"]
+required_calm_ending_zh = "不改不用回"
+required_calm_ending_en = "No reply needed unless you want to change it."
+# At runtime verify_ledger.py ignores 已核 alone and checks active evidence
+# for each marked note. Other hosts may use this case-insensitive fallback
+# for marker detection only. It cannot determine evidence coverage.
+unverified_scan_authority = "verify_ledger.py"
+unverified_scan_regex = '没核|未核|待核|\bunchecked\b|\bunverified\b'
+
+# ---------------------------------------------------------------------------
+# Cards covering M1-M8 lifecycle hooks (hot-swappable pack wording)
+# ---------------------------------------------------------------------------
+
+[[card]]
+id = "m1_non_user_silence"
+native_owned = true
+native_source = "service.py:NON_USER_LEAD"
+domain = "system"
+moment = ["turn.system"]
+slot = "turn.next"
+scope = "turn_only"
+priority = 1
+when = "not from_user"
+max_chars = 80
+cooldown_turns = 0
+follow_signal = "guard:zero_user_questions"
+vars = []
+template_zh = "本轮为系统/非用户唤醒：只核对或更新服务端状态，输出末尾禁止向用户提任何问题（ask 已清空），也不发提醒。"
+template_en = "System wakeup: update or verify state only. Do not ask user questions (ask cleared) or send reminders."
+retire_when = "All MCP hosts natively distinguish system wakeups and suppress user-facing prompts."
+
+[[card]]
+id = "m2_first_part_style"
+domain = "style"
+moment = ["turn.opening"]
+slot = "turn.next"
+scope = "turn_only"
+priority = 10
+when = "from_user"
+max_chars = 160
+cooldown_turns = 0
+role_ref = "tripwright-main"
+follow_signal = "none"
+vars = []
+template_zh = "先在 60 秒内发第一段（1—5 行直接给能照着走的动作，不用套话与表格；存档时刻写“存档写 X，还没核”，零存档最多 1 次 ≤20 秒快查，拿不准不猜、不先派子代理）。2 档重路线发完首段立刻后台派研究员并结束本轮。"
+template_en = "Send part 1 <=60s (1-5 actionable lines, no filler/tables; mark stored times unverified, <=1 fast <=20s lookup if empty, never guess). For tier-2 plans, dispatch researchers right after part 1."
+retire_when = "Models consistently follow core.yaml style rules without per-turn reinforcement across G-M2 evals."
+
+[[card]]
+id = "m3_verify_todo_route"
+native_owned = true
+native_source = "verify_ledger.py:verify_todo_guide"
+domain = "verify"
+moment = ["turn.verify_todo"]
+slot = "turn.after_first_part"
+scope = "turn_only"
+priority = 10
+when = "verify_todo_count > 0"
+max_chars = 120
+cooldown_turns = 0
+role_ref = "tripwright-main/verify.md"
+resource_uri = "tripwright://guidance/verify"
+follow_signal = "tool:query.web_evidence"
+vars = ["verify_todo_count"]
+template_zh = "verify_todo 列出了 {verify_todo_count} 项待核（已按关窗截止与 1—4 重要度排好）：本轮第二段逐项收口为官网实核、仅用户知的问 1 次、或记明公布日。"
+template_en = "verify_todo lists {verify_todo_count} items ranked by closing deadline and tier 1-4: close each in part 2 via official check, one user question (if private), or dated recheck_on."
+retire_when = "Background researcher orchestration absorbs verify_todo automatically."
+
+[[card]]
+id = "m4_propose_verify_triage"
+native_owned = true
+native_source = "verify_ledger.py:scan_plan_unverified"
+domain = "verify"
+moment = ["propose.after_check"]
+slot = "propose.tell_user.verify_triage"
+scope = "turn_only"
+priority = 10
+when = "unverified_scanned > 0"
+max_chars = 180
+cooldown_turns = 0
+role_ref = "tripwright-main/verify.md"
+follow_signal = "tool:query.web_evidence"
+vars = ["unverified_scanned", "scanned_ids"]
+template_zh = "检测到 {unverified_scanned} 处“没核”已自动记入服务端待核账（{scanned_ids}）。发第二段前须收口：① 能查官网的现在补调 web_evidence；② 仅用户知道的在句末问 1 次并说明用途；③ 官方未公布的补上 recheck_on 公布日，勿写“出发前一天再核”。"
+template_en = "Detected {unverified_scanned} unverified markers and logged them ({scanned_ids}). Close before part 2: check official pages via web_evidence, ask user once if private, or set dated recheck_on (never 'day before')."
+retire_when = "Hosts stop writing untracked 'unverified' notes into plans or canvases."
+
+[[card]]
+id = "m5_calm_reminder_say"
+native_owned = true
+native_source = "consider.py:format_calm_reminder"
+domain = "reminder"
+moment = ["turn.ask"]
+slot = "turn.ask[].say"
+scope = "turn_only"
+priority = 10
+when = "ask_count > 0"
+max_chars = 160
+cooldown_turns = 0
+follow_signal = "guard:zero_urging_words"
+vars = ["what", "price", "source", "fetched_at", "deadline_clause", "default_choice"]
+template_zh = "顺带备忘：{what}现价 {price}（{source}，{fetched_at} 查）{deadline_clause}。目前先按“{default_choice}”排；不改不用回。"
+template_en = "Note: {what} is currently {price} ({source}, checked {fetched_at}){deadline_clause}. Kept as '{default_choice}' for now; no reply needed unless you want to change it."
+retire_when = "Client UI renders structured calm reminder banners natively."
+
+[[card]]
+id = "m5_calm_reminder_guard"
+native_owned = true
+native_source = "consider.py:CALM_STYLE_RULE"
+domain = "reminder"
+moment = ["turn.ask"]
+slot = "turn.ask[].style_rule"
+scope = "turn_only"
+priority = 20
+when = "ask_count > 0"
+max_chars = 90
+cooldown_turns = 0
+follow_signal = "guard:zero_urging_words"
+vars = []
+template_zh = "照 say 摆事实、出处与默认，末句留“不改不用回”；禁加“尽快/赶紧/别忘了/以免涨价”等催促词或连环问号。"
+template_en = "Keep say's facts, source, default, and calm ending; omit urging words or stacked questions."
+retire_when = "G-M4 urging-word violation stays 0% across 3 consecutive eval runs without style_rule."
+
+[[card]]
+id = "m6_page_cue_create"
+domain = "page"
+moment = ["turn.page_cue"]
+slot = "turn.page_cue.text"
+scope = "trip_local"
+priority = 10
+when = "topic_cue_action == 'create'"
+max_chars = 280
+cooldown_turns = 5
+role_ref = "tripwright-main/pages.md"
+resource_uri = "tripwright://guidance/pages"
+follow_signal = "tool:propose.canvases"
+vars = ["hits", "topic_label", "fare_n", "slug", "kind", "zh", "en", "topic_key"]
+template_zh = "用户第 {hits} 次问到“{topic_label}”（已存 {fare_n} 条价格证据）：本轮在 propose(canvases=[{{slug:'{slug}', kind:'{kind}', title:{{zh:'{zh}',en:'{en}'}}, topic_key:'{topic_key}', pin_nav:true, spec:...}}]) 生成站点页（$fare 绑真账本，未核项标 $assumption），不建本地 HTML。"
+template_en = "User asked about '{topic_label}' #{hits} times ({fare_n} fares stored): declare a site page via propose(canvases=[{{slug:'{slug}', kind:'{kind}', title:{{zh:'{zh}',en:'{en}'}}, topic_key:'{topic_key}', pin_nav:true, spec:...}}]) using $fare/$assumption; never write local HTML."
+retire_when = "Models reliably create site-mounted canvases via propose(canvases) on multi-option topics."
+
+[[card]]
+id = "m6_page_cue_update"
+domain = "page"
+moment = ["turn.page_cue"]
+slot = "turn.page_cue.text"
+scope = "trip_local"
+priority = 10
+when = "topic_cue_action == 'update'"
+max_chars = 160
+cooldown_turns = 3
+role_ref = "tripwright-main/pages.md"
+resource_uri = "tripwright://guidance/pages"
+follow_signal = "tool:propose.canvases"
+vars = ["zh", "existing_url", "slug"]
+template_zh = "站点已有“{zh}”（{existing_url}）：在 propose(canvases=[{{slug:'{slug}', ...}}]) 原位更新该页，不另起新路径。"
+template_en = "Site already has '{zh}' ({existing_url}): update it in place via propose(canvases=[{{slug:'{slug}', ...}}]); do not create a duplicate path."
+retire_when = "Models check turn.site_pages and update existing slugs without reminders."
+
+[[card]]
+id = "m7_commit_page_say"
+domain = "page"
+moment = ["commit.after_publish"]
+slot = "commit.tell_user.page_say"
+scope = "turn_only"
+priority = 10
+when = "subpages_changed > 0"
+max_chars = 120
+cooldown_turns = 0
+follow_signal = "output:contains_subpage_url"
+vars = ["title_zh", "subpage_url", "main_url"]
+template_zh = "“{title_zh}”已挂进行程站点顶部导航：{subpage_url}（与行程主页 {main_url} 同源同步）。请在第二段直接给出该链接。"
+template_en = "'{title_zh}' is mounted in the trip site navigation: {subpage_url} (synced with {main_url}). Share this URL in part 2."
+retire_when = "Client UI displays newly published subpage links automatically."
+
+[[card]]
+id = "m8_closing_check"
+domain = "verify"
+moment = ["commit.closing"]
+slot = "commit.tell_user.closing_check"
+scope = "turn_only"
+priority = 10
+when = "unverified_remaining > 0 or subpages_changed > 0"
+max_chars = 140
+cooldown_turns = 0
+follow_signal = "none"
+vars = ["unverified_remaining"]
+template_zh = "写 ## 核过之后 前核对：首句先写与第一段的差异；剩余 {unverified_remaining} 项未核已写明原因与公布/截止日（不写“前一天核”）；末尾只带 tell_user.say 与本轮 turn.ask（不催促）。"
+template_en = "Before writing part 2: lead with what changed since part 1; explain all {unverified_remaining} remaining unverified items with dated recheck/closing dates; end only with tell_user.say and calm turn.ask."
+retire_when = "G-M3 and G-M4 pass >= 95% without closing_check."

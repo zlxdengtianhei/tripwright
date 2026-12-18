@@ -104,12 +104,23 @@ def _roots(data_dir) -> tuple[Path, Path]:
     return root / "public", root / "build"
 
 
+_ROOT_INDEX = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>TripWright Shared Pages</title>'
+    '<style>body{font:16px/1.6 system-ui,sans-serif;max-width:38rem;margin:14vh auto;padding:0 1.25rem;color:#1b2430;background:#f4f5f3}'
+    'main{background:#fff;border:1px solid #c3cdd4;border-radius:4px;padding:1.5rem}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:.5rem 0;color:#55606b}</style></head>'
+    '<body><main><h1>TripWright Shared Trip Pages</h1><p>Open a trip using the full shared subpath link provided by the trip owner.</p>'
+    '<p lang="zh-CN">请通过行程分享者提供的完整子路径链接打开行程页。本根目录不列出任何行程目录。</p></main></body></html>\n'
+)
+
+
 def _root_files(clone: Path):
     for path in clone.iterdir():
-        if path.is_file() and path.name not in ("robots.txt", ".nojekyll"):
+        if path.is_file() and path.name not in ("robots.txt", ".nojekyll", "index.html"):
             path.unlink()
     (clone / "robots.txt").write_text("User-agent: *\nDisallow: /\n", encoding="utf-8")
     (clone / ".nojekyll").write_text("", encoding="utf-8")
+    (clone / "index.html").write_text(_ROOT_INDEX, encoding="utf-8")
 
 
 def _commit(clone: Path, message: str, now: datetime) -> str | None:
@@ -327,6 +338,8 @@ def _record(store, owner: str, trip: str, **changes) -> dict:
         record = store.get("share", owner, trip)
     except ValueError:
         record = dict(id=trip, trip=trip)
+    if "status" in changes and changes["status"] != "published":
+        record.pop("subpages", None)
     record.update(changes, at=now())
     store.put("share", owner, record)
     if changes.get("ok") and trip != "unknown":
@@ -412,17 +425,33 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
             _root_files(clone)
             changed = False
             skipped_links = None
+            subpages = []
+            url = _page_url(connection, path)
             if not settings.get("off"):
+                from tripwright.genui.bridge import _live_records, _load_canvases
+
                 _, build = _roots(data_dir)
                 site_base = connection.get("pages_url") or pages_url(connection["repo_url"])
                 share_pending = [
                     check for check in (store.all("pending_checks", owner) if current else [])
                     if check.get("status") == "open" and (check.get("resolver") is not None or check.get("urgency") is not None)
                 ]
+                extras = dict(intro=settings.get("intro"), route=settings.get("route"),
+                              changes=settings.get("changes"), extra_links=settings.get("extra_links"),
+                              pages_url=site_base)
+                canvases = [rec for rec in _live_records(_load_canvases(store, owner))
+                            if rec.get("trip_id") == trip and rec.get("status") == "active" and rec.get("public_share")]
+                if canvases:
+                    extras["canvases"] = canvases
+                    if settings.get("log"):
+                        extras["log"] = settings["log"]
+                    for rec in canvases:
+                        href = f"{rec['slug']}.html"
+                        subpages.append(dict(slug=rec["slug"], kind=rec["kind"], title=rec["title"], href=href,
+                                             url=f"{url.rstrip('/')}/{href}", published=True,
+                                             nav_mounted=bool(rec.get("pin_nav", True)), spec_hash=rec["spec_hash"]))
                 built = share_site(plan, build / trip, people=people, english=settings.get("english"),
-                                   extras=dict(intro=settings.get("intro"), route=settings.get("route"),
-                                               changes=settings.get("changes"), extra_links=settings.get("extra_links"),
-                                               pages_url=site_base),
+                                   extras=extras,
                                    pending_checks=share_pending or None,
                                    theme=settings.get("theme"), now=clock, redact=bool(settings.get("redact")))
                 skipped_links = built["skipped_links"] or None
@@ -440,13 +469,13 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
                 run(["git", "push", "--quiet", "origin", f"HEAD:{connection['branch']}"], cwd=clone,
                     env=_git_environment(data_dir, connection["repo_url"]))
                 changed = True
-        url = _page_url(connection, path)
         # The notice first, then the record: whoever reads the record (a test polling it, a visitor's next turn) then
         # sees the notice that goes with it, never the one from the version before (CI 43153221577, 2026-11-12).
         notice(store, owner, None)
         return _record(store, owner, trip, ok=True, status="off" if settings.get("off") else "published",
                        url=None if settings.get("off") else url, path=path, plan_version=version, revision=rev,
-                       public_commit=commit, changed=changed, blocked=None, error=None, skipped_links=skipped_links)
+                       public_commit=commit, changed=changed, blocked=None, error=None, skipped_links=skipped_links,
+                       subpages=subpages)
     except ShareBlocked as blocked:
         notice(store, owner, blocked.findings)
         _record(store, owner, _failure_trip(store, owner, trip), ok=False, status="blocked",

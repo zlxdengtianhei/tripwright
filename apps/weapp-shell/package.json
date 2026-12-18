@@ -1,0 +1,17 @@
+{
+  "name": "tripwright-weapp-shell",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "build": "weapp-vite build",
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --target es2022 --lib es2022 --moduleResolution bundler --module esnext --types miniprogram-api-typings src/app.ts src/pages/budget/index.ts src/pages/topics/index.ts src/pages/bridge/index.ts",
+    "dev": "weapp-vite dev",
+    "verify": "node scripts/verify-weapp-dist.mjs",
+    "test": "pnpm run verify && node scripts/test-pages.mjs"
+  },
+  "devDependencies": {
+    "miniprogram-api-typings": "5.3.2",
+    "typescript": "5.9.3",
+    "weapp-vite": "6.25.1"
+  }
+}

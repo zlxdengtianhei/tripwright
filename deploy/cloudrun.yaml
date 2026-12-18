@@ -1,0 +1,44 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: tripwright-cloud
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        # Staging auth challenges and review queues are process-local.
+        autoscaling.knative.dev/maxScale: "1"
+    spec:
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT/REPOSITORY/tripwright-cloud:TAG
+          ports:
+            - containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          env:
+            - name: TRIPWRIGHT_PUBLIC_ORIGIN
+              value: https://cloud.example
+            - name: TRIPWRIGHT_STAGING_SEED
+              value: "1"
+            - name: TRIPWRIGHT_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: tripwright-db-url, key: latest}
+            - name: TRIPWRIGHT_VALKEY_URL
+              valueFrom:
+                secretKeyRef: {name: tripwright-valkey-url, key: latest}
+            - name: TRIPWRIGHT_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: {name: tripwright-admin-token, key: latest}
+            - name: TRIPWRIGHT_ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef: {name: tripwright-anthropic-key, key: latest}
+            - name: TRIPWRIGHT_TG_BOT_TOKEN
+              valueFrom:
+                secretKeyRef: {name: tripwright-telegram-token, key: latest}
