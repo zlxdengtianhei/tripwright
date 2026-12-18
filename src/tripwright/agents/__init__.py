@@ -72,6 +72,7 @@ def role_steps(role: str) -> dict:
     references = sorted(entry.name for entry in folder.joinpath("references").iterdir()
                         if entry.name.endswith(".md")) if folder.joinpath("references").is_dir() else []
     if file:
+        file = file.removeprefix("references/")
         if file not in references:
             raise ValueError(f"Unknown file {file!r} for {name}; one of: {', '.join(references) or 'none'}")
         return dict(role=name, file=file, text=_without_notice(folder.joinpath("references", file).read_text(encoding="utf-8")).strip())

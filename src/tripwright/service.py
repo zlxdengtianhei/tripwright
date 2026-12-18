@@ -17,7 +17,7 @@ from tripwright.flow import FULL, PLANNING, SHORT_ROAD, Flow
 from tripwright.checks import check_plan, departure_clock
 from tripwright.events import Events
 from tripwright.jobs import Jobs
-from tripwright.ledger import Carry, Changes, Fact, Item, Ledger, PendingCheck, Proposal, Relation
+from tripwright.ledger import Carry, Changes, Fact, Item, Ledger, PendingCheck, Proposal, Relation, changes_validation_message
 from tripwright.query import QueryRouter, checked_arguments, lookup_failed
 from tripwright import catalog, decide, fares, recall, standing, stays, trips
 from tripwright.render import first_part
@@ -1659,14 +1659,21 @@ class Tripwright:
         that would replace a stable entry without the user's own words in this message is left out and listed in
         not_recorded with what to ask (M1); `replaced` lists the entries the others replaced."""
         extra = [part for part, value in record.items() if value and part not in TURN_RECORDS]
+        redirect = ""
         if extra:
-            raise ValueError(f"turn records {', '.join(TURN_RECORDS)}; send {', '.join(extra)} with propose and commit")
+            redirect = f"turn records {', '.join(TURN_RECORDS)}; send {', '.join(extra)} with propose and commit"
+            # For misplaced decisions, also show what needs fixing before the host retries via propose.
+            if "decisions" not in extra:
+                raise ValueError(redirect)
         try:
             changes = Changes.model_validate(record)
         except ValidationError as error:
             # Each problem with its path in the record, what it needs and what was sent (B3f X1a), e.g.
             # `record.facts.0.true_from: must be an ISO time with a timezone offset (…), got 'this'`.
-            raise ValueError("Invalid record: " + "; ".join(input_problems(error, "record"))) from None
+            message = "Invalid record: " + changes_validation_message(error, "record")
+            raise ValueError(f"{redirect}. {message}" if redirect else message) from None
+        if redirect:
+            raise ValueError(redirect)
         plan = self.versions.current(owner)["plan"]
         if plan is not None:
             people = {person["id"] for person in plan["people"]} | {"*"}
@@ -2194,7 +2201,7 @@ class Tripwright:
         try:
             Changes.model_validate(arguments["changes"])
         except ValidationError as error:
-            problems.append("Invalid changes: " + "; ".join(input_problems(error, "changes")))
+            problems.append("Invalid changes: " + changes_validation_message(error))
         if arguments.get("usages") is not None:
             try:
                 arguments["usages"] = checked_usages(arguments["usages"])
