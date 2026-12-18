@@ -259,7 +259,9 @@ def _write_settings(repository, trip: str, settings: dict, committer, message: s
                 raise PublishError("The private trip repository did not accept the public page settings; nothing was published")
             repository.git.fetch(repository.remote(), repository.branch)
         if committer is not None:
-            committer.set_head(revision, trip=trip)
+            # Giving another trip a public path must not switch the service's active index.
+            active = (committer.head_record() or {}).get("trip", trip)
+            committer.set_head(revision, trip=active)
     return revision, settings
 
 
@@ -300,11 +302,17 @@ def choice(repository, trip: str, rev: str = "HEAD") -> dict:
     return _settings(repository, trip, rev)
 
 
-def _answered(repository, store, owner: str, trip: str, rev: str, settings: dict, previous: dict, committer) -> tuple[str, dict]:
+def _answered(repository, store, owner: str, trip: str, rev: str, settings: dict, previous: dict, committer,
+              *, remote_edit: bool = False) -> tuple[str, dict]:
     """Write the user's newest answer into share.yaml once (the setting's id is kept on the record, so an answer is
     written once and a later hand edit of share.yaml stands); a yes also picks the random path."""
     given = answer(store, owner)
     if given is None or previous.get("answer") == given["id"]:
+        return rev, settings
+    # A synced hand edit (including deletion) must not be undone by an older
+    # yes on a service that has never processed that answer.
+    if remote_edit and given["choice"].get("publish"):
+        _record(store, owner, trip, answer=given["id"])
         return rev, settings
     wanted = dict(settings, **given["choice"])
     if not wanted.get("off"):
@@ -406,7 +414,8 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
             current = asked_for is None or asked_for == _current_trip(repository, rev)
             if current:
                 # the answer in the ledger is the current trip's: written into share.yaml once, where it lasts
-                rev, settings = _answered(repository, store, owner, trip, rev, settings, previous, committer)
+                rev, settings = _answered(repository, store, owner, trip, rev, settings, previous, committer,
+                                          remote_edit=asked_for is not None and committer is not None)
             if not settings.get("off") and settings.get("publish") is not True:
                 # no yes from the user: nothing is pushed; a page from before (its path) stays online as it was
                 kept = settings.get("path")
@@ -537,19 +546,24 @@ class Publisher:
         self.committer, self.quiet = committer, quiet
         self.data_dir = __import__("tripwright.remote.connection", fromlist=["data_directory"]).data_directory()
         self.revision = None
+        self._pending: dict[str | None, str] = {}
+        self._lock = threading.Lock()
         self.pending_answer = False  # the user answered whether the trip gets a page: publish after the next commit
         self.wakeup = threading.Event()
         self.stopping = threading.Event()
         self.thread = None
 
-    def schedule(self, revision: str):
-        if self.stopping.is_set() or share_connection(self.data_dir) is None:
+    def schedule(self, revision: str, *, trip: str | None = None):
+        if share_connection(self.data_dir) is None:
             return
-        self.revision = revision
-        self.wakeup.set()
-        if self.thread is None or not self.thread.is_alive():
-            self.thread = threading.Thread(target=self._work, name="tripwright-share", daemon=True)
-            self.thread.start()
+        with self._lock:
+            if self.stopping.is_set():
+                return
+            self.revision = self._pending[trip] = revision
+            self.wakeup.set()
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._work, name="tripwright-share", daemon=True)
+                self.thread.start()
 
     def answered(self):
         """The user answered "publish this trip?" in a turn: the commit that records it schedules a publish."""
@@ -560,21 +574,28 @@ class Publisher:
         return pending
 
     def _work(self):
-        last = time.monotonic()
         while not self.stopping.is_set():
-            if self.wakeup.wait(0.2):
+            self.wakeup.wait()
+            while self.wakeup.is_set():
                 self.wakeup.clear()
-                last = time.monotonic()
-                continue
-            if self.revision is None or time.monotonic() - last < self.quiet:
-                continue
-            revision, self.revision = self.revision, None
-            try:
-                publish(self.committer.repo.root, rev=revision, data_dir=self.data_dir, store=self.committer.store,
-                        owner=self.committer.owner, committer=self.committer)
-            except Exception as error:
-                safe = str(error)[-300:] if isinstance(error, (PublishError, ShareBlocked)) else type(error).__name__
-                log.warning("public page was not published: %s", safe)
+                if self.stopping.is_set():
+                    return
+                self.wakeup.wait(self.quiet)
+            with self._lock:
+                if self.stopping.is_set() or self.wakeup.is_set():
+                    continue
+                batch, self._pending = self._pending, {}
+                self.revision = None
+            # Apply explicit remote edits before any ordinary plan publish for the same trip.
+            if None in batch:
+                batch[None] = batch.pop(None)
+            for trip, revision in batch.items():
+                try:
+                    publish(self.committer.repo.root, trip=trip, rev=revision, data_dir=self.data_dir,
+                            store=self.committer.store, owner=self.committer.owner, committer=self.committer)
+                except Exception as error:
+                    safe = str(error)[-300:] if isinstance(error, (PublishError, ShareBlocked)) else type(error).__name__
+                    log.warning("public page was not published: %s", safe)
 
     def stop(self):
         self.stopping.set()

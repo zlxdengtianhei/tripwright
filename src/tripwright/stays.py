@@ -308,9 +308,18 @@ def _place_tokens(name: str, by: str | None = None) -> frozenset[str]:
         return frozenset()
     if isinstance(name, _UnmatchedEnd):
         return frozenset({"name:" + links.folded(text)})
+    # A homonym may have a dominant bare reading even when the parenthesized code
+    # identifies a smaller city. Only accept codes belonging to the named place.
+    paren = re.fullmatch(r"([^()]+?)\s*\(\s*([A-Z]{3})\s*\)", text)
+    if paren:
+        if any(links.related(code, paren[2]) for _, code in links._name_hits(paren[1])):
+            return _place_tokens(paren[2], by)
+        return frozenset({"name:" + links.folded(text)})
     try:
         code = links.fare_place(text)
     except ValueError:
+        if "(" in text:
+            return frozenset({"name:" + links.folded(text)})
         return keys(text, by)
     tokens = {"name:" + links.folded(text)}
     ground = links.ground_names().get(links.folded(text))
@@ -340,13 +349,14 @@ def _place_tokens(name: str, by: str | None = None) -> frozenset[str]:
 
 
 def _night_tokens(night: dict) -> frozenset[str]:
-    """Place identifiers for a night, preferring an explicit 3-letter IATA code in its arrive/leave leg (which
-    distinguishes shared names such as FLR/FLO or BCN/BLA) before falling back to `night['place']`."""
+    """Explicit leg codes outrank qualified endpoints, which outrank the display name."""
+    from tripwright.render import links
+
     leg_parts = []
     for field, index in (("arrive", 1), ("leave", 0)):
         leg_text = str(night.get(field) or "")
         if " → " in leg_text:
-            part = leg_text.rsplit(" ", 1)[0].split(" → ", 1)[index].strip()
+            part = re.sub(r"\s+\d{4}-\d\d-\d\d$", "", leg_text).split(" → ", 1)[index].strip()
             if part:
                 leg_parts.append(part)
     # Explicit 3-letter uppercase IATA code on the leg (e.g. "VIE → BLA", "VIE → FLR", "VIE → CDG") is unambiguous.
@@ -356,6 +366,25 @@ def _night_tokens(night: dict) -> frozenset[str]:
             code_tokens.update(_place_tokens(part))
     if any(token.startswith("code:") for token in code_tokens):
         return frozenset(code_tokens)
+    qualified_tokens: set[str] = set()
+    for part in leg_parts:
+        qualifier = links.QUALIFIED.match(part)
+        if qualifier:
+            country = qualifier["country"].upper()
+            match = links.placed(qualifier["name"], country)
+            if not match or isinstance(match, links.Unsure):
+                ground = links.ground_city_lookup(part)
+                if not ground or ground["country"] != country:
+                    continue
+                qualified_tokens.add("ground:" + ground["key"])
+                continue
+        elif not re.search(r"\(\s*[A-Z]{3}\s*\)$", part):
+            continue
+        resolved = _place_tokens(part)
+        if any(token.startswith(("code:", "ground:")) for token in resolved):
+            qualified_tokens.update(resolved)
+    if qualified_tokens:
+        return frozenset(qualified_tokens)
     tokens = set(_place_tokens(night["place"]))
     if not any(token.startswith("code:") for token in tokens):
         for part in leg_parts:

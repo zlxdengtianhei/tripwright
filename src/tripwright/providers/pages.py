@@ -233,7 +233,7 @@ def _normalize_ranges(text: str) -> str:
 _QUOTE_TOKEN_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d+\b|[^\W\d_]{2,}", re.UNICODE)
 
 
-_CLAUSE_BREAK_RE = re.compile(r"(?:(?<!\d)\.(?!\d)|[;!?\n|。；！？,，])")
+_CLAUSE_BREAK_RE = re.compile(r"(?:(?<!\d)\.(?!\d)|(?<=:\d\d)\.(?=\s|$)|[;!?\n|。；！？,，])")
 _NEG_OR_CLOSED = {
     "not", "no", "never", "closed", "except", "without", "unavailable", "suspended",
     "nicht", "kein", "keine", "keinen", "keinem", "keiner", "keines",
@@ -498,18 +498,38 @@ _WEEKDAY_MAP = {
     "sa": 5, "sat": 5, "saturday": 5, "samstag": 5,
     "su": 6, "sun": 6, "sunday": 6, "so": 6, "sonntag": 6,
 }
+# Avoid ambiguous short forms such as mar, dim, man and son in ordinary prose.
+for _day, _names in enumerate((
+    "lundi lun lunedì lunedi måndag mandag måndagar mandagar mån lunes maandag",
+    "mardi martedì martedi tisdag tisdagar tis martes dinsdag",
+    "mercredi mer mercoledì mercoledi onsdag onsdagar ons miércoles miercoles mié woensdag",
+    "jeudi jeu giovedì giovedi torsdag torsdagar tor jueves jue donderdag",
+    "vendredi ven venerdì venerdi fredag fredagar fre viernes vie vrijdag",
+    "samedi sam sabato sab lördag lordag lördagar lordagar lör sábado sabado sáb zaterdag",
+    "dimanche domenica dom söndag sondag söndagar sondagar sön domingo zondag",
+)):
+    _WEEKDAY_MAP.update(dict.fromkeys(_names.split(), _day))
 _WD_NAMES = "|".join(sorted(_WEEKDAY_MAP, key=len, reverse=True))
-_WD_RANGE_RE = re.compile(rf"\b(?P<w1>{_WD_NAMES})\s*(?:-|–|—|to|bis)\s*(?P<w2>{_WD_NAMES})\b", re.I)
+_WD_RANGE_RE = re.compile(
+    rf"\b(?P<w1>{_WD_NAMES})(?:\s*[-–—]\s*|\s+(?:to|bis|au|à|a|al|till|tot)\s+)(?P<w2>{_WD_NAMES})\b", re.I)
 _WD_SINGLE_RE = re.compile(rf"\b(?P<w>{_WD_NAMES})s?\b", re.I)
-_DAILY_RE = re.compile(r"\b(?:daily|every\s*day|all\s*days|täglich|taeglich|jeden\s*tag|7\s*days)\b", re.I)
+_CJK_DAYS = dict(zip("一二三四五六日天", (0, 1, 2, 3, 4, 5, 6, 6)))
+_CJK_WEEKDAY_RE = re.compile(
+    r"(?:周|星期|礼拜)([一二三四五六日天])(?:\s*[至到–—-]\s*(?:周|星期|礼拜)?([一二三四五六日天]))?")
+_DAILY_RE = re.compile(
+    r"\b(?:daily|every\s*day|all\s*days|täglich|taeglich|jeden\s*tag|7\s*days|tous\s+les\s+jours|"
+    r"tutti\s+i\s+giorni|dagligen|todos\s+los\s+d[ií]as|dagelijks)\b|每[天日]", re.I)
 _WEEKDAYS_WORD_RE = re.compile(r"\b(?:weekdays?|week\s+days?|wochentags?)\b", re.I)
 _WEEKENDS_WORD_RE = re.compile(r"\b(?:weekends?|wochenenden?)\b", re.I)
 _CLOSED_TERM = (
     r"\b(?:not\s+open|closed|except|geschlossen|nicht\s+ge(?:ö|oe)ffnet|ruhetag|zu|außer|ausser|"
     r"ferm[ée]e?s?|sauf|chius[oiae]|st[äa]ng(?:t|da?)|cerrad[oa]|gesloten)\b"
 )
-_CLOSED_BEFORE_RE = re.compile(rf"{_CLOSED_TERM}\s*(?:(?:on|am|an|le|les)\s+|:\s*)?$", re.I)
-_CLOSED_AFTER_RE = re.compile(rf"^\s*(?::\s*)?{_CLOSED_TERM}", re.I)
+_CLOSED_BEFORE_RE = re.compile(
+    rf"{_CLOSED_TERM}\s*:?\s*(?:(?:on|am|an|le|les|la|il|i|el|los|på|op|de|del)\s+)?$", re.I)
+_CLOSED_AFTER_RE = re.compile(
+    rf"^\s*:?\s*(?:(?:is|ist|est|è|är|está)\s+)?{_CLOSED_TERM}", re.I)
+_WD_BREAK_RE = re.compile(r"[.;!?\n|。；！？,，]")
 _CLOSED_CLAUSE_RE = re.compile(r"\b(?:closed\s+during|ist\s+.*geschlossen|will\s+be\s+closed|heiliger\s+abend\s+geschlossen)\b", re.I)
 _EXCEPTION_RE = re.compile(
     r"\b(?:special\s+holiday|spezielle\s+öffnungszeiten|weihnachtsfeiertag|christmas|heilig(?:er\s+)?abend|"
@@ -676,30 +696,31 @@ def _extract_weekdays(text: str) -> tuple[set[int], set[int]]:
         open_wd.update(range(5))
     if _WEEKENDS_WORD_RE.search(text):
         open_wd.update({5, 6})
-    for m in _WD_RANGE_RE.finditer(text):
-        w1, w2 = _WEEKDAY_MAP[m.group("w1").lower()], _WEEKDAY_MAP[m.group("w2").lower()]
-        days = {d % 7 for d in range(w1, w1 + (w2 - w1) % 7 + 1)}
-        before = text[max(0, m.start() - 20):m.start()]
-        after = text[m.end():min(len(text), m.end() + 20)]
-        if _CLOSED_BEFORE_RE.search(before) or _CLOSED_AFTER_RE.search(after):
-            closed_wd.update(days)
+
+    def record(m: re.Match, first: int, last: int, *, cjk: bool = False):
+        before = _WD_BREAK_RE.split(text[max(0, m.start() - 28):m.start()])[-1]
+        after = _WD_BREAK_RE.split(text[m.end():m.end() + 28], 1)[0]
+        if cjk:
+            closed = any(word in before or word in after for word in _CJK_CLOSURES)
         else:
-            open_wd.update(days)
+            closed = _CLOSED_BEFORE_RE.search(before) or _CLOSED_AFTER_RE.search(after)
+        days = closed_wd if closed else open_wd
+        days.update((first + offset) % 7 for offset in range((last - first) % 7 + 1))
+
+    for m in _WD_RANGE_RE.finditer(text):
+        record(m, _WEEKDAY_MAP[m["w1"].lower()], _WEEKDAY_MAP[m["w2"].lower()])
         used.append(m.span())
     for m in _WD_SINGLE_RE.finditer(text):
-        if any(not (m.end() <= a or m.start() >= b) for a, b in used):
+        if any(a <= m.start() < b for a, b in used):
             continue
-        word = m.group("w").lower()
-        # Avoid false positives on short German/English words ("do", "so", "in", "we") unless capitalized or paired
+        word = m["w"].lower()
+        # Avoid short German/English words unless capitalized or paired.
         if word in ("do", "so", "we") and m.group(0).islower():
             continue
         day = _WEEKDAY_MAP[word]
-        before = text[max(0, m.start() - 20):m.start()]
-        after = text[m.end():min(len(text), m.end() + 20)]
-        if _CLOSED_BEFORE_RE.search(before) or _CLOSED_AFTER_RE.search(after):
-            closed_wd.add(day)
-        else:
-            open_wd.add(day)
+        record(m, day, day)
+    for m in _CJK_WEEKDAY_RE.finditer(text):
+        record(m, _CJK_DAYS[m[1]], _CJK_DAYS[m[2] or m[1]], cjk=True)
     open_wd -= closed_wd
     return open_wd, closed_wd
 
