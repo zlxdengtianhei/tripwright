@@ -468,13 +468,14 @@ class Changes(Model):
 
 
 _CHANGE_HINTS = {
-    "facts": 'Hint facts shape: {key, value, text, subject:[person_id], true_from:"YYYY-MM-DDTHH:MM:SS+HH:MM", '
+    "facts": 'Hint facts shape: {key, value, text, subject:[person_id|"*"], true_from:"YYYY-MM-DDTHH:MM:SS+HH:MM", '
              'invalidated_by, source:{event}} (omit quote from both fact and source)',
     "pending_checks": 'Hint pending_checks shape: {question, due_at:"YYYY-MM-DDTHH:MM:SS+HH:MM", responsible, '
-                      'subject:[person_id], source:{event}, consequence, alternative} (use question, not text; '
+                      'subject:[person_id|"*"], source:{event}, consequence, alternative} (use question, not text; '
                       'optional: resolver, recheck_on, urgency, cost_of_delay)',
     "decisions": 'Hint decisions shape: {question, options:[...], choice, decided_by:"user"|"agent", '
-                 'subject:[person_id], source:{event}} (no key or quote)',
+                 'subject:[person_id|"*"], source:{event}} '
+                 '(set source.basis:"user_explicit" when decided_by:"user"; no key or quote)',
 }
 
 
@@ -1548,7 +1549,7 @@ class Ledger:
                 what = f"user decision {decision.id}"
                 paths = sorted(path for path in decision.locked_paths if decision.decided_by == "user" or decision.parts.get(path) == "user")
                 if decision.decided_by == "user" and decision.source.basis != "user_explicit":
-                    raise ValueError("A user decision needs an explicit user source")
+                    raise ValueError("A user decision needs an explicit user source (source.basis='user_explicit')")
                 # Path 1: what the user decides (a whole decision or a part of an agent's) is recorded and replaces the
                 # older decisions it covers. A must locks (D-53): it passes the admission and changes a lock only from a
                 # message no older than theirs, and so does any decision that meets a must, so that "not a must" is no

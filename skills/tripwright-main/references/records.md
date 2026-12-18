@@ -5,10 +5,10 @@ Read this from `SKILL.md` when the user's own preferences compete, before `propo
 
 ## Required fields in changes
 
-Each collection takes an array. Use `subject: [person_id]` and `source: {event}` (`"this"` for this message, optional `nature` and `basis`). None of these entries or their sources accepts `quote`.
+Each collection takes an array. Use `subject: [person_id|"*"]` and `source: {event}` (`"this"` for this message, optional `nature` and `basis` except as noted below). None of these entries or their sources accepts `quote`.
 - `facts` — key, value, text, subject, true_from, invalidated_by, source.
 - `pending_checks` — question, due_at, responsible, subject, source, consequence, alternative. Use `question` in place of `text`.
-- `decisions` — question, options (nonempty array), choice, decided_by (`"user"` or `"agent"`), subject, source. Omit `key`. Send via `propose`, never `turn.record`.
+- `decisions` — question, options (nonempty array), choice, decided_by (`"user"` or `"agent"`), subject, source (set `source.basis: "user_explicit"` when `decided_by` is `"user"`). Omit `key`. Send via `propose`, never `turn.record`.
 
 Give `true_from` and `due_at` an ISO time with offset (`YYYY-MM-DDTHH:MM:SS+HH:MM`). Omit `turn.speaker` unless state identifies the person. Never send `"user"` or `"我"` as the speaker.
 

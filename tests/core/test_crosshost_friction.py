@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tripwright.agents import role_steps
-from tripwright.ledger import Decision, Fact, PendingCheck
+from tripwright.ledger import Changes, Decision, Fact, PendingCheck
 
 MAIN = Path(__file__).resolve().parents[2] / "skills/tripwright-main"
 
@@ -22,6 +22,9 @@ def test_records_reference_covers_required_fields():
     for part, model in MODELS.items():
         row = next(line for line in text.splitlines() if line.startswith(f"- `{part}`"))
         assert all(name in row for name, field in model.model_fields.items() if field.is_required())
+        if part == "decisions":
+            assert 'set `source.basis: "user_explicit"` when `decided_by` is `"user"`' in row
+    assert 'subject: [person_id|"*"]' in text
     assert "YYYY-MM-DDTHH:MM:SS+HH:MM" in text
 
 
@@ -70,6 +73,59 @@ def test_shape_hint_preserves_field_errors(service, entry, part, missing, extra)
     hint = message.split("Hint ")[1]
     assert all(name in hint for name, field in MODELS[part].model_fields.items() if field.is_required())
     assert "source:{event}" in hint
+    assert 'subject:[person_id|"*"]' in hint
+    if part == "decisions":
+        assert 'set source.basis:"user_explicit" when decided_by:"user"' in hint
+
+
+def decision(by):
+    source = {"event": "this"}
+    if by == "user":
+        source["basis"] = "user_explicit"
+    return dict(question="Which route?", options=["A", "B"], choice="A", decided_by=by, subject=["*"], source=source)
+
+
+@pytest.mark.parametrize("by", ["user", "agent"])
+def test_documented_changes_commit_together(seeded, by):
+    turn = seeded.turn("alice", "I have a pass. Check opening hours. I choose A.", speaker="p1")
+    changes = dict(
+        facts=[dict(key="pass", value=True, text="I have a pass.", subject=["p1"], true_from="2030-01-01T10:00:00+00:00",
+                    invalidated_by="Pass expires", source={"event": "this"})],
+        pending_checks=[dict(question="Open?", due_at="2030-01-02T10:00:00+00:00", responsible="agent", subject=["*"],
+                             source={"event": "this"}, consequence="No visit", alternative="Walk")],
+        decisions=[decision(by)],
+    )
+    draft = seeded.propose("alice", ctx_id=turn["ctx_id"], base_version=turn["base_version"], changes=changes)
+    assert draft["status"] == "proposed" and draft["not_recorded"] == []
+    seeded.commit("alice", draft["draft_id"])
+    [fact] = seeded.store.all("facts", "alice")
+    [check] = seeded.store.all("pending_checks", "alice")
+    [saved] = seeded.store.all("decisions", "alice")
+    assert fact["key"] == "pass" and check["question"] == "Open?"
+    assert saved["decided_by"] == by and saved["choice"] == "A"
+    assert saved["source"]["basis"] == ("user_explicit" if by == "user" else "agent_inference")
+
+
+def test_user_decision_missing_basis_names_the_required_value(seeded):
+    turn = seeded.turn("alice", "I choose A.", speaker="p1")
+    entry = decision("user")
+    del entry["source"]["basis"]
+    with pytest.raises(ValueError, match=r"source\.basis='user_explicit'"):
+        seeded.propose("alice", ctx_id=turn["ctx_id"], base_version=turn["base_version"], changes={"decisions": [entry]})
+    assert seeded.store.all("decisions", "alice") == []
+
+
+@pytest.mark.parametrize("by", ["user", "agent"])
+def test_turn_redirects_even_valid_decisions(seeded, by):
+    previous = seeded.turn("alice", "I choose A.", speaker="p1")
+    entry = decision(by)
+    entry["source"]["event"] = previous["receipt"]["event_id"]
+    record = {"decisions": [entry]}
+    Changes.model_validate(record)
+    result = seeded.turn("alice", "Remember that choice.", speaker="p1", record=record)
+    assert seeded.store.all("decisions", "alice") == []
+    [refusal] = result["recorded"]["not_recorded"]
+    assert "send decisions with propose and commit" in refusal["reason"]
 
 
 def test_multiple_errors_give_one_hint_per_collection_in_error_order(service):
