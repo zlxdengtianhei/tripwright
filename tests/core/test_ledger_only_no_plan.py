@@ -258,6 +258,13 @@ def assert_refused_without_writes(service, ctx, reason, **arguments):
     assert service.repository.git.rev() == head
 
 
+def test_mixed_restore_cannot_commit_requirements_before_rejection(git_service):
+    ctx = git_service.turn("local", WORDS)["ctx_id"]
+    assert git_service.current_trip("local") is None
+    assert_refused_without_writes(git_service, ctx, "restore_version takes", restore_version=1,
+                                  plan={"id": "2030-06-rogue"}, changes={"items": [ITEM]})
+
+
 def test_git_needs_a_destination_before_acknowledging_the_first_ledger_version(git_service, plan):
     service = git_service
     repo = service.repository

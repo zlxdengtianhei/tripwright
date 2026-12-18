@@ -2165,6 +2165,8 @@ class Tripwright:
         uncommitted, and the requirements with it (6 of 10 live runs). The records are what the user said; they need
         no plan check, as a turn's record needs none. When they cannot be committed alone, they stay in the draft."""
         changes = arguments.get("changes") or {}
+        if arguments.get("restore_version") is not None and any(arguments.get(part) is not None for part in ("plan", *PLAN_PATCHES)):
+            return arguments, None  # Let _restored reject the mixed request before any ledger write.
         records = {part: changes[part] for part in TURN_RECORDS if changes.get(part)}
         if not records or all(arguments.get(part) is None for part in ("plan", *PLAN_PATCHES, "restore_version")):
             return arguments, None

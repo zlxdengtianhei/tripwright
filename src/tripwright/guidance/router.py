@@ -300,6 +300,19 @@ class GuidanceRouter:
     def _render(self, card: Card, signals: dict[str, Any], language: str) -> RenderedCard:
         template = card.template_en if language == "en" else card.template_zh
         limit = card.max_chars_en if language == "en" else card.max_chars
+        if card.id == "m6_page_cue_create" and int(signals.get("hits") or 0) <= 0:
+            if language == "en":
+                prefix = "User asked about '{topic_label}' #{hits} times ({fare_n} fares stored)"
+                auto = "Trip has {fare_n} fares stored for '{topic_label}'"
+            else:
+                prefix = "用户第 {hits} 次问到“{topic_label}”（已存 {fare_n} 条价格证据）"
+                auto = "行程已存 {fare_n} 条价格证据，尚未建“{topic_label}”"
+            if template.startswith(prefix):
+                template = auto + template[len(prefix):]
+        elif card.id == "m6_page_cue_update" and not signals.get("en"):
+            signals = dict(signals, en=signals.get("zh") or "")
+        elif card.id == "m7_commit_page_say" and not signals.get("title_en"):
+            signals = dict(signals, title_en=signals.get("title_zh") or "")
         if card.id == "m5_calm_reminder_say":
             text = _format_calm_reminder(template, signals, language, limit)
         else:
