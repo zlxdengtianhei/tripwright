@@ -20,6 +20,7 @@ from pydantic import ValidationError, WithJsonSchema
 from tripwright import fit
 from tripwright.agents import server_instructions
 from tripwright.events import SourceNature
+from tripwright.genui.bridge import handle_commit, handle_propose, handle_state
 from tripwright.trip import input_problems
 
 if TYPE_CHECKING:
@@ -142,6 +143,10 @@ BlocksArgument = Annotated[Any, WithJsonSchema({"type": ["array", "null"], "desc
     "fields to set (start, end, place, text, kind, note, ...; null removes one)} or {id, delete: true}; add date and plan "
     "(the option's name) only when an ID is in more than one place. Block IDs come from state(view='day'). Not with plan; "
     "applied after days."), "items": {"type": "object", "properties": {"id": {"type": "string"}, "delete": {"type": "boolean"}}}})]
+CanvasesArgument = Annotated[Any, WithJsonSchema({"type": ["array", "null"], "description": (
+    "Create, update or delete PageDoc v1 pages by slug (module, topic or graph): "
+    "{slug, kind, title, pin_nav?, controls?, formulas?, blocks?} or {slug, delete: true}."),
+    "items": {"type": "object", "properties": {"slug": {"type": "string"}, "delete": {"type": "boolean"}}}})]
 # "undo" (analysis 5.13, 2026-11-13); the propose description has no room left for it
 RestoreArgument = Annotated[int | None, WithJsonSchema({"type": ["integer", "null"], "description": (
     "Go back to this version (2026-11-28: you decide which one the user means, from turn's `versions` and the conversation; "
@@ -362,9 +367,9 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
                 days: DaysArgument | None = None, places: PlacesArgument | None = None,
                 bookings: BookingsArgument | None = None, changes: RecordArguments | None = None,
                 usages: UsageArguments | None = None, restore_version: RestoreArgument = None,
-                blocks: BlocksArgument = None) -> dict[str, Any]:
+                blocks: BlocksArgument = None, canvases: CanvasesArgument = None) -> dict[str, Any]:
         """Creates a draft from ctx_id; nothing is saved until commit. plan is a complete trip (shape state(view='plan').plan). days (whole days by date, as state(view='day').json returns one), places and bookings (by id) patch the plan; not with plan. Without them the draft changes only the ledger. Q20: a place may carry aliases and asks, a record names and asks (other names; ways the user may ask), stored and searched. The service validates changes/usages; records keep their IDs and cite this turn's event. With usages or revisions omitted, the service records which applicable conditions/decisions were touched (filled_by=service) and sets no precedence between preferences; so is a condition left out. Names in speaker/subject resolve to trip person IDs. A choice the user did not state goes in changes.items with source.basis='agent_inference'. Only a user decision with must=true locks. Refused: a changed user decision without changes.revisions; a changed must, booked item or hard node this message's words do not carry; competing preferences before the user chose. Returns draft_id, checks, refusals and the unverified facts it brings in (ask_user while they wait for an answer, else tell_user)."""
-        return ready().propose(identity(), ctx_id=ctx_id, base_version=base_version, idempotency_key=idempotency_key,
+        return handle_propose(ready(), identity(), canvases=canvases, ctx_id=ctx_id, base_version=base_version, idempotency_key=idempotency_key,
                                plan=plan, days=days, places=places, bookings=bookings, changes=changes, usages=usages,
                                **({"restore_version": restore_version} if restore_version is not None else {}),
                                **({"blocks": blocks} if blocks is not None else {}))
@@ -374,7 +379,7 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
     def commit(draft_id: str, idempotency_key: str | None = None, accept_unverified: bool = False) -> dict[str, Any]:
         """Saves a proposed draft as the next plan version. Refused: a stale draft, a changed user-locked field, a hard conflict, or new unverified outside facts (opening hours, timetable, weather, ticket, hard node) without accept_unverified. Set it in the proactive mode after recording tell_user.verify, in the cautious mode once the user agreed via turn. Returns the version and write state."""
         service = ready()
-        return service.commit(identity(), draft_id, idempotency_key, accept_unverified=accept_unverified,
+        return handle_commit(service, identity(), draft_id, idempotency_key, accept_unverified=accept_unverified,
                               ask_first=service.asks_first(identity()))
 
     @server.tool(title="Retrieve or cancel the persistent second-response result", annotations=replace, structured_output=True)
@@ -385,10 +390,10 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
 
     @server.tool(title="Read committed trip, day, decisions or profile", annotations=read, structured_output=True)
     @expose_errors
-    def state(view: Literal["current", "plan", "day", "blank", "trips", "ledger", "decisions", "graph", "history", "profile", "memory", "pack", "sync", "export", "role"] = "current",
+    def state(view: Literal["current", "plan", "day", "blank", "trips", "ledger", "decisions", "graph", "history", "profile", "memory", "pack", "sync", "export", "role", "canvases"] = "current",
               date: str | None = None, draft_id: str | None = None, role: RoleArgument = None) -> dict[str, Any]:
         """Reads committed state. current/plan return the trip; trips lists all trips; day needs date=YYYY-MM-DD (returns text and json for propose(days=[json])); blank: minimal new-trip plan with example day and shapes. Other views: ledger, decisions, graph, history, profile, memory, pack (draft_id), sync (Git and public page), export, role. Read only."""
-        return ready().state(identity(), view, date, draft_id, role)
+        return handle_state(ready(), identity(), view, date, draft_id, role)
 
     @server.tool(title="Explain decisions, sources and preference use", annotations=read, structured_output=True)
     @expose_errors

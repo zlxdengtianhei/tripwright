@@ -1,0 +1,21 @@
+<view class="kicker">维也纳　/　2027.02　/　虚构示例</view>
+<view class="title">三家抱石馆怎么选</view>
+<view class="note">门票按单人单次计，租鞋费另列。证据编号对应演示账本。</view>
+<view class="card" wx:for="{{gyms}}" wx:key="id">
+  <view class="row heading"><text>{{item.name}}</text><text>{{item.price}}</text></view>
+  <view class="note">{{item.transit}}</view>
+  <view class="row rule">
+    <text>{{item.beginner ? '新手友好' : '进阶训练'}}</text><text>攀岩鞋　{{item.shoes}}</text>
+  </view>
+  <view>{{item.hours}}</view>
+  <text wx:if="{{item.stale}}" class="flag">票价与时段待复核</text>
+  <view class="reference">{{item.evidence}} · {{item.hoursEvidence}}</view>
+</view>
+<view class="card">
+  <view class="heading">需求与证据</view>
+  <view class="rule" wx:for="{{outline}}" wx:key="need">
+    <view>{{index + 1}}　{{item.need}}</view>
+    <view class="note">{{item.result}}</view>
+    <view class="reference">{{item.ref}}</view>
+  </view>
+</view>

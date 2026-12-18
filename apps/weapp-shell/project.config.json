@@ -1,0 +1,7 @@
+{
+  "appid": "touristappid",
+  "projectname": "TripWright",
+  "compileType": "miniprogram",
+  "miniprogramRoot": "dist/",
+  "setting": { "urlCheck": true, "es6": true }
+}

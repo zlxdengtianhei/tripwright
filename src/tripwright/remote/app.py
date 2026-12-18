@@ -17,6 +17,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Mount, Route
+from starlette.types import ASGIApp
 
 from tripwright.adapters.mcp import http_app, request_user
 from tripwright.remote import urlkey
@@ -259,8 +260,53 @@ def _stamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+@asynccontextmanager
+async def _cloud_lifespan(cloud):
+    """Run a mounted app's lifecycle, forwarding lifespan state to requests."""
+    if cloud is None:
+        yield None
+        return
+    if isinstance(cloud, Starlette):
+        async with cloud.router.lifespan_context(cloud) as state:
+            yield state
+        return
+
+    # Plain ASGI apps may implement the lifespan protocol without exposing a router.
+    incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+    state = {}
+
+    async def run():
+        try:
+            await cloud({"type": "lifespan", "asgi": {"version": "3.0", "spec_version": "2.0"},
+                         "state": state}, incoming.get, outgoing.put)
+        finally:
+            await outgoing.put(None)
+
+    task = asyncio.create_task(run())
+    try:
+        await incoming.put({"type": "lifespan.startup"})
+        started = await outgoing.get()
+        if started is None:
+            await task  # An app without lifespan support may return immediately.
+        elif started["type"] != "lifespan.startup.complete":
+            raise RuntimeError("Cloud startup failed")
+        try:
+            yield state
+        finally:
+            if started:
+                await incoming.put({"type": "lifespan.shutdown"})
+                stopped = await outgoing.get()
+                if not stopped or stopped["type"] != "lifespan.shutdown.complete":
+                    raise RuntimeError("Cloud shutdown failed")
+                await task
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def create_app(config: RemoteConfig, *, host: str = "127.0.0.1", key: str | None = None, warm: bool = True,
-               key_file: Path | None = None, service=None):
+               key_file: Path | None = None, service=None, cloud_app: ASGIApp | None = None):
     """Serve /mcp/<key>, /healthz and /readyz for one person, with the same entry for env-configured and local HTTP use."""
     remote = Remote(config, host=host, key=key, service=service)
     create_key = False
@@ -282,7 +328,10 @@ def create_app(config: RemoteConfig, *, host: str = "127.0.0.1", key: str | None
                 raise
         warming = asyncio.create_task(remote.warm(), name="tripwright-warm-personal") if warm else None
         try:
-            yield
+            if cloud_app is not None and warming is not None:
+                await warming
+            async with _cloud_lifespan(cloud_app) as state:
+                yield state
         finally:
             if warming is not None:
                 warming.cancel()
@@ -293,7 +342,21 @@ def create_app(config: RemoteConfig, *, host: str = "127.0.0.1", key: str | None
                 await asyncio.gather(remote.lifetime, return_exceptions=True)
             remote.repository.close()
 
-    app = Starlette(routes=[Route("/healthz", remote.healthz), Route("/readyz", remote.readyz), Mount("/", app=remote)],
-                    lifespan=lifespan)
+    routes = [Route("/healthz", remote.healthz), Route("/readyz", remote.readyz)]
+    if cloud_app is not None:
+        routes.extend([Route("/mcp/{url_key:str}", remote), Route("/mcp/{url_key:str}/", remote)])
+    routes.append(Mount("/", app=cloud_app if cloud_app is not None else remote))
+    app = Starlette(routes=routes, lifespan=lifespan)
     app.state.remote = remote
+    if cloud_app is not None:
+        app.state.cloud_app = cloud_app
     return app
+
+
+def create_cloud_app(config: RemoteConfig, *, cloud_app: ASGIApp | None = None,
+                     cloud_config=None, cloud_options=None, **remote_options):
+    """Combine the personal transport with an injected or newly built cloud application."""
+    if cloud_app is None:
+        from tripwright.platform.hosting import create_cloud_app as build_cloud
+        cloud_app = build_cloud(cloud_config, **(cloud_options or {}))
+    return create_app(config, cloud_app=cloud_app, **remote_options)

@@ -456,7 +456,21 @@ SHARE_INDEX = """{% extends 'base' %}{% import 'figure' as f with context %}{% b
 <li><a href="{{ day.date }}.html" data-lang-link><span class="dd"><b>{{ t(day.label) }}</b>{{ t(day.short) }}</span><span class="dt">{% if day.head %}<b>{{ t(day.head) }}</b> · {{ t(day.rest) }}{% else %}{{ t(day.title) }}{% endif %}</span>{% if day.stay %}<span class="ds">{{ label('住处','Stay') }}: {{ t(day.stay) }}</span>{% endif %}</a></li>
 {% endfor %}
 </ol>
-</section>{% if extra_links %}
+</section>{% if essentials_tickets or essentials_return %}
+<section class="blk" id="essentials">
+{% if essentials_tickets %}<h2>{{ label('待购票与提前预订','Tickets and advance bookings') }}</h2>
+<ul>
+{% for item in essentials_tickets %}<li><b>{{ t(item.what) }}</b>{% if item.date %} · {{ t(item.date) }}{% endif %}
+{% if item.due %} · {{ label('截止','Due') }} {{ t(item.due) }}{% endif %}{% if item.status %} · {{ t(item.status) }}{% endif %}
+{% if item.why_now %}<p>{{ t(item.why_now) }}</p>{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+{% if essentials_return %}<h2>{{ label('回程关键时刻','Return journey') }}</h2>
+<ul>
+{% for item in essentials_return %}<li><b>{{ t(item.date) }} {{ t(item.time) }}</b> · {{ t(item.text) }}
+{% if item.latest_departure %} · {{ label('最晚出发','Leave by') }} <b>{{ t(item.latest_departure) }}</b>{% endif %}
+{% if item.buffer_minutes %} · {{ label('预留','Allow') }} {{ t(item.buffer_minutes) }} {{ label('分钟','minutes') }}{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+</section>{% endif %}{% if extra_links %}
 <section class="blk">
 <h2 id="extra-links">{{ label('另做的页','Other pages') }}</h2>
 <ul class="rows">

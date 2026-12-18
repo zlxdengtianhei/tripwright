@@ -1,0 +1,13 @@
+{
+  "name": "TripWright",
+  "short_name": "TripWright",
+  "description": "TripWright six-surface thin shell (fictional Vienna bouldering x dual alpine ski demo).",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#F5F3EE",
+  "theme_color": "#1F3A52",
+  "icons": [
+    { "src": "/app/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

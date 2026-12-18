@@ -1,0 +1,157 @@
+"""Run an isolated TripWright Cloud instance with python -m tripwright.platform.cloud_server."""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import stat
+from contextlib import ExitStack, asynccontextmanager
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import uvicorn
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from tripwright.guidance import GuidanceRouter, load_pack
+from tripwright.platform.auth import OAuthConfig, SQLiteIdentityStore, UnifiedAuthService
+from tripwright.platform.copy_bridge import CopyBridge
+from tripwright.platform.copy_bridge_store import open_copy_bridge_store
+from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
+from tripwright.platform.magic_delivery import StagingInboxDelivery
+from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter
+from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
+from tripwright.platform.valkey_limiter import create_rate_limiter
+from tripwright.ports.storage import open_store
+from tripwright.remote.config import RemoteConfig
+
+
+def read_secret_env(name: str) -> str | None:
+    path = os.getenv(name + "_FILE")
+    if path:
+        try:
+            value = Path(path).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            raise ValueError(f"Cannot read {name}_FILE") from None
+        if not value:
+            raise ValueError(f"Empty {name}_FILE")
+        return value
+    return os.getenv(name, "").strip() or None
+
+
+def _persistent_secret(directory: Path, name: str) -> str:
+    supplied = read_secret_env("TRIPWRIGHT_" + name.upper())
+    if supplied:
+        return supplied
+    destination = directory / name
+    if not destination.exists():
+        # Publish a complete file exclusively, including during simultaneous starts.
+        with NamedTemporaryFile(dir=directory, mode="w") as stream:
+            stream.write(secrets.token_hex(32))
+            stream.flush()
+            try:
+                os.link(stream.name, destination)
+            except FileExistsError:
+                pass
+    with os.fdopen(os.open(destination, os.O_RDONLY | os.O_NOFOLLOW), "r") as stream:
+        mode = os.fstat(stream.fileno()).st_mode
+        if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
+            raise ValueError(f"Expected a regular 0600 {name} file")
+        token = stream.read().strip()
+    if not token:
+        raise ValueError(f"Empty {name} file")
+    return token
+
+
+def _port():
+    return int(os.getenv("TRIPWRIGHT_PORT") or os.getenv("PORT") or "18787")
+
+
+def build_staging_app_from_env():
+    directory = Path(os.getenv("TRIPWRIGHT_DATA_DIR", "~/.tripwright-cloud")).expanduser().resolve()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    origin = os.getenv("TRIPWRIGHT_PUBLIC_ORIGIN") or f"http://127.0.0.1:{_port()}"
+    origin = RemoteConfig(public_url=origin, data_dir=directory).public_url
+    cfg = CloudHostingConfig(oauth=OAuthConfig(issuer=origin, resource_url=origin + "/mcp"),
+                             admin_token=_persistent_secret(directory, "admin_token"),
+                             telegram_bot_token=read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN"))
+    db = read_secret_env("TRIPWRIGHT_DATABASE_URL")
+    if db and not db.startswith(("postgres://", "postgresql://")):
+        raise ValueError("Expected a PostgreSQL database URL")
+    valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
+    key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
+    models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}) if key else None
+    seed = os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
+    expose = seed and os.getenv("TRIPWRIGHT_EXPOSE_TOKEN_IN_STAGING") == "1"
+    shell = os.getenv("TRIPWRIGHT_WEB_SHELL_DIST")
+    registry = ShortLinkRegistry()
+
+    with ExitStack() as initializing:
+        try:
+            store = open_store(db, prepare_threshold=None) if db else open_store(directory / "cloud.sqlite")
+            initializing.callback(store.close)
+            bridge_store = open_copy_bridge_store(db or directory / "cloud.sqlite", prepare_threshold=None)
+            initializing.callback(bridge_store.close)
+            bridge = CopyBridge(store=bridge_store)
+            # Keep account mappings and merged guest revocations across JWT key reuse.
+            identities = SQLiteIdentityStore(directory / "identities.sqlite")
+            initializing.callback(identities.close)
+            auth = UnifiedAuthService(
+                identities, oauth_config=cfg.oauth, token_secret=_persistent_secret(directory, "signing_secret"),
+            )
+            limiter = create_rate_limiter(valkey or "")
+            if hasattr(limiter, "close"):
+                initializing.callback(limiter.close)
+            catalog = seed_staging(store, registry, bridge) if seed else {}
+        except Exception:
+            raise RuntimeError("Cloud storage initialization failed") from None
+
+        def summary(user_id, trip_id):
+            if seed and trip_id == TRIP_ID:
+                snapshot = store.get("versions", OWNER, TRIP_ID)
+                return dict(trip_id=trip_id, title=snapshot["title"],
+                            constraints=[item["text"] for item in snapshot["items"]])
+            return None
+
+        app = create_cloud_app(
+            cfg, auth=auth, registry=registry, bridge=bridge, storage_port=store, rate_limiter=limiter,
+            magic_delivery=StagingInboxDelivery() if seed else None, expose_token_in_staging=expose,
+            guidance_router=GuidanceRouter(load_pack()), model_router=models, trip_summary_provider=summary,
+            web_shell_dist=Path(shell) if shell else None, canvas_catalog=catalog, passcode_form=True,
+            require_anonymous_proof=True,
+        )
+        resources = initializing.pop_all()
+
+    @asynccontextmanager
+    async def lifespan(application):
+        with resources:
+            async with cloud_lifespan(application) as state:
+                yield state
+
+    async def health(request):
+        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
+    async def ready(request):
+        try:
+            await run_in_threadpool(store.owners, "versions")
+            ok = (await run_in_threadpool(limiter.health))["ok"]
+        except Exception:
+            ok = False
+        return JSONResponse({"ready": ok}, 200 if ok else 503, headers={"Cache-Control": "no-store"})
+
+    cloud_lifespan = app.router.lifespan_context
+    app.router.lifespan_context = lifespan
+    app.routes.extend([Route("/healthz", health), Route("/readyz", ready)])
+    return app
+
+
+def main():
+    # Driver connection diagnostics may include DSNs. Only expose sanitized readiness.
+    logging.getLogger("psycopg.pool").disabled = True
+    uvicorn.run(build_staging_app_from_env(), host=os.getenv("TRIPWRIGHT_HOST", "127.0.0.1"),
+                port=_port(), access_log=False)
+
+
+if __name__ == "__main__":
+    main()

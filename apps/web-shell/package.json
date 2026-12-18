@@ -1,0 +1,25 @@
+{
+  "name": "tripwright-web-shell",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "TripWright six-surface thin shell (Web / PWA / Telegram Mini App / MCP Apps), React 19 + Vite 6, zero-eval integer-cent evaluator.",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test:evaluator": "node scripts/test-evaluator.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "4.7.0",
+    "typescript": "5.9.3",
+    "vite": "6.4.6"
+  }
+}

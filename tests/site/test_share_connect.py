@@ -71,7 +71,7 @@ def test_connect_publishes_every_existing_trip_and_skips_the_one_turned_off(tmp_
     assert "Connected on main." in out and "only after the user says yes" in out
     files = remote_files(bare)
     assert f"{path}/index.html" in files and f"{path}/2030-07-14.html" in files
-    assert {name.split("/")[0] for name in files} == {path, "robots.txt", ".nojekyll"}
+    assert {name.split("/")[0] for name in files} == {path, "robots.txt", ".nojekyll", "index.html"}
     assert record(root, first["id"])["status"] == "published"
     assert record(root, OFF_TRIP)["status"] == "off" and record(root, OFF_TRIP).get("url") is None
 
@@ -213,7 +213,7 @@ def race_publish(repo: Path, data: Path, trip: str) -> list[Exception]:
 
 
 def directories(bare: Path) -> set[str]:
-    return {name.split("/")[0] for name in remote_files(bare)} - {"robots.txt", ".nojekyll"}
+    return {name.split("/")[0] for name in remote_files(bare)} - {"robots.txt", ".nojekyll", "index.html"}
 
 
 def history_is_linear(bare: Path) -> bool:
@@ -333,6 +333,6 @@ def test_connect_publishes_nothing_without_the_users_yes_and_keeps_an_older_page
     assert f"{OFF_TRIP}: page kept as it was, not updated — {path}" in out
     assert "0 published, 0 off, 2 without the user's yes, 0 not published." in out
     files = remote_files(bare)
-    assert {name.split("/")[0] for name in files} == {path, "robots.txt", ".nojekyll"}
+    assert {name.split("/")[0] for name in files} == {path, "robots.txt", ".nojekyll", "index.html"}
     assert "不该上线的新版" not in files[f"{path}/2030-07-14.html"]
     assert record(root, waiting["id"])["status"] == "unconfirmed" and record(root, OFF_TRIP)["status"] == "kept"

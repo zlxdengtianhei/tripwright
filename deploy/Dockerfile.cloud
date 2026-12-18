@@ -1,0 +1,20 @@
+# From the repository root, include the optional shell despite the personal image's
+# restrictive .dockerignore by streaming just this allowlist as the build context:
+# tar cf - deploy/Dockerfile.cloud pyproject.toml README.md src skills examples/fjord_demo.yaml \
+#   $(test ! -f apps/web-shell/dist/index.html || echo apps/web-shell/dist) | docker build -f deploy/Dockerfile.cloud -
+FROM python:3.12-slim AS build
+WORKDIR /build
+COPY . .
+RUN python -m pip install --no-cache-dir --prefix=/install . 'psycopg[binary]' psycopg-pool redis pyjwt \
+    && mkdir -p /shell \
+    && if test -f apps/web-shell/dist/index.html; then cp -R apps/web-shell/dist/. /shell/; fi
+
+FROM python:3.12-slim
+RUN useradd --create-home --uid 10001 cloud && install -d -m 700 -o cloud /data
+COPY --from=build /install/ /usr/local/
+COPY --from=build /shell/ /srv/shell/
+ENV TRIPWRIGHT_HOST=0.0.0.0 PORT=8080 TRIPWRIGHT_DATA_DIR=/data \
+    TRIPWRIGHT_WEB_SHELL_DIST=/srv/shell PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER cloud
+EXPOSE 8080
+CMD ["python", "-m", "tripwright.platform.cloud_server"]

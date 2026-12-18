@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
+
+const server = await createServer({
+  root: fileURLToPath(new URL('../', import.meta.url)), esbuild: { jsx: 'automatic' },
+  configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+})
+const calls = []
+let ready = false
+let expanded = false
+globalThis.window = Object.assign(new EventTarget(), {
+  Telegram: { WebApp: {
+    initData: 'fictional-demo',
+    ready() { ready = true },
+    expand() { expanded = true },
+  } },
+})
+globalThis.fetch = async (url, init) => {
+  const path = new URL(url, 'https://demo.example.invalid').pathname
+  calls.push({ path, init })
+  if (path === '/api/v1/auth/telegram') {
+    return Response.json({ access_token: 'demo-session', user: { user_id: 'demo-account' } })
+  }
+  if (path.endsWith('/canvases')) return Response.json({ canvases: [{ slug: 'vienna-alps-demo' }] })
+  if (path === '/api/v1/copy-bridge/vienna-alps-demo/pending') {
+    return Response.json({
+      trip_id: 'vienna-alps-demo',
+      pending: [{ import_id: 'preview-1', created_at: '2027-02-08T09:00:00Z', parsed: { status: 'pending_review', summary: 'demo', items: [], warnings: [] } }],
+    })
+  }
+  return new Response(null, { status: 503 })
+}
+try {
+  const adapter = await server.ssrLoadModule('/src/hostAdapter.ts')
+  const api = await server.ssrLoadModule('/src/api.ts')
+  assert(ready && expanded)
+  assert.equal(adapter.host.kind, 'telegram')
+  assert.equal((await api.loadCanvases()).source, 'live')
+  assert.equal(adapter.getHostBadge(), 'demo-account')
+  assert.deepEqual(JSON.parse(calls[0].init.body), { init_data: 'fictional-demo' })
+  assert.equal(calls[1].init.headers.get('Authorization'), 'Bearer demo-session')
+  assert.equal((await api.bridgePending()).data[0].id, 'preview-1')
+  const failedReview = await api.bridgeReview('preview-1', 'accept')
+  assert.equal(failedReview.source, 'live')
+  assert.equal(failedReview.status, 503)
+  assert.equal(failedReview.errorKind, 'server')
+  assert.equal(failedReview.data, null)
+  assert.equal((await api.loadCanvas('vienna-alps-demo')).source, 'demo')
+  console.log('Telegram session, canvas fallback, pending list and HTTP 503 review failure OK')
+
+  const tab = new Map()
+  window.sessionStorage = {
+    getItem: key => tab.get(key) ?? null,
+    setItem: (key, value) => tab.set(key, value),
+    removeItem: key => tab.delete(key),
+  }
+  api.resetSessionForTest()
+  globalThis.fetch = async () => { throw new TypeError('offline') }
+  for (const [sample, label] of [
+    ['guest@example.invalid', '邮箱'], ['13800138000', '电话'], ['4111111111111111', '银行卡'],
+    ['订单号 ZX78AB', '订单'], ['sk-fictional123', '密钥'], ['11010120000101001X', '身份证'], ['FX20300714A', '票据'],
+  ]) {
+    const { sanitized, findings } = api.localPrivacyScan(sample)
+    assert(findings.some(s => s.includes(label)))
+    assert(sanitized.includes('●') && !sanitized.includes(sample))
+    const blocked = await api.bridgePack(sample)
+    assert.equal(blocked.data.blocked, true)
+    assert.equal(blocked.data.promptText, '')
+    assert.equal(blocked.errorKind, 'network')
+    const draft = await api.bridgeIngest(sample)
+    assert.equal(draft.data.status, 'blocked_privacy')
+    assert.deepEqual(draft.data.items, [])
+  }
+  console.log('Offline privacy masking and blocking for all seven categories OK')
+
+  api.resetSessionForTest()
+  const offline = await api.bridgePack('train')
+  assert.equal(offline.source, 'demo')
+  assert.equal(offline.errorKind, 'network')
+  assert.equal(offline.status, null)
+  assert(offline.data.promptText)
+  assert((await api.bridgeIngest('train')).data.id.startsWith('local-'))
+  let logins = 0
+  let loginStatus = 200
+  let businessStatus = 200
+  const headers = []
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('/auth/anonymous')) {
+      logins++
+      return loginStatus === 200
+        ? Response.json({ access_token: 'guest-' + logins, user: { user_id: 'guest' } })
+        : Response.json({ message: 'login failed' }, { status: loginStatus })
+    }
+    headers.push(init.headers.get('Authorization'))
+    if (businessStatus !== 200) return Response.json({ error: businessStatus === 422 ? 'privacy_blocked' : 'request failed' }, { status: businessStatus })
+    if (url.endsWith('/pending')) return Response.json({ pending: [{ import_id: 'server-item' }] })
+    return Response.json({ prompt_text: 'live prompt' })
+  }
+  const [pack, queue] = await Promise.all([api.bridgePack('train'), api.bridgePending()])
+  assert.equal(pack.source, 'live')
+  assert.equal(pack.data.promptText, 'live prompt')
+  assert.equal(queue.data[0].id, 'server-item')
+  assert.equal(logins, 1)
+  assert.deepEqual(headers, ['Bearer guest-1', 'Bearer guest-1'])
+  const refreshed = await server.ssrLoadModule('/src/api.ts?refreshed')
+  assert.equal((await refreshed.bridgePending()).data[0].id, 'server-item')
+  assert.equal(logins, 1)
+  assert.equal(headers.at(-1), 'Bearer guest-1')
+  console.log('Reconnect after first network failure, shared login and tab restoration OK')
+
+  for (businessStatus of [404, 500, 403, 502, 503, 401]) {
+    const [exported, imported, pending, reviewed] = await Promise.all([
+      api.bridgePack('train'), api.bridgeIngest('train'), api.bridgePending(), api.bridgeReview('server-item', 'reject'),
+    ])
+    for (const result of [exported, imported, pending, reviewed]) {
+      assert.equal(result.source, 'live')
+      assert.equal(result.errorKind, 'server')
+      assert.equal(result.status, businessStatus)
+      assert(result.error.includes(String(businessStatus)) && result.error.includes('request failed'))
+    }
+    assert.equal(exported.data.promptText, '')
+    assert.equal(exported.data.blocked, false)
+    assert.equal(imported.data, null)
+    assert.equal(reviewed.data, null)
+  }
+  assert.equal(tab.size, 0)
+  loginStatus = 503
+  const denied = await api.bridgePending()
+  assert.equal(denied.source, 'live')
+  assert.equal(denied.status, 503)
+  assert(denied.error.includes('login failed'))
+  loginStatus = 200
+  businessStatus = 422
+  const privacy = await api.bridgePack('train')
+  assert.equal(privacy.errorKind, 'privacy')
+  assert.equal(privacy.data.promptText, '')
+  assert.equal(privacy.data.blocked, true)
+  assert.equal((await api.bridgeIngest('train')).data.status, 'blocked_privacy')
+  assert.equal(logins, 3)
+  globalThis.fetch = async () => new Response('bad gateway', { status: 502 })
+  assert.equal((await api.bridgePack('train')).status, 502)
+  console.log('Live 4xx/5xx, invalid JSON, expired session, login retry and privacy block OK')
+
+  const { EvidenceGraphView } = await server.ssrLoadModule('/src/views/EvidenceGraphView.tsx')
+  for (const summary of [null, undefined, { verified_ratio: NaN }]) {
+    const graph = { summary, edges: [], nodes: [
+      { id: 'r', kind: 'requirement', status: 'satisfied', label: 'Train' },
+      { id: 'e', kind: 'evidence', verified: true, label: 'Schedule' },
+      { id: 'g', kind: 'pending', label: 'Gap' },
+    ] }
+    const html = renderToStaticMarkup(createElement(EvidenceGraphView, { graph }))
+    assert(html.includes('50%') && html.includes('1/1') && !html.includes('NaN'))
+  }
+  console.log('Graph render with null, missing and non-finite summary OK')
+} finally {
+  await server.close()
+}
