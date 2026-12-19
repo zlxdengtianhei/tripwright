@@ -309,9 +309,10 @@ def _answered(repository, store, owner: str, trip: str, rev: str, settings: dict
     given = answer(store, owner)
     if given is None or previous.get("answer") == given["id"]:
         return rev, settings
-    # A synced hand edit (including deletion) must not be undone by an older
-    # yes on a service that has never processed that answer.
-    if remote_edit and given["choice"].get("publish"):
+    # A synced hand edit (including deletion) stands over any older unanswered
+    # ledger choice, whether yes or no/off, on a service that has never
+    # processed that answer.
+    if remote_edit:
         _record(store, owner, trip, answer=given["id"])
         return rev, settings
     wanted = dict(settings, **given["choice"])
@@ -411,7 +412,11 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
                 return _record(store, owner, trip, ok=False, status="separate_repository", plan_version=version,
                                error="A per-trip repository needs another deployment or manual publication; nothing was pushed")
             previous = _record(store, owner, trip)
-            current = asked_for is None or asked_for == _current_trip(repository, rev)
+            # The store holds the committer's active trip even when another writer's tripwright.yaml names another;
+            # only a standalone republish (no committer) follows the committed current_trip.
+            active_trip = (committer.head_record() or {}).get("trip") if committer is not None else None
+            active_trip = active_trip or _current_trip(repository, rev)
+            current = (asked_for is None and committer is None) or trip == active_trip
             if current:
                 # the answer in the ledger is the current trip's: written into share.yaml once, where it lasts
                 rev, settings = _answered(repository, store, owner, trip, rev, settings, previous, committer,

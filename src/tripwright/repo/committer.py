@@ -184,6 +184,7 @@ class Committer:
                     if self.repo.git.log(revision)[0]["trailers"].get("Tripwright-Version"):
                         self.publisher.schedule(revision)
                 if committed and self.publisher.take_answer():
+                    self._share_changes.pop((self.head_record() or {}).get("trip"), None)
                     self.publisher.schedule(committed[-1])  # the user's answer about the public page is in this commit
             if self._share_changes and (pushed == "ok" or (pushed is None and not self.outbox.blocked(self.owner))):
                 pushed_rev = self.repo.git.rev("HEAD") if pushed == "ok" else None

@@ -498,20 +498,35 @@ _WEEKDAY_MAP = {
     "sa": 5, "sat": 5, "saturday": 5, "samstag": 5,
     "su": 6, "sun": 6, "sunday": 6, "so": 6, "sonntag": 6,
 }
-# Avoid ambiguous short forms such as mar, dim, man and son in ordinary prose.
+# Avoid ambiguous short forms such as mar, dim, man and son in ordinary prose, and keep pure ASCII three-letter
+# abbreviations out of standalone matching: dom (cathedral), tor (gate), mer (sea), ons (add-ons), vie (life) are
+# ordinary venue names and words. Standalone matching uses full names and accented unambiguous abbreviations only.
 for _day, _names in enumerate((
-    "lundi lun lunedì lunedi måndag mandag måndagar mandagar mån lunes maandag",
-    "mardi martedì martedi tisdag tisdagar tis martes dinsdag",
-    "mercredi mer mercoledì mercoledi onsdag onsdagar ons miércoles miercoles mié woensdag",
-    "jeudi jeu giovedì giovedi torsdag torsdagar tor jueves jue donderdag",
-    "vendredi ven venerdì venerdi fredag fredagar fre viernes vie vrijdag",
-    "samedi sam sabato sab lördag lordag lördagar lordagar lör sábado sabado sáb zaterdag",
-    "dimanche domenica dom söndag sondag söndagar sondagar sön domingo zondag",
+    "lundi lunedì lunedi måndag mandag måndagar mandagar mån lunes maandag",
+    "mardi martedì martedi tisdag tisdagar martes dinsdag",
+    "mercredi mercoledì mercoledi onsdag onsdagar miércoles miercoles mié woensdag",
+    "jeudi giovedì giovedi torsdag torsdagar jueves donderdag",
+    "vendredi venerdì venerdi fredag fredagar viernes vrijdag",
+    "samedi sabato lördag lordag lördagar lordagar lör sábado sabado sáb zaterdag",
+    "dimanche domenica söndag sondag söndagar sondagar sön domingo zondag",
 )):
     _WEEKDAY_MAP.update(dict.fromkeys(_names.split(), _day))
+# Pure ASCII three-letter abbreviations are allowed only at both ends of an explicit weekday range (lun-sam).
+_RANGE_WEEKDAY_MAP = dict(_WEEKDAY_MAP)
+for _day, _names in enumerate((
+    "lun",
+    "tis",
+    "mer ons",
+    "jeu tor jue",
+    "ven fre vie",
+    "sam sab",
+    "dom",
+)):
+    _RANGE_WEEKDAY_MAP.update(dict.fromkeys(_names.split(), _day))
 _WD_NAMES = "|".join(sorted(_WEEKDAY_MAP, key=len, reverse=True))
+_WD_RANGE_NAMES = "|".join(sorted(_RANGE_WEEKDAY_MAP, key=len, reverse=True))
 _WD_RANGE_RE = re.compile(
-    rf"\b(?P<w1>{_WD_NAMES})(?:\s*[-–—]\s*|\s+(?:to|bis|au|à|a|al|till|tot)\s+)(?P<w2>{_WD_NAMES})\b", re.I)
+    rf"\b(?P<w1>{_WD_RANGE_NAMES})(?:\s*[-–—]\s*|\s+(?:to|bis|au|à|a|al|till|tot)\s+)(?P<w2>{_WD_RANGE_NAMES})\b", re.I)
 _WD_SINGLE_RE = re.compile(rf"\b(?P<w>{_WD_NAMES})s?\b", re.I)
 _CJK_DAYS = dict(zip("一二三四五六日天", (0, 1, 2, 3, 4, 5, 6, 6)))
 _CJK_WEEKDAY_RE = re.compile(
@@ -708,7 +723,7 @@ def _extract_weekdays(text: str) -> tuple[set[int], set[int]]:
         days.update((first + offset) % 7 for offset in range((last - first) % 7 + 1))
 
     for m in _WD_RANGE_RE.finditer(text):
-        record(m, _WEEKDAY_MAP[m["w1"].lower()], _WEEKDAY_MAP[m["w2"].lower()])
+        record(m, _RANGE_WEEKDAY_MAP[m["w1"].lower()], _RANGE_WEEKDAY_MAP[m["w2"].lower()])
         used.append(m.span())
     for m in _WD_SINGLE_RE.finditer(text):
         if any(a <= m.start() < b for a, b in used):
@@ -878,13 +893,13 @@ def _weekday_time_clauses(text: str) -> list[tuple[set[int], set[str]]]:
             if len(pm) != 1 or not pc:
                 valid_parts = False
                 break
-            w1, w2 = _WEEKDAY_MAP[pm[0].group("w1").lower()], _WEEKDAY_MAP[pm[0].group("w2").lower()]
+            w1, w2 = _RANGE_WEEKDAY_MAP[pm[0].group("w1").lower()], _RANGE_WEEKDAY_MAP[pm[0].group("w2").lower()]
             part_clauses.append(({d % 7 for d in range(w1, w1 + (w2 - w1) % 7 + 1)}, pc))
         if valid_parts and part_clauses:
             return part_clauses
     clauses: list[tuple[set[int], set[str]]] = []
     for idx, m in enumerate(markers):
-        w1, w2 = _WEEKDAY_MAP[m.group("w1").lower()], _WEEKDAY_MAP[m.group("w2").lower()]
+        w1, w2 = _RANGE_WEEKDAY_MAP[m.group("w1").lower()], _RANGE_WEEKDAY_MAP[m.group("w2").lower()]
         days = {d % 7 for d in range(w1, w1 + (w2 - w1) % 7 + 1)}
         # Parenthesized weekday immediately following times: e.g. "08:00-23:00 (Mo-Fr)"
         in_parens = m.start() > 0 and text[m.start() - 1] == "(" and m.end() < len(text) and text[m.end()] == ")"
