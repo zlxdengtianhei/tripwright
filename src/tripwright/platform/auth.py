@@ -22,8 +22,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-Provider = Literal["oauth_mcp", "telegram", "wechat", "web_magic", "anonymous"]
-SUPPORTED_PROVIDERS: frozenset[str] = frozenset({"oauth_mcp", "telegram", "wechat", "web_magic", "anonymous"})
+Provider = Literal["oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local"]
+SUPPORTED_PROVIDERS: frozenset[str] = frozenset({
+    "oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local",
+})
 
 # Unambiguous uppercase alphabet for human-typed cross-channel linking codes (omits 0/O/1/I).
 _LINK_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

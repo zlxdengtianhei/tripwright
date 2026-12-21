@@ -535,7 +535,14 @@ def _authenticate_request(
     auth: UnifiedAuthService,
     *,
     required_scopes: tuple[str, ...] = (),
+    oauth_login: Any | None = None,
 ) -> tuple[TokenClaims | None, Response | None]:
+    if oauth_login is not None:
+        claims, err = oauth_login.authenticate_request(request, required_scopes=required_scopes)
+        if err is not None:
+            return None, err
+        if claims is not None:
+            return claims, None
     token = extract_bearer_token(request)
     metadata_url = auth.oauth_config.resource_metadata_url
     scope_str = " ".join(auth.oauth_config.scopes_supported)
@@ -607,6 +614,9 @@ def build_cloud_routes(
     require_anonymous_proof: bool = True,
     landing_html: str | None = None,
     trip_meta: dict[str, Any] | None = None,
+    oauth_login: Any | None = None,
+    trip_workspace: Any | None = None,
+    require_login: bool = False,
 ) -> list[Route]:
     """Build the cloud web and API routes. The app factory adds the managed MCP transport."""
     cfg = config or CloudHostingConfig()
@@ -639,13 +649,62 @@ def build_cloud_routes(
             return JSONResponse({"error": "rate_limited"}, 429,
                                 headers={"Retry-After": str(result.reset_after_seconds)})
 
+    def _login_redirect(request: Request) -> Response:
+        next_target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(f"/auth/login?{urlencode({'next': next_target})}", status_code=303,
+                                headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"})
+
+    def _require_workspace_user(request: Request, *, required_scopes: tuple[str, ...] = (), html_redirect: bool = False):
+        if oauth_login is not None and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            csrf_err = oauth_login.check_same_origin(request)
+            if csrf_err is not None:
+                return None, csrf_err
+        claims, err = _authenticate_request(request, auth_service, required_scopes=required_scopes, oauth_login=oauth_login)
+        if err is not None:
+            if html_redirect and err.status_code == 401:
+                return None, _login_redirect(request)
+            err.headers["Cache-Control"] = "private, no-store"
+            err.headers["X-Robots-Tag"] = "noindex, nofollow"
+            err.headers["Referrer-Policy"] = "no-referrer"
+            return None, err
+        assert claims is not None
+        if require_login and claims.provider == "anonymous":
+            if html_redirect:
+                return None, _login_redirect(request)
+            return None, JSONResponse(
+                {"error": "login_required", "detail": "Signed-in account required"},
+                status_code=401,
+                headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"},
+            )
+        return claims, None
+
     async def root(request):
+        if require_login and trip_workspace is not None:
+            from tripwright.platform.oauth_login import private_headers
+            from tripwright.platform.trip_workspace import render_dashboard_html
+
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",), html_redirect=True)
+            if err is not None:
+                return err
+            user = auth_service.store.get_user(claims.user_id)
+            if user is None:
+                return _login_redirect(request)
+            trips = await run_in_threadpool(trip_workspace.list_trips, claims.user_id)
+            return HTMLResponse(render_dashboard_html(user.to_dict(), trips), headers=private_headers())
         landing = _LANDING if landing_html is None else landing_html
         if scan_text(landing, _default_hosting_policy()):
             return PlainTextResponse("Unavailable", 503)
         return HTMLResponse(landing, headers=_hosted_page_headers("public", landing))
 
     async def shell(request):
+        if require_login and oauth_login is not None:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",), html_redirect=True)
+            if err is not None:
+                return err
+            requested_trip = request.query_params.get("trip")
+            if trip_workspace is not None and requested_trip:
+                if trip_workspace.index.get(claims.user_id, requested_trip) is not None:
+                    await run_in_threadpool(trip_workspace.index.set_active, claims.user_id, requested_trip)
         base = web_shell_dist.resolve()
         path = (base / request.path_params.get("path", "")).resolve()
         if not path.is_relative_to(base):
@@ -654,7 +713,10 @@ def build_cloud_routes(
             path = (base / "index.html").resolve()
         if not path.is_relative_to(base):
             return PlainTextResponse("Not found", 404)
-        return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if require_login:
+            headers.update({"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"})
+        return FileResponse(path, headers=headers)
 
     async def magic_start(request):
         if magic_delivery is None:
@@ -703,12 +765,47 @@ def build_cloud_routes(
         return [page for page in catalog.values() if _public_page(page, link_registry)]
 
     async def canvases(request):
+        if trip_workspace is not None:
+            from tripwright.platform.oauth_login import private_headers
+            from tripwright.platform.trip_workspace import WorkspaceError
+
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            try:
+                data = await run_in_threadpool(
+                    trip_workspace.list_canvases_api, claims.user_id, request.query_params.get("trip") or None
+                )
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers=private_headers())
+            return JSONResponse(data, headers=private_headers())
         result = {"canvases": [_canvas(page) for page in published()]}
         if trip_meta is not None:
             result["trip_meta"] = trip_meta
         return JSONResponse(result)
 
     async def canvas_detail(request):
+        if trip_workspace is not None:
+            from tripwright.platform.oauth_login import private_headers
+            from tripwright.platform.trip_workspace import WorkspaceError
+
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            try:
+                data = await run_in_threadpool(
+                    trip_workspace.get_canvas_api,
+                    claims.user_id,
+                    request.path_params["slug"],
+                    request.query_params.get("trip") or None,
+                )
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers=private_headers())
+            if data is None:
+                return JSONResponse({"error": "not_found"}, status_code=404, headers=private_headers())
+            return JSONResponse(data, headers=private_headers())
         page = catalog.get(request.path_params["slug"])
         if not page or not _public_page(page, link_registry):
             return JSONResponse({"error": "not_found"}, 404)
@@ -805,6 +902,27 @@ def build_cloud_routes(
 
     async def serve_short_link(request: Request) -> Response:
         slug = request.path_params["slug"]
+        if trip_workspace is not None and require_login:
+            from tripwright.platform.trip_workspace import WorkspaceError
+
+            wants_json = "application/json" in request.headers.get("accept", "") and "text/html" not in request.headers.get("accept", "")
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",), html_redirect=not wants_json)
+            if err is not None:
+                return err
+            try:
+                rendered_html = await run_in_threadpool(
+                    trip_workspace.render_canvas_html,
+                    claims.user_id,
+                    slug,
+                    request.query_params.get("trip") or None,
+                )
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"})
+            if rendered_html is None:
+                return JSONResponse({"error": "not_found"}, status_code=404,
+                                    headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"})
+            return HTMLResponse(rendered_html, status_code=200, headers=_hosted_page_headers("passcode", rendered_html))
         passcode = request.headers.get("x-tripwright-passcode") or request.query_params.get("passcode")
         if request.method == "POST":
             form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
@@ -1412,7 +1530,7 @@ def build_cloud_routes(
         return JSONResponse(token_payload, status_code=200, headers={"Cache-Control": "no-store"})
 
     async def bridge_export(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",))
+        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",), oauth_login=oauth_login)
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1451,7 +1569,7 @@ def build_cloud_routes(
         return JSONResponse(bundle.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
 
     async def bridge_import(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",))
+        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",), oauth_login=oauth_login)
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1484,7 +1602,7 @@ def build_cloud_routes(
         )
 
     async def bridge_pending(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",))
+        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",), oauth_login=oauth_login)
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1494,7 +1612,7 @@ def build_cloud_routes(
         return JSONResponse({"trip_id": trip_id, "pending": items}, status_code=200, headers={"Cache-Control": "no-store"})
 
     async def bridge_history(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",))
+        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",), oauth_login=oauth_login)
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1509,7 +1627,7 @@ def build_cloud_routes(
         )
 
     async def bridge_review(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",))
+        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",), oauth_login=oauth_login)
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1599,6 +1717,153 @@ def build_cloud_routes(
     ]
     if web_shell_dist and (web_shell_dist / "index.html").is_file():
         routes += [Route("/app", limited(shell)), Route("/app/{path:path}", limited(shell))]
+    if oauth_login is not None:
+        from tripwright.platform.oauth_login import build_browser_auth_routes
+
+        routes += build_browser_auth_routes(oauth_login)
+    if trip_workspace is not None:
+        from tripwright.platform.oauth_login import private_headers
+        from tripwright.platform.trip_workspace import WorkspaceError, render_trip_detail_html
+
+        async def api_list_trips(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            trips = await run_in_threadpool(trip_workspace.list_trips, claims.user_id)
+            return JSONResponse({"trips": trips}, headers=private_headers())
+
+        async def api_create_trip(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",))
+            if err is not None:
+                return err
+            try:
+                body = await _read_json_object(request)
+                areas_raw = body.get("areas")
+                areas = (
+                    [str(a).strip() for a in areas_raw if str(a).strip()]
+                    if isinstance(areas_raw, list)
+                    else [s.strip() for s in str(areas_raw or "").split(",") if s.strip()]
+                )
+                detail = await run_in_threadpool(
+                    trip_workspace.create_trip,
+                    claims.user_id,
+                    title=str(body.get("title") or ""),
+                    trip_id=str(body["trip_id"]) if body.get("trip_id") else None,
+                    start=str(body.get("start") or "2027-02-08"),
+                    end=str(body.get("end") or "2027-02-10"),
+                    areas=areas or None,
+                    traveler_name=str(body.get("traveler_name") or "旅伴"),
+                    initial_note=str(body.get("initial_note") or ""),
+                )
+            except (AuthError, WorkspaceError) as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers=private_headers())
+            return JSONResponse(detail, status_code=201, headers=private_headers())
+
+        async def api_get_trip(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            try:
+                detail = await run_in_threadpool(trip_workspace.get_trip_detail, claims.user_id, request.path_params["trip_id"])
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers=private_headers())
+            return JSONResponse(detail, headers=private_headers())
+
+        async def api_ai_edit_trip(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",))
+            if err is not None:
+                return err
+            try:
+                body = await _read_json_object(request)
+                detail = await run_in_threadpool(
+                    trip_workspace.ai_edit_trip,
+                    claims.user_id,
+                    request.path_params["trip_id"],
+                    instruction=str(body.get("instruction") or ""),
+                    day_date=str(body["day_date"]) if body.get("day_date") else None,
+                    new_title=str(body["new_title"]) if body.get("new_title") else None,
+                    add_block_text=str(body["add_block_text"]) if body.get("add_block_text") else None,
+                    block_start=str(body["block_start"]) if body.get("block_start") else None,
+                    add_requirement=str(body["add_requirement"]) if body.get("add_requirement") else None,
+                    topic_title=str(body["topic_title"]) if body.get("topic_title") else None,
+                    topic_body=str(body["topic_body"]) if body.get("topic_body") else None,
+                )
+            except (AuthError, WorkspaceError) as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers=private_headers())
+            return JSONResponse(detail, status_code=200, headers=private_headers())
+
+        async def web_create_trip(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",), html_redirect=True)
+            if err is not None:
+                return err
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            areas = [s.strip() for s in fields.get("areas", "").split(",") if s.strip()]
+            try:
+                detail = await run_in_threadpool(
+                    trip_workspace.create_trip,
+                    claims.user_id,
+                    title=fields.get("title", ""),
+                    trip_id=fields.get("trip_id") or None,
+                    start=fields.get("start") or "2027-02-08",
+                    end=fields.get("end") or "2027-02-10",
+                    areas=areas or None,
+                    traveler_name=fields.get("traveler_name") or "旅伴",
+                    initial_note=fields.get("initial_note") or "",
+                )
+            except WorkspaceError as exc:
+                return PlainTextResponse(str(exc), status_code=exc.status_code, headers=private_headers())
+            return RedirectResponse(f"/trips/{detail['trip_id']}", status_code=303, headers=private_headers())
+
+        async def web_trip_detail(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",), html_redirect=True)
+            if err is not None:
+                return err
+            user = auth_service.store.get_user(claims.user_id)
+            if user is None:
+                return _login_redirect(request)
+            tid = request.path_params["trip_id"]
+            try:
+                detail = await run_in_threadpool(trip_workspace.get_trip_detail, claims.user_id, tid)
+                await run_in_threadpool(trip_workspace.index.set_active, claims.user_id, tid)
+            except WorkspaceError as exc:
+                return PlainTextResponse(str(exc), status_code=exc.status_code, headers=private_headers())
+            return HTMLResponse(render_trip_detail_html(user.to_dict(), detail), headers=private_headers())
+
+        async def web_ai_edit_trip(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",), html_redirect=True)
+            if err is not None:
+                return err
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            tid = request.path_params["trip_id"]
+            try:
+                await run_in_threadpool(
+                    trip_workspace.ai_edit_trip,
+                    claims.user_id,
+                    tid,
+                    instruction=fields.get("instruction", ""),
+                    day_date=fields.get("day_date") or None,
+                    new_title=fields.get("new_title") or None,
+                    add_block_text=fields.get("add_block_text") or None,
+                    add_requirement=fields.get("add_requirement") or None,
+                    topic_title=fields.get("topic_title") or None,
+                    topic_body=fields.get("topic_body") or None,
+                )
+            except WorkspaceError as exc:
+                return PlainTextResponse(str(exc), status_code=exc.status_code, headers=private_headers())
+            return RedirectResponse(f"/trips/{tid}", status_code=303, headers=private_headers())
+
+        routes += [
+            Route("/api/v1/trips", limited(api_list_trips), methods=["GET"]),
+            Route("/api/v1/trips", limited(api_create_trip, 30), methods=["POST"]),
+            Route("/api/v1/trips/{trip_id:str}", limited(api_get_trip), methods=["GET"]),
+            Route("/api/v1/trips/{trip_id:str}/ai-edit", limited(api_ai_edit_trip, 30), methods=["POST"]),
+            Route("/trips/new", limited(web_create_trip, 30), methods=["POST"]),
+            Route("/trips/{trip_id:str}", limited(web_trip_detail), methods=["GET"]),
+            Route("/trips/{trip_id:str}/ai-edit", limited(web_ai_edit_trip, 30), methods=["POST"]),
+        ]
     return routes
 
 
@@ -1628,6 +1893,9 @@ def create_cloud_app(
     site_passcode_file: Path | None = None,
     site_passcode: str | None = None,
     site_gate_secret: str | None = None,
+    oauth_login: Any | None = None,
+    trip_workspace: Any | None = None,
+    require_login: bool = False,
 ) -> ASGIApp:
     """Create a standalone Starlette app serving official cloud routes (optionally delegating fallback to legacy remote)."""
     cfg = config or CloudHostingConfig()
@@ -1649,18 +1917,23 @@ def create_cloud_app(
             model_router=model_router, rate_limiter=limiter, daily_cap_usd=daily_cap_usd,
             web_shell_dist=web_shell_dist, canvas_catalog=catalog, passcode_form=passcode_form,
             require_anonymous_proof=require_anonymous_proof, landing_html=landing_html, trip_meta=trip_meta,
+            oauth_login=oauth_login, trip_workspace=trip_workspace, require_login=require_login,
         )
     )
-    mcp = _canvas_mcp(catalog, link_registry)
+    if trip_workspace is not None and oauth_login is not None:
+        mcp = trip_workspace.create_unified_mcp_app(oauth_login)
+        routes.append(Route("/mcp", mcp))
+    else:
+        mcp = _canvas_mcp(catalog, link_registry)
 
-    class ProtectedMCP:
-        async def __call__(self, scope, receive, send):
-            _, error = _authenticate_request(Request(scope), auth_service, required_scopes=("trip:read",))
-            if error is not None:
-                return await error(scope, receive, send)
-            await mcp(scope, receive, send)
+        class ProtectedMCP:
+            async def __call__(self, scope, receive, send):
+                _, error = _authenticate_request(Request(scope), auth_service, required_scopes=("trip:read",))
+                if error is not None:
+                    return await error(scope, receive, send)
+                await mcp(scope, receive, send)
 
-    routes.append(Route("/mcp", ProtectedMCP()))
+        routes.append(Route("/mcp", ProtectedMCP()))
     if legacy_remote_app is not None:
         routes.append(Mount("/", app=legacy_remote_app))
 

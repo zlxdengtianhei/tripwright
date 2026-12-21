@@ -21,8 +21,10 @@ from tripwright.platform.copy_bridge_store import open_copy_bridge_store
 from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
 from tripwright.platform.magic_delivery import StagingInboxDelivery
 from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter
+from tripwright.platform.oauth_login import OAuthLoginService, is_loopback_origin
 from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
+from tripwright.platform.trip_workspace import CloudTripIndex, CloudTripWorkspace
 from tripwright.platform.valkey_limiter import create_rate_limiter
 from tripwright.platform.workspace_preview import load_workspace_preview
 from tripwright.ports.storage import open_store
@@ -82,8 +84,13 @@ def build_staging_app_from_env():
     if workspace and directory.is_relative_to(Path(workspace).resolve()):
         raise ValueError("Workspace and cloud storage must be separate")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    unified_workspace = os.getenv("TRIPWRIGHT_UNIFIED_WORKSPACE") == "1"
+    enable_local_test_auth = os.getenv("TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH") == "1"
+    host_bind = os.getenv("TRIPWRIGHT_HOST", "127.0.0.1")
     origin = os.getenv("TRIPWRIGHT_PUBLIC_ORIGIN") or f"http://127.0.0.1:{_port()}"
     origin = RemoteConfig(public_url=origin, data_dir=directory).public_url
+    if enable_local_test_auth and (host_bind not in ("127.0.0.1", "::1", "localhost") or not is_loopback_origin(origin)):
+        raise ValueError("TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH is only permitted on loopback host and origin")
     cfg = CloudHostingConfig(oauth=OAuthConfig(issuer=origin, resource_url=origin + "/mcp"),
                              admin_token=_persistent_secret(directory, "admin_token"),
                              telegram_bot_token=read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN"))
@@ -93,7 +100,7 @@ def build_staging_app_from_env():
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
     models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}) if key else None
-    seed = not workspace and os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
+    seed = not workspace and not unified_workspace and os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
     expose = seed and os.getenv("TRIPWRIGHT_EXPOSE_TOKEN_IN_STAGING") == "1"
     shell = os.getenv("TRIPWRIGHT_WEB_SHELL_DIST")
     registry = ShortLinkRegistry()
@@ -128,7 +135,23 @@ def build_staging_app_from_env():
                 raise ValueError("Workspace preview failed validation") from None
             catalog = preview.catalog
 
+        trip_ws = None
+        oauth_login = None
+        if unified_workspace:
+            trip_index = CloudTripIndex(directory / "trips_index.sqlite")
+            initializing.callback(trip_index.close)
+            trip_ws = CloudTripWorkspace(store, trip_index)
+            oauth_login = OAuthLoginService(
+                auth,
+                origin=origin,
+                signing_secret=signing_secret,
+                enable_local_test_auth=enable_local_test_auth,
+                revocation_store=trip_index,
+            )
+
         def summary(user_id, trip_id):
+            if trip_ws is not None:
+                return trip_ws.trip_summary_for(user_id, trip_id)
             if preview and trip_id == preview.trip_id:
                 return preview.summary
             if seed and trip_id == TRIP_ID:
@@ -145,6 +168,9 @@ def build_staging_app_from_env():
             require_anonymous_proof=True,
             landing_html=preview.landing_html if preview else None,
             trip_meta=preview.trip_meta if preview else None,
+            oauth_login=oauth_login,
+            trip_workspace=trip_ws,
+            require_login=bool(trip_ws is not None),
         )
         outer = (SitePasscodeGateMiddleware(app, passcode=passcode, signing_secret=signing_secret)
                  if passcode is not None else app)
