@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import stat
 import unicodedata
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -171,6 +172,46 @@ def _private(place):
             or any(_STAY.search(str(place.get(key))) for key in ("name", "name_local")))
 
 
+def _read_version_meta(directory: int) -> tuple[int | None, str | None]:
+    """Count version entries and read only the latest timestamp from plan/versions.jsonl safely."""
+    try:
+        plan_fd = os.open("plan", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+    except OSError:
+        return None, None
+    try:
+        fd = os.open("versions.jsonl", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=plan_fd)
+    except OSError:
+        return None, None
+    finally:
+        os.close(plan_fd)
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            mode = os.fstat(fd)
+            if not stat.S_ISREG(mode.st_mode) or mode.st_nlink > 1:
+                raise ValueError("Unsafe workspace versions file")
+            count = 0
+            last_line = b""
+            for raw in stream:
+                stripped = raw.strip()
+                if stripped:
+                    count += 1
+                    last_line = stripped
+    except OSError:
+        return None, None
+    if count == 0:
+        return None, None
+    committed_at: str | None = None
+    try:
+        entry = json.loads(last_line.decode("utf-8"))
+        raw_ts = entry.get("committed_at") if isinstance(entry, dict) else None
+        if isinstance(raw_ts, str):
+            parsed = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            committed_at = parsed.strftime("%Y-%m-%d %H:%M UTC")
+    except (ValueError, UnicodeError):
+        committed_at = None
+    return count, committed_at
+
+
 class WorkspaceSource:
     def __init__(self, path: Path):
         if "raw" in path.parts or path.is_symlink() or "raw" in path.resolve().parts:
@@ -184,6 +225,7 @@ class WorkspaceSource:
             self.items = list(_records(fd, "ledger/items/*.yaml"))
             self.checks = list(_records(fd, "ledger/checks/*.yaml"))
             self.evidence = list(_records(fd, "evidence/*/*.yaml"))
+            self.version_number, self.version_committed_at = _read_version_meta(fd)
         finally:
             os.close(fd)
         if not isinstance(self.trip, dict) or not self.days or not all(iso_date(d.get("date")) for d in self.days):

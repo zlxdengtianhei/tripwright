@@ -193,6 +193,31 @@ def test_reject_unsafe_source(workspace, tmp_path):
         load_workspace_preview(workspace, None, None, None)
 
 
+def test_version_meta_and_long_day_block_preserved(workspace, tmp_path):
+    (workspace / "plan/versions.jsonl").write_text(
+        json.dumps({"id": "V-1", "committed_at": "2031-01-31T08:00:00+00:00"}) + "\n"
+        + json.dumps({"id": "V-2", "committed_at": "2031-02-01T20:11:00+00:00"}) + "\n",
+        encoding="utf-8",
+    )
+    long_note = "早班穿梭车 08:00 到达山顶缆车站，若月票过期或在手机应用内无法预约座位，请在官方票务窗口购买当天往返车票并保留纸质回执，回程末班车 17:45。"
+    write(workspace, "plan/days/a.yaml", dict(
+        date="2031-02-01", title="山地日", plans=[dict(tracks=[dict(blocks=[
+            dict(id="bus", place="park", text=long_note, start="08:00"),
+        ])])],
+    ))
+    store = open_store(tmp_path / "ver.sqlite")
+    try:
+        result = load_workspace_preview(workspace, store, ShortLinkRegistry(), CopyBridge())
+        assert result.trip_meta["version"] == 2
+        assert result.trip_meta["version_label"] == "V2"
+        assert "V2" in result.landing_html
+        sched_json = json.dumps(result.catalog[result.trip_id + "-schedule"].render_ir, ensure_ascii=False)
+        assert "官方票务窗口购买当天往返车票" in sched_json
+        assert "回程末班车 17:45" in sched_json
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("damage", ["landing", "render", "ir", "snapshot"])
 def test_audit_before_persistence(workspace, tmp_path, monkeypatch, damage):
     import tripwright.platform.workspace_preview as preview

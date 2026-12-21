@@ -214,7 +214,7 @@ class _Projection:
             if pid in self.src.hidden or _is_ai_noise(block):
                 continue
             place = self.places.get(pid, {})
-            label = self.clean(block.get("text"), 85) or self.clean(place.get("name"))
+            label = self.clean(block.get("text"), 240) or self.clean(place.get("name"))
             if not label:
                 continue
             start = str(block.get("start") or block.get("time"))
@@ -337,6 +337,7 @@ def _landing(meta, pages):
     links = "".join(f'<a href="/t/{page.slug}"><strong>{html.escape(page.title["zh"])}</strong>'
                     f'<br>{html.escape(page.render_ir["summary"]["zh"])}</a>' for page in pages)
     title = html.escape(meta["title"]["zh"])
+    version_tag = f" · {html.escape(meta['version_label'])}" if meta.get("version_label") else ""
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · TripWright</title>
 <style>body{{margin:0 auto;padding:24px;max-width:880px;color:#1f3a52;background:#f5f3ee;
@@ -347,7 +348,7 @@ a{{display:inline-block;background:white;border-radius:10px;border:1px solid #dd
 a:hover,a:focus{{border-color:#b85a2b}}strong{{font-size:20px}}main>a{{color:white;background:#1f3a52}}
 p{{color:#5a6a78}}</style><header><strong>TripWright</strong>
 <form method="post" action="/_gate/logout"><button>退出锁定</button></form></header>
-<main><p>私有口令预览 · 仅限本人查看</p><h1>{title}</h1><p>{html.escape(meta['dates'])}</p>
+<main><p>私有口令预览 · 仅限本人查看{version_tag}</p><h1>{title}</h1><p>{html.escape(meta['dates'])}</p>
 <a href="/app/">打开互动行程 →</a><nav>{links}</nav></main></html>"""
 
 
@@ -370,6 +371,11 @@ def load_workspace_preview(trip_dir: Path, store: StoragePort, registry: ShortLi
     start = iso_date(source.trip.get("start")) or iso_date(source.days[0]["date"])
     end = iso_date(source.trip.get("end")) or iso_date(source.days[-1]["date"])
     meta = dict(trip_id=slug, title=dict(zh=title, en=title), start=start, end=end, dates=f"{start} – {end}")
+    if source.version_number is not None:
+        meta["version"] = source.version_number
+        meta["version_label"] = f"V{source.version_number}"
+        if source.version_committed_at:
+            meta["updated_at"] = source.version_committed_at
     projection = _Projection(source)
     snapshot = projection.snapshot(slug, title)
     _audit(snapshot)
