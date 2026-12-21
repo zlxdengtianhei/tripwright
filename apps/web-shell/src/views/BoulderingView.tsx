@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { pickBi, useLang } from '../i18n'
 import { PriceChip, EvidenceDrawer, type EvidenceEntry } from '../components/Evidence'
-import type { GymCard } from '../fixtures'
+import { gymCards, demoLedger, type GymCard } from '../fixtures'
 
 type FilterKey = 'metroDirect' | 'hasShoeRental' | 'beginnerFriendly'
 
@@ -11,7 +11,15 @@ const FILTERS: Array<{ key: FilterKey; zh: string; en: string }> = [
   { key: 'beginnerFriendly', zh: '初学友好', en: 'Beginner friendly' },
 ]
 
-export function BoulderingView({ cards, evidence }: { cards: GymCard[]; evidence: Record<string, EvidenceEntry> }) {
+type Props = {
+  cards?: GymCard[]
+  evidence?: Record<string, EvidenceEntry>
+  title?: unknown
+  summary?: unknown
+  slug?: string
+}
+
+export function BoulderingView({ cards = gymCards, evidence = demoLedger.evidence, title, summary, slug }: Props = {}) {
   const { lang, t } = useLang()
   const [active, setActive] = useState<Set<FilterKey>>(new Set())
   const [drawer, setDrawer] = useState<EvidenceEntry | null>(null)
@@ -33,21 +41,17 @@ export function BoulderingView({ cards, evidence }: { cards: GymCard[]; evidence
   return (
     <section className="view">
       <header className="hero">
-        <p className="kicker num">TOPIC · vienna-bouldering</p>
-        <h1>{lang === 'zh' ? '维也纳抱石攀岩馆专题' : 'Vienna Bouldering Gyms'}</h1>
-        <p className="lede">
-          {lang === 'zh'
-            ? '结合规划中多次提到的抱石兴趣，汇总三家虚构示例岩馆的已核票价、租鞋费、营业时间与地铁可达性，票价全走真账本。'
-            : 'Curated comparison of three fictional showcase gyms with verified ledger fares, hours and transit access.'}
-        </p>
+        <p className="kicker num">TOPIC · {slug}</p>
+        <h1>{pickBi(title, lang) || t('地点与场馆', 'Places and venues')}</h1>
+        <p className="lede">{pickBi(summary, lang)}</p>
       </header>
 
       <div className="section-head">
-        <h2>{t('三家抱石馆核心速览与推荐', 'Three Gyms at a Glance')}</h2>
+        <h2>{t('地点速览', 'At a glance')}</h2>
       </div>
 
       <div className="filters" role="group" aria-label={t('筛选', 'Filters')}>
-        {FILTERS.map((f) => (
+        {FILTERS.filter(f => cards.some(c => c[f.key])).map((f) => (
           <button
             key={f.key}
             type="button"
@@ -55,7 +59,7 @@ export function BoulderingView({ cards, evidence }: { cards: GymCard[]; evidence
             aria-pressed={active.has(f.key)}
             onClick={() => toggle(f.key)}
           >
-            {lang === 'zh' ? f.zh : f.en}
+            {f.key === 'hasShoeRental' ? t('提供租赁', 'Rentals') : pickBi(f, lang)}
           </button>
         ))}
         <span className="muted small">
@@ -74,22 +78,22 @@ export function BoulderingView({ cards, evidence }: { cards: GymCard[]; evidence
               {g.recommended ? <span className="badge rec">{t('推荐首选', 'Recommended')}</span> : null}
             </div>
             <dl className="kv">
-              <dt>{t('单次票', 'Day pass')}</dt>
+              <dt>{t('票价', 'Admission')}</dt>
               <dd><PriceChip info={g.entryPrice} evidence={evidence} /></dd>
-              <dt>{t('租鞋', 'Shoe rental')}</dt>
+              <dt>{t('租赁', 'Rental')}</dt>
               <dd>
-                {g.rentalPrice ? <PriceChip info={g.rentalPrice} evidence={evidence} /> : <span className="muted">{t('不提供', 'Not offered')}</span>}
+                {g.rentalPrice ? <PriceChip info={g.rentalPrice} evidence={evidence} /> : <span className="muted">{t('未列出', 'Not listed')}</span>}
               </dd>
               <dt>{t('营业时间', 'Hours')}</dt>
               <dd>
-                {g.hoursText}{' '}
-                <button type="button" className="ev-btn" onClick={() => setDrawer(evidence[g.hoursEvidenceId])}>
+                {g.hoursText || '—'}{' '}
+                {evidence[g.hoursEvidenceId] && <button type="button" className="ev-btn" onClick={() => setDrawer(evidence[g.hoursEvidenceId])}>
                   {t('出处', 'Source')}
-                </button>
+                </button>}
                 {g.hoursStale ? <span className="badge stale">{t('待复核', 'Stale')}</span> : null}
               </dd>
               <dt>{t('交通', 'Transit')}</dt>
-              <dd>{pickBi(g.transit, lang)}</dd>
+              <dd>{pickBi(g.transit, lang) || '—'}</dd>
             </dl>
             <ul className="highlights">
               {g.highlights.map((h, i) => <li key={i}>{pickBi(h, lang)}</li>)}
@@ -97,12 +101,12 @@ export function BoulderingView({ cards, evidence }: { cards: GymCard[]; evidence
             {g.recommended && (g.recommendReason.zh || g.recommendReason.en) ? (
               <div className="note positive">{t('推荐理由：', 'Why pick: ')}{pickBi(g.recommendReason, lang)}</div>
             ) : null}
-            <div><a href={g.url} target="_blank" rel="noopener noreferrer">{t('官方页面', 'Official site')} ↗</a></div>
+            {g.url && <div><a href={g.url} target="_blank" rel="noopener noreferrer">{t('官方页面', 'Official site')} ↗</a></div>}
           </article>
         ))}
       </div>
 
-      {visible.length === 0 ? <p className="muted">{t('没有岩馆同时满足全部筛选条件，试试放宽一项。', 'No gym matches all filters; try relaxing one.')}</p> : null}
+      {visible.length === 0 ? <p className="muted">{t('没有符合条件的地点，请放宽筛选。', 'No place matches all filters; try relaxing one.')}</p> : null}
 
       {drawer ? <EvidenceDrawer entry={drawer} onClose={() => setDrawer(null)} /> : null}
     </section>

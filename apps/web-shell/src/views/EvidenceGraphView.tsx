@@ -16,7 +16,7 @@ interface GraphNode {
 interface GraphEdge {
   source: string
   target: string
-  relation: 'satisfies' | 'backed_by' | 'unverified_gap'
+  relation: 'satisfies' | 'backed_by' | 'unverified_gap' | 'related'
 }
 
 interface GraphData {
@@ -188,13 +188,11 @@ export function EvidenceGraphView({ graph }: { graph: GraphData }) {
   return (
     <section className="view">
       <header className="hero">
-        <p className="kicker num">GRAPH · evidence-graph</p>
+        <p className="kicker num">GRAPH</p>
         <h1>{t('需求与证据知识图谱', 'Requirements & Evidence Graph')}</h1>
         <p className="lede">
-          {t(
-            '直观查看每条个人要求是否已落实、每笔价格的官方出处与未核缺口；点击任意需求卡片高亮关联链。AI 中间比价草稿与原始提示词默认隐藏。',
-            'Trace how each requirement maps to scheduled items, official sources and open gaps; click a requirement to highlight its chain. AI comparison drafts stay hidden.',
-          )}
+          {t('点击需求查看相关安排。主题相同的安排只供参考，只有明确关联的需求才计为已满足。',
+            'Select a requirement to see related plans. Shared topics alone do not count as fulfilled requirements.')}
         </p>
       </header>
 

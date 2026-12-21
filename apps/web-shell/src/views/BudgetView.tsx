@@ -62,7 +62,8 @@ export function BudgetView({ ir, tripId }: { ir: Record<string, unknown>; tripId
   const evidence: Record<string, EvidenceEntry> = state._ledger?.evidence ?? {}
   const elements = (ir.elements ?? {}) as Record<string, any>
   const rootEl = elements[typeof ir.root === 'string' ? ir.root : 'root'] ?? {}
-  const workbench = (elements[(rootEl.children ?? [])[0]] ?? { props: {} }).props as {
+  const workbench = ((rootEl.children ?? []).map((id: string) => elements[id])
+    .find((el: { type: string }) => ['TripCostWorkbench', 'BudgetWorkbench'].includes(el.type)) ?? { props: {} }).props as {
     title?: { zh?: string; en?: string }
     currency?: string
     scenarios?: Scenario[]
@@ -194,7 +195,7 @@ export function BudgetView({ ir, tripId }: { ir: Record<string, unknown>; tripId
 
       <div className="days-box">
         <div className="days-head">
-          <strong>{t('按天独立改雪场（修改自动保存在本机，可单天改回）', 'Per-day resort switching (saved locally, per-day reset)')}</strong>
+          <strong>{t('按天调整活动（修改保存在本机，可单天改回）', 'Choose daily activities (saved locally, per-day reset)')}</strong>
         </div>
         {dayOverrides.map((d) => {
           const modified = String(current[d.controlKey]) !== String(d.defaultOption)
@@ -206,18 +207,14 @@ export function BudgetView({ ir, tripId }: { ir: Record<string, unknown>; tripId
                 {modified ? <span className="badge modified">{t('已改', 'Modified')}</span> : null}
               </div>
               <div className="day-opts">
-                {d.options.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className={String(current[d.controlKey]) === String(opt.id) ? 'btn subtle pressed' : 'btn subtle'}
-                    aria-pressed={String(current[d.controlKey]) === String(opt.id)}
-                    onClick={() => persist({ ...current, [d.controlKey]: opt.id })}
-                  >
-                    {pickBi(opt.label, lang)}{' '}
-                    <span className="num">({fmtCents(opt.amountMinor ?? 0, opt.currency ?? currency)})</span>
-                  </button>
-                ))}
+                <select aria-label={d.day} value={String(current[d.controlKey] ?? d.defaultOption)}
+                  onChange={event => persist({ ...current, [d.controlKey]: event.target.value })}>
+                  {d.options.map(opt => (
+                    <option key={opt.id} value={opt.id}>
+                      {pickBi(opt.label, lang)} ({fmtCents(opt.amountMinor ?? 0, opt.currency ?? currency)})
+                    </option>
+                  ))}
+                </select>
                 {modified ? (
                   <button type="button" className="btn subtle" onClick={() => persist({ ...current, [d.controlKey]: d.defaultOption })}>
                     {t('单天改回', 'Reset day')}

@@ -605,6 +605,8 @@ def build_cloud_routes(
     canvas_catalog: dict[str, CompiledPage] | None = None,
     passcode_form: bool = False,
     require_anonymous_proof: bool = True,
+    landing_html: str | None = None,
+    trip_meta: dict[str, Any] | None = None,
 ) -> list[Route]:
     """Build the cloud web and API routes. The app factory adds the managed MCP transport."""
     cfg = config or CloudHostingConfig()
@@ -638,9 +640,10 @@ def build_cloud_routes(
                                 headers={"Retry-After": str(result.reset_after_seconds)})
 
     async def root(request):
-        if scan_text(_LANDING, _default_hosting_policy()):
+        landing = _LANDING if landing_html is None else landing_html
+        if scan_text(landing, _default_hosting_policy()):
             return PlainTextResponse("Unavailable", 503)
-        return HTMLResponse(_LANDING, headers=_hosted_page_headers("public", _LANDING))
+        return HTMLResponse(landing, headers=_hosted_page_headers("public", landing))
 
     async def shell(request):
         base = web_shell_dist.resolve()
@@ -700,7 +703,10 @@ def build_cloud_routes(
         return [page for page in catalog.values() if _public_page(page, link_registry)]
 
     async def canvases(request):
-        return JSONResponse({"canvases": [_canvas(page) for page in published()]})
+        result = {"canvases": [_canvas(page) for page in published()]}
+        if trip_meta is not None:
+            result["trip_meta"] = trip_meta
+        return JSONResponse(result)
 
     async def canvas_detail(request):
         page = catalog.get(request.path_params["slug"])
@@ -1617,7 +1623,12 @@ def create_cloud_app(
     passcode_form: bool = False,
     require_anonymous_proof: bool = True,
     legacy_remote_app: ASGIApp | None = None,
-) -> Starlette:
+    landing_html: str | None = None,
+    trip_meta: dict[str, Any] | None = None,
+    site_passcode_file: Path | None = None,
+    site_passcode: str | None = None,
+    site_gate_secret: str | None = None,
+) -> ASGIApp:
     """Create a standalone Starlette app serving official cloud routes (optionally delegating fallback to legacy remote)."""
     cfg = config or CloudHostingConfig()
     auth_service = auth or UnifiedAuthService(oauth_config=cfg.oauth)
@@ -1637,7 +1648,7 @@ def create_cloud_app(
             storage_port=storage_port, db_monitor=db_monitor, guidance_router=guidance_router,
             model_router=model_router, rate_limiter=limiter, daily_cap_usd=daily_cap_usd,
             web_shell_dist=web_shell_dist, canvas_catalog=catalog, passcode_form=passcode_form,
-            require_anonymous_proof=require_anonymous_proof,
+            require_anonymous_proof=require_anonymous_proof, landing_html=landing_html, trip_meta=trip_meta,
         )
     )
     mcp = _canvas_mcp(catalog, link_registry)
@@ -1671,6 +1682,11 @@ def create_cloud_app(
     app.state.cloud_auth = auth_service
     app.state.short_links = link_registry
     app.state.copy_bridge = copy_bridge
+    if site_passcode_file is not None or site_passcode is not None:
+        from tripwright.platform.site_gate import SitePasscodeGateMiddleware
+
+        return SitePasscodeGateMiddleware(app, passcode_file=site_passcode_file,
+                                          passcode=site_passcode, signing_secret=site_gate_secret)
     return app
 
 

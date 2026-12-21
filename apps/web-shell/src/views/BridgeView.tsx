@@ -3,7 +3,7 @@ import { useLang } from '../i18n'
 import { copyText } from '../hostAdapter'
 import { bridgePack, bridgeIngest, bridgePending, bridgeReview, type ApiResult, type BridgePending } from '../api'
 
-export function BridgeView() {
+export function BridgeView({ tripId }: { tripId?: string } = {}) {
   const { t } = useLang()
   const [question, setQuestion] = useState('')
   const [promptText, setPromptText] = useState('')
@@ -23,6 +23,7 @@ export function BridgeView() {
   const [reload, setReload] = useState(0)
 
   function errorMessage(res: ApiResult<unknown>) {
+    if (tripId && res.errorKind === 'network') return t('网络不可达，请重试。', 'Network unavailable. Please retry.')
     if (res.errorKind === 'server') return t('服务端返回 ', 'Server returned ') + res.error
     if (res.errorKind === 'privacy') return t('隐私拦截，请移除敏感信息后重试。', 'Privacy block. Remove sensitive information and retry.')
     return null
@@ -32,7 +33,7 @@ export function BridgeView() {
     let active = true
     const refresh = () => setReload(n => n + 1)
     window.addEventListener('online', refresh)
-    void bridgePending().then(res => {
+    void bridgePending(tripId).then(res => {
       if (!active) return
       setQueueError(res.errorKind === 'network'
         ? t('网络不可达，离线演示期间无法加载云端待审项。', 'Offline demo. Cloud drafts are unavailable.')
@@ -45,7 +46,7 @@ export function BridgeView() {
       active = false
       window.removeEventListener('online', refresh)
     }
-  }, [reload])
+  }, [reload, tripId])
 
   const generatePack = async () => {
     setPacking(true)
@@ -54,7 +55,7 @@ export function BridgeView() {
     setPackError(null)
     setPackBlocked(false)
     setPackSource(null)
-    const res = await bridgePack(question)
+    const res = await bridgePack(question, tripId)
     setPacking(false)
     setPackSource(res.source)
     if (res.source === 'live' && !res.errorKind && queueError) setReload(n => n + 1)
@@ -79,7 +80,7 @@ export function BridgeView() {
     }
     setSubmitting(true)
     setNotice(null)
-    const res = await bridgeIngest(replyText)
+    const res = await bridgeIngest(replyText, tripId)
     const draft = res.data
     setIngestSource(draft?.status === 'pending_review' ? res.source : null)
     if (!draft) {
@@ -106,7 +107,7 @@ export function BridgeView() {
 
   const doReview = async (id: string, action: 'accept' | 'reject') => {
     if (!id.startsWith('local-')) {
-      const result = await bridgeReview(id, action)
+      const result = await bridgeReview(id, action, tripId)
       if (!result.data) {
         setNotice({ kind: 'err', text: errorMessage(result) ?? t('网络不可达，云端审核未确认。请重试。', 'Offline. Cloud review unconfirmed. Please retry.') })
         return

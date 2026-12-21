@@ -15,7 +15,7 @@
  * HTTP errors and malformed successes stay live failures. Privacy blocks never
  * produce copyable text or a pending draft. Only guest sessions use tab storage.
  */
-import { demoCanvases, demoCanvasBySlug, bridgeTripContext, bi } from './fixtures'
+import { demoCanvases, demoCanvasBySlug, bridgeTripContext, tripMeta, bi } from './fixtures'
 
 const BASE: string = (import.meta.env.VITE_API_BASE as string | undefined) ?? ''
 const guestKey = 'tripwright.guest.v1:' + BASE
@@ -68,7 +68,7 @@ async function requestJson<T>(path: string, init?: RequestInit, auth?: Session |
   try {
     const headers = new Headers(init?.headers)
     if (auth) headers.set('Authorization', 'Bearer ' + auth.token)
-    const res = await fetch(BASE + path, { ...init, headers, signal: controller.signal })
+    const res = await fetch(BASE + path, { ...init, credentials: 'same-origin', headers, signal: controller.signal })
     status = res.status
     if (status === 401 && auth && session === auth) setSession(null)
     const text = await res.text()
@@ -116,11 +116,15 @@ async function canvasSession() {
   return session
 }
 
-export async function loadCanvases(): Promise<ApiResult<typeof demoCanvases>> {
-  const res = await requestJson<typeof demoCanvases | { canvases?: typeof demoCanvases }>('/api/v1/canvases', undefined, await canvasSession())
+type TripMeta = Pick<typeof tripMeta, 'trip_id' | 'title' | 'dates'> & { start?: string; end?: string }
+type Catalog = ApiResult<typeof demoCanvases> & { tripMeta?: TripMeta }
+
+export async function loadCanvases(): Promise<Catalog> {
+  const res = await requestJson<typeof demoCanvases | { canvases?: typeof demoCanvases; trip_meta?: TripMeta }>('/api/v1/canvases', undefined, await canvasSession())
   const list = Array.isArray(res.data) ? res.data : res.data?.canvases
   if (res.ok && Array.isArray(list) && list.length > 0) {
-    return { data: list, source: 'live', status: res.status }
+    const meta = Array.isArray(res.data) ? undefined : res.data?.trip_meta
+    return { data: list, source: 'live', status: res.status, tripMeta: meta }
   }
   return { data: demoCanvases, source: 'demo', status: res.status }
 }
@@ -231,10 +235,10 @@ function normalizePendingItem(raw: Record<string, unknown>): BridgePending | nul
   return { id: id || 'blocked', createdAt, summary, items, status, warnings }
 }
 
-async function bridgeRequest(path: string, body?: Payload): Promise<HttpResult<Payload>> {
+async function bridgeRequest(path: string, body?: Payload, tripId?: string): Promise<HttpResult<Payload>> {
   const auth = await ensureSession()
   if (!('token' in auth)) return auth
-  const tid = encodeURIComponent(bridgeTripContext.trip_id)
+  const tid = encodeURIComponent(tripId ?? tripMeta.trip_id)
   return requestJson<Payload>(`/api/v1/copy-bridge/${tid}/${path}`, body ? {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   } : undefined, auth)
@@ -254,11 +258,12 @@ function failure<T>(res: HttpResult<Payload>, data: T): ApiResult<T> {
   }
 }
 
-export async function bridgePack(question: string): Promise<ApiResult<BridgePack>> {
-  const res = await bridgeRequest('export', { question, lang: 'zh' })
+export async function bridgePack(question: string, tripId?: string): Promise<ApiResult<BridgePack>> {
+  const res = await bridgeRequest('export', { question, lang: 'zh' }, tripId)
   const replyMarkers: [string, string] = [REPLY_BEGIN, REPLY_END]
   const empty = { promptText: '', charCount: 0, replyMarkers }
   if (res.status === null) {
+    if (tripId && tripId !== tripMeta.trip_id) return failure(res, empty)
     const { findings } = localPrivacyScan(question)
     return failure<BridgePack>(res, findings.length
       ? { ...empty, blocked: true, warnings: findings }
@@ -347,8 +352,8 @@ export function parseLocalReply(rawText: string): { items: BridgeItem[]; summary
 
 let localPendingSeq = 1
 
-export async function bridgeIngest(rawText: string): Promise<ApiResult<BridgePending | null>> {
-  const res = await bridgeRequest('import', { raw_text: rawText })
+export async function bridgeIngest(rawText: string, tripId?: string): Promise<ApiResult<BridgePending | null>> {
+  const res = await bridgeRequest('import', { raw_text: rawText }, tripId)
   const findings = res.status === null ? localPrivacyScan(rawText).findings : []
   if (privacyBlocked(res) || findings.length) {
     return failure<BridgePending>(res, {
@@ -360,6 +365,7 @@ export async function bridgeIngest(rawText: string): Promise<ApiResult<BridgePen
     const mapped = res.ok && res.data && normalizePendingItem(res.data)
     return mapped ? { data: mapped, source: 'live', status: res.status } : failure(res, null)
   }
+  if (tripId && tripId !== tripMeta.trip_id) return failure(res, null)
   const parsed = parseLocalReply(rawText)
   return failure<BridgePending>(res, {
     id: `local-${localPendingSeq++}`,
@@ -369,8 +375,8 @@ export async function bridgeIngest(rawText: string): Promise<ApiResult<BridgePen
   })
 }
 
-export async function bridgePending(): Promise<ApiResult<BridgePending[]>> {
-  const res = await bridgeRequest('pending')
+export async function bridgePending(tripId?: string): Promise<ApiResult<BridgePending[]>> {
+  const res = await bridgeRequest('pending', undefined, tripId)
   const list = Array.isArray(res.data) ? res.data : res.data?.pending
   if (!res.ok || privacyBlocked(res) || !Array.isArray(list)) return failure(res, [])
   const mapped = list
@@ -380,10 +386,10 @@ export async function bridgePending(): Promise<ApiResult<BridgePending[]>> {
   return { data: mapped, source: 'live', status: res.status }
 }
 
-export async function bridgeReview(id: string, action: 'accept' | 'reject'): Promise<ApiResult<{ reviewed: string; action: string } | null>> {
+export async function bridgeReview(id: string, action: 'accept' | 'reject', tripId?: string): Promise<ApiResult<{ reviewed: string; action: string } | null>> {
   const res = await bridgeRequest(`pending/${encodeURIComponent(id)}/review`, {
     decision: action === 'accept' ? 'approve' : 'reject',
-  })
+  }, tripId)
   if (!res.ok || privacyBlocked(res) || (res.data?.import_id ?? res.data?.reviewed) !== id) return failure(res, null)
   return { data: { reviewed: id, action }, source: 'live', status: res.status }
 }

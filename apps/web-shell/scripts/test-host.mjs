@@ -51,6 +51,21 @@ try {
   assert.equal((await api.loadCanvas('vienna-alps-demo')).source, 'demo')
   console.log('Telegram session, canvas fallback, pending list and HTTP 503 review failure OK')
 
+  const meta = { trip_id: 'sample-journey', title: { zh: '云朵岛', en: 'Cloud Isle' }, dates: '2031' }
+  globalThis.fetch = async (url, init) => {
+    assert.equal(init.credentials, 'same-origin')
+    if (url.endsWith('/canvases')) return Response.json({ canvases: [{ slug: 'journey' }], trip_meta: meta })
+    assert(url.startsWith('/api/v1/copy-bridge/sample-journey/'))
+    return Response.json({ prompt_text: 'sample', pending: [], import_id: 'draft', summary: 'test' })
+  }
+  const catalog = await api.loadCanvases()
+  assert.deepEqual(catalog.tripMeta, meta)
+  assert.equal((await api.bridgePack('test', meta.trip_id)).data.promptText, 'sample')
+  assert.equal((await api.bridgeIngest('test', meta.trip_id)).data.id, 'draft')
+  assert.deepEqual((await api.bridgePending(meta.trip_id)).data, [])
+  assert.equal((await api.bridgeReview('draft', 'accept', meta.trip_id)).data.reviewed, 'draft')
+  console.log('Live metadata, same-origin cookies and all four dynamic bridge paths OK')
+
   const tab = new Map()
   window.sessionStorage = {
     getItem: key => tab.get(key) ?? null,
@@ -77,6 +92,8 @@ try {
   console.log('Offline privacy masking and blocking for all seven categories OK')
 
   api.resetSessionForTest()
+  assert.equal((await api.bridgePack('train', meta.trip_id)).data.promptText, '')
+  assert.equal((await api.bridgeIngest('train', meta.trip_id)).data, null)
   const offline = await api.bridgePack('train')
   assert.equal(offline.source, 'demo')
   assert.equal(offline.errorKind, 'network')

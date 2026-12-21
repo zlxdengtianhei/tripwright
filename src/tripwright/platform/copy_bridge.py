@@ -177,7 +177,8 @@ def export_prompt_bundle(
     areas_raw = trip_summary.get("areas") or trip_summary.get("destinations") or []
     areas = ", ".join(str(a).strip() for a in areas_raw if str(a).strip()) if isinstance(areas_raw, list) else str(areas_raw).strip()
     travelers = trip_summary.get("travelers") or trip_summary.get("party") or ""
-    constraints = _format_list(trip_summary.get("constraints") or trip_summary.get("requirements") or [])
+    constraints = _format_list(trip_summary.get("constraints") or trip_summary.get("requirements") or [],
+                               max_items=15 if trip_summary.get("preview") else 12)
     days = _format_list(trip_summary.get("days") or [])
     open_items = _format_list(trip_summary.get("open_questions") or trip_summary.get("unverified") or [])
     question = user_question.strip()

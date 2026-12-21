@@ -21,8 +21,10 @@ from tripwright.platform.copy_bridge_store import open_copy_bridge_store
 from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
 from tripwright.platform.magic_delivery import StagingInboxDelivery
 from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter
+from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
 from tripwright.platform.valkey_limiter import create_rate_limiter
+from tripwright.platform.workspace_preview import load_workspace_preview
 from tripwright.ports.storage import open_store
 from tripwright.remote.config import RemoteConfig
 
@@ -69,7 +71,16 @@ def _port():
 
 
 def build_staging_app_from_env():
+    workspace = os.getenv("TRIPWRIGHT_WORKSPACE_TRIP_DIR")
+    gate_file = os.getenv("TRIPWRIGHT_SITE_PASSCODE_FILE")
+    passcode = read_site_passcode(Path(gate_file)) if gate_file else os.getenv("TRIPWRIGHT_SITE_PASSCODE")
+    local = (os.getenv("TRIPWRIGHT_ALLOW_UNPROTECTED_LOCAL") == "1"
+             and os.getenv("TRIPWRIGHT_HOST") in ("127.0.0.1", "::1"))
+    if workspace and not (passcode or "").strip() and not local:
+        raise ValueError("TRIPWRIGHT_SITE_PASSCODE_FILE is required when serving a workspace trip")
     directory = Path(os.getenv("TRIPWRIGHT_DATA_DIR", "~/.tripwright-cloud")).expanduser().resolve()
+    if workspace and directory.is_relative_to(Path(workspace).resolve()):
+        raise ValueError("Workspace and cloud storage must be separate")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     origin = os.getenv("TRIPWRIGHT_PUBLIC_ORIGIN") or f"http://127.0.0.1:{_port()}"
     origin = RemoteConfig(public_url=origin, data_dir=directory).public_url
@@ -82,7 +93,7 @@ def build_staging_app_from_env():
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
     models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}) if key else None
-    seed = os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
+    seed = not workspace and os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
     expose = seed and os.getenv("TRIPWRIGHT_EXPOSE_TOKEN_IN_STAGING") == "1"
     shell = os.getenv("TRIPWRIGHT_WEB_SHELL_DIST")
     registry = ShortLinkRegistry()
@@ -97,8 +108,9 @@ def build_staging_app_from_env():
             # Keep account mappings and merged guest revocations across JWT key reuse.
             identities = SQLiteIdentityStore(directory / "identities.sqlite")
             initializing.callback(identities.close)
+            signing_secret = _persistent_secret(directory, "signing_secret")
             auth = UnifiedAuthService(
-                identities, oauth_config=cfg.oauth, token_secret=_persistent_secret(directory, "signing_secret"),
+                identities, oauth_config=cfg.oauth, token_secret=signing_secret,
             )
             limiter = create_rate_limiter(valkey or "")
             if hasattr(limiter, "close"):
@@ -107,7 +119,18 @@ def build_staging_app_from_env():
         except Exception:
             raise RuntimeError("Cloud storage initialization failed") from None
 
+        preview = None
+        if workspace:
+            try:
+                preview = load_workspace_preview(Path(workspace), store, registry, bridge)
+            except Exception:
+                # YAML and model validation errors may include verbatim private input.
+                raise ValueError("Workspace preview failed validation") from None
+            catalog = preview.catalog
+
         def summary(user_id, trip_id):
+            if preview and trip_id == preview.trip_id:
+                return preview.summary
             if seed and trip_id == TRIP_ID:
                 snapshot = store.get("versions", OWNER, TRIP_ID)
                 return dict(trip_id=trip_id, title=snapshot["title"],
@@ -120,7 +143,11 @@ def build_staging_app_from_env():
             guidance_router=GuidanceRouter(load_pack()), model_router=models, trip_summary_provider=summary,
             web_shell_dist=Path(shell) if shell else None, canvas_catalog=catalog, passcode_form=True,
             require_anonymous_proof=True,
+            landing_html=preview.landing_html if preview else None,
+            trip_meta=preview.trip_meta if preview else None,
         )
+        outer = (SitePasscodeGateMiddleware(app, passcode=passcode, signing_secret=signing_secret)
+                 if passcode is not None else app)
         resources = initializing.pop_all()
 
     @asynccontextmanager
@@ -143,7 +170,7 @@ def build_staging_app_from_env():
     cloud_lifespan = app.router.lifespan_context
     app.router.lifespan_context = lifespan
     app.routes.extend([Route("/healthz", health), Route("/readyz", ready)])
-    return app
+    return outer
 
 
 def main():

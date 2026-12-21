@@ -34,6 +34,7 @@ export interface EvidenceEntry {
   url?: string
   claim?: string
   quote?: string
+  counts_as_checked?: boolean
   fetchedAt?: string
   stale?: boolean
 }
@@ -320,7 +321,7 @@ export interface GymCard {
   metroDirect: boolean
   hasShoeRental: boolean
   beginnerFriendly: boolean
-  entryPrice: { fareId: string | null; amountMinor: number; currency: string; evidenceId: string | null; stale: boolean; assumption: boolean }
+  entryPrice: { fareId: string | null; amountMinor: number; currency: string; evidenceId: string | null; stale: boolean; assumption: boolean } | null
   rentalPrice: { fareId: string | null; amountMinor: number; currency: string; evidenceId: string | null; stale: boolean; assumption: boolean } | null
   hoursText: string
   hoursEvidenceId: string

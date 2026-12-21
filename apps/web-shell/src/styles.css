@@ -31,6 +31,21 @@ html, body {
   overflow-wrap: break-word;
 }
 
+.topic-note { margin-top: 20px; white-space: pre-line; }
+.topic-scroll { overflow-x: auto; }
+.topic-table { width: 100%; border-collapse: collapse; background: var(--card); }
+.topic-table th, .topic-table td { text-align: left; vertical-align: top; padding: 12px; border-bottom: 1px solid var(--line); }
+.topic-table thead { background: var(--paper); }
+.topic-table th:first-child { white-space: nowrap; }
+.topic-table td { min-width: 7em; }
+.topic-table td:last-child { min-width: 16em; }
+@media (max-width: 640px) {
+  .topic-table thead { position: absolute; clip-path: inset(100%); width: 1px; overflow: hidden; }
+  .topic-table, .topic-table tbody, .topic-table tr, .topic-table th { display: block; }
+  .topic-table th { background: var(--paper); white-space: normal; }
+  .topic-table td, .topic-table td:last-child { display: grid; grid-template-columns: 4em minmax(0, 1fr); min-width: 0; overflow-wrap: anywhere; }
+  .topic-table td::before { content: attr(data-label); color: var(--ink-2); }
+}
 .shell { max-width: 1160px; margin: 0 auto; padding: 0 20px; min-height: 100vh; display: flex; flex-direction: column; }
 
 .num { font-variant-numeric: tabular-nums; }
@@ -97,6 +112,8 @@ main { flex: 1; padding: 22px 0 30px; }
 .day-row:first-of-type { border-top: 0; }
 .day-row.modified { background: #f0ede5; border-radius: 8px; }
 .day-meta { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 190px; flex-wrap: wrap; }
+.day-opts select { max-width: 100%; padding: 8px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); font: inherit; }
+.day-opts, .day-meta, .topbar-inner > *, .tab { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .day-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
 /* Scenario + gym cards */
