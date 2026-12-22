@@ -12,7 +12,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -24,6 +24,7 @@ from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
 import yaml
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute, Mount, Route
@@ -32,7 +33,9 @@ from starlette.types import ASGIApp
 from tripwright.genui.compiler import CanvasGuardError, CompiledPage, compile_pagedoc
 from tripwright.genui.directives import parse_markdown_directives
 from tripwright.guidance import GuidanceRouter, TopicTracker
+from tripwright.platform import pages
 from tripwright.platform.db_monitor import DatabaseMonitor
+from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
 from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDelivery
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, RateLimiterPort
@@ -50,6 +53,7 @@ from tripwright.platform.auth import (
     verify_telegram_init_data,
 )
 from tripwright.platform.copy_bridge import BridgePrivacyBlockedError, CopyBridge
+from tripwright.site.islands import with_language
 from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, PrivacyError, scan_text
 
 Visibility = Literal["public", "unlisted", "passcode"]
@@ -584,6 +588,15 @@ def _hosted_page_headers(visibility: Visibility, html_content: str = "") -> dict
     }
 
 
+def public_page(content: str) -> HTMLResponse:
+    return HTMLResponse(content, headers=_hosted_page_headers("public", content))
+
+
+def private_page(content: str, status_code: int = 200) -> HTMLResponse:
+    # same-origin, not no-referrer: a form post from a no-referrer page carries "Origin: null" and would be refused.
+    return HTMLResponse(content, status_code, headers={**_hosted_page_headers("passcode", content), "Referrer-Policy": "same-origin"})
+
+
 def _ensure_merge_hooks(auth: UnifiedAuthService, registry: ShortLinkRegistry, bridge: CopyBridge) -> None:
     existing = getattr(auth, "_merge_hooks", [])
     if registry.reassign_owner not in existing:
@@ -612,7 +625,7 @@ def build_cloud_routes(
     canvas_catalog: dict[str, CompiledPage] | None = None,
     passcode_form: bool = False,
     require_anonymous_proof: bool = True,
-    landing_html: str | None = None,
+    landing_html: Mapping[str, str] | None = None,
     trip_meta: dict[str, Any] | None = None,
     oauth_login: Any | None = None,
     trip_workspace: Any | None = None,
@@ -628,6 +641,7 @@ def build_cloud_routes(
     catalog = canvas_catalog if canvas_catalog is not None else {}
     monitor = db_monitor or (DatabaseMonitor(storage_port) if storage_port is not None else None)
     limiter = rate_limiter or InMemoryRateLimiter()
+    mcp_url = auth_service.oauth_config.normalized_resource
 
     def limited(endpoint, limit=60):
         @wraps(endpoint)
@@ -635,7 +649,7 @@ def build_cloud_routes(
             ip = request.client.host if request.client else "unknown"
             blocked = await quota(endpoint.__name__, ip, limit)
             if blocked is not None:
-                return blocked
+                return readable(request, blocked)
             return await endpoint(request)
         return handler
 
@@ -648,6 +662,24 @@ def build_cloud_routes(
         if not result.allowed:
             return JSONResponse({"error": "rate_limited"}, 429,
                                 headers={"Retry-After": str(result.reset_after_seconds)})
+
+    def readable(request: Request, response: Response) -> Response:
+        """The same refusal as a page when a person's browser asked for one; programs keep the JSON."""
+        if "text/html" not in request.headers.get("accept", ""):
+            return response
+        return private_page(pages.render_error(frame(request, path="/"), response.status_code), response.status_code)
+
+    def frame(request: Request, *, user_name: str | None = None, path: str | None = None) -> pages.Frame:
+        return pages.Frame(lang=negotiate(request), switch=switch_links(request, path=path), user_name=user_name,
+                           can_sign_in=oauth_login is not None)
+
+    def signed_in_name(request: Request) -> str | None:
+        """Who is reading a page that anyone may read."""
+        if oauth_login is None:
+            return None
+        claims, _ = oauth_login.authenticate_request(request)
+        user = auth_service.store.get_user(claims.user_id) if claims else None
+        return user.display_name if user else None
 
     def _login_redirect(request: Request) -> Response:
         next_target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
@@ -680,21 +712,24 @@ def build_cloud_routes(
 
     async def root(request):
         if require_login and trip_workspace is not None:
-            from tripwright.platform.oauth_login import private_headers
-            from tripwright.platform.trip_workspace import render_dashboard_html
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            user = auth_service.store.get_user(claims.user_id) if claims else None
+            if user is not None:
+                trips = await run_in_threadpool(trip_workspace.list_trips, claims.user_id)
+                return private_page(pages.render_dashboard(frame(request, user_name=user.display_name), trips))
+            if err is not None and err.status_code != 401:
+                return readable(request, err)
+        if landing_html is not None:
+            return public_page(landing_html[negotiate(request)])
+        demos = [("/t/" + page.slug, page.title) for page in published()]
+        demos += [("/t/" + page.slug, page.title) for page in catalog.values() if _needs_passcode(page, link_registry)]
+        return public_page(pages.render_home(frame(request), mcp_url=mcp_url, demos=demos))
 
-            claims, err = _require_workspace_user(request, required_scopes=("trip:read",), html_redirect=True)
-            if err is not None:
-                return err
-            user = auth_service.store.get_user(claims.user_id)
-            if user is None:
-                return _login_redirect(request)
-            trips = await run_in_threadpool(trip_workspace.list_trips, claims.user_id)
-            return HTMLResponse(render_dashboard_html(user.to_dict(), trips), headers=private_headers())
-        landing = _LANDING if landing_html is None else landing_html
-        if scan_text(landing, _default_hosting_policy()):
-            return PlainTextResponse("Unavailable", 503)
-        return HTMLResponse(landing, headers=_hosted_page_headers("public", landing))
+    async def example(request):
+        return public_page(pages.render_example(frame(request, user_name=signed_in_name(request))))
+
+    async def connect(request):
+        return public_page(pages.render_connect(frame(request, user_name=signed_in_name(request)), mcp_url=mcp_url))
 
     async def shell(request):
         if require_login and oauth_login is not None:
@@ -779,7 +814,7 @@ def build_cloud_routes(
             except WorkspaceError as exc:
                 return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
                                     headers=private_headers())
-            return JSONResponse(data, headers=private_headers())
+            return JSONResponse({**data, "signed_in": True}, headers=private_headers())
         result = {"canvases": [_canvas(page) for page in published()]}
         if trip_meta is not None:
             result["trip_meta"] = trip_meta
@@ -917,12 +952,12 @@ def build_cloud_routes(
                     request.query_params.get("trip") or None,
                 )
             except WorkspaceError as exc:
-                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
-                                    headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"})
+                return readable(request, JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                                      headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"}))
             if rendered_html is None:
-                return JSONResponse({"error": "not_found"}, status_code=404,
-                                    headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"})
-            return HTMLResponse(rendered_html, status_code=200, headers=_hosted_page_headers("passcode", rendered_html))
+                return readable(request, JSONResponse({"error": "not_found"}, status_code=404,
+                                                      headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"}))
+            return private_page(with_language(rendered_html, negotiate(request)))
         passcode = request.headers.get("x-tripwright-passcode") or request.query_params.get("passcode")
         if request.method == "POST":
             form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
@@ -931,17 +966,14 @@ def build_cloud_routes(
             page = await run_in_threadpool(link_registry.resolve, slug, passcode=passcode)
         except HostingError as exc:
             if passcode_form and exc.code == "passcode_required" and request.method == "GET":
-                return HTMLResponse(_PASSCODE_FORM, headers=_hosted_page_headers("passcode"))
-            return JSONResponse(
+                return private_page(pages.render_share_passcode(frame(request)))
+            return readable(request, JSONResponse(
                 {"error": exc.code, "detail": str(exc)},
                 status_code=exc.status_code,
                 headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"},
-            )
-        return HTMLResponse(
-            page.html_content,
-            status_code=200,
-            headers=_hosted_page_headers(page.visibility, page.html_content),
-        )
+            ))
+        content = with_language(page.html_content, negotiate(request))
+        return HTMLResponse(content, status_code=200, headers=_hosted_page_headers(page.visibility, content))
 
     async def auth_telegram(request: Request) -> Response:
         bot_token = cfg.resolve_telegram_bot_token()
@@ -1690,6 +1722,8 @@ def build_cloud_routes(
         Route("/oauth/authorize", oauth_authorize, methods=["GET", "POST"]),
         Route("/oauth/token", oauth_token, methods=["POST"]),
         Route("/", limited(root)),
+        Route("/example", limited(example)),
+        Route("/connect", limited(connect)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),
         Route("/t/{slug:str}", serve_short_link, methods=["GET", "POST"] if passcode_form else ["GET"]),
         Route("/api/v1/auth/magic/start", limited(magic_start, 5), methods=["POST"]),
@@ -1723,7 +1757,7 @@ def build_cloud_routes(
         routes += build_browser_auth_routes(oauth_login)
     if trip_workspace is not None:
         from tripwright.platform.oauth_login import private_headers
-        from tripwright.platform.trip_workspace import WorkspaceError, render_trip_detail_html
+        from tripwright.platform.trip_workspace import WorkspaceError
 
         async def api_list_trips(request: Request) -> Response:
             claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
@@ -1752,8 +1786,9 @@ def build_cloud_routes(
                     start=str(body.get("start") or "2027-02-08"),
                     end=str(body.get("end") or "2027-02-10"),
                     areas=areas or None,
-                    traveler_name=str(body.get("traveler_name") or "旅伴"),
+                    traveler_name=str(body.get("traveler_name") or ""),
                     initial_note=str(body.get("initial_note") or ""),
+                    lang=negotiate(request),
                 )
             except (AuthError, WorkspaceError) as exc:
                 return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
@@ -1795,64 +1830,66 @@ def build_cloud_routes(
                                     headers=private_headers())
             return JSONResponse(detail, status_code=200, headers=private_headers())
 
-        async def web_create_trip(request: Request) -> Response:
-            claims, err = _require_workspace_user(request, required_scopes=("trip:write",), html_redirect=True)
-            if err is not None:
-                return err
+        def web_page(action):
+            """A page of a signed-in traveler: find who asks, hand over, and answer a missing trip with a page."""
+            scope = "trip:read" if action is web_trip_detail else "trip:write"
+
+            @wraps(action)
+            async def handler(request: Request) -> Response:
+                claims, err = _require_workspace_user(request, required_scopes=(scope,), html_redirect=True)
+                if err is not None:
+                    return err if err.status_code < 400 else readable(request, err)
+                user = auth_service.store.get_user(claims.user_id)
+                if user is None:
+                    return _login_redirect(request)
+                try:
+                    return await action(request, user)
+                except WorkspaceError as exc:
+                    return private_page(pages.render_error(frame(request, user_name=user.display_name, path="/"), exc.status_code),
+                                        exc.status_code)
+            return handler
+
+        async def web_create_trip(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
-            areas = [s.strip() for s in fields.get("areas", "").split(",") if s.strip()]
+            lang = negotiate(request)
             try:
                 detail = await run_in_threadpool(
                     trip_workspace.create_trip,
-                    claims.user_id,
+                    user.user_id,
                     title=fields.get("title", ""),
-                    trip_id=fields.get("trip_id") or None,
-                    start=fields.get("start") or "2027-02-08",
-                    end=fields.get("end") or "2027-02-10",
-                    areas=areas or None,
-                    traveler_name=fields.get("traveler_name") or "旅伴",
-                    initial_note=fields.get("initial_note") or "",
+                    start=fields.get("start", ""),
+                    end=fields.get("end", ""),
+                    areas=[area.strip() for area in re.split("[,，、]", fields.get("areas", "")) if area.strip()],
+                    traveler_name=user.display_name,
+                    requirements=[line.strip() for line in fields.get("requirements", "").splitlines() if line.strip()],
+                    lang=lang,
                 )
             except WorkspaceError as exc:
-                return PlainTextResponse(str(exc), status_code=exc.status_code, headers=private_headers())
+                trips = await run_in_threadpool(trip_workspace.list_trips, user.user_id)
+                view = frame(request, user_name=user.display_name, path="/")
+                return private_page(pages.render_dashboard(view, trips, error=exc.code, values=fields), exc.status_code)
             return RedirectResponse(f"/trips/{detail['trip_id']}", status_code=303, headers=private_headers())
 
-        async def web_trip_detail(request: Request) -> Response:
-            claims, err = _require_workspace_user(request, required_scopes=("trip:read",), html_redirect=True)
-            if err is not None:
-                return err
-            user = auth_service.store.get_user(claims.user_id)
-            if user is None:
-                return _login_redirect(request)
+        async def web_trip_detail(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
-            try:
-                detail = await run_in_threadpool(trip_workspace.get_trip_detail, claims.user_id, tid)
-                await run_in_threadpool(trip_workspace.index.set_active, claims.user_id, tid)
-            except WorkspaceError as exc:
-                return PlainTextResponse(str(exc), status_code=exc.status_code, headers=private_headers())
-            return HTMLResponse(render_trip_detail_html(user.to_dict(), detail), headers=private_headers())
+            detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
+            await run_in_threadpool(trip_workspace.index.set_active, user.user_id, tid)
+            return private_page(pages.render_trip(frame(request, user_name=user.display_name), detail))
 
-        async def web_ai_edit_trip(request: Request) -> Response:
-            claims, err = _require_workspace_user(request, required_scopes=("trip:write",), html_redirect=True)
-            if err is not None:
-                return err
+        async def web_edit_trip(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
             tid = request.path_params["trip_id"]
+            names = ("instruction", "day_date", "new_title", "add_block_text", "block_start", "add_requirement",
+                     "topic_title", "topic_body", "remove_block")
             try:
-                await run_in_threadpool(
-                    trip_workspace.ai_edit_trip,
-                    claims.user_id,
-                    tid,
-                    instruction=fields.get("instruction", ""),
-                    day_date=fields.get("day_date") or None,
-                    new_title=fields.get("new_title") or None,
-                    add_block_text=fields.get("add_block_text") or None,
-                    add_requirement=fields.get("add_requirement") or None,
-                    topic_title=fields.get("topic_title") or None,
-                    topic_body=fields.get("topic_body") or None,
-                )
+                await run_in_threadpool(trip_workspace.ai_edit_trip, user.user_id, tid,
+                                        **{name: fields.get(name) or None for name in names}, lang=negotiate(request))
             except WorkspaceError as exc:
-                return PlainTextResponse(str(exc), status_code=exc.status_code, headers=private_headers())
+                if exc.status_code == 404:
+                    raise
+                detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
+                view = frame(request, user_name=user.display_name, path=f"/trips/{tid}")
+                return private_page(pages.render_trip(view, detail, error=exc.code, values=fields), exc.status_code)
             return RedirectResponse(f"/trips/{tid}", status_code=303, headers=private_headers())
 
         routes += [
@@ -1860,9 +1897,9 @@ def build_cloud_routes(
             Route("/api/v1/trips", limited(api_create_trip, 30), methods=["POST"]),
             Route("/api/v1/trips/{trip_id:str}", limited(api_get_trip), methods=["GET"]),
             Route("/api/v1/trips/{trip_id:str}/ai-edit", limited(api_ai_edit_trip, 30), methods=["POST"]),
-            Route("/trips/new", limited(web_create_trip, 30), methods=["POST"]),
-            Route("/trips/{trip_id:str}", limited(web_trip_detail), methods=["GET"]),
-            Route("/trips/{trip_id:str}/ai-edit", limited(web_ai_edit_trip, 30), methods=["POST"]),
+            Route("/trips/new", limited(web_page(web_create_trip), 30), methods=["POST"]),
+            Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail)), methods=["GET"]),
+            Route("/trips/{trip_id:str}/ai-edit", limited(web_page(web_edit_trip), 30), methods=["POST"]),
         ]
     return routes
 
@@ -1888,7 +1925,7 @@ def create_cloud_app(
     passcode_form: bool = False,
     require_anonymous_proof: bool = True,
     legacy_remote_app: ASGIApp | None = None,
-    landing_html: str | None = None,
+    landing_html: Mapping[str, str] | None = None,
     trip_meta: dict[str, Any] | None = None,
     site_passcode_file: Path | None = None,
     site_passcode: str | None = None,
@@ -1946,7 +1983,20 @@ def create_cloud_app(
             await stack.enter_async_context(mcp.router.lifespan_context(mcp))
             yield
 
-    app = Starlette(routes=routes, lifespan=lifespan)
+    async def not_found(request, _exc):
+        if "text/html" not in request.headers.get("accept", ""):
+            return PlainTextResponse("Not Found", 404)
+        view = pages.Frame(negotiate(request), switch_links(request, path="/"), can_sign_in=oauth_login is not None)
+        return private_page(pages.render_error(view, 404), 404)
+
+    async def broken(request, _exc):
+        if "text/html" not in request.headers.get("accept", ""):
+            return PlainTextResponse("Internal Server Error", 500)
+        view = pages.Frame(negotiate(request), can_sign_in=oauth_login is not None)
+        return private_page(pages.render_error(view, 500), 500)
+
+    app = Starlette(routes=routes, lifespan=lifespan, exception_handlers={404: not_found, 500: broken},
+                    middleware=[Middleware(LanguageMiddleware)])
     app.state.storage_port = storage_port
     app.state.rate_limiter = limiter
     app.state.canvas_catalog = catalog
@@ -1963,40 +2013,6 @@ def create_cloud_app(
     return app
 
 
-_LANDING = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>冬日五日行 · TripWright Cloud</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f6f7f1;color:#123836;font:17px/1.65 system-ui,sans-serif}
-main{width:min(90%,960px);margin:auto;padding:5vh 0}header,footer{display:flex;align-items:center;
-justify-content:space-between;gap:12px;flex-wrap:wrap}a{color:inherit;text-underline-offset:.25em}
-section{margin:2em 0 1em;padding:clamp(22px,6vw,68px);background:#114b47;color:white;border-radius:20px}
-h1{font-size:clamp(30px,5vw,56px);line-height:1.2;letter-spacing:-.03em;margin:.4em 0}
-small{color:#b4edcf;letter-spacing:.08em}p{max-width:32em}section a{display:inline-block;
-background:#f7d58d;color:#143735;padding:.7em 1.2em;border-radius:10px;font-weight:bold}
-nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:16px}
-nav a{background:white;border:1px solid #d6e0d9;border-radius:16px;padding:24px;text-decoration:none}
-strong{font-size:1.2em;display:block;margin-bottom:.6em;text-decoration:underline}
-a:hover,a:focus-visible{outline:3px solid #ce8533;outline-offset:3px}footer{margin-top:2em;font-size:.9em}
-</style></head><body><main><header><b>TripWright Cloud</b><a href="/app/">打开行程应用 ↗</a></header>
-<section><small>虚构行程　2027 年 2 月 8–12 日</small>
-<h1>维也纳抱石<br>与阿尔卑斯双雪场</h1>
-<p>跟 Lina 和 Jonas 去滑雪。试着把一天的雪道换成市区岩壁，看看两个人能省下多少门票和雪具租金。</p>
-<a href="/t/vienna-alps-demo">调整每日行程与预算 →</a></section>
-<nav aria-label="行程专题">
-<a href="/t/vienna-bouldering"><strong>选一家抱石馆</strong>比较三家场馆的难度、交通与租鞋费用。</a>
-<a href="/t/evidence-graph"><strong>追溯票价依据</strong>查看旅伴的需求、每天的安排和待核项目。</a>
-<a href="/t/passcode-demo"><strong>打开旅伴集合卡</strong>用演示口令 <code>alps2027</code> 体验受保护的分享页。</a>
-</nav><footer>所有旅伴、场馆与报价均为虚构。<a href="/api/v1/canvases">公开画布 JSON</a></footer>
-</main></body></html>"""
-
-_PASSCODE_FORM = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>旅伴集合卡</title>
-<main style="margin:12vh auto;max-width:26em;padding:2em;font:18px system-ui;color:#114b47">
-<h1>旅伴集合卡</h1><form method="post"><label>输入分享口令
-<input type="password" name="passcode" required autocomplete="off"></label>
-<button>查看行程</button></form></main></html>"""
-
-
 def _public_page(page: CompiledPage, registry: ShortLinkRegistry) -> bool:
     link = registry.get(page.slug)
     if not page.public_share or not link or link.visibility != "public":
@@ -2008,6 +2024,11 @@ def _public_page(page: CompiledPage, registry: ShortLinkRegistry) -> bool:
     except HostingError:
         return False
     return True
+
+
+def _needs_passcode(page: CompiledPage, registry: ShortLinkRegistry) -> bool:
+    link = registry.get(page.slug)
+    return link is not None and link.visibility == "passcode"
 
 
 def _canvas(page: CompiledPage, *, detail=False) -> dict:

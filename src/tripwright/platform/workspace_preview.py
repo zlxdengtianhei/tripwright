@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import html
 import json
 import re
 import unicodedata
@@ -14,8 +13,10 @@ from typing import Any
 from tripwright.genui.compiler import CompiledPage, compile_pagedoc
 from tripwright.genui.evidence_graph import _is_ai_noise, build_evidence_graph
 from tripwright.genui.guard import PriceLedger
+from tripwright.platform import pages
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.hosting import ShortLinkRegistry
+from tripwright.platform.locale import LANGUAGES
 from tripwright.platform.workspace_source import (
     WorkspaceSource, iso_date, price_rows, sanitize_private_text,
 )
@@ -32,7 +33,7 @@ class WorkspacePreviewResult:
     owner: str
     trip_meta: dict[str, Any]
     catalog: dict[str, CompiledPage]
-    landing_html: str
+    landing_html: dict[str, str]  # one per language
     privacy_report: dict[str, int]
     summary: dict[str, Any]
 
@@ -275,18 +276,18 @@ class _Projection:
     def documents(self, slug, people, snapshot):
         schedule = [dict(id=f"row{i}", label=date, cells=dict(area=area, theme=title, detail=detail))
                     for i, (date, title, area, detail, _) in enumerate(self.rows)]
-        columns = [dict(key=k, label=v) for k, v in (("area", "区域"), ("theme", "主题"), ("detail", "行程要点"))]
+        columns = [dict(key=k, label=v) for k, v in (("area", _both("区域", "Area")), ("theme", _both("主题", "Theme")), ("detail", _both("行程要点", "Plan")))]
         return [
             self._budget(slug, people),
-            dict(slug=slug + "-spots", title="地点与场馆", kind="topic", summary="对照票种、营业时间与来源，出发前请复查。",
-                 blocks=[dict(type="spot_cards", cards=self.cards, title="地点速览") if self.cards
-                         else dict(type="markdown_note", body="暂无票价或开放时间记录。")]),
-            dict(slug=slug + "-schedule", title="每日行程", kind="topic", summary="按日期查看主要安排和待订票务。",
-                 blocks=[dict(type="comparison_table", title="逐日安排", columns=columns, rows=schedule),
-                         dict(type="markdown_note", title="待订与现场购票",
-                              body="\n".join(self.reminders) or "暂无待订记录。")]),
-            dict(slug=slug + "-evidence", title="需求与证据", kind="graph", summary="同主题的安排可联动查看，只有明确关联的需求才计为已满足。",
-                 blocks=[dict(type="evidence_graph", title="核验记录", graph=_preview_graph(snapshot))]),
+            dict(slug=slug + "-spots", title=_both("地点与场馆", "Places"), kind="topic", summary=_both("对照票种、营业时间与来源，出发前请复查。", "Tickets, opening hours and sources. Check again before you go."),
+                 blocks=[dict(type="spot_cards", cards=self.cards, title=_both("地点速览", "At a glance")) if self.cards
+                         else dict(type="markdown_note", body=_both("暂无票价或开放时间记录。", "No prices or opening hours recorded yet."))]),
+            dict(slug=slug + "-schedule", title=_both("每日行程", "Day by day"), kind="topic", summary=_both("按日期查看主要安排和待订票务。", "The plan by date, and what is left to book."),
+                 blocks=[dict(type="comparison_table", title=_both("逐日安排", "Each day"), columns=columns, rows=schedule),
+                         dict(type="markdown_note", title=_both("待订与现场购票", "To book, or buy there"),
+                              body="\n".join(self.reminders) or _both("暂无待订记录。", "Nothing left to book."))]),
+            dict(slug=slug + "-evidence", title=_both("要求与出处", "Requests and sources"), kind="graph", summary=_both("每条要求用在哪里，每个事实从哪里来。", "Where each request is met, and where each fact comes from."),
+                 blocks=[dict(type="evidence_graph", title=_both("逐条对照", "Line by line"), graph=_preview_graph(snapshot))]),
         ]
 
     def _budget(self, slug, people):
@@ -305,27 +306,31 @@ class _Projection:
             options = sorted(active, key=lambda f: (f != default, f not in matches,
                                                      self.categories[f] != category, -frequency[f]))[:6]
             choices = [dict(id=f, label=self.fares[f]["label"], fare_id=f) for f in options]
-            choices.append(dict(id="rest", label="当日休息 / 不计费", assumption_key="rest"))
+            choices.append(dict(id="rest", label=_both("当日休息 / 不计费", "Rest day / no cost"), assumption_key="rest"))
             days.append(dict(day=date, label=title, control_key=f"day{len(days)}",
                              default_option=default, options=choices))
-        controls = [dict(key="people", label="同行人数", type="slider", default=min(6, max(1, people)), min=1, max=6)]
+        controls = [dict(key="people", label=_both("同行人数", "People"), type="slider", default=min(6, max(1, people)), min=1, max=6)]
         terms = [d["control_key"] for d in days]
         rental = next((fid for fid in self.rentals if "雪具日租" in self.fares[fid]["label"]), None)
         if not rental:
             rental = next((f for f in self.rentals if not re.search("周租|week", self.fares[f]["label"])), None)
         if rental:
             controls.append(dict(key="rental_days", type="slider", default=0, min=0, max=len(self.plan),
-                                 label=self.fares[rental]["label"] + " · 天数"))
+                                 label=_both(self.fares[rental]["label"] + " · 天数", self.fares[rental]["label"] + " · days")))
             terms.append("rental_days * " + rental)
         total = "people * (" + " + ".join(terms) + ")"
         lines = [dict(fare_id=fid, label=fare["label"]) for fid, fare in self.fares.items()]
-        return dict(slug=slug, title="活动预算", kind="module", controls=controls,
-                    summary="每天选一项，合计只算所选费用。下方列出可参考的单价，估算项请复核。",
-                    assumptions=dict(rest=dict(label="休息", amount_minor=0, currency=self.currency)),
+        return dict(slug=slug, title=_both("活动预算", "Budget"), kind="module", controls=controls,
+                    summary=_both("每天选一项，合计只算所选费用。下方列出可参考的单价，估算项请复核。", "Pick one item a day; the total counts only what you pick. Unit prices are below; check the estimates."),
+                    assumptions=dict(rest=dict(label=_both("休息", "Rest"), amount_minor=0, currency=self.currency)),
                     formulas=dict(total=total),
-                    blocks=[dict(type="budget_calc", title="按天选活动", daily_defaults=days,
+                    blocks=[dict(type="budget_calc", title=_both("按天选活动", "Pick by day"), daily_defaults=days,
                                  currency=self.currency, winner_mode="none",
-                                 scenarios=[dict(id="trip", label="全员合计", formula_ref="total", breakdown=lines)])])
+                                 scenarios=[dict(id="trip", label=_both("全员合计", "Total for everyone"), formula_ref="total", breakdown=lines)])])
+
+
+def _both(zh: str, en: str) -> dict[str, str]:
+    return {"zh": zh, "en": en}
 
 
 def _opaque_hex(value: str) -> str:
@@ -333,23 +338,9 @@ def _opaque_hex(value: str) -> str:
     return value.translate(str.maketrans("0123456789", "ghijklmnop"))
 
 
-def _landing(meta, pages):
-    links = "".join(f'<a href="/t/{page.slug}"><strong>{html.escape(page.title["zh"])}</strong>'
-                    f'<br>{html.escape(page.render_ir["summary"]["zh"])}</a>' for page in pages)
-    title = html.escape(meta["title"]["zh"])
-    version_tag = f" · {html.escape(meta['version_label'])}" if meta.get("version_label") else ""
-    return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · TripWright</title>
-<style>body{{margin:0 auto;padding:24px;max-width:880px;color:#1f3a52;background:#f5f3ee;
-font:16px/1.55 system-ui;overflow-wrap:anywhere}}header{{display:flex;justify-content:space-between}}
-button,a{{font:inherit;cursor:pointer;color:inherit}}button{{border:none;background:none;text-decoration:underline}}
-nav{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;margin:24px 0}}
-a{{display:inline-block;background:white;border-radius:10px;border:1px solid #ddd7cc;text-decoration:none;padding:18px}}
-a:hover,a:focus{{border-color:#b85a2b}}strong{{font-size:20px}}main>a{{color:white;background:#1f3a52}}
-p{{color:#5a6a78}}</style><header><strong>TripWright</strong>
-<form method="post" action="/_gate/logout"><button>退出锁定</button></form></header>
-<main><p>私有口令预览 · 仅限本人查看{version_tag}</p><h1>{title}</h1><p>{html.escape(meta['dates'])}</p>
-<a href="/app/">打开互动行程 →</a><nav>{links}</nav></main></html>"""
+def _landing(meta, canvases, lang):
+    listed = [(page.slug, page.title, page.render_ir["summary"]) for page in canvases]
+    return pages.render_private_overview(pages.Frame(lang, {code: f"/?lang={code}" for code in LANGUAGES}), meta, listed)
 
 
 def _audit(value):
@@ -367,7 +358,7 @@ def load_workspace_preview(trip_dir: Path, store: StoragePort, registry: ShortLi
     key = str(source.trip.get("id") or trip_dir.name).encode()
     slug = "trip-" + _opaque_hex(hashlib.sha256(key).hexdigest()[:12])
     owner = "workspace-preview"
-    title = source.clean(source.trip.get("title")) or "我的行程"
+    title = source.clean(source.trip.get("title")) or _both("我的行程", "My trip")
     start = iso_date(source.trip.get("start")) or iso_date(source.days[0]["date"])
     end = iso_date(source.trip.get("end")) or iso_date(source.days[-1]["date"])
     meta = dict(trip_id=slug, title=dict(zh=title, en=title), start=start, end=end, dates=f"{start} – {end}")
@@ -384,17 +375,17 @@ def load_workspace_preview(trip_dir: Path, store: StoragePort, registry: ShortLi
     for record in ledger.evidence.values():
         record["fetchedAt"] = record.get("fetched_at")
     docs = projection.documents(slug, len(source.trip.get("people") or []), snapshot)
-    pages = [compile_pagedoc(doc, ledger, trip_snapshot=snapshot, trip_id=slug) for doc in docs]
-    rendered = render_canvas_pages(pages, trip_meta=meta)
-    landing = _landing(meta, pages)
+    canvases = [compile_pagedoc(doc, ledger, trip_snapshot=snapshot, trip_id=slug) for doc in docs]
+    rendered = render_canvas_pages(canvases, trip_meta=meta)
+    landing = {lang: _landing(meta, canvases, lang) for lang in LANGUAGES}
     _audit(landing)
     content = {}
-    for page in pages:
+    for page in canvases:
         body = rendered[page.slug + ".html"].replace('href="index.html"', 'href="/"')
         # The island uses this opaque version solely to scope local overrides.
         body = body.replace(f'data-spec-hash="{page.spec_hash}"',
                             f'data-spec-hash="{_opaque_hex(page.spec_hash)}"', 1)
-        for other in pages:
+        for other in canvases:
             body = body.replace(f'href="{other.slug}.html"', f'href="/t/{other.slug}"')
         _audit(body)
         _audit(page.render_ir)
@@ -403,16 +394,16 @@ def load_workspace_preview(trip_dir: Path, store: StoragePort, registry: ShortLi
     summary = dict(trip_id=slug, title=title, dates=meta["dates"], preview=True,
                    constraints=[item["text"] for item in snapshot["items"][:15]])
     bridge.export_prompt_bundle(summary)
-    if any(registry.get(page.slug) for page in pages):
+    if any(registry.get(page.slug) for page in canvases):
         raise ValueError("Preview catalog is already registered")
     with store.transaction():
         store.put("versions", owner, snapshot)
-        for page in pages:
+        for page in canvases:
             store.put("canvases", owner, dict(id=page.slug, slug=page.slug, trip_id=slug,
                                                title=page.title, render_ir=page.render_ir))
-    for page in pages:
+    for page in canvases:
         registry.register(slug=page.slug, title=page.title["zh"], trip_id=slug, owner_user_id=owner,
                           html_content=content[page.slug], visibility="public")
     report = dict(public_hits=0, redacted_hits=0, days=len(source.days), fares=len(projection.fares),
                   spots=len(projection.cards), items=len(snapshot["items"]), evidence=len(snapshot["evidence"]))
-    return WorkspacePreviewResult(slug, owner, meta, {p.slug: p for p in pages}, landing, report, summary)
+    return WorkspacePreviewResult(slug, owner, meta, {p.slug: p for p in canvases}, landing, report, summary)

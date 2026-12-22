@@ -14,7 +14,7 @@ from tripwright.platform.site_gate import SitePasscodeGateMiddleware
 def gate(tmp_path):
     password = secrets.token_urlsafe(24)
     (tmp_path / "index.html").write_text("private-shell")
-    app = create_cloud_app(site_passcode=password, landing_html="private-landing", web_shell_dist=tmp_path)
+    app = create_cloud_app(site_passcode=password, landing_html={"zh": "private-landing", "en": "private-landing"}, web_shell_dist=tmp_path)
     with TestClient(app, follow_redirects=False) as client:
         yield client, password
 
@@ -35,7 +35,7 @@ def test_whole_site(gate):
         if path.startswith(("/api/", "/mcp", "/oauth/", "/admin/")):
             assert response.json() == {"error": "site_passcode_required"}
         else:
-            assert "TripWright 私有预览" in response.text
+            assert 'name="passcode"' in response.text
     private(client.head("/healthz"), 401)
     private(client.post("/healthz"), 401)
     assert client.post("/").json()["error"] == "site_passcode_required"

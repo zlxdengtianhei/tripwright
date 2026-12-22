@@ -12,7 +12,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import html
 import json
 import re
 import secrets
@@ -28,6 +27,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from tripwright.platform import pages
 from tripwright.platform.auth import (
     AuthError,
     TokenClaims,
@@ -35,6 +35,7 @@ from tripwright.platform.auth import (
     extract_bearer_token,
     unauthorized_response,
 )
+from tripwright.platform.locale import LANGUAGES, negotiate
 
 SESSION_COOKIE_NAME = "tw_session"
 _STATE_TTL_S = 600
@@ -552,85 +553,24 @@ def _is_secure_request(request: Request) -> bool:
     return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
 
 
-def _render_login_html(service: OAuthLoginService, *, next_path: str, error_msg: str = "") -> str:
-    e = html.escape
-    safe_next = safe_next_path(next_path)
-    err_html = f'<p role="alert" class="err">{e(error_msg)}</p>' if error_msg else ""
-    local = service.providers.get("dev_local")
-    local_block = ""
-    if local and local.configured():
-        local_block = f"""
-        <section class="card local-card">
-          <h2>本机联调测试身份（127.0.0.1 专用）</h2>
-          <p class="muted">走完整 OAuth state + PKCE + 签名会话 Cookie 通路，不依赖公网域名与第三方应用。不同账号的数据按 <code>owner_id</code> 严格隔离。</p>
-          <div class="quick-row">
-            <form method="post" action="/auth/oauth/dev_local/start">
-              <input type="hidden" name="next" value="{e(safe_next)}">
-              <input type="hidden" name="account_id" value="alice">
-              <input type="hidden" name="display_name" value="Alice (测试账号 A)">
-              <button type="submit" class="btn primary" data-test-login="alice">以 Alice 登录（测试账号 A）</button>
-            </form>
-            <form method="post" action="/auth/oauth/dev_local/start">
-              <input type="hidden" name="next" value="{e(safe_next)}">
-              <input type="hidden" name="account_id" value="bob">
-              <input type="hidden" name="display_name" value="Bob (测试账号 B)">
-              <button type="submit" class="btn secondary" data-test-login="bob">以 Bob 登录（测试账号 B）</button>
-            </form>
-          </div>
-          <form method="post" action="/auth/oauth/dev_local/start" class="custom-form">
-            <input type="hidden" name="next" value="{e(safe_next)}">
-            <label>或输入自定义测试账号 ID（字母/数字）
-              <input name="account_id" pattern="[a-z0-9][a-z0-9._-]*" placeholder="demo-traveler" required>
-            </label>
-            <label>显示名
-              <input name="display_name" placeholder="测试旅伴">
-            </label>
-            <button type="submit" class="btn">测试身份登录</button>
-          </form>
-        </section>"""
-
-    ext_rows = []
-    for key in ("github", "google", "wechat_open"):
-        p = service.providers.get(key)
-        if not p:
-            continue
-        if p.configured():
-            ext_rows.append(
-                f'<li><a class="btn" href="/auth/oauth/{e(p.name)}/start?{urlencode({"next": safe_next})}">'
-                f'使用 {e(p.display_name)} 登录</a></li>'
-            )
-        else:
-            ext_rows.append(
-                f'<li class="disabled"><strong>{e(p.display_name)}</strong>'
-                f'<span class="muted"> — {e(p.status_note())}</span></li>'
-            )
-
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>登录 · TripWright 独立云工作台</title>
-<style>
-*{{box-sizing:border-box}}body{{margin:0;background:#f5f3ee;color:#1f3a52;font:16px/1.6 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}}
-main{{max-width:640px;margin:6vh auto;padding:20px}}h1{{margin:0 0 8px;font-size:28px}}h2{{margin:0 0 8px;font-size:18px}}
-.card{{background:#fff;border:1px solid #ddd7cc;border-radius:12px;padding:20px;margin:16px 0}}
-.muted{{color:#5a6a78;font-size:14px}}.err{{background:#fef3f2;color:#b42318;border:1px solid #fecdca;padding:10px 12px;border-radius:8px}}
-.quick-row{{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}}.custom-form{{display:grid;gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid #eee7dc}}
-label{{display:grid;gap:4px;font-size:14px;font-weight:600}}input{{padding:10px 12px;border:1px solid #cfc7ba;border-radius:8px;font:inherit}}
-.btn{{display:inline-block;padding:10px 16px;border-radius:8px;border:1px solid #1f3a52;background:#fff;color:#1f3a52;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}}
-.btn.primary{{background:#1f3a52;color:#fff}}.btn.secondary{{background:#eaf1f4}}
-ul{{list-style:none;padding:0;margin:10px 0;display:grid;gap:8px}}li.disabled{{padding:10px 12px;border-radius:8px;background:#f8f6f2;border:1px dashed #d5cdc0;font-size:14px}}
-</style></head><body><main>
-<h1>TripWright 登录</h1>
-<p class="muted">登录后仅可查看和编辑本人创建的私有行程与交互画布（阶段 7 账户隔离底座）。</p>
-{err_html}{local_block}
-<section class="card"><h2>第三方 OAuth 登录（待绑定凭据）</h2><ul>{''.join(ext_rows)}</ul></section>
-</main></body></html>"""
+def _render_login_html(service: OAuthLoginService, request: Request, *, next_path: str, error: str = "") -> str:
+    """The sign-in page. ``error`` is an error code; the page has the sentence for it."""
+    ready = {name: provider for name, provider in service.providers.items() if provider.configured()}
+    query = urlencode({"next": safe_next_path(next_path)})
+    return pages.render_login(
+        pages.Frame(negotiate(request), {lang: f"/auth/login?{query}&lang={lang}" for lang in LANGUAGES}, can_sign_in=True),
+        providers=[(name, provider.display_name) for name, provider in ready.items() if name != LocalTestIdentityProvider.name],
+        next_path=safe_next_path(next_path),
+        error=error,
+        test_accounts=LocalTestIdentityProvider.name in ready,
+    )
 
 
 def build_browser_auth_routes(service: OAuthLoginService) -> list[Route]:
     async def login_page(request: Request) -> Response:
         next_path = safe_next_path(request.query_params.get("next"))
-        err = request.query_params.get("error", "")[:120]
-        return HTMLResponse(_render_login_html(service, next_path=next_path, error_msg=err), headers=private_headers())
+        err = request.query_params.get("error", "")
+        return HTMLResponse(_render_login_html(service, request, next_path=next_path, error=err), headers=private_headers())
 
     async def oauth_start(request: Request) -> Response:
         provider = request.path_params["provider"]
@@ -655,7 +595,7 @@ def build_browser_auth_routes(service: OAuthLoginService) -> list[Route]:
                 return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
                                     headers=private_headers())
             return HTMLResponse(
-                _render_login_html(service, next_path=next_path, error_msg=str(exc)),
+                _render_login_html(service, request, next_path=next_path, error=exc.code),
                 status_code=exc.status_code,
                 headers=private_headers(),
             )
@@ -672,7 +612,7 @@ def build_browser_auth_routes(service: OAuthLoginService) -> list[Route]:
                 return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
                                     headers=private_headers())
             return HTMLResponse(
-                _render_login_html(service, next_path="/", error_msg=str(exc)),
+                _render_login_html(service, request, next_path="/", error=exc.code),
                 status_code=exc.status_code,
                 headers=private_headers(),
             )

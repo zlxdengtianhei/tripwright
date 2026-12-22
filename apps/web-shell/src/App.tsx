@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { LangContext, pickBi, type Lang } from './i18n'
-import { getHostBadge, getInitialSlug } from './hostAdapter'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { LangContext, detectLang, pickBi, saveLang, type Lang } from './i18n'
+import { getInitialSlug } from './hostAdapter'
 import { loadCanvas, loadCanvases } from './api'
 import { tripMeta, demoCanvasBySlug, type EvidenceEntry } from './fixtures'
 import { BudgetView } from './views/BudgetView'
@@ -12,21 +12,10 @@ import { TopicDocView, type TopicBlock } from './views/TopicDocView'
 
 type Canvas = Record<string, unknown>
 type Catalog = Awaited<ReturnType<typeof loadCanvases>>
-const bridgeTab = { slug: 'copy-bridge', title: { zh: 'CopyBridge', en: 'CopyBridge' } }
-
-function subscribeHost(refresh: () => void) {
-  window.addEventListener('hostchange', refresh)
-  return () => window.removeEventListener('hostchange', refresh)
-}
+const bridgeTab = { slug: 'copy-bridge', title: { zh: '问别的 AI', en: 'Ask another AI' } }
 
 export function App() {
-  const [lang, setLangState] = useState<Lang>(() => {
-    try {
-      return window.localStorage.getItem('tw-lang') === 'en' ? 'en' : 'zh'
-    } catch {
-      return 'zh'
-    }
-  })
+  const [lang, setLangState] = useState<Lang>(detectLang)
   const [requested, setTab] = useState(getInitialSlug)
   const [loaded, setLoaded] = useState<{ tab: string; data: Canvas | null } | null>(null)
   const [catalog, setCatalog] = useState<Catalog | null>(null)
@@ -42,10 +31,8 @@ export function App() {
   const canvas = loaded?.tab === tab ? loaded.data : undefined
 
   const setLang = useCallback((next: Lang) => {
+    saveLang(next)
     setLangState(next)
-    try {
-      window.localStorage.setItem('tw-lang', next)
-    } catch { /* storage may be unavailable */ }
   }, [])
 
   const t = useCallback((zh: string, en: string) => (lang === 'zh' ? zh : en), [lang])
@@ -78,9 +65,20 @@ export function App() {
     return () => { active = false }
   }, [tab, catalog, source])
 
-  const hostBadge = useSyncExternalStore(subscribeHost, getHostBadge)
+  const tripTitle = pickBi(meta.title, lang)
+  useEffect(() => {
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+    document.title = catalog ? `${tripTitle} · TripWright` : 'TripWright'
+  }, [lang, catalog, tripTitle])
+
+  const door = catalog?.status !== 401 ? null
+    : catalog.locked ? '/_gate/unlock?next=/app/'
+    : `/auth/login?next=${encodeURIComponent('/app/' + window.location.search)}`
+  useEffect(() => { if (door) window.location.replace(door) }, [door])
+
   if (!catalog) return <Loading t={t} />
-  if (catalog.status === 401) return <a href="/_gate/unlock?next=/app/">{t('重新解锁', 'Unlock')}</a>
+  if (door) return <p className="shell"><a href={door}>{t('请先登录', 'Please sign in')}</a></p>
+  if (catalog.noTrips) return <p className="shell"><a href="/">{t('还没有行程，先去建一趟', 'No trips yet. Create one first')}</a></p>
 
   return (
     <LangContext.Provider value={langValue}>
@@ -88,23 +86,17 @@ export function App() {
         <header className="topbar">
           <div className="topbar-inner">
             <span className="brand">TripWright</span>
-            {catalog.tripMeta && <a href="/">{t('行程首页', 'Overview')}</a>}
-            <span className="muted small">{pickBi(meta.title, lang)} · {meta.dates || [meta.start, meta.end].filter(Boolean).join(' – ')}</span>
+            {catalog.tripMeta && <a href={catalog.signedIn ? `/trips/${encodeURIComponent(meta.trip_id)}` : '/'}>{t('返回行程', 'Back to the trip')}</a>}
+            <span className="muted small">{tripTitle} · {meta.dates || [meta.start, meta.end].filter(Boolean).join(' – ')}</span>
             <div className="topbar-right">
-              <span className="badge" title={t('当前宿主', 'Active host')}>{hostBadge}</span>
-              <span
-                className={source === 'live' ? 'badge verified' : 'badge assumption'}
-                title={t('数据来源：实时云端 API 或内置演示数据', 'Data source: live cloud API or built-in demo data')}
-              >
-                {source === 'live' ? t('实时云端 API', 'Live cloud API') : t('内置演示数据', 'Built-in demo data')}
-              </span>
-              <div className="lang" role="group" aria-label="Language">
+              {source === 'demo' && <span className="badge assumption">{t('示例（虚构）', 'Example (fictional)')}</span>}
+              <div className="lang" role="group" aria-label={t('语言', 'Language')}>
                 <button type="button" className={lang === 'zh' ? 'pressed' : ''} aria-pressed={lang === 'zh'} onClick={() => setLang('zh')}>中文</button>
                 <button type="button" className={lang === 'en' ? 'pressed' : ''} aria-pressed={lang === 'en'} onClick={() => setLang('en')}>EN</button>
               </div>
             </div>
           </div>
-          <nav className="tabs" aria-label={t('视图导航', 'View navigation')}>
+          <nav className="tabs" aria-label={t('行程页面', 'Trip pages')}>
             {tabs.map((item) => (
               <button
                 key={item.slug}
@@ -124,11 +116,10 @@ export function App() {
           {tab === bridgeTab.slug ? <BridgeView tripId={catalog.tripMeta?.trip_id} />
             : canvas === undefined ? <Loading t={t} />
             : canvas ? <CanvasView key={tab} ir={canvas} tripId={meta.trip_id} />
-            : <a href="/app/">{t('画布加载失败，请重新打开', 'Reload the canvas')}</a>}
+            : <a href="/app/">{t('这一页没有打开，点这里重试', 'This page did not load. Try again')}</a>}
         </main>
         <footer>
-          {catalog.tripMeta ? t('实时云端数据 · 零 eval · 纯整数分值求值', 'Live cloud data · zero eval · integer cents')
-            : t('虚构演示数据 · 零 eval · 纯整数分值求值', 'Fictional demo · zero eval · integer cents')}
+          {t('票价和营业时间会变，出发前请看官方页面。', 'Prices and opening hours change; check the official page before you go.')}
         </footer>
       </div>
     </LangContext.Provider>
@@ -136,7 +127,7 @@ export function App() {
 }
 
 function Loading({ t }: { t: (zh: string, en: string) => string }) {
-  return <p className="muted">{t('正在加载画布…', 'Loading canvas...')}</p>
+  return <p className="muted">{t('正在打开…', 'Loading…')}</p>
 }
 
 function CanvasView({ ir, tripId }: { ir: Canvas; tripId: string }) {
@@ -149,7 +140,7 @@ function CanvasView({ ir, tripId }: { ir: Canvas; tripId: string }) {
   if (props('TripCostWorkbench') || props('BudgetWorkbench')) return <BudgetView ir={ir} tripId={tripId} />
   const spots = props('SpotCardGrid')
   if (spots) return <BoulderingView cards={irCardsToGymCards(spots)} evidence={evidence}
-    title={ir.title} summary={ir.summary} slug={String(ir.slug)} />
+    title={ir.title} summary={ir.summary} />
   const graph = props('EvidenceGraphView')?.graph
   if (graph) return <EvidenceGraphView graph={graph as React.ComponentProps<typeof EvidenceGraphView>['graph']} />
   return <TopicDocView ir={ir} blocks={blocks as TopicBlock[]} />

@@ -39,7 +39,6 @@ try {
   assert(ready && expanded)
   assert.equal(adapter.host.kind, 'telegram')
   assert.equal((await api.loadCanvases()).source, 'live')
-  assert.equal(adapter.getHostBadge(), 'demo-account')
   assert.deepEqual(JSON.parse(calls[0].init.body), { init_data: 'fictional-demo' })
   assert.equal(calls[1].init.headers.get('Authorization'), 'Bearer demo-session')
   assert.equal((await api.bridgePending()).data[0].id, 'preview-1')
@@ -65,6 +64,33 @@ try {
   assert.deepEqual((await api.bridgePending(meta.trip_id)).data, [])
   assert.equal((await api.bridgeReview('draft', 'accept', meta.trip_id)).data.reviewed, 'draft')
   console.log('Live metadata, same-origin cookies and all four dynamic bridge paths OK')
+
+  api.resetSessionForTest()
+  globalThis.fetch = async (url, init) => {
+    assert(!url.includes('/auth/'), 'a signed-in page must not open a guest account')
+    if (url.endsWith('/canvases')) return Response.json({ canvases: [], signed_in: true })
+    assert.equal(init.headers.get('Authorization'), null)
+    return Response.json({ prompt_text: JSON.parse(init.body).lang })
+  }
+  assert.equal((await api.loadCanvases()).noTrips, true)
+  assert.equal((await api.bridgePack('test', 'mine', 'en')).data.promptText, 'en')
+  globalThis.fetch = async () => Response.json({ error: 'login_required' }, { status: 401 })
+  assert.deepEqual([(await api.loadCanvases()).status, (await api.loadCanvases()).locked], [401, false])
+  globalThis.fetch = async () => Response.json({ error: 'site_passcode_required' }, { status: 401 })
+  assert.equal((await api.loadCanvases()).locked, true)
+  console.log('Cookie sign-in, empty account, sign-in door and passcode door OK')
+
+  const i18n = await server.ssrLoadModule('/src/i18n.ts')
+  for (const [search, cookie, languages, expected] of [
+    ['', '', ['zh-CN', 'en'], 'zh'], ['', '', ['sv-SE'], 'en'], ['', '', ['sv-SE', 'zh-TW'], 'zh'],
+    ['', 'x=1; tw_lang=en', ['zh-CN'], 'en'], ['?lang=zh', 'tw_lang=en', ['en-US'], 'zh'], ['?lang=xx', '', ['en-US'], 'en'],
+  ]) {
+    globalThis.document = { cookie }
+    window.location = { search }
+    Object.defineProperty(globalThis, 'navigator', { value: { languages }, configurable: true })
+    assert.equal(i18n.detectLang(), expected)
+  }
+  console.log('Language order: address, saved choice, browser, English OK')
 
   const tab = new Map()
   window.sessionStorage = {

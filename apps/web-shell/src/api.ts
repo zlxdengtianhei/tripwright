@@ -58,6 +58,7 @@ function setSession(value: Session | null) {
 export function resetSessionForTest() {
   inFlightSession = null
   telegramInit = null
+  cookieAccount = false
   setSession(null)
 }
 
@@ -117,16 +118,31 @@ async function canvasSession() {
 }
 
 type TripMeta = Pick<typeof tripMeta, 'trip_id' | 'title' | 'dates'> & { start?: string; end?: string }
-type Catalog = ApiResult<typeof demoCanvases> & { tripMeta?: TripMeta }
+type Catalog = ApiResult<typeof demoCanvases> & {
+  tripMeta?: TripMeta
+  /** Signed in by the site's own cookie: requests carry it, and no guest account is opened. */
+  signedIn?: boolean
+  /** Signed in, but the account has no trip yet. */
+  noTrips?: boolean
+  /** The whole site waits behind a passcode. */
+  locked?: boolean
+}
+type CatalogReply = { canvases?: typeof demoCanvases; trip_meta?: TripMeta; signed_in?: boolean; error?: string }
+
+let cookieAccount = false
 
 export async function loadCanvases(): Promise<Catalog> {
-  const res = await requestJson<typeof demoCanvases | { canvases?: typeof demoCanvases; trip_meta?: TripMeta }>('/api/v1/canvases', undefined, await canvasSession())
-  const list = Array.isArray(res.data) ? res.data : res.data?.canvases
+  const res = await requestJson<typeof demoCanvases | CatalogReply>('/api/v1/canvases', undefined, await canvasSession())
+  const reply = Array.isArray(res.data) ? { canvases: res.data } as CatalogReply : res.data
+  const list = reply?.canvases
+  cookieAccount = res.ok && reply?.signed_in === true
   if (res.ok && Array.isArray(list) && list.length > 0) {
-    const meta = Array.isArray(res.data) ? undefined : res.data?.trip_meta
-    return { data: list, source: 'live', status: res.status, tripMeta: meta }
+    return { data: list, source: 'live', status: res.status, tripMeta: reply?.trip_meta, signedIn: cookieAccount }
   }
-  return { data: demoCanvases, source: 'demo', status: res.status }
+  return {
+    data: demoCanvases, source: 'demo', status: res.status,
+    noTrips: cookieAccount, locked: reply?.error === 'site_passcode_required',
+  }
 }
 
 export async function loadCanvas(slug: string): Promise<ApiResult<Record<string, unknown> | null>> {
@@ -236,8 +252,8 @@ function normalizePendingItem(raw: Record<string, unknown>): BridgePending | nul
 }
 
 async function bridgeRequest(path: string, body?: Payload, tripId?: string): Promise<HttpResult<Payload>> {
-  const auth = await ensureSession()
-  if (!('token' in auth)) return auth
+  const auth = cookieAccount ? null : await ensureSession()
+  if (auth && !('token' in auth)) return auth
   const tid = encodeURIComponent(tripId ?? tripMeta.trip_id)
   return requestJson<Payload>(`/api/v1/copy-bridge/${tid}/${path}`, body ? {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -258,8 +274,8 @@ function failure<T>(res: HttpResult<Payload>, data: T): ApiResult<T> {
   }
 }
 
-export async function bridgePack(question: string, tripId?: string): Promise<ApiResult<BridgePack>> {
-  const res = await bridgeRequest('export', { question, lang: 'zh' }, tripId)
+export async function bridgePack(question: string, tripId?: string, lang: 'zh' | 'en' = 'zh'): Promise<ApiResult<BridgePack>> {
+  const res = await bridgeRequest('export', { question, lang }, tripId)
   const replyMarkers: [string, string] = [REPLY_BEGIN, REPLY_END]
   const empty = { promptText: '', charCount: 0, replyMarkers }
   if (res.status === null) {

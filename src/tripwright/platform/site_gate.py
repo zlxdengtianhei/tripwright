@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 import hmac
-import html
 import math
 import os
 import re
@@ -18,6 +17,9 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+from tripwright.platform import pages
+from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
 
 _COOKIE = "tw_site_gate"
 _TTL = 86400
@@ -52,21 +54,13 @@ def _safe_next(value: str) -> str:
     return "/"
 
 
-def _form(target: str, status: int) -> HTMLResponse:
-    return HTMLResponse(f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TripWright 私有预览</title>
-<style>body{{margin:0;background:#f5f3ee;color:#1f3a52;font:16px/1.55 system-ui}}
-main{{margin:14vh auto;padding:24px;max-width:380px}}h1{{font-size:24px}}
-form{{background:white;padding:24px;border:1px solid #ddd7cc;border-radius:10px}}
-input,button{{width:100%;padding:12px;box-sizing:border-box;font:inherit;border:1px solid #ddd7cc;
-border-radius:10px;margin-top:12px}}button{{background:#1f3a52;color:white;cursor:pointer}}</style>
-<main><h1>TripWright 私有预览</h1><form action="{_UNLOCK}" method="post">
-<label>请输入访问口令<input required autofocus type="password" name="passcode" autocomplete="current-password"></label>
-<input type="hidden" name="next" value="{html.escape(_safe_next(target))}">
-<button>解锁预览</button></form></main></html>""", status, headers={
+def _form(request: Request, target: str, status: int) -> ASGIApp:
+    """The passcode page. The gate stands outside the app, so it applies the language middleware itself."""
+    view = pages.Frame(negotiate(request), switch_links(request))
+    page = pages.render_site_passcode(view, action=_UNLOCK, next_path=_safe_next(target))
+    return LanguageMiddleware(HTMLResponse(page, status, headers={
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
-    })
+    }))
 
 
 def _credentials(request: Request) -> list[bytes]:
@@ -130,7 +124,7 @@ class SitePasscodeGateMiddleware:
             response.delete_cookie(_COOKIE, path="/", secure=secure, httponly=True, samesite="lax")
             return await response(scope, receive, private)
         if path == _UNLOCK and method == "GET":
-            return await _form(request.query_params.get("next", "/"), 200)(scope, receive, private)
+            return await _form(request, request.query_params.get("next", "/"), 200)(scope, receive, private)
 
         unlock = path == _UNLOCK and method == "POST"
         ip = (request.headers.get("cf-connecting-ip") or
@@ -181,5 +175,5 @@ class SitePasscodeGateMiddleware:
               or path.startswith(("/api/", "/mcp", "/oauth/", "/admin/"))):
             response = JSONResponse({"error": "site_passcode_required"}, 401)
         else:
-            response = _form(path, 401)
+            response = _form(request, path, 401)
         await response(scope, receive, private)

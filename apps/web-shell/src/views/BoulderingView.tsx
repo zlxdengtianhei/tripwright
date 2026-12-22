@@ -16,10 +16,9 @@ type Props = {
   evidence?: Record<string, EvidenceEntry>
   title?: unknown
   summary?: unknown
-  slug?: string
 }
 
-export function BoulderingView({ cards = gymCards, evidence = demoLedger.evidence, title, summary, slug }: Props = {}) {
+export function BoulderingView({ cards = gymCards, evidence = demoLedger.evidence, title, summary }: Props = {}) {
   const { lang, t } = useLang()
   const [active, setActive] = useState<Set<FilterKey>>(new Set())
   const [drawer, setDrawer] = useState<EvidenceEntry | null>(null)
@@ -41,7 +40,6 @@ export function BoulderingView({ cards = gymCards, evidence = demoLedger.evidenc
   return (
     <section className="view">
       <header className="hero">
-        <p className="kicker num">TOPIC · {slug}</p>
         <h1>{pickBi(title, lang) || t('地点与场馆', 'Places and venues')}</h1>
         <p className="lede">{pickBi(summary, lang)}</p>
       </header>
