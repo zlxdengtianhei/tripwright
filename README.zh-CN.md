@@ -7,9 +7,7 @@
 <p align="center"><img src="docs/assets/hero.zh-CN.png" alt="tripwright 生成的一趟真实 8 天行程页，三屏手机画面：路线与逐天列表；某一天的关键时刻和要去的地方；同一天的交通与地图" width="100%"></p>
 <p align="center"><sub>一趟真实的 8 天行程（布达佩斯、维也纳、萨尔茨卡默古特，2026 年 10 月）和 TripWright 生成的中文页面。人名已换成代号，住处只写到城区。</sub></p>
 
-服务由你自己部署一份：[三步开始用](#开始用)，也可以[先看一趟示例行程](#看示例)。它也会跨对话记住你的偏好，记下每一次改动。它通过 MCP（模型上下文协议，让 AI App 调用外部工具的开放标准）接进 Claude、ChatGPT、Claude Code、Codex 等支持 MCP 的客户端。
-
-没有公共服务，也不开放注册：每人自己部署一份，只给自己用。
+可以[直接用网站](#直接用网站)，可以[自己部署一份](#自己部署一份)，也可以[先看一趟示例行程](#看示例)。它也会跨对话记住你的偏好，记下每一次改动。它通过 MCP（模型上下文协议，让 AI App 调用外部工具的开放标准）接进 Claude、ChatGPT、Claude Code、Codex 等支持 MCP 的客户端。网站在 [trip.guiming.net](https://trip.guiming.net)：用 GitHub 或 Google 登录，每个人只看得到自己的行程。它刚上线，规模很小；想把行程放在自己的服务器和自己的 Git 仓里，就自己部署一份。
 
 ## 能给到什么
 
@@ -76,7 +74,13 @@ sequenceDiagram
     S-->>M: 存下的那句话，标明是截图转写
 ```
 
-## 开始用
+## 直接用网站
+
+1. 打开 [trip.guiming.net](https://trip.guiming.net)，用 GitHub 或 Google 登录。页面按浏览器语言显示中文或英文，也能自己切换。
+2. 在网页上建一趟行程；或者把 `https://trip.guiming.net/mcp` 加进你的助手：Claude 里加自定义连接器，ChatGPT 里加自定义 MCP 服务器，Claude Code 里运行 `claude mcp add --transport http tripwright https://trip.guiming.net/mcp`。助手会打开一页，你登录后点 **允许** 就连上了，不用抄密钥。
+3. 问一句：“用 TripWright：存了哪些行程？”网站和助手读写的是同一份行程。
+
+## 自己部署一份
 
 三步。你需要一台能跑 Docker 的电脑或服务器，或者一个 Railway 账号。基本部署不需要 GitHub 账号。
 
@@ -132,7 +136,7 @@ uv run python -m tripwright.site.example examples/trip-2026-10-central-europe.ya
 - **部署。** 一次测试里，由低成本模型只照 SETUP.md 操作，从第一条 Docker 命令到服务就绪用了约 13 秒。在 Railway 上，用真账号跑过，上传后 59 秒就绪。用部署钥匙连私有 GitHub 仓、把旧版装好的服务升级到新版，都在真实服务器上做过。
 - **行程页。** 连上公开仓本身不发任何页面：计划存下后，助手问一次这趟要不要发，并说清会公开什么（计划原样，含住址、同行人名字、住处、查到的班次和人数，公开在 GitHub 的公开仓库和公开网页上）；你说发才发。扫描只拦密钥和令牌、银行卡号、证件号、订单号和取票码，扫到就这一版整版不发。要撤掉某一趟，在它的 `share.yaml` 里写 `off: true`；想照旧把人名换成代号、住处只写城区，写 `redact: true`。
 - **交通数据** 来自 [Transitous](https://transitous.org/sources/)、[Open-Meteo](https://open-meteo.com/) 和 [Nominatim / OpenStreetMap](https://www.openstreetmap.org/copyright)，主要是时刻表，不是实时数据；Transitous 没有的地区，可以自己跑一个 MOTIS 喂这个地区的时刻表（[docs/transit-sources.zh-CN.md](docs/transit-sources.zh-CN.md)，[English](docs/transit-sources.md)）。覆盖范围不是全球；时刻表数据何时到期，只有奥地利能识别。服务默认每滚动 24 小时最多向 Transitous 发 720 次路线请求。票价服务不查：它给预填好的 Skyscanner、Google Flights、Booking.com 比价链接，并记下 AI 应用查到的价格和查价时刻。详见 [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md)。
-- **隐私。** 你的行程和消息存在你的部署里。Git 托管方、客户端 App 和各数据来源，按各自的条款处理数据。日志里可能留有消息正文，要限制谁能读日志。不要把没审过的个人行程或密钥放进公开仓。
+- **隐私。** 你的行程和消息存在服务所在的地方：自己部署的存在你的服务器上，用网站的存在网站的服务器上。Git 托管方、客户端 App 和各数据来源，按各自的条款处理数据。日志里可能留有消息正文，要限制谁能读日志。不要把没审过的个人行程或密钥放进公开仓。
 
 ## 文档索引
 
