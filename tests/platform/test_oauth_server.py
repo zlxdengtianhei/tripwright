@@ -154,7 +154,7 @@ def test_official_client_connects_by_document_url_with_google(site):
     assert tokens.client.client_id == APP_DOCUMENT_URL
 
 
-def test_first_trip_made_in_an_ai_app_appears_on_the_website(site):
+def test_from_a_new_account_to_a_first_trip_without_opening_the_website(site):
     base, vendor = site
     vendor.github_user |= {"id": 1777}
     walk = {"id": "b1", "start": "10:00", "end": "11:00", "kind": "visit", "text": "Walk along the beach"}
@@ -168,12 +168,25 @@ def test_first_trip_made_in_an_ai_app_appears_on_the_website(site):
         }],
     }
 
+    reads = [("state", {}), ("state", {"view": "day", "date": "2030-05-01"}), ("state", {"view": "trips"}),
+             ("explain", {}), ("explain", {"version": 1})]
+
     async def save(session):
+        assert {tool.name for tool in (await session.list_tools()).tools} == SEVEN_TOOLS
+        for tool, arguments in reads:
+            empty = await session.call_tool(tool, arguments)
+            assert not empty.is_error and "no saved trip yet" in empty.structured_content["next_step"], (tool, arguments)
+            assert "no saved trip yet" in empty.content[0].text
+        assert (await session.call_tool("state", {"view": "nonsense"})).is_error
         turn = (await session.call_tool("turn", {"text": "Save this trip"})).structured_content
         draft = await session.call_tool("propose", {"ctx_id": turn["ctx_id"], "base_version": 0, "plan": plan})
         assert not draft.is_error, draft
         draft_id = draft.structured_content["draft_id"]
-        return await session.call_tool("commit", {"draft_id": draft_id, "accept_unverified": True})
+        saved = await session.call_tool("commit", {"draft_id": draft_id, "accept_unverified": True})
+        for tool, arguments in reads:
+            found = await session.call_tool(tool, arguments)
+            assert not found.is_error and "next_step" not in found.structured_content, (tool, arguments)
+        return saved
 
     browser, _, saved = asyncio.run(connect_ai_app(base, "github", save))
     assert not saved.is_error, saved

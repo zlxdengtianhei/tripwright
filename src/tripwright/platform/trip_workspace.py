@@ -43,6 +43,11 @@ _TRIP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 # Someone may connect an AI app before making a trip on the website. Their work goes here and is listed once saved.
 _FIRST_TRIP_ID = "first-trip"
+_NO_TRIP_YET = (
+    "There is no saved trip yet, so there is nothing to read. Ask the user where and when they want to go, then save it: "
+    "turn with their words, propose with base_version=0 and a plan shaped like state(view='blank'), then commit. "
+    "It then also shows on the website."
+)
 
 
 def _utc_now() -> str:
@@ -854,6 +859,23 @@ class CloudTripWorkspace:
             transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
         )
         workspace = self
+
+        async def say_when_no_trip_yet(ctx, call_next):
+            """Reading the trip before there is one answers with what to do next, not an error or a bare null."""
+            result = await call_next(ctx)
+            params = ctx.params if ctx.method == "tools/call" and isinstance(ctx.params, dict) else {}
+            asked = params.get("arguments") or {}
+            reads_trip = (params.get("name") == "explain" and not asked.get("record_id")) or (
+                params.get("name") == "state" and asked.get("view", "current") in ("current", "plan", "day", "trips", "history"))
+            if not reads_trip or workspace.service.versions.current(request_user.get()).get("plan"):
+                return result
+            found = {} if result.get("isError") else result.get("structuredContent") or {}
+            answer = {"next_step": _NO_TRIP_YET, **found}
+            text = json.dumps(answer, ensure_ascii=False)
+            return {**result, "isError": False, "content": [{"type": "text", "text": text}], "structuredContent": answer}
+
+        # The SDK's own hook for wrapping calls; create_server does not take it as an argument.
+        server._lowlevel_server.middleware.append(say_when_no_trip_yet)
 
         class UnifiedProtectedMCP:
             router = transport.router
