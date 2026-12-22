@@ -15,6 +15,7 @@ from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from oauth_fakes import CLIENT_ID, Browser, FakeVendor, free_port, serve
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.testclient import TestClient
 
 from tripwright.platform import oauth_clients
@@ -65,6 +66,7 @@ def site(running, monkeypatch):
     monkeypatch.setattr(vendor, "github_user", dict(vendor.github_user))
     monkeypatch.setattr(vendor, "google_claims", dict(vendor.google_claims))
     monkeypatch.setattr(vendor, "override", {})
+    monkeypatch.setattr(vendor, "token_answer", None)
     return base, vendor
 
 
@@ -191,6 +193,21 @@ def test_from_a_new_account_to_a_first_trip_without_opening_the_website(site):
     browser, _, saved = asyncio.run(connect_ai_app(base, "github", save))
     assert not saved.is_error, saved
     assert [trip["title"] for trip in browser.get("/api/v1/trips").json()["trips"]] == ["A day by the sea"]
+
+
+@pytest.mark.parametrize("answer, status, says", [
+    (JSONResponse({"error": "bad_verification_code"}), 400, "Sign-in did not finish"),
+    (HTMLResponse("<h1>Down</h1>", status_code=503), 502, "not responding"),
+    (HTMLResponse("<h1>Hello</h1>"), 502, "not responding"),
+])
+@pytest.mark.parametrize("provider", ["github", "google"])
+def test_provider_trouble_is_explained_and_signs_nobody_in(site, provider, answer, status, says):
+    base, vendor = site
+    vendor.token_answer = answer
+    browser = Browser(base)
+    page = browser.sign_in(provider)
+    assert page.status_code == status and says in page.text
+    assert browser.get("/api/v1/auth/me").status_code == 401
 
 
 def test_unauthenticated_mcp_call_says_where_to_sign_in(site):

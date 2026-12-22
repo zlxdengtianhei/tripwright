@@ -9,12 +9,14 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlencode, urlparse
 
-import httpx
+import httpx2
 import jwt
+from authlib.integrations.httpx_client import OAuth2Client, OAuthError
 
 from tripwright.platform.auth import AuthError, _b64url_encode
 
@@ -60,18 +62,15 @@ def pkce_challenge(verifier: str) -> str:
     return _b64url_encode(hashlib.sha256(verifier.encode("ascii")).digest())
 
 
-def _request_json(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+@contextmanager
+def _provider_errors():
+    """A refused code is the person's to retry; anything else means the provider is not answering properly."""
     try:
-        response = httpx.request(method, url, timeout=10, **kwargs)
-        body = response.json()
-    except (httpx.HTTPError, ValueError):
+        yield
+    except OAuthError:
+        raise AuthError("Sign-in service refused the request", code="provider_rejected", status_code=400) from None
+    except (httpx2.HTTPError, ValueError):
         raise AuthError("Sign-in service did not answer", code="provider_unavailable", status_code=502) from None
-    if response.status_code >= 500 or not isinstance(body, dict):
-        raise AuthError("Sign-in service did not answer", code="provider_unavailable", status_code=502)
-    # GitHub reports a refused code as 200 with an "error" member.
-    if response.status_code >= 400 or "error" in body:
-        raise AuthError("Sign-in service refused the request", code="provider_rejected", status_code=400)
-    return body
 
 
 class _RegisteredApp:
@@ -90,31 +89,20 @@ class _RegisteredApp:
     def configured(self) -> bool:
         return True
 
+    def _client(self, redirect_uri: str) -> OAuth2Client:
+        return OAuth2Client(self._client_id, self._client_secret, token_endpoint_auth_method="client_secret_post",
+                            scope=self.scope, redirect_uri=redirect_uri, timeout=10)
+
     def build_authorize_url(
         self, *, state: str, code_challenge: str, nonce: str, redirect_uri: str, extra: dict[str, str] | None = None
     ) -> str:
         del extra
-        return f"{self.authorize_url}?" + urlencode({
-            "client_id": self._client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "scope": self.scope,
-            "state": state,
-            "nonce": nonce,
-            "code_challenge": code_challenge,
-            "code_challenge_method": "S256",
-            "prompt": "select_account",
-        })
-
-    def _redeem(self, *, code: str, code_verifier: str, redirect_uri: str) -> dict[str, Any]:
-        return _request_json("POST", self.token_url, headers={"Accept": "application/json"}, data={
-            "grant_type": "authorization_code",
-            "client_id": self._client_id,
-            "client_secret": self._client_secret,
-            "code": code,
-            "code_verifier": code_verifier,
-            "redirect_uri": redirect_uri,
-        })
+        with self._client(redirect_uri) as client:
+            url, _ = client.create_authorization_url(
+                self.authorize_url, state=state, nonce=nonce, code_challenge=code_challenge, code_challenge_method="S256",
+                prompt="select_account",
+            )
+        return url
 
 
 class GitHubProvider(_RegisteredApp):
@@ -131,13 +119,11 @@ class GitHubProvider(_RegisteredApp):
         self, *, code: str, code_verifier: str, nonce: str, redirect_uri: str
     ) -> VerifiedExternalAccount:
         del nonce
-        token = self._redeem(code=code, code_verifier=code_verifier, redirect_uri=redirect_uri).get("access_token")
-        user = _request_json("GET", self.user_url, headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "tripwright",
-        })
-        account_id = user.get("id")
+        with _provider_errors(), self._client(redirect_uri) as client:
+            client.fetch_token(self.token_url, code=code, code_verifier=code_verifier)
+            response = client.get(self.user_url, headers={"Accept": "application/vnd.github+json", "User-Agent": "tripwright"})
+            user = response.raise_for_status().json()
+        account_id = user.get("id") if isinstance(user, dict) else None
         if type(account_id) is not int:
             raise AuthError("GitHub returned no account id", code="provider_rejected", status_code=400)
         return VerifiedExternalAccount(
@@ -165,11 +151,12 @@ class GoogleProvider(_RegisteredApp):
     def exchange_and_verify(
         self, *, code: str, code_verifier: str, nonce: str, redirect_uri: str
     ) -> VerifiedExternalAccount:
-        id_token = self._redeem(code=code, code_verifier=code_verifier, redirect_uri=redirect_uri).get("id_token")
+        with _provider_errors(), self._client(redirect_uri) as client:
+            id_token = str(client.fetch_token(self.token_url, code=code, code_verifier=code_verifier).get("id_token") or "")
         try:
             claims = jwt.decode(
-                str(id_token or ""),
-                self._keys.get_signing_key_from_jwt(str(id_token or "")),
+                id_token,
+                self._keys.get_signing_key_from_jwt(id_token),
                 algorithms=["RS256"],
                 audience=self._client_id,
                 issuer=self.issuers,
