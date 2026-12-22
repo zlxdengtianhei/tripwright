@@ -144,3 +144,5 @@ Open `out/index.html`. The page has an EN / 中文 switch. `out/log.html` is the
 ## License
 
 The code is under the [MIT license](LICENSE). Upstream data and service terms apply separately; the MIT license gives no commercial rights to the Transitous public API.
+
+<!-- mcp-name: io.github.zlxdengtianhei/tripwright -->
