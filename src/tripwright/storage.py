@@ -77,6 +77,9 @@ def day_document(version: dict, day: dict) -> dict:
     return dict(day, verification=dict(version=version["number"], checked_at=version.get("checks", {}).get("checked_at"), checks=checks))
 
 
+_UNSET = object()
+
+
 class Store:
     def __init__(self, path: str | Path = ":memory:", *, read_only: bool = False):
         """`read_only` opens an existing database for reading only (`tripwright status`, s4b): no tables are created
@@ -108,6 +111,12 @@ class Store:
             )
         # Open writes are found by state without reading the whole outbox (it keeps every write ever made).
         self.connection.execute("CREATE INDEX IF NOT EXISTS outbox_state ON outbox(owner, json_extract(payload, '$.state'))")
+        self.connection.execute("""
+            CREATE INDEX IF NOT EXISTS evidence_web_lookup ON evidence(
+                owner, json_extract(payload, '$.kind'), json_extract(payload, '$.type'),
+                json_extract(payload, '$.date'), json_extract(payload, '$.place_id')
+            )
+        """)
 
     @contextmanager
     def transaction(self):
@@ -172,6 +181,33 @@ class Store:
             return [json.loads(row[0]) for row in self.connection.execute(
                 f"SELECT payload FROM {table} WHERE owner=? AND json_extract(payload, '$.{field}') IN ({marks}) ORDER BY rowid",
                 (owner, *values))]
+
+    def web_evidence(self, owner: str, *, web_type: str | None = None, date=_UNSET, place_id=_UNSET,
+                     bound_types: tuple[str, ...] | None = None) -> list[dict]:
+        """Web rows in insertion order. An explicit None matches a missing/null date or place.
+        Plan checks request only bound rows of the types they can use."""
+        conditions = ["owner=?", "json_extract(payload, '$.kind')='web'"]
+        params = [owner]
+        if web_type is not None:
+            conditions.append("json_extract(payload, '$.type')=?")
+            params.append(web_type)
+        if bound_types is not None:
+            marks = ",".join("?" * len(bound_types))
+            conditions.extend([f"json_extract(payload, '$.type') IN ({marks})",
+                               "json_extract(payload, '$.binding') IS NOT NULL"])
+            params.extend(bound_types)
+        for key, value in (("date", date), ("place_id", place_id)):
+            if value is _UNSET:
+                continue
+            field = f"json_extract(payload, '$.{key}')"
+            if value is None:
+                conditions.append(field + " IS NULL")
+            else:
+                conditions.append(field + "=?")
+                params.append(value)
+        query = "SELECT payload FROM evidence WHERE " + " AND ".join(conditions) + " ORDER BY rowid"
+        with self.lock:
+            return [json.loads(row[0]) for row in self.connection.execute(query, params)]
 
     def latest(self, table: str, owner: str, field: str | None = None) -> dict | None:
         """The owner's record created last (`created_at`, a UTC ISO time, so its text sorts by time; of one moment the

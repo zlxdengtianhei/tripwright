@@ -11,11 +11,12 @@ never wait for it.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timezone
 
-from tripwright.repo import index
+from tripwright.repo import index, layout
 from tripwright.repo.files import view_repo
 from tripwright.repo.git import GitError
 from tripwright.repo.outbox import Outbox
@@ -77,6 +78,7 @@ class Committer:
         self.active_until = 0.0
         from tripwright.site.publish import Publisher
         self.publisher = Publisher(self)
+        self._share_changes: dict[str, str] = {}  # survives a rejected push and the nested sync during its retry
 
     # --- index ---------------------------------------------------------------------
 
@@ -182,7 +184,13 @@ class Committer:
                     if self.repo.git.log(revision)[0]["trailers"].get("Tripwright-Version"):
                         self.publisher.schedule(revision)
                 if committed and self.publisher.take_answer():
+                    self._share_changes.pop((self.head_record() or {}).get("trip"), None)
                     self.publisher.schedule(committed[-1])  # the user's answer about the public page is in this commit
+            if self._share_changes and (pushed == "ok" or (pushed is None and not self.outbox.blocked(self.owner))):
+                pushed_rev = self.repo.git.rev("HEAD") if pushed == "ok" else None
+                for trip, canonical in self._share_changes.items():
+                    self.publisher.schedule(pushed_rev or canonical, trip=trip)
+                self._share_changes.clear()
             return dict(committed=committed, pushed=pushed, adopted=adopted, unsynced=len(self.outbox.open(self.owner)))
 
     def _commit(self) -> list[str]:
@@ -349,6 +357,8 @@ class Committer:
             outcome = dict(fetched=True, replayed=[], conflicts=[])
             if canonical and canonical != head and not self.repo.git.is_ancestor(canonical, head):
                 outcome.update(self._rebase(canonical))
+                for trip in outcome["share_changed"]:
+                    self._share_changes[trip] = canonical
             if push:
                 outcome["flush"] = self.flush()
             return outcome
@@ -361,6 +371,7 @@ class Committer:
         # Replay continues the trip this index follows, even if the other writer's configuration names another one.
         generation = self.repo.load(canonical, trip=trip)
         outcome = self._replayed(generation["tables"], ops, canonical)
+        previous_head = self.repo.git.rev("HEAD")
         try:
             self.repo.git.run("reset", "-q", "--keep", canonical)
         except GitError as error:
@@ -370,10 +381,21 @@ class Committer:
             self._conflicts(outcome["conflicts"], canonical)
             self.set_head(canonical, trip=generation["trip"] or trip, checked_at=now())
             self.service.jobs.invalidate(self.owner)
+        share_changed = []
+        if previous_head:
+            paths = self.repo.git.run("diff", "--name-only", "--no-renames", previous_head, canonical)
+            for path in paths.splitlines():
+                match = re.fullmatch(r"trips/([^/]+)/share\.yaml", path)
+                if not match or not layout.TRIP_ID.fullmatch(match[1]):
+                    continue
+                trip_id = match[1]
+                plan = f"{layout.trip_folder(trip_id)}/plan"
+                if f"{plan}/places.yaml" in self.repo.committed(canonical, plan):
+                    share_changed.append(trip_id)
         # The new head may carry a plan edit made on the Git host or by another agent (A15): taken in before we recommit.
         adopted = self.service.adopt_manual_edits()
         return dict(replayed=[op["id"] for op in outcome["replayed"]], conflicts=[op["id"] for op, _ in outcome["conflicts"]],
-                    adopted=adopted)
+                    adopted=adopted, share_changed=share_changed)
 
     # --- waiting and background -------------------------------------------------------
 
