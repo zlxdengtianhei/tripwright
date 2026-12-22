@@ -180,9 +180,10 @@ def test_first_trip_made_in_an_ai_app_appears_on_the_website(site):
     assert [trip["title"] for trip in browser.get("/api/v1/trips").json()["trips"]] == ["A day by the sea"]
 
 
-def test_unauthenticated_mcp_call_says_where_to_sign_in(site):
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+def test_unauthenticated_mcp_call_says_where_to_sign_in(site, path):
     base, _ = site
-    refused = httpx.post(f"{base}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    refused = httpx.post(f"{base}{path}", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     assert refused.status_code == 401
     pointer = re.search(r'resource_metadata="([^"]+)"', refused.headers["www-authenticate"])[1]
     resource = httpx.get(pointer).json()

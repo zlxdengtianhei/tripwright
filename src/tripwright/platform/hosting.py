@@ -1552,8 +1552,7 @@ def create_cloud_app(
         )
     )
     if trip_workspace is not None and oauth_login is not None:
-        mcp = trip_workspace.create_unified_mcp_app(oauth_login)
-        routes.append(Route("/mcp", mcp))
+        endpoint = mcp = trip_workspace.create_unified_mcp_app(oauth_login)
     else:
         mcp = _canvas_mcp(catalog, link_registry)
 
@@ -1564,7 +1563,9 @@ def create_cloud_app(
                     return await error(scope, receive, send)
                 await mcp(scope, receive, send)
 
-        routes.append(Route("/mcp", ProtectedMCP()))
+        endpoint = ProtectedMCP()
+    # People paste the address with or without the last slash; some clients do not follow a redirect on POST.
+    routes += [Route("/mcp", endpoint), Route("/mcp/", endpoint)]
     if legacy_remote_app is not None:
         routes.append(Mount("/", app=legacy_remote_app))
 
