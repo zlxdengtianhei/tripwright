@@ -386,8 +386,11 @@ class OAuthLoginService:
         return None
 
 
-def _render_login_html(service: OAuthLoginService, *, next_path: str, error_msg: str = "") -> str:
+def _render_login_html(service: OAuthLoginService, request: Request, *, next_path: str, error: str = "") -> str:
+    """The sign-in page. ``error`` is an error code; the page has the sentence for it."""
     e = html.escape
+    zh, en = _ERROR_TEXT.get(error, _ERROR_TEXT["other"]) if error else ("", "")
+    error_msg = zh if negotiate(request) == "zh" else en
     safe_next = safe_next_path(next_path)
     err_html = f'<p role="alert" class="err">{e(error_msg)}</p>' if error_msg else ""
     local = service.providers.get("dev_local")
@@ -462,9 +465,8 @@ ul{{list-style:none;padding:0;margin:10px 0;display:grid;gap:8px}}li.disabled{{p
 
 def build_browser_auth_routes(service: OAuthLoginService, *, limited: Callable[..., Any]) -> list[Route]:
     def show_login(request: Request, next_path: str, exc: AuthError | None = None) -> Response:
-        zh, en = _ERROR_TEXT.get(exc.code, _ERROR_TEXT["other"]) if exc else ("", "")
         return HTMLResponse(
-            _render_login_html(service, next_path=next_path, error_msg=zh if negotiate(request) == "zh" else en),
+            _render_login_html(service, request, next_path=next_path, error=exc.code if exc else ""),
             status_code=exc.status_code if exc else 200,
             headers=private_headers(),
         )

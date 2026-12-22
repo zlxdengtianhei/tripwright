@@ -54,6 +54,7 @@ class FakeVendor:
         self.github_user = {"id": 1001, "login": "nora", "name": "Nora Example"}
         self.google_claims = {"sub": "g-2001", "name": "Gus Example", "email": "gus@example.com", "email_verified": True}
         self.override: dict = {}
+        self.token_answer = None  # a response to give instead of redeeming the code
         self.signing_key = self.published_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self._codes: dict[str, dict] = {}
         self.app = Starlette(routes=[
@@ -71,6 +72,8 @@ class FakeVendor:
         return RedirectResponse(f"{query['redirect_uri']}?{urlencode({'code': code, 'state': query['state']})}", 302)
 
     async def _token(self, request):
+        if self.token_answer is not None:
+            return self.token_answer
         form = dict(parse_qsl((await request.body()).decode()))
         asked = self._codes.pop(form.get("code", ""), None)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).rstrip(b"=").decode()

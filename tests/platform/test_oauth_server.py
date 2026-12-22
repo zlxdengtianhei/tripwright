@@ -15,6 +15,7 @@ from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from oauth_fakes import CLIENT_ID, Browser, FakeVendor, free_port, serve
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.testclient import TestClient
 
 from tripwright.platform import oauth_clients
@@ -65,6 +66,7 @@ def site(running, monkeypatch):
     monkeypatch.setattr(vendor, "github_user", dict(vendor.github_user))
     monkeypatch.setattr(vendor, "google_claims", dict(vendor.google_claims))
     monkeypatch.setattr(vendor, "override", {})
+    monkeypatch.setattr(vendor, "token_answer", None)
     return base, vendor
 
 
@@ -154,7 +156,7 @@ def test_official_client_connects_by_document_url_with_google(site):
     assert tokens.client.client_id == APP_DOCUMENT_URL
 
 
-def test_first_trip_made_in_an_ai_app_appears_on_the_website(site):
+def test_from_a_new_account_to_a_first_trip_without_opening_the_website(site):
     base, vendor = site
     vendor.github_user |= {"id": 1777}
     walk = {"id": "b1", "start": "10:00", "end": "11:00", "kind": "visit", "text": "Walk along the beach"}
@@ -168,16 +170,44 @@ def test_first_trip_made_in_an_ai_app_appears_on_the_website(site):
         }],
     }
 
+    reads = [("state", {}), ("state", {"view": "day", "date": "2030-05-01"}), ("state", {"view": "trips"}),
+             ("explain", {}), ("explain", {"version": 1})]
+
     async def save(session):
+        assert {tool.name for tool in (await session.list_tools()).tools} == SEVEN_TOOLS
+        for tool, arguments in reads:
+            empty = await session.call_tool(tool, arguments)
+            assert not empty.is_error and "no saved trip yet" in empty.structured_content["next_step"], (tool, arguments)
+            assert "no saved trip yet" in empty.content[0].text
+        assert (await session.call_tool("state", {"view": "nonsense"})).is_error
         turn = (await session.call_tool("turn", {"text": "Save this trip"})).structured_content
         draft = await session.call_tool("propose", {"ctx_id": turn["ctx_id"], "base_version": 0, "plan": plan})
         assert not draft.is_error, draft
         draft_id = draft.structured_content["draft_id"]
-        return await session.call_tool("commit", {"draft_id": draft_id, "accept_unverified": True})
+        saved = await session.call_tool("commit", {"draft_id": draft_id, "accept_unverified": True})
+        for tool, arguments in reads:
+            found = await session.call_tool(tool, arguments)
+            assert not found.is_error and "next_step" not in found.structured_content, (tool, arguments)
+        return saved
 
     browser, _, saved = asyncio.run(connect_ai_app(base, "github", save))
     assert not saved.is_error, saved
     assert [trip["title"] for trip in browser.get("/api/v1/trips").json()["trips"]] == ["A day by the sea"]
+
+
+@pytest.mark.parametrize("answer, status, says", [
+    (JSONResponse({"error": "bad_verification_code"}), 400, "Sign-in did not finish"),
+    (HTMLResponse("<h1>Down</h1>", status_code=503), 502, "not responding"),
+    (HTMLResponse("<h1>Hello</h1>"), 502, "not responding"),
+])
+@pytest.mark.parametrize("provider", ["github", "google"])
+def test_provider_trouble_is_explained_and_signs_nobody_in(site, provider, answer, status, says):
+    base, vendor = site
+    vendor.token_answer = answer
+    browser = Browser(base)
+    page = browser.sign_in(provider)
+    assert page.status_code == status and says in page.text
+    assert browser.get("/api/v1/auth/me").status_code == 401
 
 
 @pytest.mark.parametrize("path", ["/mcp", "/mcp/"])

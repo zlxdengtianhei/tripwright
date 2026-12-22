@@ -20,7 +20,9 @@ requires-python = ">=3.11"
 dependencies = [
   "jieba>=0.42",  # CJK word cut (segments.py): a bundled word table, no model, no download
   "mcp>=2.3",
+  "authlib>=1.9",  # redeems GitHub and Google sign-in codes
   "httpx>=0.28",
+  "httpx2>=2.16",  # the client authlib signs in with; mcp already installs it
   "pydantic>=2.14",
   "pyjwt[crypto]>=2.10.1",  # Google id_token and consent-form signatures; mcp already installs it
   "pyyaml>=6.0",
