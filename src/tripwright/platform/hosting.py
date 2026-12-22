@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import html as _html
 import json
 import os
 import re
@@ -19,7 +18,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
+from urllib.parse import urlencode, parse_qsl
 
 import yaml
 from starlette.applications import Starlette
@@ -35,6 +34,7 @@ from tripwright.guidance import GuidanceRouter, TopicTracker
 from tripwright.platform.db_monitor import DatabaseMonitor
 from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDelivery
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter
+from tripwright.platform.oauth_server import build_oauth_server_routes
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, RateLimiterPort
 from tripwright.ports.storage import ALL_TABLES, StoragePort
 from tripwright.platform.auth import (
@@ -42,11 +42,10 @@ from tripwright.platform.auth import (
     OAuthConfig,
     TokenClaims,
     UnifiedAuthService,
-    _validate_redirect_uri,
     build_oauth_metadata_routes,
     extract_bearer_token,
+    refuse_app_token,
     unauthorized_response,
-    validate_resource_indicator,
     verify_telegram_init_data,
 )
 from tripwright.platform.copy_bridge import BridgePrivacyBlockedError, CopyBridge
@@ -985,6 +984,7 @@ def build_cloud_routes(
             return error_response
         assert claims is not None
         try:
+            refuse_app_token(claims)
             record = auth_service.issue_link_code(claims.user_id, issuer_scopes=claims.scopes)
         except AuthError as exc:
             return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
@@ -1016,6 +1016,7 @@ def build_cloud_routes(
                     expected_resource=auth_service.oauth_config.normalized_resource,
                     required_scopes=("trip:write",),
                 )
+                refuse_app_token(secondary_claims)
                 caller_scopes = secondary_claims.scopes
                 identities = auth_service.list_identities(secondary_claims.user_id)
                 if requested_provider:
@@ -1145,6 +1146,7 @@ def build_cloud_routes(
             return error_response
         assert claims is not None
         try:
+            refuse_app_token(claims)
             body = await _read_json_object(request)
             anon_user_id = str(body.get("anon_user_id") or "").strip()
             if not anon_user_id:
@@ -1159,375 +1161,6 @@ def build_cloud_routes(
         except AuthError as exc:
             return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
         return JSONResponse(result.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
-
-    async def oauth_register(request: Request) -> Response:
-        try:
-            body = await _read_json_object(request)
-            redirect_uris = body.get("redirect_uris")
-            if not isinstance(redirect_uris, list):
-                raise AuthError("redirect_uris must be a JSON array", code="invalid_client_metadata", status_code=400)
-            client = auth_service.register_client(
-                client_name=str(body.get("client_name") or "MCP Client"),
-                redirect_uris=[str(u) for u in redirect_uris],
-                grant_types=tuple(body["grant_types"]) if isinstance(body.get("grant_types"), list) else ("authorization_code", "refresh_token"),
-                response_types=tuple(body["response_types"]) if isinstance(body.get("response_types"), list) else ("code",),
-                token_endpoint_auth_method=str(body.get("token_endpoint_auth_method") or "none"),
-            )
-        except AuthError as exc:
-            return JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-        return JSONResponse(client.to_dict(), status_code=201, headers={"Cache-Control": "no-store"})
-
-    def _render_oauth_consent_html(
-        *,
-        client_name: str,
-        client_id: str,
-        redirect_uri: str,
-        code_challenge: str,
-        code_challenge_method: str,
-        resource: str,
-        state: str,
-        scopes: tuple[str, ...],
-        error_msg: str = "",
-    ) -> str:
-        e = _html.escape
-        scope_items = "".join(f"<li><code>{e(sc)}</code></li>" for sc in scopes)
-        err_html = f'<p role="alert" style="color:#b42318;background:#fef3f2;padding:10px 12px;border-radius:8px;border:1px solid #fecdca">{e(error_msg)}</p>' if error_msg else ""
-        return (
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            "<title>Sign in &amp; Authorize · TripWright Cloud</title>"
-            "<style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8f9fa;color:#111827;margin:0;padding:24px}"
-            ".card{max-width:460px;margin:40px auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:28px;box-shadow:0 4px 20px rgba(0,0,0,.04)}"
-            "h1{font-size:20px;margin:0 0 8px}p{font-size:14px;color:#4b5563;line-height:1.5}"
-            "ul{padding-left:18px;font-size:14px;margin:10px 0 18px}label{display:block;font-size:13px;font-weight:600;margin:12px 0 6px}"
-            "input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px}"
-            ".actions{display:flex;gap:10px;margin-top:20px}button{flex:1;padding:10px 14px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid #d1d5db;background:#fff}"
-            "button.primary{background:#0f766e;color:#fff;border-color:#0f766e}</style></head><body><main class='card'>"
-            f"<h1>Authorize {e(client_name)}</h1>"
-            f"<p>Client <code>{e(client_id)}</code> is requesting access to <code>{e(resource)}</code> with these scopes:</p>"
-            f"<ul>{scope_items}</ul>{err_html}"
-            "<form method='post' action='/oauth/authorize'>"
-            f"<input type='hidden' name='response_type' value='code'>"
-            f"<input type='hidden' name='client_id' value='{e(client_id)}'>"
-            f"<input type='hidden' name='redirect_uri' value='{e(redirect_uri)}'>"
-            f"<input type='hidden' name='code_challenge' value='{e(code_challenge)}'>"
-            f"<input type='hidden' name='code_challenge_method' value='{e(code_challenge_method)}'>"
-            f"<input type='hidden' name='resource' value='{e(resource)}'>"
-            f"<input type='hidden' name='state' value='{e(state)}'>"
-            f"<input type='hidden' name='scope' value='{e(' '.join(scopes))}'>"
-            "<label for='magic_token'>One-time sign-in token (web_magic)</label>"
-            "<input id='magic_token' name='magic_token' type='password' autocomplete='one-time-code'>"
-            "<label for='session_token'>Or existing TripWright session Bearer token</label>"
-            "<input id='session_token' name='session_token' type='password' autocomplete='off' placeholder='Optional if using magic token'>"
-            "<div class='actions'>"
-            "<button type='submit' name='action' value='approve' class='primary'>Sign in &amp; Approve</button>"
-            "<button type='submit' name='action' value='deny'>Deny</button>"
-            "</div></form></main></body></html>"
-        )
-
-    def _validate_oauth_client_and_redirect(client_id: str, redirect_uri: str) -> tuple[str, Response | None]:
-        if not client_id:
-            return "", JSONResponse(
-                {"error": "invalid_client", "error_description": "Missing client_id"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-        reg_client = auth_service.get_registered_client(client_id)
-        if reg_client is not None:
-            if redirect_uri not in reg_client.redirect_uris:
-                return "", JSONResponse(
-                    {"error": "invalid_redirect_uri", "error_description": "redirect_uri is not registered for this client"},
-                    status_code=400,
-                    headers={"Cache-Control": "no-store"},
-                )
-            return reg_client.client_name, None
-        # Allow MCP Client ID Metadata Documents (https:// URL client_id) only with validated same-host or loopback redirect.
-        parsed_cid = urlparse(client_id)
-        if parsed_cid.scheme.lower() != "https" or not parsed_cid.hostname or not parsed_cid.path or parsed_cid.path == "/":
-            return "", JSONResponse(
-                {"error": "invalid_client", "error_description": "Client is not registered and client_id is not a valid HTTPS metadata document URL"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-        try:
-            _validate_redirect_uri(redirect_uri)
-        except AuthError as exc:
-            return "", JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-        parsed_redir = urlparse(redirect_uri)
-        redir_host = (parsed_redir.hostname or "").lower()
-        is_loopback = parsed_redir.scheme.lower() == "http" and redir_host in ("127.0.0.1", "localhost", "::1")
-        is_same_host = parsed_redir.scheme.lower() == "https" and redir_host == parsed_cid.hostname.lower()
-        if not (is_loopback or is_same_host):
-            return "", JSONResponse(
-                {"error": "invalid_redirect_uri", "error_description": "redirect_uri host must match HTTPS client_id metadata host or loopback"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-        return parsed_cid.hostname, None
-
-    async def oauth_authorize(request: Request) -> Response:
-        if request.method == "POST":
-            content_type = request.headers.get("content-type", "")
-            if "application/json" in content_type:
-                try:
-                    params = await _read_json_object(request)
-                except AuthError as exc:
-                    return JSONResponse({"error": exc.code, "error_description": str(exc)}, status_code=exc.status_code)
-            else:
-                form = await request.form()
-                params = {key: str(val) for key, val in form.items()}
-        else:
-            params = dict(request.query_params)
-
-        response_type = str(params.get("response_type") or "")
-        client_id = str(params.get("client_id") or "").strip()
-        redirect_uri = str(params.get("redirect_uri") or "").strip()
-        code_challenge = str(params.get("code_challenge") or "").strip()
-        code_challenge_method = str(params.get("code_challenge_method") or "")
-        resource = str(params.get("resource") or "").strip()
-        state = str(params.get("state") or "")
-        scope_str = str(params.get("scope") or "").strip()
-        scopes = tuple(dict.fromkeys(s for s in scope_str.split() if s)) or auth_service.oauth_config.scopes_supported
-
-        if response_type != "code":
-            return JSONResponse(
-                {"error": "unsupported_response_type", "error_description": "Only response_type=code is supported"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-
-        client_display_name, client_err = _validate_oauth_client_and_redirect(client_id, redirect_uri)
-        if client_err is not None:
-            return client_err
-
-        unsupported_scopes = [s for s in scopes if s not in auth_service.oauth_config.scopes_supported]
-        if unsupported_scopes:
-            return JSONResponse(
-                {
-                    "error": "invalid_scope",
-                    "error_description": f"Unsupported scope(s): {', '.join(unsupported_scopes)}",
-                },
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-
-        if code_challenge_method != "S256" or not code_challenge:
-            return JSONResponse(
-                {"error": "invalid_pkce_method" if code_challenge_method != "S256" else "invalid_pkce", "error_description": "PKCE S256 code_challenge is required"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-        try:
-            validated_resource = validate_resource_indicator(
-                resource, auth_service.oauth_config.normalized_resource, status_code=400
-            )
-        except AuthError as exc:
-            return JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-
-        accept = request.headers.get("accept", "")
-        wants_json = "application/json" in accept and "text/html" not in accept
-        bearer = extract_bearer_token(request)
-        user_id: str | None = None
-
-        if request.method == "POST" and str(params.get("action") or "").strip().lower() == "deny":
-            parsed_redir = urlparse(redirect_uri)
-            q_items = list(parse_qsl(parsed_redir.query, keep_blank_values=True))
-            q_items.append(("error", "access_denied"))
-            q_items.append(("iss", auth_service.oauth_config.normalized_issuer))
-            if state:
-                q_items.append(("state", state))
-            deny_loc = urlunparse(parsed_redir._replace(query=urlencode(q_items)))
-            if wants_json:
-                return JSONResponse(
-                    {"error": "access_denied", "iss": auth_service.oauth_config.normalized_issuer, "state": state, "redirect_uri": deny_loc},
-                    status_code=403,
-                    headers={"Cache-Control": "no-store"},
-                )
-            return RedirectResponse(deny_loc, status_code=302, headers={"Cache-Control": "no-store"})
-
-        if bearer:
-            claims, err_resp = _authenticate_request(request, auth_service)
-            if err_resp is not None:
-                return err_resp
-            assert claims is not None
-            try:
-                scopes = auth_service.derive_scopes(claims.scopes, scopes)
-            except AuthError as exc:
-                return JSONResponse(
-                    {"error": exc.code, "error_description": str(exc)},
-                    status_code=exc.status_code,
-                    headers={"Cache-Control": "no-store"},
-                )
-            user_id = claims.user_id
-        elif request.method == "GET":
-            if wants_json:
-                return unauthorized_response(
-                    auth_service.oauth_config.resource_metadata_url,
-                    detail="Missing Bearer access token; open this URL in a browser to sign in and approve",
-                    code="missing_token",
-                    scope=" ".join(auth_service.oauth_config.scopes_supported),
-                    error="invalid_token",
-                )
-            html_doc = _render_oauth_consent_html(
-                client_name=client_display_name,
-                client_id=client_id,
-                redirect_uri=redirect_uri,
-                code_challenge=code_challenge,
-                code_challenge_method=code_challenge_method,
-                resource=validated_resource,
-                state=state,
-                scopes=scopes,
-            )
-            return HTMLResponse(
-                html_doc,
-                status_code=200,
-                headers={
-                    **_hosted_page_headers("passcode", html_doc),
-                    "X-Frame-Options": "DENY",
-                },
-            )
-        else:
-            session_token = str(params.get("session_token") or "").strip()
-            magic_token = str(params.get("magic_token") or "").strip()
-            try:
-                if session_token:
-                    claims = auth_service.verify_access_token(
-                        session_token,
-                        expected_resource=auth_service.oauth_config.normalized_resource,
-                    )
-                    scopes = auth_service.derive_scopes(claims.scopes, scopes)
-                    user_id = claims.user_id
-                elif magic_token:
-                    ext = auth_service.consume_magic_token(magic_token)
-                    user = auth_service.authenticate_identity("web_magic", ext)
-                    user_id = user.user_id
-                else:
-                    raise AuthError(
-                        "Sign-in required: provide a valid magic_token, session_token, or Bearer token",
-                        code="login_required",
-                        status_code=401,
-                    )
-            except AuthError as exc:
-                if not wants_json and "text/html" in accept:
-                    err_doc = _render_oauth_consent_html(
-                        client_name=client_display_name,
-                        client_id=client_id,
-                        redirect_uri=redirect_uri,
-                        code_challenge=code_challenge,
-                        code_challenge_method=code_challenge_method,
-                        resource=validated_resource,
-                        state=state,
-                        scopes=scopes,
-                        error_msg=str(exc),
-                    )
-                    return HTMLResponse(
-                        err_doc,
-                        status_code=exc.status_code,
-                        headers={**_hosted_page_headers("passcode", err_doc), "X-Frame-Options": "DENY"},
-                    )
-                return JSONResponse(
-                    {"error": exc.code, "error_description": str(exc)},
-                    status_code=exc.status_code,
-                    headers={"Cache-Control": "no-store"},
-                )
-
-        assert user_id is not None
-        try:
-            code = auth_service.create_authorization_code(
-                user_id=user_id,
-                client_id=client_id,
-                redirect_uri=redirect_uri,
-                code_challenge=code_challenge,
-                code_challenge_method=code_challenge_method,
-                resource=validated_resource,
-                scopes=scopes,
-            )
-        except AuthError as exc:
-            return JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-
-        parsed_redir = urlparse(redirect_uri)
-        q_items = list(parse_qsl(parsed_redir.query, keep_blank_values=True))
-        q_items.append(("code", code))
-        q_items.append(("iss", auth_service.oauth_config.normalized_issuer))
-        if state:
-            q_items.append(("state", state))
-        location = urlunparse(parsed_redir._replace(query=urlencode(q_items)))
-
-        if wants_json:
-            return JSONResponse(
-                {
-                    "code": code,
-                    "iss": auth_service.oauth_config.normalized_issuer,
-                    "state": state,
-                    "redirect_uri": location,
-                },
-                status_code=200,
-                headers={"Cache-Control": "no-store"},
-            )
-        return RedirectResponse(location, status_code=302, headers={"Cache-Control": "no-store"})
-
-    async def oauth_token(request: Request) -> Response:
-        content_type = request.headers.get("content-type", "")
-        if "application/json" in content_type:
-            try:
-                params = await _read_json_object(request)
-            except AuthError as exc:
-                return JSONResponse({"error": exc.code, "error_description": str(exc)}, status_code=exc.status_code)
-        else:
-            form = await request.form()
-            params = {key: str(val) for key, val in form.items()}
-
-        grant_type = str(params.get("grant_type") or "")
-        client_secret = str(params.get("client_secret") or "") or None
-        try:
-            if grant_type == "authorization_code":
-                token_payload = auth_service.exchange_authorization_code(
-                    code=str(params.get("code") or ""),
-                    client_id=str(params.get("client_id") or ""),
-                    redirect_uri=str(params.get("redirect_uri") or ""),
-                    code_verifier=str(params.get("code_verifier") or ""),
-                    resource=str(params.get("resource") or ""),
-                    client_secret=client_secret,
-                )
-            elif grant_type == "refresh_token":
-                token_payload = auth_service.exchange_refresh_token(
-                    refresh_token=str(params.get("refresh_token") or ""),
-                    client_id=str(params.get("client_id") or ""),
-                    client_secret=client_secret,
-                    resource=str(params.get("resource") or "") or None,
-                )
-            else:
-                return JSONResponse(
-                    {
-                        "error": "unsupported_grant_type",
-                        "error_description": "Supported grant types are authorization_code and refresh_token",
-                    },
-                    status_code=400,
-                    headers={"Cache-Control": "no-store"},
-                )
-        except AuthError as exc:
-            return JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-        return JSONResponse(token_payload, status_code=200, headers={"Cache-Control": "no-store"})
 
     async def bridge_export(request: Request) -> Response:
         claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",), oauth_login=oauth_login)
@@ -1686,9 +1319,7 @@ def build_cloud_routes(
 
     routes: list[Route] = [
         *build_oauth_metadata_routes(auth_service.oauth_config),
-        Route("/oauth/register", oauth_register, methods=["POST"]),
-        Route("/oauth/authorize", oauth_authorize, methods=["GET", "POST"]),
-        Route("/oauth/token", oauth_token, methods=["POST"]),
+        *build_oauth_server_routes(auth_service, oauth_login, limited=limited),
         Route("/", limited(root)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),
         Route("/t/{slug:str}", serve_short_link, methods=["GET", "POST"] if passcode_form else ["GET"]),
@@ -1720,7 +1351,7 @@ def build_cloud_routes(
     if oauth_login is not None:
         from tripwright.platform.oauth_login import build_browser_auth_routes
 
-        routes += build_browser_auth_routes(oauth_login)
+        routes += build_browser_auth_routes(oauth_login, limited=limited)
     if trip_workspace is not None:
         from tripwright.platform.oauth_login import private_headers
         from tripwright.platform.trip_workspace import WorkspaceError, render_trip_detail_html

@@ -225,7 +225,7 @@ def test_oauth_pkce_s256_and_resource_binding_enforced():
         },
     )
     assert bad_pkce.status_code == 400
-    assert bad_pkce.json()["error"] == "invalid_pkce"
+    assert bad_pkce.json()["error"] == "invalid_grant"
 
     # Resource mismatch at token endpoint rejected.
     bad_res = client.post(
@@ -240,7 +240,7 @@ def test_oauth_pkce_s256_and_resource_binding_enforced():
         },
     )
     assert bad_res.status_code == 400
-    assert bad_res.json()["error"] == "resource_mismatch"
+    assert bad_res.json()["error"] == "invalid_target"
 
     # Correct PKCE S256 + matching resource succeeds.
     ok = client.post(
@@ -1033,7 +1033,7 @@ def test_g2_hosted_inline_script_uses_exact_sha256_csp_without_unsafe_inline():
     assert "unsafe-inline" not in script_directive
 
 
-def test_g13_oauth_dcr_authorize_and_refresh_token_rotation_end_to_end():
+def test_g13_oauth_dcr_and_refresh_token_rotation():
     clock = MutableClock(1_900_010_000.0)
     app, auth, _reg, _bridge, _trips, _clk = build_stack(clock=clock)
     client = TestClient(app)
@@ -1047,29 +1047,13 @@ def test_g13_oauth_dcr_authorize_and_refresh_token_rotation_end_to_end():
     client_id = reg_resp.json()["client_id"]
     assert client_id.startswith("twc_")
 
-    # 2. Authorize (/oauth/authorize) with PKCE S256 & RFC 8707 resource
+    # 2. The person allowed the app (the browser step is covered in test_oauth_server.py)
     user = auth.authenticate_identity("oauth_mcp", "oauth-e2e-user")
-    session_tok = auth.issue_access_token(user.user_id, scopes=("trip:read", "trip:write"))
     verifier = "v" * 48
-    challenge = compute_pkce_s256(verifier)
-    auth_resp = client.get(
-        "/oauth/authorize",
-        params={
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": "http://127.0.0.1:43210/callback",
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "resource": RESOURCE,
-            "state": "xyz99",
-        },
-        headers={"Authorization": f"Bearer {session_tok}", "Accept": "application/json"},
+    code = auth.create_authorization_code(
+        user_id=user.user_id, client_id=client_id, redirect_uri="http://127.0.0.1:43210/callback",
+        code_challenge=compute_pkce_s256(verifier), code_challenge_method="S256", resource=RESOURCE,
     )
-    assert auth_resp.status_code == 200
-    auth_data = auth_resp.json()
-    assert auth_data["iss"] == ISSUER
-    assert auth_data["state"] == "xyz99"
-    code = auth_data["code"]
 
     # 3. Exchange authorization_code -> gets access_token + refresh_token
     tok_resp = client.post(
@@ -1188,9 +1172,7 @@ def test_unlisted_entropy_passcode_rate_limit_legacy_lifespan_review_and_shared_
     assert events == ["start", "stop"]
 
 
-def test_r2_browser_oauth_consent_scope_escalation_block_unregistered_client_passcode_and_unlisted_entropy():
-    from urllib.parse import parse_qs, urlparse
-
+def test_r2_confidential_client_refresh_reuse_passcode_and_unlisted_entropy():
     app, auth, registry, bridge, trips, _clk = build_stack()
     client = TestClient(app)
 
@@ -1211,44 +1193,17 @@ def test_r2_browser_oauth_consent_scope_escalation_block_unregistered_client_pas
     assert client.post("/oauth/register", json={"redirect_uris": ["https://x.example/cb#frag"]}).status_code == 400
 
     ver = "b" * 48
-    q = {
-        "response_type": "code",
-        "client_id": cid,
-        "redirect_uri": "http://127.0.0.1:41234/cb",
-        "code_challenge": compute_pkce_s256(ver),
-        "code_challenge_method": "S256",
-        "resource": RESOURCE,
-        "state": "st42",
-        "scope": "trip:read trip:write",
-    }
-
-    # Unregistered client + foreign redirect blocked with 400
-    assert (
-        client.get("/oauth/authorize", params={**q, "client_id": "never-registered", "redirect_uri": "https://evil.example/cb"}, follow_redirects=False).status_code
-        == 400
+    redirect_uri = "http://127.0.0.1:41234/cb"
+    u_browser = auth.authenticate_identity("web_magic", "browser-oauth@example.com")
+    code = auth.create_authorization_code(
+        user_id=u_browser.user_id, client_id=cid, redirect_uri=redirect_uri,
+        code_challenge=compute_pkce_s256(ver), code_challenge_method="S256", resource=RESOURCE,
     )
-
-    # Blocker 5: browser GET /oauth/authorize without Bearer returns 200 HTML sign-in & consent form
-    consent = client.get("/oauth/authorize", params=q, follow_redirects=False)
-    assert consent.status_code == 200 and "text/html" in consent.headers["content-type"]
-    assert "Browser MCP Client" in consent.text and "magic_token" in consent.text
-
-    # Deny redirects with error=access_denied
-    deny = client.post("/oauth/authorize", data={**q, "action": "deny"}, follow_redirects=False)
-    assert deny.status_code == 302 and "error=access_denied" in deny.headers["location"]
-
-    # Approve via web_magic token -> 302 code -> /oauth/token (enforces client_secret) -> API works
-    magic = auth.issue_magic_token("browser-oauth@example.com")
-    approved = client.post("/oauth/authorize", data={**q, "magic_token": magic, "action": "approve"}, follow_redirects=False)
-    assert approved.status_code == 302
-    qs = parse_qs(urlparse(approved.headers["location"]).query)
-    code = qs["code"][0]
-    assert qs["iss"][0] == ISSUER and qs["state"][0] == "st42"
 
     assert (
         client.post(
             "/oauth/token",
-            data={"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": q["redirect_uri"], "code_verifier": ver, "resource": RESOURCE},
+            data={"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": redirect_uri, "code_verifier": ver, "resource": RESOURCE},
         ).status_code
         == 401
     )
@@ -1259,14 +1214,13 @@ def test_r2_browser_oauth_consent_scope_escalation_block_unregistered_client_pas
             "code": code,
             "client_id": cid,
             "client_secret": csec,
-            "redirect_uri": q["redirect_uri"],
+            "redirect_uri": redirect_uri,
             "code_verifier": ver,
             "resource": RESOURCE,
         },
     )
     assert tok.status_code == 200
     at, rt1 = tok.json()["access_token"], tok.json()["refresh_token"]
-    u_browser = auth.authenticate_identity("web_magic", "browser-oauth@example.com")
     trips[(u_browser.user_id, "t1")] = sample_trip_summary("t1")
     assert client.post("/api/v1/trips/t1/bridge/import", headers={"Authorization": f"Bearer {at}"}, json={"raw_text": "加一天看展"}).status_code == 201
 
@@ -1277,18 +1231,7 @@ def test_r2_browser_oauth_consent_scope_escalation_block_unregistered_client_pas
     assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": cid, "client_secret": csec, "resource": RESOURCE}).status_code == 400
     assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt2, "client_id": cid, "client_secret": csec, "resource": RESOURCE}).status_code == 400
 
-    # Blocker 6: read-only token cannot escalate to trip:write or unsupported scopes
     ro_user = auth.authenticate_identity("wechat", "ro-only-u")
-    ro_tok = auth.issue_access_token(ro_user.user_id, scopes=("trip:read",))
-    assert (
-        client.get("/oauth/authorize", params={**q, "scope": "admin:all"}, headers={"Authorization": f"Bearer {ro_tok}", "Accept": "application/json"}).status_code
-        == 400
-    )
-    esc = client.get("/oauth/authorize", params=q, headers={"Authorization": f"Bearer {ro_tok}", "Accept": "application/json"})
-    assert esc.status_code == 403 and esc.json()["error"] == "insufficient_scope"
-    esc_post = client.post("/oauth/authorize", data={**q, "session_token": ro_tok, "action": "approve"}, headers={"Accept": "application/json"})
-    assert esc_post.status_code == 403 and esc_post.json()["error"] == "insufficient_scope"
-
     # Empty passcode visits do not consume failure rate-limit quota; guessable unlisted slugs rejected
     pg = registry.register(trip_id="t", owner_user_id=ro_user.user_id, html_content="<p>ok</p>", visibility="passcode", passcode="5678")
     assert all(client.get(f"/t/{pg.slug}").status_code == 403 for _ in range(12))
@@ -1352,29 +1295,3 @@ def test_r4_all_token_issuing_routes_enforce_privilege_attenuation():
     rec = sql_auth.issue_link_code(su.user_id, issuer_scopes=("trip:read",))
     assert sql_store.get_link_code(rec.code).issuer_scopes == ("trip:read",)
     sql_store.close()
-
-    # 4. Browser POST with read-only session_token and text/html Accept renders HTML error page (403)
-    reg = client.post("/oauth/register", json={"client_name": "Browser", "redirect_uris": ["http://127.0.0.1:45555/cb"]})
-    cid = reg.json()["client_id"]
-    ver = "c" * 48
-    html_err = client.post(
-        "/oauth/authorize",
-        data={
-            "response_type": "code",
-            "client_id": cid,
-            "redirect_uri": "http://127.0.0.1:45555/cb",
-            "code_challenge": compute_pkce_s256(ver),
-            "code_challenge_method": "S256",
-            "resource": RESOURCE,
-            "scope": "trip:read trip:write",
-            "session_token": ro_tok,
-            "action": "approve",
-        },
-        headers={"Accept": "text/html"},
-        follow_redirects=False,
-    )
-    assert html_err.status_code == 403 and "text/html" in html_err.headers["content-type"]
-
-
-
-

@@ -1,16 +1,10 @@
-"""Browser OAuth 2.0 / OIDC login state machine, signed session cookies, and local loopback test identity adapter.
+"""Browser sign-in: hand the visitor to an identity provider, bring them back, and keep them signed in.
 
-Provides:
-- Pluggable OAuthProvider protocol with GitHub / Google OIDC / WeChat Open stubs ready for real credentials.
-- Strict loopback-only LocalTestIdentityProvider (dev_local) that runs through the exact same
-  CSRF state + PKCE S256 + UnifiedAuthService + signed HttpOnly tw_session Cookie flow without
-  registering any third-party app or making outbound network requests.
-- Signed HttpOnly tw_session cookies with server-side JTI revocation on logout.
+``OAuthLoginService`` owns the sign-in in progress and the session cookie. What each provider requires is in
+``identity_providers``; which person an outside account opens is decided by ``UnifiedAuthService``.
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import hmac
 import html
 import json
@@ -19,11 +13,12 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any, Protocol
-from urllib.parse import parse_qsl, unquote, urlencode, urlparse
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+from urllib.parse import parse_qsl, unquote, urlencode
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
@@ -32,31 +27,61 @@ from tripwright.platform.auth import (
     AuthError,
     TokenClaims,
     UnifiedAuthService,
+    _b64url_decode,
+    _b64url_encode,
     extract_bearer_token,
     unauthorized_response,
 )
+from tripwright.platform.identity_providers import (
+    LocalTestIdentityProvider,
+    OAuthProvider,
+    VerifiedExternalAccount,
+    pkce_challenge,
+)
+from tripwright.platform.locale import negotiate
 
 SESSION_COOKIE_NAME = "tw_session"
+BROWSER_COOKIE_NAME = "tw_signin"
+_BROWSER_ID_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 _STATE_TTL_S = 600
 _MAX_PENDING_STATES = 2048
-_SAFE_ACCOUNT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
-
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-
-def _b64url_decode(segment: str) -> bytes:
-    padding = "=" * (-len(segment) % 4)
-    return base64.urlsafe_b64decode((segment + padding).encode("ascii"))
+_ERROR_TEXT = {
+    "access_denied": ("你在登录页面点了取消。想继续的话，再选一次。", "The sign-in was cancelled. Choose again to continue."),
+    "invalid_state": (
+        "这次登录已过期、用过了，或不是从这个浏览器开始的。请重新登录。",
+        "This sign-in expired, was already used, or was started in another browser. Please sign in again.",
+    ),
+    "provider_unavailable": ("对方的登录服务暂时没有回应，请稍后再试。", "The sign-in service is not responding. Please try again shortly."),
+    "invalid_id_token": ("对方返回的身份信息没通过核验，请重试。", "The identity that came back could not be verified. Please try again."),
+    "email_unverified": (
+        "这个账号的邮箱还没验证。请先去验证邮箱，再回来登录。",
+        "The email on that account is not verified. Verify it there first, then sign in.",
+    ),
+    "identity_conflict": (
+        "你选的那个账号已经能登录另一个 Tripwright 账号，所以没有绑定，两边的行程都没有变。"
+        "要用那边的行程：先退出，再用它登录。要绑到现在这个账号：换一个没在这里用过的账号。",
+        "The account you chose already opens another Tripwright account, so nothing was linked and no trips changed. "
+        "To see the trips there, sign out and sign in with it. "
+        "To link this account, choose one you have not used here.",
+    ),
+    "link_session_changed": (
+        "绑定途中登录状态变了，没有绑定。请重新登录后再试。",
+        "You were signed out or switched accounts while linking, so nothing was linked. Sign in and try again.",
+    ),
+    "unknown_provider": ("这里没有开通这种登录方式。", "This way to sign in is not available here."),
+    "other": ("登录没有完成，请再试一次。", "Sign-in did not finish. Please try again."),
+}
 
 
 def safe_next_path(value: str | None) -> str:
-    """Allow only same-origin relative paths and block open redirects across repeated decoding."""
-    if not value or not isinstance(value, str):
+    """Allow only same-origin relative paths and block open redirects across repeated decoding.
+
+    The query may hold full addresses (an AI app's redirect_uri); it cannot change which site the browser opens.
+    """
+    if not value or not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f\\]", value):
         return "/"
-    check = value
+    check = re.split(r"[?#]", value, maxsplit=1)[0]
     for _ in range(5):
         if (
             not check.startswith("/")
@@ -71,13 +96,6 @@ def safe_next_path(value: str | None) -> str:
     return "/"
 
 
-def is_loopback_origin(origin: str) -> bool:
-    """Return True only when origin is an explicit http:// loopback origin."""
-    parsed = urlparse(origin or "")
-    host = (parsed.hostname or "").lower()
-    return parsed.scheme == "http" and host in _LOOPBACK_HOSTS
-
-
 def private_headers() -> dict[str, str]:
     return {
         "Cache-Control": "private, no-store",
@@ -87,174 +105,16 @@ def private_headers() -> dict[str, str]:
     }
 
 
-def _pkce_challenge(verifier: str) -> str:
-    return _b64url_encode(hashlib.sha256(verifier.encode("ascii")).digest())
-
-
 @dataclass(frozen=True)
-class VerifiedExternalAccount:
+class _PendingSignIn:
     provider: str
-    external_id: str
-    display_name: str
-    email: str | None = None
-    email_verified: bool = False
-
-
-class OAuthProvider(Protocol):
-    name: str
-    display_name: str
-    local_only: bool
-
-    def configured(self) -> bool: ...
-    def status_note(self) -> str: ...
-    def build_authorize_url(
-        self, *, state: str, code_challenge: str, nonce: str, redirect_uri: str, extra: dict[str, str] | None = None
-    ) -> str: ...
-    def exchange_and_verify(
-        self, *, code: str, code_verifier: str, nonce: str, redirect_uri: str
-    ) -> VerifiedExternalAccount: ...
-
-
-class _UnconfiguredExternalProvider:
-    """Stage-7 external OAuth adapter contract placeholder (no outbound calls until credentials are supplied)."""
-
-    local_only = False
-
-    def __init__(self, *, name: str, display_name: str, authorize_endpoint: str, note: str,
-                 client_id: str | None = None, client_secret: str | None = None) -> None:
-        self.name = name
-        self.display_name = display_name
-        self._authorize_endpoint = authorize_endpoint
-        self._note = note
-        self._client_id = (client_id or "").strip() or None
-        self._client_secret = (client_secret or "").strip() or None
-
-    def configured(self) -> bool:
-        return bool(self._client_id and self._client_secret)
-
-    def status_note(self) -> str:
-        return "已配置" if self.configured() else self._note
-
-    def build_authorize_url(
-        self, *, state: str, code_challenge: str, nonce: str, redirect_uri: str, extra: dict[str, str] | None = None
-    ) -> str:
-        del extra
-        if not self.configured():
-            raise AuthError(f"{self.display_name} OAuth is not configured", code="provider_not_configured", status_code=503)
-        params = {
-            "client_id": self._client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "state": state,
-            "code_challenge": code_challenge,
-            "code_challenge_method": "S256",
-            "nonce": nonce,
-        }
-        return f"{self._authorize_endpoint}?{urlencode(params)}"
-
-    def exchange_and_verify(
-        self, *, code: str, code_verifier: str, nonce: str, redirect_uri: str
-    ) -> VerifiedExternalAccount:
-        del code, code_verifier, nonce, redirect_uri
-        raise AuthError(
-            f"{self.display_name} OAuth callback requires registered credentials and live token exchange",
-            code="provider_not_configured",
-            status_code=503,
-        )
-
-
-def default_external_providers() -> list[OAuthProvider]:
-    return [
-        _UnconfiguredExternalProvider(
-            name="github",
-            display_name="GitHub",
-            authorize_endpoint="https://github.com/login/oauth/authorize",
-            note="待用户在 GitHub 注册 OAuth App 并配置凭据后启用",
-        ),
-        _UnconfiguredExternalProvider(
-            name="google",
-            display_name="Google",
-            authorize_endpoint="https://accounts.google.com/o/oauth2/v2/auth",
-            note="待在 GCP tripwright-cloud-2026 配 OAuth Consent 与凭据后启用",
-        ),
-        _UnconfiguredExternalProvider(
-            name="wechat_open",
-            display_name="微信",
-            authorize_endpoint="https://open.weixin.qq.com/connect/qrconnect",
-            note="个人主体走小程序码绑网页，PC 网页扫码待企业主体+备案域后启用",
-        ),
-    ]
-
-
-class LocalTestIdentityProvider:
-    """Loopback-only local test OAuth provider exercising the full state + PKCE + session cookie pipeline."""
-
-    name = "dev_local"
-    display_name = "本机测试身份（仅 127.0.0.1 联调）"
-    local_only = True
-
-    def __init__(self, *, origin: str, clock: Callable[[], float] | None = None) -> None:
-        if not is_loopback_origin(origin):
-            raise ValueError("LocalTestIdentityProvider is strictly restricted to http:// loopback origins")
-        self._origin = origin.rstrip("/")
-        self._clock = clock or time.time
-        self._lock = threading.RLock()
-        self._codes: OrderedDict[str, dict[str, Any]] = OrderedDict()
-
-    def configured(self) -> bool:
-        return True
-
-    def status_note(self) -> str:
-        return "仅本机回环可用（无需第三方应用与公网域名）"
-
-    def build_authorize_url(
-        self, *, state: str, code_challenge: str, nonce: str, redirect_uri: str, extra: dict[str, str] | None = None
-    ) -> str:
-        account_id = str((extra or {}).get("account_id") or "alice").strip().lower()
-        if not _SAFE_ACCOUNT_ID_RE.fullmatch(account_id):
-            raise AuthError("account_id must match [a-z0-9._-]{1,40}", code="invalid_account_id", status_code=400)
-        display_name = str((extra or {}).get("display_name") or f"Test {account_id.title()}").strip()[:64] or account_id
-        code = "twl_" + secrets.token_urlsafe(24)
-        with self._lock:
-            now = self._clock()
-            self._prune_locked(now)
-            self._codes[code] = {
-                "account_id": account_id,
-                "display_name": display_name,
-                "code_challenge": code_challenge,
-                "nonce": nonce,
-                "redirect_uri": redirect_uri,
-                "expires_at": now + 180.0,
-            }
-            if len(self._codes) > _MAX_PENDING_STATES:
-                self._codes.popitem(last=False)
-        return f"{redirect_uri}?{urlencode({'code': code, 'state': state})}"
-
-    def exchange_and_verify(
-        self, *, code: str, code_verifier: str, nonce: str, redirect_uri: str
-    ) -> VerifiedExternalAccount:
-        with self._lock:
-            now = self._clock()
-            self._prune_locked(now)
-            rec = self._codes.pop(code, None)
-        if rec is None or now > rec["expires_at"]:
-            raise AuthError("Invalid or expired local authorization code", code="invalid_grant", status_code=400)
-        if rec["redirect_uri"] != redirect_uri or rec["nonce"] != nonce:
-            raise AuthError("OAuth callback binding mismatch", code="invalid_grant", status_code=400)
-        if not hmac.compare_digest(_pkce_challenge(code_verifier), rec["code_challenge"]):
-            raise AuthError("PKCE verification failed", code="invalid_pkce", status_code=400)
-        return VerifiedExternalAccount(
-            provider=self.name,
-            external_id=f"local:{rec['account_id']}",
-            display_name=rec["display_name"],
-            email=f"{rec['account_id']}@local.test",
-            email_verified=True,
-        )
-
-    def _prune_locked(self, now: float) -> None:
-        expired = [k for k, v in self._codes.items() if now > v["expires_at"]]
-        for k in expired:
-            self._codes.pop(k, None)
+    browser: str
+    code_verifier: str
+    nonce: str
+    redirect_uri: str
+    next_path: str
+    link_user_id: str | None
+    expires_at: float
 
 
 class SessionCookieCodec:
@@ -365,155 +225,138 @@ class SessionCookieCodec:
 
 
 class OAuthLoginService:
-    """Coordinate browser OAuth flows, session cookies, and UnifiedAuthService identity resolution."""
-
     def __init__(
         self,
         auth: UnifiedAuthService,
         *,
         origin: str,
         signing_secret: str | bytes,
+        providers: Sequence[OAuthProvider] = (),
         enable_local_test_auth: bool = False,
-        extra_providers: list[OAuthProvider] | None = None,
         clock: Callable[[], float] | None = None,
         revocation_store: Any | None = None,
     ) -> None:
         self.auth = auth
         self.origin = origin.rstrip("/")
+        # The public address decides, not request headers: behind a tunnel the app itself only sees http.
+        self.secure_cookies = self.origin.startswith("https://")
         self.clock = clock or time.time
         self.cookies = SessionCookieCodec(signing_secret, clock=self.clock, revocation_store=revocation_store)
         self._lock = threading.RLock()
-        self._states: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self.providers: dict[str, OAuthProvider] = {}
-        for provider in default_external_providers():
-            self.providers[provider.name] = provider
+        self._pending: OrderedDict[str, _PendingSignIn] = OrderedDict()
+        self.providers: dict[str, OAuthProvider] = {provider.name: provider for provider in providers}
         if enable_local_test_auth:
             local = LocalTestIdentityProvider(origin=self.origin, clock=self.clock)
             self.providers[local.name] = local
-        for provider in extra_providers or []:
-            self.providers[provider.name] = provider
 
-    def redirect_uri_for(self, provider_name: str) -> str:
-        return f"{self.origin}/auth/oauth/{provider_name}/callback"
-
-    def start_flow(self, provider_name: str, *, next_path: str = "/", extra: dict[str, str] | None = None) -> str:
-        provider = self.providers.get(provider_name)
+    def _provider(self, name: str) -> OAuthProvider:
+        provider = self.providers.get(name)
         if provider is None:
             raise AuthError("Unknown login provider", code="unknown_provider", status_code=404)
-        if not provider.configured():
-            raise AuthError(f"{provider.display_name} is not configured", code="provider_not_configured", status_code=503)
-        state = secrets.token_urlsafe(24)
-        verifier = secrets.token_urlsafe(48)
-        nonce = secrets.token_urlsafe(16)
-        redirect_uri = self.redirect_uri_for(provider_name)
-        authorize_url = provider.build_authorize_url(
-            state=state,
-            code_challenge=_pkce_challenge(verifier),
-            nonce=nonce,
-            redirect_uri=redirect_uri,
-            extra=extra,
-        )
-        with self._lock:
-            now = self.clock()
-            self._prune_states_locked(now)
-            self._states[state] = {
-                "provider": provider_name,
-                "code_verifier": verifier,
-                "nonce": nonce,
-                "redirect_uri": redirect_uri,
-                "next": safe_next_path(next_path),
-                "expires_at": now + _STATE_TTL_S,
-            }
-            if len(self._states) > _MAX_PENDING_STATES:
-                self._states.popitem(last=False)
-        return authorize_url
+        return provider
 
-    def finish_callback(self, provider_name: str, *, code: str, state: str) -> tuple[Any, str, str]:
-        if not code or not state:
-            raise AuthError("Missing code or state", code="invalid_callback", status_code=400)
+    def start(
+        self,
+        provider_name: str,
+        *,
+        browser: str,
+        next_path: str = "/",
+        link_user_id: str | None = None,
+        extra: dict[str, str] | None = None,
+    ) -> str:
+        """Return the provider address to open. ``browser`` is this browser's cookie; only it may finish the sign-in.
+
+        With ``link_user_id`` the outside account is added to that person instead of signing in.
+        """
+        state, verifier, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(48), secrets.token_urlsafe(16)
+        redirect_uri = f"{self.origin}/auth/oauth/{provider_name}/callback"
+        address = self._provider(provider_name).build_authorize_url(
+            state=state, code_challenge=pkce_challenge(verifier), nonce=nonce, redirect_uri=redirect_uri, extra=extra,
+        )
         with self._lock:
-            now = self.clock()
-            self._prune_states_locked(now)
-            pending = self._states.pop(state, None)
-        if pending is None or now > pending["expires_at"] or pending["provider"] != provider_name:
+            self._pending[state] = _PendingSignIn(
+                provider=provider_name, browser=browser, code_verifier=verifier, nonce=nonce, redirect_uri=redirect_uri,
+                next_path=safe_next_path(next_path), link_user_id=link_user_id, expires_at=self.clock() + _STATE_TTL_S,
+            )
+            if len(self._pending) > _MAX_PENDING_STATES:
+                self._pending.popitem(last=False)
+        return address
+
+    def take_pending(self, state: str, *, provider_name: str, browser: str) -> _PendingSignIn:
+        """Spend the state. A state replayed, expired, or carried into another browser is refused."""
+        with self._lock:
+            pending = self._pending.pop(state, None)
+        if (
+            pending is None
+            or self.clock() > pending.expires_at
+            or pending.provider != provider_name
+            or not hmac.compare_digest(pending.browser.encode(), browser.encode())
+        ):
             raise AuthError("Invalid or expired OAuth state", code="invalid_state", status_code=400)
-        provider = self.providers.get(provider_name)
-        if provider is None or not provider.configured():
-            raise AuthError("Provider unavailable", code="provider_not_configured", status_code=503)
-        account = provider.exchange_and_verify(
-            code=code,
-            code_verifier=pending["code_verifier"],
-            nonce=pending["nonce"],
-            redirect_uri=pending["redirect_uri"],
+        return pending
+
+    def verify_account(self, pending: _PendingSignIn, code: str) -> VerifiedExternalAccount:
+        """Ask the provider who came back. Blocks on the network."""
+        if not code:
+            raise AuthError("Missing code", code="provider_rejected", status_code=400)
+        return self._provider(pending.provider).exchange_and_verify(
+            code=code, code_verifier=pending.code_verifier, nonce=pending.nonce, redirect_uri=pending.redirect_uri,
         )
-        user = self.auth.authenticate_identity(
-            account.provider,
-            account.external_id,
-            display_name=account.display_name,
+
+    def open_session(self, account: VerifiedExternalAccount) -> str:
+        """Find or create the person this account opens and return their session cookie value."""
+        user = self.auth.authenticate_identity(account.provider, account.external_id, display_name=account.display_name)
+        cookie, _ = self.cookies.issue(
+            user_id=user.user_id, provider=account.provider, scopes=self.auth.oauth_config.scopes_supported,
         )
-        scopes = self.auth.oauth_config.scopes_supported
-        cookie_val, _ = self.cookies.issue(user_id=user.user_id, provider=account.provider, scopes=scopes)
-        return user, cookie_val, pending["next"]
+        return cookie
+
+    def browser_session(self, request: Request) -> TokenClaims | None:
+        claims = self.cookies.verify(request.cookies.get(SESSION_COOKIE_NAME))
+        user = self.auth.get_user(claims.user_id) if claims else None
+        return replace(claims, user_id=user.user_id) if claims and user else None
+
+    def authenticate_bearer(
+        self, request: Request, *, required_scopes: tuple[str, ...] = ()
+    ) -> tuple[TokenClaims | None, Response | None]:
+        """Accept only an access token. Every refusal tells the AI app how to get a token that would work."""
+        config = self.auth.oauth_config
+
+        def refuse(detail: str, code: str, error: str | None, status_code: int = 401) -> tuple[None, Response]:
+            response = unauthorized_response(
+                config.resource_metadata_url, detail=detail, code=code, error=error, status_code=status_code,
+                scope=" ".join(config.scopes_supported),
+            )
+            response.headers.update(private_headers())
+            return None, response
+
+        token = extract_bearer_token(request)
+        if token is None:
+            return refuse("Sign in to use this server", "login_required", None)
+        try:
+            claims = self.auth.verify_access_token(
+                token, expected_resource=config.normalized_resource, required_scopes=required_scopes,
+            )
+        except AuthError as exc:
+            if exc.status_code == 403:
+                return refuse(str(exc), exc.code, "insufficient_scope", 403)
+            return refuse(str(exc), exc.code, "invalid_token")
+        if claims.provider == "anonymous":
+            return refuse("Signed-in account required; anonymous tokens are not accepted here", "login_required", "invalid_token")
+        return claims, None
 
     def authenticate_request(
-        self,
-        request: Request,
-        *,
-        required_scopes: tuple[str, ...] = (),
+        self, request: Request, *, required_scopes: tuple[str, ...] = ()
     ) -> tuple[TokenClaims | None, Response | None]:
-        """Accept either a valid Bearer access token or a valid signed tw_session browser cookie."""
-        bearer = extract_bearer_token(request)
-        if bearer:
-            try:
-                claims = self.auth.verify_access_token(
-                    bearer,
-                    expected_resource=self.auth.oauth_config.normalized_resource,
-                    required_scopes=required_scopes,
-                )
-                if claims.provider == "anonymous":
-                    return None, unauthorized_response(
-                        self.auth.oauth_config.resource_metadata_url,
-                        detail="Signed-in account required; anonymous tokens are not accepted here",
-                        code="login_required",
-                        scope=" ".join(required_scopes or self.auth.oauth_config.scopes_supported),
-                        error="invalid_token",
-                    )
-                return claims, None
-            except AuthError as exc:
-                if exc.status_code == 401:
-                    return None, unauthorized_response(
-                        self.auth.oauth_config.resource_metadata_url,
-                        detail=str(exc),
-                        code=exc.code,
-                        scope=" ".join(required_scopes or self.auth.oauth_config.scopes_supported),
-                        error=exc.code,
-                    )
-                return None, JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
-                                          headers=private_headers())
-
-        cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
-        claims = self.cookies.verify(cookie_val)
-        if claims is None:
-            return None, None
-        canonical_id = self.auth.store.get_merged_target(claims.user_id) or claims.user_id
-        if self.auth.store.get_user(canonical_id) is None:
-            return None, None
-        if required_scopes and not set(required_scopes).issubset(set(claims.scopes)):
+        """Accept an access token or the browser session. (None, None) means neither was presented."""
+        if extract_bearer_token(request):
+            return self.authenticate_bearer(request, required_scopes=required_scopes)
+        claims = self.browser_session(request)
+        if claims is not None and not set(required_scopes) <= set(claims.scopes):
             return None, JSONResponse(
                 {"error": "insufficient_scope", "detail": "Session lacks required scopes"},
                 status_code=403,
                 headers=private_headers(),
-            )
-        if canonical_id != claims.user_id:
-            claims = TokenClaims(
-                user_id=canonical_id,
-                issuer=claims.issuer,
-                resource=claims.resource,
-                scopes=claims.scopes,
-                provider=claims.provider,
-                issued_at=claims.issued_at,
-                expires_at=claims.expires_at,
-                jti=claims.jti,
             )
         return claims, None
 
@@ -541,15 +384,6 @@ class OAuthLoginService:
                     headers=private_headers(),
                 )
         return None
-
-    def _prune_states_locked(self, now: float) -> None:
-        expired = [k for k, v in self._states.items() if now > v["expires_at"]]
-        for k in expired:
-            self._states.pop(k, None)
-
-
-def _is_secure_request(request: Request) -> bool:
-    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
 
 
 def _render_login_html(service: OAuthLoginService, *, next_path: str, error_msg: str = "") -> str:
@@ -626,87 +460,86 @@ ul{{list-style:none;padding:0;margin:10px 0;display:grid;gap:8px}}li.disabled{{p
 </main></body></html>"""
 
 
-def build_browser_auth_routes(service: OAuthLoginService) -> list[Route]:
+def build_browser_auth_routes(service: OAuthLoginService, *, limited: Callable[..., Any]) -> list[Route]:
+    def show_login(request: Request, next_path: str, exc: AuthError | None = None) -> Response:
+        zh, en = _ERROR_TEXT.get(exc.code, _ERROR_TEXT["other"]) if exc else ("", "")
+        return HTMLResponse(
+            _render_login_html(service, next_path=next_path, error_msg=zh if negotiate(request) == "zh" else en),
+            status_code=exc.status_code if exc else 200,
+            headers=private_headers(),
+        )
+
+    def set_cookie(response: Response, name: str, value: str, max_age: int) -> None:
+        response.set_cookie(name, value, max_age=max_age, path="/", httponly=True,
+                            secure=service.secure_cookies, samesite="lax")
+
     async def login_page(request: Request) -> Response:
-        next_path = safe_next_path(request.query_params.get("next"))
-        err = request.query_params.get("error", "")[:120]
-        return HTMLResponse(_render_login_html(service, next_path=next_path, error_msg=err), headers=private_headers())
+        return show_login(request, safe_next_path(request.query_params.get("next")))
 
     async def oauth_start(request: Request) -> Response:
-        provider = request.path_params["provider"]
-        params: dict[str, str] = dict(request.query_params)
+        """Begin signing in. A POST with link=1 from a signed-in person adds another way into their account."""
+        params = dict(request.query_params)
         if request.method == "POST":
-            ctype = request.headers.get("content-type", "")
-            raw = await request.body()
-            if "application/json" in ctype:
-                try:
-                    obj = json.loads(raw.decode("utf-8")) if raw else {}
-                    if isinstance(obj, dict):
-                        params.update({str(k): str(v) for k, v in obj.items() if v is not None})
-                except ValueError:
-                    return JSONResponse({"error": "invalid_json"}, status_code=400, headers=private_headers())
-            else:
-                params.update(dict(parse_qsl(raw.decode("utf-8", "replace"))))
+            params |= dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
         next_path = safe_next_path(params.get("next"))
+        link_user_id = None
+        if params.get("link") == "1":
+            refused = service.check_same_origin(request)
+            if refused is not None:
+                return refused
+            session = service.browser_session(request)
+            if request.method != "POST" or session is None:
+                return RedirectResponse("/auth/login", status_code=303, headers=private_headers())
+            link_user_id = session.user_id
+        browser = request.cookies.get(BROWSER_COOKIE_NAME, "")
+        if not _BROWSER_ID_RE.fullmatch(browser):
+            browser = secrets.token_urlsafe(32)
         try:
-            redirect_url = service.start_flow(provider, next_path=next_path, extra=params)
-        except AuthError as exc:
-            if "application/json" in request.headers.get("accept", ""):
-                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
-                                    headers=private_headers())
-            return HTMLResponse(
-                _render_login_html(service, next_path=next_path, error_msg=str(exc)),
-                status_code=exc.status_code,
-                headers=private_headers(),
+            address = service.start(
+                request.path_params["provider"], browser=browser, next_path=next_path, link_user_id=link_user_id,
+                extra=params,
             )
-        return RedirectResponse(redirect_url, status_code=303, headers=private_headers())
+        except AuthError as exc:
+            return show_login(request, next_path, exc)
+        response = RedirectResponse(address, status_code=303, headers=private_headers())
+        set_cookie(response, BROWSER_COOKIE_NAME, browser, _STATE_TTL_S)
+        return response
 
     async def oauth_callback(request: Request) -> Response:
-        provider = request.path_params["provider"]
-        code = request.query_params.get("code", "")
-        state = request.query_params.get("state", "")
+        query = request.query_params
+        next_path = "/"
         try:
-            user, cookie_val, next_path = service.finish_callback(provider, code=code, state=state)
+            pending = service.take_pending(
+                query.get("state", ""), provider_name=request.path_params["provider"],
+                browser=request.cookies.get(BROWSER_COOKIE_NAME, ""),
+            )
+            next_path = pending.next_path
+            if query.get("error"):
+                raise AuthError("The provider reported an error", status_code=400,
+                                code="access_denied" if query["error"] == "access_denied" else "provider_rejected")
+            account = await run_in_threadpool(service.verify_account, pending, query.get("code", ""))
+            response = RedirectResponse(next_path, status_code=303, headers=private_headers())
+            if pending.link_user_id is None:
+                set_cookie(response, SESSION_COOKIE_NAME, service.open_session(account), service.cookies.ttl_s)
+            else:
+                session = service.browser_session(request)
+                if session is None or session.user_id != pending.link_user_id:
+                    raise AuthError("Session changed while linking", code="link_session_changed", status_code=403)
+                service.auth.link_identity(session.user_id, account.provider, account.external_id)
         except AuthError as exc:
-            if "application/json" in request.headers.get("accept", ""):
-                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
-                                    headers=private_headers())
-            return HTMLResponse(
-                _render_login_html(service, next_path="/", error_msg=str(exc)),
-                status_code=exc.status_code,
-                headers=private_headers(),
-            )
-        secure = _is_secure_request(request)
-        if "application/json" in request.headers.get("accept", "") and "text/html" not in request.headers.get("accept", ""):
-            resp: Response = JSONResponse(
-                {"user": user.to_dict(), "provider": provider, "next": next_path},
-                status_code=200,
-                headers=private_headers(),
-            )
-        else:
-            resp = RedirectResponse(next_path, status_code=303, headers=private_headers())
-        resp.set_cookie(
-            SESSION_COOKIE_NAME,
-            cookie_val,
-            max_age=service.cookies.ttl_s,
-            path="/",
-            httponly=True,
-            secure=secure,
-            samesite="lax",
-        )
-        return resp
+            return show_login(request, next_path, exc)
+        return response
 
     async def logout(request: Request) -> Response:
         csrf_err = service.check_same_origin(request)
         if csrf_err is not None:
             return csrf_err
         service.logout_request(request)
-        secure = _is_secure_request(request)
         if "application/json" in request.headers.get("accept", "") and "text/html" not in request.headers.get("accept", ""):
             resp: Response = JSONResponse({"ok": True}, status_code=200, headers=private_headers())
         else:
             resp = RedirectResponse("/auth/login", status_code=303, headers=private_headers())
-        resp.delete_cookie(SESSION_COOKIE_NAME, path="/", httponly=True, secure=secure, samesite="lax")
+        resp.delete_cookie(SESSION_COOKIE_NAME, path="/", httponly=True, secure=service.secure_cookies, samesite="lax")
         return resp
 
     async def auth_me(request: Request) -> Response:
@@ -730,9 +563,7 @@ def build_browser_auth_routes(service: OAuthLoginService) -> list[Route]:
         )
 
     async def issue_mcp_token(request: Request) -> Response:
-        claims, err = service.authenticate_request(request, required_scopes=("trip:read",))
-        if err is not None:
-            return err
+        claims = service.browser_session(request)
         if claims is None:
             return JSONResponse({"error": "login_required"}, status_code=401, headers=private_headers())
         token = service.auth.issue_access_token(
@@ -754,8 +585,8 @@ def build_browser_auth_routes(service: OAuthLoginService) -> list[Route]:
 
     return [
         Route("/auth/login", login_page, methods=["GET"]),
-        Route("/auth/oauth/{provider:str}/start", oauth_start, methods=["GET", "POST"]),
-        Route("/auth/oauth/{provider:str}/callback", oauth_callback, methods=["GET"]),
+        Route("/auth/oauth/{provider:str}/start", limited(oauth_start), methods=["GET", "POST"]),
+        Route("/auth/oauth/{provider:str}/callback", limited(oauth_callback), methods=["GET"]),
         Route("/auth/logout", logout, methods=["POST"]),
         Route("/api/v1/auth/me", auth_me, methods=["GET"]),
         Route("/api/v1/auth/mcp-token", issue_mcp_token, methods=["POST"]),
