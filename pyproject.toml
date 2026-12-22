@@ -32,7 +32,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=9.2", "jsonschema>=4.26"]
 # The hosted site only; a personal install does not need them.
-cloud = ["authlib>=1.6", "psycopg[binary,pool]>=3.2", "redis>=6"]
+cloud = ["psycopg[binary,pool]>=3.2", "redis>=6"]
 
 [project.urls]
 Homepage = "https://trip.guiming.net"
