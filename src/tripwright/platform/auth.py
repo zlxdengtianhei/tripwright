@@ -22,6 +22,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from tripwright.platform.oauth_grants import OAuthGrantStore, RefreshGrant, RegisteredOAuthClient, hash_secret
+
 Provider = Literal["oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local"]
 SUPPORTED_PROVIDERS: frozenset[str] = frozenset({
     "oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local",
@@ -118,6 +120,7 @@ class TokenClaims:
     issued_at: int
     expires_at: int
     jti: str
+    client_id: str = ""  # the AI app holding the token; empty for our own sign-in
 
 
 @dataclass(frozen=True)
@@ -701,9 +704,10 @@ def unauthorized_response(
     detail: str = "Authentication required",
     code: str = "unauthorized",
     scope: str = "trip:read trip:write",
-    error: str = "invalid_token",
+    error: str | None = "invalid_token",
+    status_code: int = 401,
 ) -> JSONResponse:
-    """Return a 401 response carrying the mandatory MCP WWW-Authenticate Bearer resource_metadata header."""
+    """Return a refusal carrying the MCP WWW-Authenticate Bearer challenge that starts sign-in or scope step-up."""
     header = build_www_authenticate_header(
         resource_metadata_url,
         scope=scope,
@@ -712,7 +716,7 @@ def unauthorized_response(
     )
     return JSONResponse(
         {"error": code, "detail": detail},
-        status_code=401,
+        status_code=status_code,
         headers={"WWW-Authenticate": header, "Cache-Control": "no-store"},
     )
 
@@ -753,8 +757,15 @@ def build_oauth_metadata_routes(oauth_config: OAuthConfig) -> list[Route]:
 # --- Unified Account Service -------------------------------------------------------------
 
 
-def _validate_redirect_uri(redirect_uri: str) -> str:
-    parsed = urlparse(redirect_uri)
+def validate_redirect_uri(redirect_uri: str) -> str:
+    # Python and browsers disagree on backslashes and user info, which would let the page name the wrong host.
+    try:
+        parsed = urlparse(redirect_uri)
+        parsed.port
+    except ValueError:
+        parsed = None
+    if parsed is None or "@" in parsed.netloc or not re.fullmatch(r"[!-\[\]-~]+", redirect_uri):
+        raise AuthError("OAuth redirect_uri is malformed", code="invalid_redirect_uri", status_code=400)
     if parsed.fragment:
         raise AuthError("OAuth redirect_uri must not contain a fragment", code="invalid_redirect_uri", status_code=400)
     scheme = parsed.scheme.lower()
@@ -778,45 +789,6 @@ class _PendingAuthCode:
     scopes: tuple[str, ...]
     expires_at: float
     consumed: bool = False
-
-
-@dataclass
-class _RefreshTokenRecord:
-    token: str
-    user_id: str
-    client_id: str
-    resource: str
-    scopes: tuple[str, ...]
-    expires_at: float
-    family_id: str = ""
-    consumed: bool = False
-    revoked: bool = False
-
-
-@dataclass(frozen=True)
-class RegisteredOAuthClient:
-    client_id: str
-    client_name: str
-    redirect_uris: tuple[str, ...]
-    grant_types: tuple[str, ...]
-    response_types: tuple[str, ...]
-    token_endpoint_auth_method: str
-    created_at: int
-    client_secret: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "client_id": self.client_id,
-            "client_name": self.client_name,
-            "redirect_uris": list(self.redirect_uris),
-            "grant_types": list(self.grant_types),
-            "response_types": list(self.response_types),
-            "token_endpoint_auth_method": self.token_endpoint_auth_method,
-            "client_id_issued_at": self.created_at,
-        }
-        if self.client_secret is not None:
-            payload["client_secret"] = self.client_secret
-        return payload
 
 
 @dataclass
@@ -870,8 +842,10 @@ class UnifiedAuthService:
         link_code_ttl_s: int = 600,
         merge_hooks: Sequence[Callable[[str, str], int]] = (),
         clock: Callable[[], float] | None = None,
+        grants: OAuthGrantStore | None = None,
     ) -> None:
         self.store: IdentityStore = store if store is not None else MemoryIdentityStore()
+        self._grants = grants if grants is not None else OAuthGrantStore()
         self._oauth_config = oauth_config or OAuthConfig()
         self._secret = (token_secret or secrets.token_urlsafe(32)).encode("utf-8")
         self.token_ttl_s = token_ttl_s
@@ -880,8 +854,6 @@ class UnifiedAuthService:
         self._clock = clock or time.time
         self._auth_codes_lock = threading.RLock()
         self._auth_codes: dict[str, _PendingAuthCode] = {}
-        self._refresh_tokens: dict[str, _RefreshTokenRecord] = {}
-        self._clients: dict[str, RegisteredOAuthClient] = {}
         self._magic_tokens: dict[str, _MagicTokenRecord] = {}
         self.refresh_token_ttl_s = 30 * 86400
 
@@ -891,6 +863,10 @@ class UnifiedAuthService:
 
     def now(self) -> float:
         return float(self._clock())
+
+    def derive_key(self, purpose: str) -> bytes:
+        """A separate signing key per purpose, so a signature made for one can never be used for another."""
+        return hmac.digest(self._secret, f"tripwright/{purpose}".encode(), "sha256")
 
     def register_merge_hook(self, hook: Callable[[str, str], int]) -> None:
         """Register a resource-ownership migration callback invoked during Merge-on-Auth."""
@@ -938,6 +914,15 @@ class UnifiedAuthService:
         self.store.save_user(user)
         self.store.save_identity(UserIdentity(provider=provider, external_id=ext, user_id=user_id, verified_at=now))
         return user
+
+    def link_identity(self, user_id: str, provider: str, external_id: str) -> None:
+        """Let another sign-in open this account. Refuses one that already opens a different account; never merges."""
+        existing = self.store.get_identity(provider, external_id)
+        if existing is not None and self._resolve_canonical_user_id(existing.user_id) != user_id:
+            raise AuthError("Identity is already linked to a different user", code="identity_conflict", status_code=409)
+        self.store.save_identity(UserIdentity(
+            provider=provider, external_id=external_id, user_id=user_id, verified_at=_utc_now(self._clock()),
+        ))
 
     def create_anonymous_user(self, external_id: str | None = None, *, display_name: str = "Guest") -> User:
         ext = external_id or secrets.token_hex(12)
@@ -1240,72 +1225,64 @@ class UnifiedAuthService:
         grant_types: Sequence[str] = ("authorization_code", "refresh_token"),
         response_types: Sequence[str] = ("code",),
         token_endpoint_auth_method: str = "none",
-    ) -> RegisteredOAuthClient:
-        """RFC 7591 Dynamic Client Registration (public PKCE S256 clients)."""
+    ) -> tuple[RegisteredOAuthClient, str | None]:
+        """RFC 7591 Dynamic Client Registration. The second value is the client secret; it cannot be read again."""
         if not redirect_uris:
             raise AuthError("redirect_uris must contain at least one URI", code="invalid_client_metadata", status_code=400)
-        validated_uris = tuple(_validate_redirect_uri(str(uri)) for uri in redirect_uris)
-        allowed_grants = {"authorization_code", "refresh_token"}
-        resolved_grants = tuple(grant_types) if grant_types else ("authorization_code", "refresh_token")
-        if any(g not in allowed_grants for g in resolved_grants):
-            raise AuthError("Unsupported grant_type in client registration", code="invalid_client_metadata", status_code=400)
-        resolved_responses = tuple(response_types) if response_types else ("code",)
-        if any(r != "code" for r in resolved_responses):
+        if len(redirect_uris) > 10:
+            raise AuthError("Too many redirect_uris", code="invalid_client_metadata", status_code=400)
+        validated_uris = tuple(validate_redirect_uri(str(uri)) for uri in redirect_uris)
+        # RFC 7591 section 3.2.1: register the subset we support and say so in the answer.
+        resolved_grants = tuple(g for g in grant_types if g in ("authorization_code", "refresh_token"))
+        if "authorization_code" not in resolved_grants:
+            raise AuthError("Only the authorization_code grant is supported", code="invalid_client_metadata", status_code=400)
+        if any(r != "code" for r in response_types):
             raise AuthError("Only response_type 'code' is supported", code="invalid_client_metadata", status_code=400)
         if token_endpoint_auth_method not in ("none", "client_secret_post"):
             raise AuthError("Unsupported token_endpoint_auth_method", code="invalid_client_metadata", status_code=400)
-        issued_secret = (
-            f"tws_{secrets.token_urlsafe(32)}" if token_endpoint_auth_method == "client_secret_post" else None
-        )
+        secret = f"tws_{secrets.token_urlsafe(32)}" if token_endpoint_auth_method == "client_secret_post" else None
+        name = "".join(ch for ch in client_name if ch.isprintable()).strip()[:120]
         client = RegisteredOAuthClient(
             client_id=f"twc_{secrets.token_hex(12)}",
-            client_name=(client_name or "MCP Client").strip()[:120],
+            client_name=name or "MCP Client",
             redirect_uris=validated_uris,
             grant_types=resolved_grants,
-            response_types=resolved_responses,
+            response_types=("code",),
             token_endpoint_auth_method=token_endpoint_auth_method,
             created_at=int(self._clock()),
-            client_secret=issued_secret,
+            client_secret_hash=hash_secret(secret) if secret else None,
         )
-        with self._auth_codes_lock:
-            self._clients[client.client_id] = client
-        return client
+        self._grants.save_client(client)
+        return client, secret
 
     def get_registered_client(self, client_id: str) -> RegisteredOAuthClient | None:
-        with self._auth_codes_lock:
-            return self._clients.get(client_id)
+        return self._grants.get_client(client_id)
 
     def _verify_client_secret(self, client_id: str, client_secret: str | None) -> None:
-        reg = self.get_registered_client(client_id)
-        if reg is not None and reg.token_endpoint_auth_method == "client_secret_post":
-            if not client_secret or not reg.client_secret or not hmac.compare_digest(
-                client_secret.encode("utf-8"), reg.client_secret.encode("utf-8")
-            ):
+        client = self.get_registered_client(client_id)
+        if client is not None and client.client_secret_hash is not None:
+            if not client_secret or not hmac.compare_digest(hash_secret(client_secret), client.client_secret_hash):
                 raise AuthError("Invalid or missing client_secret", code="invalid_client", status_code=401)
 
-    def _issue_refresh_token(
-        self,
-        *,
-        user_id: str,
-        client_id: str,
-        resource: str,
-        scopes: tuple[str, ...],
-        now_ts: float,
-        family_id: str | None = None,
-    ) -> str:
-        raw = f"twr_{secrets.token_urlsafe(32)}"
-        fid = family_id or secrets.token_hex(12)
-        with self._auth_codes_lock:
-            self._refresh_tokens[raw] = _RefreshTokenRecord(
-                token=raw,
-                user_id=user_id,
-                client_id=client_id,
-                resource=resource,
-                scopes=scopes,
-                expires_at=now_ts + self.refresh_token_ttl_s,
-                family_id=fid,
-            )
-        return raw
+    def _issue_token_pair(
+        self, *, user_id: str, client_id: str, resource: str, scopes: tuple[str, ...], family_id: str, now: float
+    ) -> dict[str, Any]:
+        access_token = self.issue_access_token(
+            user_id, provider="oauth_mcp", resource=resource, scopes=scopes, now_ts=int(now), client_id=client_id,
+        )
+        refresh_token = f"twr_{secrets.token_urlsafe(32)}"
+        self._grants.save_refresh_token(refresh_token, RefreshGrant(
+            user_id=user_id, client_id=client_id, resource=resource, scopes=scopes, family_id=family_id,
+            expires_at=now + self.refresh_token_ttl_s,
+        ), now=now)
+        return {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "Bearer",
+            "expires_in": self.token_ttl_s,
+            "scope": " ".join(scopes),
+            "resource": resource,
+        }
 
     def exchange_refresh_token(
         self,
@@ -1319,49 +1296,21 @@ class UnifiedAuthService:
         """Rotate a single-use OAuth 2.1 refresh_token bound to client_id and RFC 8707 resource,
         with reuse detection that revokes the entire token family on replay."""
         now = self._clock() if now_ts is None else float(now_ts)
-        with self._auth_codes_lock:
-            entry = self._refresh_tokens.get(refresh_token)
-            if entry is None:
-                raise AuthError("Invalid or expired refresh_token", code="invalid_grant", status_code=400)
-            if entry.consumed:
-                # OAuth 2.1 refresh token reuse detection: revoke the whole token family.
-                for item in self._refresh_tokens.values():
-                    if item.family_id and item.family_id == entry.family_id:
-                        item.revoked = True
-                raise AuthError("Refresh token replay detected; token family revoked", code="invalid_grant", status_code=400)
-            if entry.revoked or now > entry.expires_at:
-                raise AuthError("Invalid or expired refresh_token", code="invalid_grant", status_code=400)
-            if entry.client_id and client_id != entry.client_id:
-                raise AuthError("Client mismatch or missing client_id for refresh_token", code="invalid_grant", status_code=400)
-            self._verify_client_secret(entry.client_id, client_secret)
-            target_resource = entry.resource
-            if resource:
-                target_resource = validate_resource_indicator(resource, entry.resource, status_code=400)
-            entry.consumed = True
 
-        new_access = self.issue_access_token(
-            entry.user_id,
-            provider="oauth_mcp",
-            resource=target_resource,
-            scopes=entry.scopes,
-            now_ts=int(now),
+        def check(grant: RefreshGrant) -> None:
+            if client_id != grant.client_id:
+                raise AuthError("Refresh token belongs to another client", code="invalid_grant", status_code=400)
+            self._verify_client_secret(grant.client_id, client_secret)
+            if resource:
+                validate_resource_indicator(resource, grant.resource, status_code=400)
+
+        grant = self._grants.redeem_refresh_token(refresh_token, now=now, check=check)
+        if grant is None:
+            raise AuthError("Invalid, expired or already used refresh_token", code="invalid_grant", status_code=400)
+        return self._issue_token_pair(
+            user_id=grant.user_id, client_id=grant.client_id, resource=grant.resource, scopes=grant.scopes,
+            family_id=grant.family_id, now=now,
         )
-        new_refresh = self._issue_refresh_token(
-            user_id=entry.user_id,
-            client_id=entry.client_id,
-            resource=target_resource,
-            scopes=entry.scopes,
-            now_ts=now,
-            family_id=entry.family_id,
-        )
-        return {
-            "access_token": new_access,
-            "refresh_token": new_refresh,
-            "token_type": "Bearer",
-            "expires_in": self.token_ttl_s,
-            "scope": " ".join(entry.scopes),
-            "resource": target_resource,
-        }
 
     # --- OAuth 2.1 PKCE S256 Authorization Code + HS256 JWT tokens -----------------------
 
@@ -1384,7 +1333,7 @@ class UnifiedAuthService:
             raise AuthError("Unknown user", code="user_not_found", status_code=404)
         if not client_id.strip():
             raise AuthError("Missing client_id", code="invalid_client", status_code=400)
-        _validate_redirect_uri(redirect_uri)
+        validate_redirect_uri(redirect_uri)
         if code_challenge_method != "S256":
             raise AuthError("Only PKCE S256 is permitted", code="invalid_pkce_method", status_code=400)
         if not code_challenge.strip():
@@ -1415,6 +1364,7 @@ class UnifiedAuthService:
             expires_at=now + ttl_s,
         )
         with self._auth_codes_lock:
+            self._auth_codes = {k: v for k, v in self._auth_codes.items() if v.expires_at >= now}
             self._auth_codes[code] = entry
         return code
 
@@ -1447,28 +1397,10 @@ class UnifiedAuthService:
             validated_resource = validate_resource_indicator(resource, entry.resource, status_code=400)
             entry.consumed = True
 
-        token = self.issue_access_token(
-            entry.user_id,
-            provider="oauth_mcp",
-            resource=validated_resource,
-            scopes=entry.scopes,
-            now_ts=int(now),
+        return self._issue_token_pair(
+            user_id=entry.user_id, client_id=entry.client_id, resource=validated_resource, scopes=entry.scopes,
+            family_id=secrets.token_hex(12), now=now,
         )
-        refresh_token = self._issue_refresh_token(
-            user_id=entry.user_id,
-            client_id=entry.client_id,
-            resource=validated_resource,
-            scopes=entry.scopes,
-            now_ts=now,
-        )
-        return {
-            "access_token": token,
-            "refresh_token": refresh_token,
-            "token_type": "Bearer",
-            "expires_in": self.token_ttl_s,
-            "scope": " ".join(entry.scopes),
-            "resource": validated_resource,
-        }
 
     def issue_access_token(
         self,
@@ -1479,6 +1411,7 @@ class UnifiedAuthService:
         scopes: Sequence[str] | None = None,
         ttl_s: int | None = None,
         now_ts: int | None = None,
+        client_id: str = "",
     ) -> str:
         """Issue an HS256 JWT bound to issuer and RFC 8707 resource audience."""
         canonical_id = self._resolve_canonical_user_id(user_id)
@@ -1500,6 +1433,7 @@ class UnifiedAuthService:
             "iat": now,
             "exp": now + lifetime,
             "jti": secrets.token_hex(12),
+            **({"client_id": client_id} if client_id else {}),
         }
         signing_input = (
             f"{_b64url_encode(json.dumps(header, separators=(',', ':')).encode('utf-8'))}."
@@ -1577,7 +1511,14 @@ class UnifiedAuthService:
             issued_at=iat,
             expires_at=exp,
             jti=str(payload.get("jti") or ""),
+            client_id=str(payload.get("client_id") or ""),
         )
+
+
+def refuse_app_token(claims: TokenClaims) -> None:
+    """An app was allowed to use trips, not to change who can sign in. Call before any account operation."""
+    if claims.client_id:
+        raise AuthError("Sign in on the website to change the account", code="account_session_required", status_code=403)
 
 
 def extract_bearer_token(request: Request) -> str | None:

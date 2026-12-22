@@ -10,6 +10,7 @@ dependencies = [
   "mcp>=2.3",
   "httpx>=0.28",
   "pydantic>=2.14",
+  "pyjwt[crypto]>=2.10.1",  # Google id_token and consent-form signatures; mcp already installs it
   "pyyaml>=6.0",
   "tzfpy>=2.2",  # offline lat/lon -> IANA timezone fallback (MIT code, ODbL data; no model, no network)
   "uvicorn>=0.54",

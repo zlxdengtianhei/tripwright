@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import os
 import smtplib
-import socket
 import ssl
 import stat
 import threading
@@ -16,6 +14,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
+
+from tripwright.platform.public_fetch import pin_public_address
 
 
 class MagicDeliveryPort(Protocol):
@@ -61,16 +61,6 @@ class StagingInboxDelivery:
         return None
 
 
-def _public(address: str) -> bool:
-    ip = ipaddress.ip_address(address)
-    if ip.version == 6:
-        if ip.ipv4_mapped:
-            return _public(str(ip.ipv4_mapped))
-        if ip.sixtofour or ip.teredo or ip in ipaddress.ip_network("64:ff9b::/96"):
-            return False
-    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_link_local)
-
-
 class WebhookMagicDelivery:
     def __init__(self, webhook_url: str, bearer_token: str | None = None, *, allow_private_for_test=False):
         self._url = httpx.URL(webhook_url)
@@ -81,20 +71,15 @@ class WebhookMagicDelivery:
             raise ValueError("Invalid delivery endpoint")
 
     def deliver(self, email, magic_url, token, *, expires_in_seconds):
-        target = self._url
-        headers = {"Host": target.netloc.decode("ascii")}
-        if self._bearer:
-            headers["Authorization"] = f"Bearer {self._bearer}"
+        target, headers, extensions = self._url, {}, {}
         try:
             if not self._test:
-                # Pin the checked IP for the socket. Keep the original SNI and Host for TLS.
-                results = socket.getaddrinfo(target.host, target.port or 443, type=socket.SOCK_STREAM)
-                if not results or not all(_public(row[4][0]) for row in results):
-                    raise ValueError("Unsafe delivery address")
-                target = target.copy_with(host=results[0][4][0])
+                target, headers, extensions = pin_public_address(self._url)
+            if self._bearer:
+                headers["Authorization"] = f"Bearer {self._bearer}"
             with httpx.Client(timeout=8, trust_env=False, follow_redirects=False) as client:
                 response = client.post(
-                    target, headers=headers, extensions={"sni_hostname": self._url.raw_host.decode("ascii")},
+                    target, headers=headers, extensions=extensions,
                     json=dict(email=email, magic_url=magic_url, token=token, expires_in_seconds=expires_in_seconds),
                 )
                 response.raise_for_status()
