@@ -1,0 +1,52 @@
+# The hosted site behind a Cloudflare Tunnel: no open ports, one process, one data directory.
+#   SITE_HOME   directory with data/ (owned by 10001), secrets/ and site.env
+#   SITE_IMAGE  image tag to run; roll back by setting the previous tag and running `up -d` again
+name: tripwright-site
+
+services:
+  site:
+    image: ${SITE_IMAGE:?set SITE_IMAGE to the tag to run}
+    container_name: tripwright-site
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${SITE_HOME:?set SITE_HOME}/site.env
+    ports:
+      - "127.0.0.1:${SITE_PORT:-18800}:8080"
+    volumes:
+      - ${SITE_HOME}/data:/data
+      - ${SITE_HOME}/secrets/site:/secrets:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/readyz', timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    container_name: tripwright-site-tunnel
+    profiles: [tunnel]
+    restart: unless-stopped
+    depends_on:
+      site:
+        condition: service_healthy
+    command: tunnel --no-autoupdate run --token-file /secrets/tunnel_token
+    volumes:
+      - ${SITE_HOME}/secrets/tunnel:/secrets:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
