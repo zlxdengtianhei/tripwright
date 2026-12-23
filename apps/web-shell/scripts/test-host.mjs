@@ -12,6 +12,7 @@ const calls = []
 let ready = false
 let expanded = false
 globalThis.window = Object.assign(new EventTarget(), {
+  location: { search: '' },
   Telegram: { WebApp: {
     initData: 'fictional-demo',
     ready() { ready = true },
@@ -58,6 +59,14 @@ try {
     return Response.json({ prompt_text: 'sample', pending: [], import_id: 'draft', summary: 'test' })
   }
   const catalog = await api.loadCanvases()
+  const askedFor = []
+  const answer = globalThis.fetch
+  globalThis.fetch = async (url, init) => { askedFor.push(url); return answer(url.split('?')[0], init) }
+  window.location.search = '?trip=sample-journey'
+  await api.loadCanvases()
+  assert.equal(askedFor[0], '/api/v1/canvases?trip=sample-journey', 'a page must name the trip in its address')
+  window.location.search = ''
+  globalThis.fetch = answer
   assert.deepEqual(catalog.tripMeta, meta)
   assert.equal((await api.bridgePack('test', meta.trip_id)).data.promptText, 'sample')
   assert.equal((await api.bridgeIngest('test', meta.trip_id)).data.id, 'draft')
