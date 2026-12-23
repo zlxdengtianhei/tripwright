@@ -4,6 +4,7 @@ Everything goes in through HTTP. The model is a script of answers; the engine, t
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from test_trip_space import Traveler, boot, lasting, plan_of  # noqa: F401  (boo
 
 from tripwright.platform import model_router as routing, trip_changes
 from tripwright.platform.change_model import ANSWER_SCHEMA, TOOLS
+from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
 
 HTML = {"Accept": "text/html", "Accept-Language": "en"}
 
@@ -129,6 +131,29 @@ def test_a_draft_leaves_nothing_behind_and_accepting_it_saves_one_version(site, 
     assert decide(nora, "undo", version=version + 1).json()["error"] == "trip_moved"  # an undo is not undone here
 
 
+@pytest.mark.parametrize("edits", [[], [SWIM]])
+def test_a_wish_for_later_is_stored_as_the_draft_showed_it(site, claude, edits):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    wish = "两个人不超过 500 欧元，记住这个预算"
+    claude.script = [answer(*edits, new_requests=[wish])]
+    draft = ask(nora, f"晚上加一顿晚饭，{wish}").json()["draft"]
+    saved = decide(nora, "adopt", draft=draft["id"])
+    assert saved.status_code == 200, saved.text
+    assert draft["new_requests"] == list(nora.requests_of("sea")) == [wish]
+    decide(nora, "undo", version=saved.json()["trip"]["version"])
+    assert list(nora.requests_of("sea")) == []
+
+
+def test_what_the_engine_records_by_itself_is_in_the_draft_too(site, claude):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    claude.script = [answer(SWIM)]
+    draft = ask(nora, "Swim after the walk. From now on never plan anything before ten").json()["draft"]
+    decide(nora, "adopt", draft=draft["id"])
+    assert draft["new_requests"] and draft["new_requests"] == list(nora.requests_of("sea"))
+
+
 def test_discarding_changes_nothing(site, claude):
     nora = Traveler(site, "nora")
     sea(nora)
@@ -203,6 +228,62 @@ def test_a_change_that_breaks_a_must_is_refused_and_named(site, claude):
                             requests=[{"id": item, "status": "given_up", "stops": [], "reason": "Seven is before nine"}])]
     page = nora.browser.post("/trips/sea/changes", data={"sentence": "Walk at seven"}, headers=HTML).text
     assert "Never leave before nine" in page and "Seven is before nine" in page and "Given up here" not in page and 'value="adopt"' not in page
+
+
+def must(site, nora: Traveler, text: str, **more) -> str:
+    """A trip with this must; its ID."""
+    sea(nora, items=[{**lasting(text, key="start", strength="must"), **more}])
+    return next(iter(nora.requests_of("sea").values()))["id"]
+
+
+@pytest.mark.parametrize("quote", [None, "  ", "it does not apply today"])
+def test_an_exception_to_a_must_needs_words_of_the_sentence(site, claude, quote):
+    nora = Traveler(site, "nora")
+    item = must(site, nora, "Always start after nine")
+    before = everything(site, nora)
+    use = {"id": item, "status": "exception", "stops": ["b1"], "reason": "x", "quote": quote}
+    claude.script = [answer(edit("edit", "b1", start="07:00", end="08:00"), requests=[use])] * trip_changes.ROUNDS
+    draft = ask(nora, "Walk at seven").json()["draft"]
+    assert (draft["outcome"], draft["refused"]) == ("refused", [{"code": "must", "about": "Always start after nine"}])
+    assert item in claude.requests[1]["messages"][-1]["content"] and "`quote`" in claude.requests[1]["messages"][-1]["content"]
+    assert decide(nora, "adopt", draft=draft["id"]).status_code == 409 and everything(site, nora) == before
+
+
+def test_an_exception_the_sentence_makes_is_said_first_and_kept_in_the_history(site, claude):
+    nora = Traveler(site, "nora")
+    item = must(site, nora, "Always start after nine")
+    use = {"id": item, "status": "exception", "stops": ["b1"], "reason": "An early walk", "quote": "just this once <early>"}
+    claude.script = [answer(edit("edit", "b1", start="07:00", end="08:00"), requests=[use])]
+    page = nora.browser.post("/trips/sea/changes", data={"sentence": "Walk at seven, just this once <early>"}, headers=HTML).text
+    warned = page.index("You said this must hold: Always start after nine. Accepting makes an exception this time, because your sentence says "
+                        "“just this once &lt;early&gt;”.")
+    assert warned < page.index('<ins class="tw-rev-new"') and 'value="adopt">Accept with the exception<' in page
+    nora.browser.post("/trips/sea/changes", data={"decision": "adopt", "draft": re.search(r'name="draft" value="([^"]+)"', page)[1]}, headers=HTML)
+    assert stops(nora)[0][0] == "07:00"
+    assert "just this once" in str([usage for usage in everything(site, nora)["versions"][-1]["usages"] if usage["item_id"] == item])
+
+
+@pytest.mark.parametrize(("said", "label"), [([], "The model did not mention it; please look"), (["kept"], "The model says it is met; not checked")])
+def test_a_must_is_shown_before_accepting_whatever_the_model_says_of_it(site, claude, said, label):
+    nora = Traveler(site, "nora")
+    item = must(site, nora, "Always start after nine")
+    claude.script = [answer(edit("edit", "b1", start="07:00", end="08:00"),
+                            requests=[{"id": item, "status": status, "stops": ["b1"], "reason": "fine"} for status in said])]
+    page = nora.browser.post("/trips/sea/changes", data={"sentence": "Walk at seven"}, headers=HTML).text
+    shown = page[page.index("What you said must hold"):page.index('value="adopt"')]
+    assert "Always start after nine" in shown and label in shown
+
+
+def test_a_must_the_service_can_judge_is_judged_by_it(site, claude):
+    nora = Traveler(site, "nora")
+    item = must(site, nora, "At most 2 visits a day", long_term=False, check={"metric": "visit_count", "op": "max", "value": 2})
+    use = {"id": item, "status": "kept", "stops": ["b1"], "reason": "two"}
+    claude.script = [answer(SWIM, requests=[use])]
+    assert ask(nora).json()["draft"]["requests"] == [{"id": item, "text": "At most 2 visits a day", "strength": "must", "checked": True,
+                                                      "status": "kept", "reason": "two", "quote": None}]
+    third = edit("add", "new2", start="15:00", end="16:00", text="Climb the dune")
+    claude.script = [answer(SWIM, third, requests=[{**use, "status": "exception", "quote": "Swim"}])] * trip_changes.ROUNDS
+    assert ask(nora).json()["draft"]["refused"] == [{"code": "must", "about": "At most 2 visits a day"}]
 
 
 def test_booked_and_fixed_stops_stay(site, claude):
@@ -335,17 +416,62 @@ def test_one_person_has_a_number_of_sentences_a_day(claude, boot, monkeypatch): 
         nora, omar = Traveler(site, "nora"), Traveler(site, "omar")
         sea(nora), sea(omar)
         claude.script = [529, answer(SWIM), answer(SWIM), answer(SWIM)]
-        assert [ask(nora).status_code for _ in range(4)] == [503, 200, 200, 429]  # one without an answer is not counted
+        assert [ask(nora).status_code for _ in range(4)] == [503, 200, 200, 429]  # one that cost nothing is not counted
         assert ask(nora).json()["error"] == "ask_limit" and ask(omar).status_code == 200
 
 
-def test_an_answer_that_never_came_stays_paid_for(site, claude):
-    def silence():
-        raise httpx.ReadTimeout("late")
+def fails(error: Exception):
+    def step():
+        raise error
+    return step
 
+
+@pytest.mark.parametrize("script", [["refusal"], ["max_tokens", "refusal"], [answer(SWIM, say=""), answer(say="I changed it")],
+                                    [[{"type": "tool_use", "id": "t1", "name": "weather", "input": {"place": "Bay", "date": "2030-06-01"}}], 529],
+                                    [fails(httpx.ReadTimeout("late"))], [fails(httpx.RemoteProtocolError("cut off"))]])
+def test_an_answer_that_was_paid_for_counts_even_when_it_is_no_use(claude, boot, monkeypatch, script):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_ASKS", "1")
+    with boot() as site:
+        nora = Traveler(site, "nora")
+        sea(nora)
+        claude.script = [*script, answer(SWIM)]
+        assert [ask(nora).json()["error"] for _ in range(2)] == ["model_unavailable", "ask_limit"]
+        assert len(claude.script) == 1
+
+
+def test_what_was_never_sent_or_was_turned_away_is_not_counted(claude, boot, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_ASKS", "1")
+    with boot() as site:
+        nora = Traveler(site, "nora")
+        sea(nora)
+        claude.script = [fails(httpx.ConnectError("no route")), 429, answer(SWIM)]
+        assert [ask(nora).status_code for _ in range(3)] == [503, 503, 200]
+
+
+def test_a_request_nobody_waits_for_any_more_stays_paid_for(monkeypatch):
+    class Slow(routing.AnthropicMessagesProvider):
+        async def complete(self, request):
+            await asyncio.sleep(5)
+
+    ledger = routing.SpendLedger(user_daily_asks=1)
+    router = routing.ModelRouter({"claude_platform": Slow("k")}, ledger=ledger)
+
+    async def leave():
+        with ledger.one_ask("u"):
+            async with asyncio.timeout(0.05):
+                await router.complete("fast", [{"role": "user", "content": "x"}], system_prefix="s", user_id="u")
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(leave())
+    assert ledger.backend.get(ledger.keys("u")[1]) > 0
+    with pytest.raises(routing.BudgetExceededError):
+        asyncio.run(leave())
+
+
+def test_an_answer_that_never_came_stays_paid_for(site, claude):
     nora = Traveler(site, "nora")
     sea(nora)
-    claude.script = [silence]
+    claude.script = [fails(httpx.ReadTimeout("late"))]
     assert ask(nora).json()["error"] == "model_unavailable"
     spent = routing.SqliteSpendBackend(str(next(iter(site.app.state.trip_workspace.index._conn.execute("PRAGMA database_list")))[2]).replace("trips_index", "spend"))
     assert spent.get("site:cost:" + datetime.now(timezone.utc).strftime("%Y-%m-%d")) > 0
@@ -400,6 +526,93 @@ def test_what_the_model_is_not_shown_is_not_lost_either(site, claude):
     decide(nora, "adopt", draft=draft["id"])
     plan = nora.browser.get("/api/v1/trips/sea").json()["plan"]
     assert plan["days"][1]["plans"][0]["tracks"][0]["blocks"][0]["note"] == "The door code is 4711"
+
+
+def door(nora: Traveler, **fields) -> None:
+    """A trip whose walk, 10:00–11:00, has a note with a door code."""
+    sea(nora, change=lambda plan: plan["days"][0]["plans"][0]["tracks"][0]["blocks"][0].update({"note": "The door code is 4711", **fields}))
+
+
+@pytest.mark.parametrize("edits", [
+    [edit("edit", "b1", note="Bring a towel")], [edit("edit", "b1", text="Picnic")], [edit("edit", "b1", text="Picnic", note="Bring a towel")],
+    [edit("edit", "b1", text="Picnic"), edit("edit", "b1", note="Bring a towel")],
+    [edit("remove", "b1"), edit("add", "new1", start="10:30", end="11:30", text="Picnic")]])
+@pytest.mark.parametrize("place", ["the note", "the text"])
+def test_what_the_model_replaces_without_having_seen_it_is_carried_along(site, claude, edits, place):
+    nora = Traveler(site, "nora")
+    door(nora, **({"note": "Bring a towel", "text": "The door code is 4711"} if place == "the text" else {}))
+    claude.script = [answer(*edits)]
+    page = nora.browser.post("/trips/sea/changes", data={"sentence": "Change the walk"}, headers=HTML).text
+    assert "4711" not in json.dumps(claude.requests)
+    if place == "the note" or any(change["text"] for change in edits):
+        assert "Not shown to the model, kept as it is: The door code is 4711" in page
+    decide(nora, "adopt", draft=re.search(r'name="draft" value="([^"]+)"', page)[1])
+    blocks = nora.browser.get("/api/v1/trips/sea").json()["plan"]["days"][0]["plans"][0]["tracks"][0]["blocks"]
+    assert len(blocks) == 1 and f"{blocks[0]['text']} {blocks[0].get('note')}".count("The door code is 4711") == 1
+
+
+def test_an_accepted_suggestion_is_marked_for_the_model(site, claude):
+    nora = Traveler(site, "nora")
+    sea(nora, items=[lasting("Bring boots")])
+    reply = {"summary": "One idea", "requirements": [], "schedule_suggestions": [{"day": "2030-06-01", "change": "Move the walk to the afternoon"}]}
+    held = nora.browser.post("/api/v1/copy-bridge/sea/import", json={
+        "raw_text": f"---TRIPWRIGHT-REPLY-BEGIN---{json.dumps(reply)}---TRIPWRIGHT-REPLY-END---"}).json()["import_id"]
+    assert nora.browser.post(f"/api/v1/copy-bridge/sea/pending/{held}/review", json={"decision": "approve"}).status_code == 200
+    claude.script = [answer(SWIM)]
+    ask(nora, "Do what I just accepted")
+    sent = json.loads(claude.requests[0]["messages"][0]["content"])["trip"]["requests"]
+    assert [(entry["text"], entry.get("day"), entry.get("accepted_suggestion")) for entry in sent] == [
+        ("Bring boots", None, None), ("Move the walk to the afternoon", "2030-06-01", True)]
+
+
+def test_what_goes_with_a_removed_stop_is_said(site, claude):
+    nora = Traveler(site, "nora")
+    door(nora)
+    claude.script = [answer(edit("remove", "b1"), SWIM)]
+    page = nora.browser.post("/trips/sea/changes", data={"sentence": "No walk, swim at half past eleven"}, headers=HTML).text
+    assert "Not shown to the model, and removed with it: The door code is 4711" in page
+
+
+def test_a_hidden_day_title_goes_on_in_the_notes_of_the_day(site, claude):
+    nora = Traveler(site, "nora")
+    sea(nora, change=lambda plan: plan["days"][0].update(title="Door code: 4711", notes="Pack light"))
+    claude.script = [answer(edit("rename_day", None, text="Beach day"))]
+    draft = ask(nora, "Call it beach day").json()["draft"]
+    assert draft["titles"][0]["kept_private"] == ["Door code: 4711"]
+    day = decide(nora, "adopt", draft=draft["id"]).json()["trip"]["plan"]["days"][0]
+    assert (day["title"], day["notes"]) == ("Beach day", "Pack light · Door code: 4711")
+
+
+SECRET = "door code: 4711"
+
+
+def test_no_text_of_a_trip_leaves_without_the_same_check(site, claude, monkeypatch):
+    """A private line in every text a trip has, and in what the site answers the model with, never reaches the vendor."""
+    def everywhere(plan):
+        plan.update(title=SECRET, areas=[SECRET], bookings=[{"id": "bk", "date": "2030-06-01", "kind": "boat", "what": SECRET, "subject": ["p1"], "status": "on_site"}],
+                    people=[{"id": "p1", "name": SECRET}, {"id": "p2", "name": f"Bo, {SECRET}"}],
+                    places=[{"id": "hut", "name": SECRET, "name_local": SECRET, "area": SECRET}])
+        day = plan["days"][0]
+        day.update(title=SECRET, area=SECRET, notes="Fine\nThe door code is\n4711", rain_plan=SECRET, anchors=[{"id": "a1", "time": "18:00", "text": SECRET, "subject": ["p1"]}])
+        block = day["plans"][0]["tracks"][0]["blocks"][0]
+        block.update(text="Door code", note="4711", place="hut")
+        day["plans"].append({"id": "P2", "name": SECRET, "tracks": [{"subject": ["p1"], "blocks": [{"id": "c1", "start": "10:00", "end": "11:00", "kind": "visit", "text": SECRET}]}]})
+
+    async def query(*_args, **_kwargs):
+        return {"value": [{"note": SECRET}]}
+
+    nora = Traveler(site, "nora")
+    sea(nora, items=[lasting(f"Never forget the {SECRET}", key="door", strength="must")], change=everywhere)
+    monkeypatch.setattr(site.app.state.trip_workspace.service, "query", query)
+    item = next(iter(nora.requests_of("sea").values()))["id"]
+    clash = answer(edit("add", "new1", start="10:30", end="11:30", text="Swim"),)
+    claude.script = [[{"type": "tool_use", "id": "t1", "name": "weather", "input": {"place": "Bay", "date": "2030-06-01"}}], clash,
+                     answer(SWIM, requests=[{"id": item, "status": "given_up", "stops": [], "reason": "no"}]), answer(SWIM)]
+    assert ask(nora).json()["draft"]["outcome"] == "change" and claude.script == []
+    sent = [message["content"] for message in claude.requests[-1]["messages"] if message["role"] == "user"]
+    assert len(sent) == 4
+    for text in [part["content"] if isinstance(part, dict) else part for content in sent for part in (content if isinstance(content, list) else [content])]:
+        assert "4711" not in text and not scan_text(text, Policy(blocks=PUBLIC_BLOCKS)), text
 
 
 def test_a_door_code_in_the_sentence_is_not_sent_and_the_form_that_takes_it_is_named(site, claude):

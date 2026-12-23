@@ -8,7 +8,6 @@ return to that version. The engine keeps every rule; an AI app sees the result a
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import secrets
 import threading
@@ -23,10 +22,11 @@ from starlette.concurrency import run_in_threadpool
 from tripwright.evidence import verify_noise_reason
 from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
 from tripwright.platform import change_model, day_slots
+from tripwright.platform.adopted_replies import adopted_requests
 from tripwright.platform.change_model import Answer, RefusedEdit, UnusableAnswer
 from tripwright.platform.model_router import BudgetExceededError, HaikuInputLimitError, ModelRouter, ProviderError
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, acceptable, all_or_nothing, word
-from tripwright.platform.typed_requests import recorded
+from tripwright.platform.typed_requests import as_items
 from tripwright.repo import snapshot
 from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
 
@@ -54,6 +54,7 @@ class Draft:
     view: dict[str, Any]
     days: list[dict[str, Any]] | None = None
     new_requests: list[str] = field(default_factory=list)
+    also_recorded: list[str] = field(default_factory=list)  # what the engine itself takes from the sentence as said for good
     usages: list[dict[str, Any]] = field(default_factory=list)
     say: str = ""
     lang: str = "zh"
@@ -63,8 +64,8 @@ class Draft:
 class _Refused(Exception):
     """The engine or the edit rules do not take this change. ``for_model`` says why in the engine's words."""
 
-    def __init__(self, for_model: str, reasons: list[dict[str, Any]]) -> None:
-        super().__init__(for_model)
+    def __init__(self, for_model: str | list[str], reasons: list[dict[str, Any]]) -> None:
+        super().__init__(for_model if isinstance(for_model, str) else " | ".join(for_model))
         self.for_model, self.reasons = for_model, reasons
 
 
@@ -97,13 +98,9 @@ class TripChanges:
         earlier = {"sentence": asked.sentence, "question": asked.say} if asked and asked.view["outcome"] == "question" else None
         message = change_model.first_message(sentence, change_model.trip_for_model(plan, requests), earlier)
         try:
-            self.router.ledger.take_ask(user_id)
-            try:
+            with self.router.ledger.one_ask(user_id):
                 async with asyncio.timeout(PATIENCE_S):
                     draft = await self._ask(user_id, ledger, plan, requests, seen, sentence, message, lang)
-            except BaseException:
-                self.router.ledger.give_back_ask(user_id)
-                raise
         except BudgetExceededError as error:
             code = {"user_daily_asks": "ask_limit", "user_rate": "too_fast"}.get(error.kind, "budget_spent")
             raise WorkspaceError(f"No model use left: {error.kind}", code=code, status_code=429) from error
@@ -156,7 +153,10 @@ class TripChanges:
             plan = self.service.versions.current(ledger).get("plan")
             if not plan or not plan.get("days"):
                 raise WorkspaceError("Trip has no committed plan yet", code="empty_plan", status_code=400)
-            return ledger, plan, self.workspace.requests_in_force(ledger), snapshot.take(self.store, ledger)
+            replies = adopted_requests(self.service, ledger)
+            requests = [{**item, "suggested": (item.get("source") or {}).get("event") in replies}
+                        for item in self.workspace.requests_in_force(ledger)]
+            return ledger, plan, requests, snapshot.take(self.store, ledger)
 
     async def _ask(self, user_id: str, ledger: str, plan: dict[str, Any], requests: list[dict[str, Any]], seen: dict[str, Any],
                    sentence: str, message: dict[str, Any], lang: str) -> Draft:
@@ -172,7 +172,7 @@ class TripChanges:
                 for call in (block for block in response.content if block.get("type") == "tool_use"):
                     looked_up += 1
                     found = await self._look_up(ledger, plan, call) if looked_up <= LOOKUPS else {"error": "No lookups left; answer now"}
-                    results.append({"type": "tool_result", "tool_use_id": call["id"], "content": json.dumps(found, ensure_ascii=False)[:4000]})
+                    results.append({"type": "tool_result", "tool_use_id": call["id"], "content": change_model.message(found)[:4000]})
                 messages = [*messages, {"role": "assistant", "content": response.content}, {"role": "user", "content": results}]
                 continue
             try:
@@ -193,10 +193,10 @@ class TripChanges:
                 return await run_in_threadpool(self._judged, draft, answer, plan, requests)
             except _Refused as error:
                 refused = error
-            messages = [*messages, {"role": "assistant", "content": response.content}, {"role": "user", "content": json.dumps({
+            messages = [*messages, {"role": "assistant", "content": response.content}, {"role": "user", "content": change_model.message({
                 "refused_by_the_trip_service": refused.for_model,
                 "do": "Send a complete new answer: a change without this problem, or no_change that names what stands in the way.",
-            }, ensure_ascii=False)}]
+            })}]
         if refused is None:
             raise UnusableAnswer("The model did not come to an answer")
         draft.view = {**_view(draft, Answer(outcome="no_change", say=answer.say), plan, None, requests, {}), "outcome": "refused",
@@ -226,24 +226,32 @@ class TripChanges:
             acceptable([text for edit in answer.edits for text in (edit.text, edit.note) if text])
         except WorkspaceError as error:
             raise _Refused(str(error), [{"code": "private", "about": ""}]) from None
-        known = {item["id"] for item in requests}
+        uses = _uses(answer, requests, draft.sentence)
         status = {"kept": "used", "given_up": "traded_off", "exception": "not_applicable"}
         draft.days = days or None
         draft.new_requests = [want for want in answer.new_requests if want.strip() and want in draft.sentence]
         draft.usages = [{"item_id": use.id, "status": status[use.status], "block_ids": [names.get(stop, stop) for stop in use.stops],
-                         "reason": use.reason or answer.say}
-                        for use in {use.id: use for use in answer.requests}.values() if use.id in known] if days else []
+                         "reason": " ".join(filter(None, [use.reason or answer.say, f"“{use.quote}”" if use.status == "exception" and use.quote else ""]))}
+                        for use in uses.values()] if days else []
         if not (draft.days or draft.new_requests):
             raise _Refused("The answer changes nothing: new_requests must be copied from the sentence", [{"code": "other", "about": ""}])
         with self.workspace.writing, self.store.preview():
             proposal = self._propose(draft, plan, requests)
-        draft.view = _view(draft, answer, plan, days, requests, names)
+            usages = self.store.get("drafts", draft.ledger, proposal["draft_id"]).get("usages") or []
+        checked = {usage["item_id"] for usage in usages if usage.get("verification") == "server_checked"}
+        draft.view = _view(draft, answer, plan, days, requests, names, checked=checked)
         draft.view["unchecked"] += _unproved(proposal, _with_days(plan, days), draft.lang)
         return draft
 
     def _propose(self, draft: Draft, plan: dict[str, Any], requests: list[dict[str, Any]]) -> dict[str, Any]:
-        turn = handle_turn(self.service, draft.ledger, draft.sentence, f"{KEY}:{draft.id}")
-        changes = {**(recorded(draft.new_requests, turn) or {}), "why": draft.say}
+        # Sent along with the sentence, a request is recorded whole; otherwise the engine picks "remember this" out of it. The
+        # same request goes into the change, so that one without other edits makes a version too.
+        said = {"record": {"items": as_items(draft.new_requests, "this")}} if draft.new_requests else {}
+        turn = handle_turn(self.service, draft.ledger, draft.sentence, f"{KEY}:{draft.id}", **said)
+        changes: dict[str, Any] = {"why": draft.say}
+        if draft.new_requests:
+            changes["items"] = as_items(draft.new_requests, turn["receipt"]["event_id"])
+        draft.also_recorded = [entry["quote"] for entry in (turn.get("recorded") or {}).get("standing") or []]
         try:
             proposal = handle_propose(self.service, draft.ledger, ctx_id=turn["ctx_id"], base_version=draft.base, days=draft.days,
                                       changes=changes, usages=draft.usages or None)
@@ -295,6 +303,20 @@ def _with_days(plan: dict[str, Any], days: list[dict[str, Any]]) -> dict[str, An
     return {**plan, "days": [new.get(day["date"], day) for day in plan["days"]]}
 
 
+def _uses(answer: Answer, requests: list[dict[str, Any]], sentence: str) -> dict[str, change_model.RequestUse]:
+    """What the model says about each request. A must gives way only to words of this sentence, never to the model's reading."""
+    hard = {item["id"]: item["text"] for item in requests if item.get("strength") in ("must", "forbid")}
+    known = {item["id"] for item in requests}
+    uses = {use.id: use for use in answer.requests if use.id in known}
+    broken = [use.id for use in uses.values() if use.id in hard and use.status != "kept"
+              and (use.status == "given_up" or not (use.quote or "").strip() or use.quote.strip() not in sentence)]
+    if broken:
+        raise _Refused([f"Request {item_id} ({change_model.outgoing(hard[item_id])}) must hold. An exception needs `quote`: the words of the sentence that say it does not apply this "
+                        "time, copied exactly. Without such words answer no_change." for item_id in broken],
+                       [{"code": "must", "about": hard[item_id]} for item_id in broken])
+    return uses
+
+
 def _in_the_way(plan: dict[str, Any], day: dict[str, Any], stop: str) -> dict[str, Any] | None:
     """What the engine's refusal of two stops at one time is about, as for a line added by hand: the one that was there, and
     when the other would fit. ``stop`` is the later of the two."""
@@ -331,13 +353,13 @@ def _why(proposal: dict[str, Any], plan: dict[str, Any], days: list[dict[str, An
         about = item or (fixed.get(parts[-2], "") if kind == "anchor" and len(parts) > 2 else "")
         reasons.append(clash or {"code": code, "about": about})
         if clash:
-            words.append(f"{clash['when']} is taken by {clash['about']!r}; free starts nearby: {', '.join(clash['free']) or 'none that day'}")
-        words.append(f"{check['id']}: must not be broken: {item}" if item else f"{check['id']}: {check['text']}")
+            words.append(f"{clash['when']} is taken by {change_model.outgoing(clash['about'])!r}; free starts nearby: {', '.join(clash['free']) or 'none that day'}")
+        words.append(f"{check['id']}: must not be broken: {change_model.outgoing(item)}" if item else f"{check['id']}: {check['text']}")
     if proposal.get("notice"):
         words.append(str(proposal["notice"]))
         reasons = reasons or [{"code": "decided", "about": ""}]
     unique = list({(reason["code"], reason["about"]): reason for reason in reasons}.values())
-    return _Refused(" | ".join(words)[:3000] or "refused", unique or [{"code": "other", "about": ""}])
+    return _Refused([word[:1000] for word in words[:20]] or "refused", unique or [{"code": "other", "about": ""}])
 
 
 def _stops(days: list[dict[str, Any]], places: dict[str, str]) -> dict[str, dict[str, Any]]:
@@ -352,8 +374,18 @@ def _stops(days: list[dict[str, Any]], places: dict[str, str]) -> dict[str, dict
     return found
 
 
+def _unseen(days: list[dict[str, Any]], places: dict[str, str]) -> dict[str, list[str]]:
+    return {block["id"]: list(change_model.unseen(block, places).values()) for day in days
+            for track in (day.get("plans") or [{}])[0].get("tracks") or [] for block in track.get("blocks") or []}
+
+
+def _concerns(item: dict[str, Any], days: set[str]) -> bool:
+    scope = item.get("scope") or {}
+    return any((scope.get("start") or day) <= day <= (scope.get("end") or day) for day in days)
+
+
 def _view(draft: Draft, answer: Answer, plan: dict[str, Any], days: list[dict[str, Any]] | None, requests: list[dict[str, Any]],
-          names: dict[str, str]) -> dict[str, Any]:
+          names: dict[str, str], *, checked: set[str] = frozenset()) -> dict[str, Any]:
     """The answer as the page and the API show it: every change with before and after, taken from the plans, not from the
     model's account of them."""
     places = {place["id"]: place.get("name") or "" for place in plan.get("places") or []}
@@ -361,21 +393,36 @@ def _view(draft: Draft, answer: Answer, plan: dict[str, Any], days: list[dict[st
     before = _stops([day for day in plan["days"] if day["date"] in touched], places)
     after = _stops(days or [], places)
     why = {names.get(edit.stop or "", edit.stop or ""): edit.why for edit in answer.edits}
-    lines = [{"change": "added" if stop not in before else "removed" if stop not in after else "changed",
-              "before": before.get(stop), "after": after.get(stop), "why": why.get(stop, "")}
-             for stop in [*before, *(stop for stop in after if stop not in before)] if before.get(stop) != after.get(stop)]
+    hidden = _unseen([day for day in plan["days"] if day["date"] in touched], places)
+    all_hidden, now = [text for texts in hidden.values() for text in texts], [f"{stop['what']}\n{stop['note']}" for stop in after.values()]
+    lines = []
+    for stop in [*before, *(stop for stop in after if stop not in before)]:
+        old, new = before.get(stop), after.get(stop)
+        if old == new:
+            continue
+        rewritten = new and (not old or (old["what"], old["note"]) != (new["what"], new["note"]))
+        lines.append({
+            "change": "added" if not old else "removed" if not new else "changed", "before": old, "after": new, "why": why.get(stop, ""),
+            # What the model was not shown: carried along by a change of words, or gone with its stop.
+            "kept_private": [text for text in dict.fromkeys(all_hidden) if rewritten and text in f"{new['what']}\n{new['note']}"],
+            "lost_private": [text for text in hidden.get(stop, []) if not new and not any(text in words for words in now)],
+        })
     lines.sort(key=lambda line: ((line["after"] or line["before"])["date"], (line["after"] or line["before"])["start"] or ""))
     old_titles = {day["date"]: day.get("title") for day in plan["days"]}
-    texts = {item["id"]: item for item in requests}
-    uses = {use.id: use for use in answer.requests if use.id in texts}
+    said = {use.id: use for use in answer.requests}
+    # Every must is there to be looked at, whether the model named it or not.
+    listed = [item for item in requests if item["id"] in said
+              or days and item.get("strength") in ("must", "forbid") and _concerns(item, touched)]
     return {
         "id": draft.id, "sentence": draft.sentence, "outcome": answer.outcome, "say": answer.say, "base_version": draft.base,
         "changes": lines,
-        "titles": [{"date": day["date"], "before": old_titles.get(day["date"]), "after": day["title"]}
+        "titles": [{"date": day["date"], "before": old_titles.get(day["date"]), "after": day["title"],
+                    "kept_private": [old_titles[day["date"]]] if change_model.outgoing(old_titles.get(day["date"])) == change_model.HIDDEN else []}
                    for day in days or [] if day.get("title") != old_titles.get(day["date"])],
-        "requests": [{"id": use.id, "text": texts[use.id]["text"], "strength": texts[use.id].get("strength"), "status": use.status,
-                      "reason": use.reason} for use in uses.values()],
-        "new_requests": list(draft.new_requests), "unchecked": list(answer.unchecked) if answer.outcome == "change" else [], "refused": [],
+        "requests": [{"id": item["id"], "text": item["text"], "strength": item.get("strength"), "checked": item["id"] in checked,
+                      **({"status": use.status, "reason": use.reason, "quote": use.quote if use.status == "exception" else None}
+                         if (use := said.get(item["id"])) else {"status": "not_mentioned", "reason": "", "quote": None})} for item in listed],
+        "new_requests": [*draft.new_requests, *draft.also_recorded], "unchecked": list(answer.unchecked) if answer.outcome == "change" else [], "refused": [],
     }
 
 

@@ -55,14 +55,14 @@ TEXT: dict[str, tuple[str, str]] = {
         "this takes effect at once. What the app has already read must be deleted in that app."),
     "privacy.model": ("在本站用一句话改行程", "Changing a trip in one sentence here"),
     "privacy.model.note": (
-        "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的安排和备注、存下的地点、"
+        "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的地区、安排和备注、存下的地点、"
         "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
-        "行程里哪段文字像是有密码、卡号、证件号、门禁码或订单号，那一段不发；你写的那句话里有这些，就整句不发。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
+        "这些里面（包括地点和人的名字）哪一段像是有密码、卡号、证件号、门禁码或订单号，那一段不发；你写的那句话里有这些，就整句不发。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
         "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 怎样处理，由它的商业条款决定。",
         "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
-        "and time zone, the stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
+        "and time zone, the area, stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
         "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. A text "
-        "in the trip that looks like it holds a password, a card, an ID, a door code or a booking number is left out; a sentence of "
+        "in any of these, names of places and people included, that looks like it holds a password, a card, an ID, a door code or a booking number is left out; a sentence of "
         "yours that holds one is not sent at all. When the model needs weather or a "
         "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
         "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
@@ -423,6 +423,13 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.removed": ("去掉", "Removed"),
     "ask.changed": ("改动", "Changed"),
     "ask.day_title": ("这一天的标题", "Title of the day"),
+    "ask.breaks": ("你说过必须守：{text}。采用就是这次破例。依据是你这句话里的“{quote}”。", "You said this must hold: {text}. Accepting makes an exception this time, because your sentence says “{quote}”."),
+    "ask.must": ("你说过必须守的，采用前对一眼", "What you said must hold: look at these before you accept"),
+    "ask.must.checked": ("程序核过，守住了", "Checked by the service: met"),
+    "ask.must.kept": ("模型说守住了，没有核", "The model says it is met; not checked"),
+    "ask.must.not_mentioned": ("模型没提到，请你看", "The model did not mention it; please look"),
+    "ask.private.kept": ("这段没给模型看，原样留着：{text}", "Not shown to the model, kept as it is: {text}"),
+    "ask.private.lost": ("这段没给模型看，会跟着去掉：{text}", "Not shown to the model, and removed with it: {text}"),
     "ask.requests": ("碰到你提过的这几条", "What you asked for before, and this change"),
     "ask.kept": ("守住了", "Met"),
     "ask.given_up": ("这次让步", "Given up here"),
@@ -430,6 +437,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.remember": ("还会记下这几条要求", "These requests would be recorded too"),
     "ask.unchecked": ("还没核实，去之前自己查一下", "Not verified; check before you rely on it"),
     "ask.adopt": ("采用", "Accept"),
+    "ask.adopt.exception": ("破例并采用", "Accept with the exception"),
     "ask.discard": ("不要", "Discard"),
     "ask.close": ("知道了", "Close"),
     "ask.saved": ("已经采用刚才的改动，现在是第 {n} 版。", "The change is saved. This is version {n}."),

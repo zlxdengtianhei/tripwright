@@ -34,17 +34,21 @@ def recorded(wants: list[str], turn: dict[str, Any], *, day: str | None = None) 
     """The requests as ledger items quoting the message ``turn`` received, without the ones it already recorded itself."""
     event_id = (turn.get("receipt") or {}).get("event_id")
     already = [entry["quote"] for entry in (turn.get("recorded") or {}).get("standing") or []]
+    items = as_items([want for want in wants if not any(want in quote or quote in want for quote in already)], event_id, day=day)
+    return {"items": items} if items and event_id else None
+
+
+def as_items(wants: list[str], event: str | None, *, day: str | None = None) -> list[dict[str, Any]]:
+    """The requests as ledger items; ``event`` is the message they quote, "this" for the one they are sent along with."""
     items = []
     for want in dict.fromkeys(wants):
-        if any(want in quote or quote in want for quote in already):
-            continue
         how = strength(want)
         items.append({
             "kind": "constraint" if how in ("must", "forbid") else "preference",
             # The same sentence said twice is one request.
             "key": f"said:{hashlib.sha256(want.encode('utf-8')).hexdigest()[:12]}",
             "text": want, "quote": want, "subject": ["*"], "strength": how, "long_term": bool(LASTING.search(want)),
-            "source": {"event": event_id, "basis": "user_explicit"},
+            "source": {"event": event, "basis": "user_explicit"},
             **({"scope": {"start": day, "end": day}} if day else {}),
         })
-    return {"items": items} if items and event_id else None
+    return items

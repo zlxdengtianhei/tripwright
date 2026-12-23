@@ -53,32 +53,39 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
 
 def _answer(frame: Frame, trip_id: str, draft: dict[str, Any]) -> str:
     say, outcome = frame.say, draft["outcome"]
-    uses = {"kept": [], "given_up": [], "exception": []}
-    for use in draft["requests"]:
-        uses[use["status"]].append(use)
+    changes = outcome == "change"
+    hard = [use for use in draft["requests"] if changes and use["strength"] in ("must", "forbid")]
+    breaks = [use for use in hard if use["status"] == "exception"]
+    musts = "".join(
+        _request(use, say("ask.must.checked" if use["checked"] else f"ask.must.{use['status']}")) for use in hard if use not in breaks)
     # Without a change nothing was met or given up: the reason alone says how the request stands in the way.
-    met = {status: f'<span class="where">{say("ask." + status)}</span>' if outcome == "change" else "" for status in uses}
     requests = "".join(
-        f'<li><span>{escape(use["text"])}<small>{escape(use["reason"])}</small></span>{met[status]}</li>'
-        for status in ("given_up", "exception", "kept") for use in uses[status]
-    )
+        _request(use, say(f"ask.{status}") if changes else "")
+        for status in ("given_up", "exception", "kept") for use in draft["requests"] if use["status"] == status and use not in hard)
     parts = [
-        f'<h3>{say("ask.draft" if outcome == "change" else "ask." + outcome)}</h3>',
+        f'<h3>{say("ask.draft" if changes else "ask." + outcome)}</h3>',
         f'<p class="muted small">{say("ask.said", sentence=draft["sentence"])}</p>',
+        "".join(f'<p class="alert" role="alert">{say("ask.breaks", text=use["text"], quote=use["quote"])}</p>' for use in breaks),
         f'<p>{escape(draft["say"])}</p>' if draft["say"] else "",
         "".join(f'<p>{_reason(frame, reason)}</p>' for reason in draft["refused"]),
         _revisions(frame, draft),
+        _listed(say, "ask.must", musts),
         _listed(say, "ask.requests", requests),
         _listed(say, "ask.remember", "".join(f"<li>{escape(want)}</li>" for want in draft["new_requests"])),
         _listed(say, "ask.unchecked", "".join(f"<li>{escape(fact)}</li>" for fact in draft["unchecked"])),
     ]
-    buttons = f'<button class="btn" name="decision" value="discard">{say("ask.discard" if outcome == "change" else "ask.close")}</button>'
-    if outcome == "change":
-        buttons = f'<button class="btn primary" name="decision" value="adopt">{say("ask.adopt")}</button>{buttons}'
+    buttons = f'<button class="btn" name="decision" value="discard">{say("ask.discard" if changes else "ask.close")}</button>'
+    if changes:
+        buttons = f'<button class="btn primary" name="decision" value="adopt">{say("ask.adopt.exception" if breaks else "ask.adopt")}</button>{buttons}'
     return (
         f'<div class="answer" data-outcome="{outcome}">{"".join(parts)}<form class="btnrow" method="post" action="/trips/{escape(trip_id)}/changes">'
         f'<input type="hidden" name="draft" value="{escape(draft["id"])}">{buttons}</form></div>'
     )
+
+
+def _request(use: dict[str, Any], verdict: str) -> str:
+    where = f'<span class="where">{verdict}</span>' if verdict else ""
+    return f'<li><span>{escape(use["text"])}<small>{escape(use["reason"])}</small></span>{where}</li>'
 
 
 def _reason(frame: Frame, reason: dict[str, Any]) -> str:
@@ -100,15 +107,18 @@ def _revisions(frame: Frame, draft: dict[str, Any]) -> str:
     days: dict[str, list[str]] = {}
     for title in draft["titles"]:
         old = title["before"] if title["before"] != title["date"] else ""
-        days.setdefault(title["date"], []).append(_line(say, "ask.day_title", old, str(title["after"]), ""))
+        days.setdefault(title["date"], []).append(_line(say, "ask.day_title", old, str(title["after"]), "",
+                                                          [say("ask.private.kept", text=text) for text in title["kept_private"]]))
     for change in draft["changes"]:
         before, after = change["before"], change["after"]
         moved = bool(before and after and before["date"] != after["date"])
         old = _stop(before, frame.lang if moved else "") if before else ""
         new = _stop(after, "") if after else ""
-        if before and after and old == new and before["note"] != after["note"]:
-            old, new = " · ".join(filter(None, [old, before["note"]])), " · ".join(filter(None, [new, after["note"]]))
-        days.setdefault((after or before)["date"], []).append(_line(say, f"ask.{change['change']}", old, new, change["why"]))
+        notes = [stop["note"] if stop else "" for stop in (before, after)]
+        if notes[0] != notes[1]:
+            old, new = (" · ".join(filter(None, pair)) for pair in zip((old, new), notes))
+        private = [say(f"ask.private.{fate}", text=text) for fate in ("kept", "lost") for text in change[f"{fate}_private"]]
+        days.setdefault((after or before)["date"], []).append(_line(say, f"ask.{change['change']}", old, new, change["why"], private))
     return "".join(f'<h4>{escape(day_label(day, frame.lang))}</h4><ul class="revisions">{"".join(rows)}</ul>' for day, rows in sorted(days.items()))
 
 
@@ -117,6 +127,8 @@ def _stop(stop: dict[str, Any], lang: str) -> str:
     return " ".join(filter(None, [day_label(stop["date"], lang) if lang else "", hours, stop["what"]]))
 
 
-def _line(say: Say, kind: str, old: str, new: str, why: str) -> str:
+def _line(say: Say, kind: str, old: str, new: str, why: str, private: list[str]) -> str:
+    """``private`` holds finished sentences; the rest is plain text."""
     marks = (f'<del class="tw-rev-old">{escape(old)}</del>' if old else "") + (f'<ins class="tw-rev-new">{escape(new)}</ins>' if new else "")
-    return f'<li><span class="where">{say(kind)}</span><span class="marks">{marks}{f"<small>{escape(why)}</small>" if why else ""}</span></li>'
+    small = "".join(f"<small>{line}</small>" for line in [escape(why), *private] if line)
+    return f'<li><span class="where">{say(kind)}</span><span class="marks">{marks}{small}</span></li>'
