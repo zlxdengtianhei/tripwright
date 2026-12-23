@@ -50,7 +50,7 @@ const TEXT: Record<string, [string, string]> = {
   'error.provider_unavailable': ['微信的登录服务暂时没有回应，请稍后再试。', 'WeChat’s sign-in is not responding. Please try again shortly.'],
   'error.wechat_auth_not_configured': ['这个网站还没有开通微信登录。', 'WeChat sign-in is not set up on this site yet.'],
   'error.trip_not_found': ['没有找到这趟行程。', 'This trip was not found.'],
-  'error.privacy_blocked': ['没有存：里面像是有密码、卡号、证件号或订单号。去掉以后再提交。', 'Not saved: this looks like it holds a password, a card number, an ID number or an order number. Remove it and submit again.'],
+  'error.privacy_blocked': ['没有存：里面像是有密码或密钥、银行卡号或证件号。连上的 AI 应用都会读到，请去掉再提交。', 'Not saved: this looks like it holds a password or key, a card number or an ID number. Every AI app you connect would read it. Remove it and submit again.'],
   'error.invalid_link_code': ['没有这个连接码。请对照网站上显示的再填一次。', 'There is no such code. Check it against the one on the website.'],
   'error.expired_link_code': ['这个连接码过期了。请在网站上重新拿一个。', 'This code has expired. Get a new one on the website.'],
   'error.link_code_consumed': ['这个连接码已经用过了。请在网站上重新拿一个。', 'This code was already used. Get a new one on the website.'],

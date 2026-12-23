@@ -392,9 +392,11 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     "trip.back": ("我的行程", "My trips"),
     "form.error.privacy_blocked": (
-        "没有存：里面像是有密码、卡号、证件号或订单号。去掉以后再提交。",
-        "Not saved: this looks like it holds a password, a card number, an ID number or an order number. Remove it and submit again.",
+        "没有存：里面像是有密码或密钥、银行卡号或证件号。行程用不到它们，连上的 AI 应用却都会读到。去掉那一段再提交；门禁码和订单号可以写。",
+        "Not saved: this looks like it holds a password or key, a card number or an ID number. The trip does not need it, and every AI app you connect would read it. Remove that part and submit again; door codes and booking numbers are fine.",
     ),
+    "form.error.too_long": ("没有存：一条最多 1000 字，新建时最多写 20 条要求。请拆短再提交。", "Not saved: a line can have at most 1,000 characters, and a new trip at most 20 requests. Please shorten it and submit again."),
+    "form.error.unreadable": ("没有存：里面有存不了的特殊字符。请重新输入那一段再提交。", "Not saved: the text holds special characters that cannot be stored. Please type that part again and submit."),
     "form.error.time_taken": ("没有存：那段时间已经有安排了。换一个时间再加。", "Not saved: something is already planned at that time. Choose another time."),
     "form.error.time_taken.by": ("没有存：{when} 已经有“{what}”。改到 {free} 可以。", "Not saved: “{what}” is already planned for {when}. {free} would work."),
     "form.error.time_taken.full": (
