@@ -1,4 +1,4 @@
-"""Let an AI app use a signed-in person's trips: register the app, ask the person, exchange tokens.
+"""Let an AI app use a signed-in person's trips: register the app, ask the person, exchange tokens, end its access.
 
 Follows https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 """
@@ -196,6 +196,7 @@ def build_oauth_server_routes(
                 code_challenge_method=params["code_challenge_method"],
                 resource=params["resource"],
                 scopes=requested_scopes(params),
+                app_name=ask.client.own_name,
             )
         except AuthError as exc:
             return _error(exc)
@@ -223,9 +224,38 @@ def build_oauth_server_routes(
             return _error(exc)
         return JSONResponse(tokens, headers=_NO_STORE)
 
+    async def oauth_revoke(request: Request) -> Response:
+        """RFC 7009: the app itself gives up its access."""
+        try:
+            form = await _form(request)
+            if not form.get("token"):
+                raise AuthError("Missing token", code="invalid_request", status_code=400)
+            auth.revoke_token(form["token"], client_id=form.get("client_id", ""), client_secret=form.get("client_secret") or None)
+        except AuthError as exc:
+            return _error(exc)
+        return Response(headers=_NO_STORE)
+
+    async def disconnect(request: Request) -> Response:
+        """The person ends an app's access. Needs the website session: an app must not be able to disconnect another."""
+        if login is None:
+            return _error(AuthError("Sign-in is not set up on this server", code="temporarily_unavailable", status_code=503))
+        refused = login.check_same_origin(request)
+        if refused is not None:
+            return refused
+        session = login.browser_session(request)
+        if session is None:
+            return RedirectResponse("/auth/login", status_code=303, headers=private_headers())
+        try:
+            ended = auth.disconnect_app(session.user_id, (await _form(request)).get("app", ""))
+        except AuthError as exc:
+            return _error(exc)
+        return RedirectResponse("/?disconnected=1#apps" if ended else "/", status_code=303, headers=private_headers())
+
     return [
         Route("/oauth/register", limited(oauth_register, 20), methods=["POST"]),
         Route("/oauth/authorize", limited(authorize), methods=["GET"]),
         Route("/oauth/authorize", limited(decide), methods=["POST"]),
         Route("/oauth/token", oauth_token, methods=["POST"]),
+        Route("/oauth/revoke", oauth_revoke, methods=["POST"]),
+        Route("/auth/apps/disconnect", limited(disconnect), methods=["POST"]),
     ]

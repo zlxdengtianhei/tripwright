@@ -1,11 +1,15 @@
-"""What AI apps were given: client registrations and refresh tokens. Must outlive a restart, or every app disconnects."""
+"""What AI apps were given: client registrations and connections. Must outlive a restart, or every app disconnects.
+
+One approval starts one connection (``family_id``). It lives in the refresh tokens descended from that approval, and every
+access token names it, so removing those rows ends the app's access at once.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,9 +48,22 @@ class RefreshGrant:
     expires_at: float
 
 
+@dataclass(frozen=True)
+class Connection:
+    user_id: str
+    client_id: str
+    app_name: str  # what the app calls itself; empty when it connected before this was recorded
+    return_host: str  # where the approval was sent
+    connected_at: float
+
+
 def hash_secret(value: str) -> str:
     """Secrets here are random and long, so a plain digest is enough to make a stolen database useless."""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _marks(values: Sequence[str]) -> str:
+    return ", ".join("?" * len(values))
 
 
 class OAuthGrantStore:
@@ -75,6 +92,13 @@ class OAuthGrantStore:
                 used INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_oauth_refresh_family ON oauth_refresh_tokens(family_id);
+            CREATE INDEX IF NOT EXISTS idx_oauth_refresh_user ON oauth_refresh_tokens(user_id);
+            CREATE TABLE IF NOT EXISTS oauth_connections (
+                family_id TEXT PRIMARY KEY,
+                app_name TEXT NOT NULL,
+                return_host TEXT NOT NULL,
+                connected_at REAL NOT NULL
+            );
             """
         )
 
@@ -108,22 +132,84 @@ class OAuthGrantStore:
             client_secret_hash=row[1],
         )
 
-    def save_refresh_token(self, token: str, grant: RefreshGrant, *, now: float) -> None:
+    def open_connection(self, token: str, grant: RefreshGrant, *, app_name: str, return_host: str, now: float) -> None:
         with self._lock:
-            self._conn.execute("DELETE FROM oauth_refresh_tokens WHERE expires_at < ?", (now,))
-            self._conn.execute(
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM oauth_refresh_tokens WHERE expires_at < ?", (now,))
+                self._conn.execute(
+                    "INSERT INTO oauth_refresh_tokens "
+                    "(token_hash, user_id, client_id, resource, scopes, family_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (hash_secret(token), *self._columns(grant)),
+                )
+                self._conn.execute("INSERT INTO oauth_connections VALUES (?, ?, ?, ?)",
+                                   (grant.family_id, app_name, return_host, now))
+                self._conn.execute("DELETE FROM oauth_connections WHERE family_id NOT IN (SELECT family_id FROM oauth_refresh_tokens)")
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def extend_connection(self, token: str, grant: RefreshGrant) -> bool:
+        """Add the next refresh token. False when the connection ended meanwhile: a disconnect must not be undone."""
+        with self._lock:
+            added = self._conn.execute(
                 "INSERT INTO oauth_refresh_tokens "
-                "(token_hash, user_id, client_id, resource, scopes, family_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (hash_secret(token), grant.user_id, grant.client_id, grant.resource, " ".join(grant.scopes),
-                 grant.family_id, grant.expires_at),
+                "(token_hash, user_id, client_id, resource, scopes, family_id, expires_at) "
+                "SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM oauth_refresh_tokens WHERE family_id = ?)",
+                (hash_secret(token), *self._columns(grant), grant.family_id),
             )
+            return added.rowcount == 1
+
+    @staticmethod
+    def _columns(grant: RefreshGrant) -> tuple[Any, ...]:
+        return (grant.user_id, grant.client_id, grant.resource, " ".join(grant.scopes), grant.family_id, grant.expires_at)
+
+    def is_connected(self, family_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM oauth_refresh_tokens WHERE family_id = ? LIMIT 1", (family_id,)).fetchone() is not None
+
+    def is_connected_since_before_naming(self, user_ids: Sequence[str], client_id: str) -> bool:
+        """For access tokens issued before they named their connection. One made since then does not vouch for them."""
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT 1 FROM oauth_refresh_tokens WHERE client_id = ? AND user_id IN ({_marks(user_ids)}) "
+                "AND family_id NOT IN (SELECT family_id FROM oauth_connections) LIMIT 1", (client_id, *user_ids)).fetchone() is not None
+
+    def list_connections(self, user_ids: Sequence[str], *, now: float, refresh_ttl_s: float) -> list[Connection]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT t.user_id, t.client_id, COALESCE(c.app_name, ''), COALESCE(c.return_host, ''), "
+                "COALESCE(c.connected_at, MIN(t.expires_at) - ?) "
+                "FROM oauth_refresh_tokens t LEFT JOIN oauth_connections c USING (family_id) "
+                f"WHERE t.user_id IN ({_marks(user_ids)}) GROUP BY t.family_id HAVING MAX(t.expires_at) >= ?",
+                (refresh_ttl_s, *user_ids, now)).fetchall()
+        return [Connection(*row) for row in rows]
+
+    def family_of(self, refresh_token: str) -> tuple[str, str] | None:
+        """The (family_id, client_id) of a refresh token, spent or not."""
+        with self._lock:
+            return self._conn.execute("SELECT family_id, client_id FROM oauth_refresh_tokens WHERE token_hash = ?",
+                                      (hash_secret(refresh_token),)).fetchone()
+
+    def end_connection(self, family_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM oauth_refresh_tokens WHERE family_id = ?", (family_id,))
+
+    def end_app(self, user_ids: Sequence[str], client_id: str) -> bool:
+        """End every connection of one app to one person."""
+        with self._lock:
+            ended = self._conn.execute(
+                f"DELETE FROM oauth_refresh_tokens WHERE client_id = ? AND user_id IN ({_marks(user_ids)})", (client_id, *user_ids))
+            return ended.rowcount > 0
 
     def redeem_refresh_token(
         self, token: str, *, now: float, check: Callable[[RefreshGrant], None]
     ) -> RefreshGrant | None:
         """Spend a token once; None means it is not worth anything. ``check`` may raise, which leaves it unspent.
 
-        Presenting a spent token revokes every token descended from the same sign-in: one of the two holders stole it.
+        Presenting a spent token ends the connection: one of the two holders stole it.
         """
         digest = hash_secret(token)
         with self._lock:
@@ -141,5 +227,5 @@ class OAuthGrantStore:
                 )
                 if spent.rowcount == 1:
                     return grant
-            self._conn.execute("DELETE FROM oauth_refresh_tokens WHERE family_id = ?", (grant.family_id,))
+            self.end_connection(grant.family_id)
             return None

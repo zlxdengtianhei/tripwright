@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from tripwright.platform.auth import AuthError, UnifiedAuthService, validate_redirect_uri
+from tripwright.platform.auth import AuthError, UnifiedAuthService, clean_client_name, validate_redirect_uri
 from tripwright.platform.public_fetch import pin_public_address
 
 _MAX_DOCUMENT_BYTES = 5 * 1024
@@ -30,8 +30,9 @@ _LOOPBACK_URI = re.compile(r"http://(127\.0\.0\.1|\[::1\]|localhost)(?::\d{1,5})
 
 @dataclass(frozen=True)
 class AppClient:
-    display_name: str
+    display_name: str  # what to show when asking for permission
     redirect_uris: tuple[str, ...]
+    own_name: str  # what it calls itself
 
 
 def redirect_uri_allowed(requested: str, registered: Sequence[str]) -> bool:
@@ -108,7 +109,7 @@ class ClientDirectory:
         """Return the app, or raise AuthError when it is unknown or does not own ``redirect_uri``. May block on a fetch."""
         registered = self._auth.get_registered_client(client_id)
         if registered is not None:
-            client = AppClient(registered.client_name, registered.redirect_uris)
+            client = AppClient(registered.client_name, registered.redirect_uris, registered.client_name)
         elif _is_document_url(client_id):
             client = self._from_document(client_id)
         else:
@@ -138,7 +139,7 @@ class ClientDirectory:
         ):
             raise AuthError("The client_id document is not valid", code="invalid_client", status_code=400)
         # The document names itself, so show the host that served it: only that part is proven.
-        client = AppClient(urlsplit(client_id).hostname or "", tuple(redirect_uris))
+        client = AppClient(urlsplit(client_id).hostname or "", tuple(redirect_uris), clean_client_name(document["client_name"]))
         max_age = re.search(r"max-age=(\d{1,9})", cache_control)
         lifetime = min(max(int(max_age[1]) if max_age else _CACHE_DEFAULT_S, _CACHE_MIN_S), _CACHE_MAX_S)
         with self._lock:

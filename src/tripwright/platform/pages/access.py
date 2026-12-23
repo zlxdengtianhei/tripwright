@@ -1,10 +1,10 @@
 """Doors and dead ends: sign-in, joining two accounts, passcodes, permission for an AI app, and errors."""
 from __future__ import annotations
 
-import re
 from html import escape
 from urllib.parse import urlencode
 
+from tripwright.platform.pages.apps import is_on_device
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.text import TEXT, speaker
 
@@ -135,8 +135,7 @@ def render_consent(
     fields = "".join(f'<input type="hidden" name="{escape(k)}" value="{escape(v)}">' for k, v in hidden_fields.items())
     # A scope without a sentence is shown by its own name: never hide something the user is about to allow.
     can = "".join(f'<li>{say(f"consent.scope.{s}") if f"consent.scope.{s}" in TEXT else f"<code>{escape(s)}</code>"}</li>' for s in scopes)
-    on_device = re.fullmatch(r"(localhost|127\.0\.0\.1|\[?::1\]?)(:\d+)?", redirect_host) is not None
-    local = f'<p class="notice">{say("consent.local", client=client_name)}</p>' if on_device else ""
+    local = f'<p class="notice">{say("consent.local", client=client_name)}</p>' if is_on_device(redirect_host) else ""
     inner = (
         f'<p>{say("consent.who", user=user_display)}</p><p>{say("consent.can")}</p><ul>{can}</ul><p>{say("consent.care")}</p>{local}'
         f'<form method="post" action="/oauth/authorize">{fields}<div class="choices">'
