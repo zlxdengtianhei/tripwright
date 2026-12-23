@@ -26,7 +26,7 @@ from tripwright.platform.adopted_replies import adopted_requests
 from tripwright.platform.change_model import Answer, RefusedEdit, UnusableAnswer
 from tripwright.platform.model_router import BudgetExceededError, HaikuInputLimitError, ModelRouter, ProviderError
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, acceptable, all_or_nothing, word
-from tripwright.platform.typed_requests import as_items
+from tripwright.platform.typed_requests import as_items, receive
 from tripwright.repo import snapshot
 from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
 from tripwright.storage import Erased
@@ -253,13 +253,8 @@ class TripChanges:
         return draft
 
     def _propose(self, draft: Draft, plan: dict[str, Any], requests: list[dict[str, Any]]) -> dict[str, Any]:
-        # Sent along with the sentence, a request is recorded whole; otherwise the engine picks "remember this" out of it. The
-        # same request goes into the change, so that one without other edits makes a version too.
-        said = {"record": {"items": as_items(draft.new_requests, "this")}} if draft.new_requests else {}
-        turn = handle_turn(self.service, draft.ledger, draft.sentence, f"{KEY}:{draft.id}", **said)
-        changes: dict[str, Any] = {"why": draft.say}
-        if draft.new_requests:
-            changes["items"] = as_items(draft.new_requests, turn["receipt"]["event_id"])
+        turn, items = receive(self.service, draft.ledger, draft.sentence, as_items(draft.new_requests), f"{KEY}:{draft.id}")
+        changes: dict[str, Any] = {"why": draft.say, **({"items": items} if items else {})}
         draft.also_recorded = [entry["quote"] for entry in (turn.get("recorded") or {}).get("standing") or []]
         try:
             proposal = handle_propose(self.service, draft.ledger, ctx_id=turn["ctx_id"], base_version=draft.base, days=draft.days,

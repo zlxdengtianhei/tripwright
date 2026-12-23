@@ -29,7 +29,7 @@ from tripwright.platform.pages.text import day_label
 from tripwright.platform.place_time import time_zone_of
 from tripwright.platform.trip_engine import TravelerTrips
 from tripwright.platform.trip_index import TRIP_ID, CloudTripIndex, NameTaken, TripRecord
-from tripwright.platform.typed_requests import recorded
+from tripwright.platform.typed_requests import as_items, receive
 from tripwright.ports.storage import StoragePort
 from tripwright.query import QueryRouter
 from tripwright.site.islands import render_canvas_pages
@@ -391,14 +391,15 @@ class CloudTripWorkspace:
         owner = record.ledger_key
         try:
             with self.writing, all_or_nothing(self.store):
-                t = handle_turn(self.service, owner, "\n".join([word("created", lang, title=clean_title, start=start, end=end), *wants]))
+                message = "\n".join([word("created", lang, title=clean_title, start=start, end=end), *wants])
+                t, items = receive(self.service, owner, message, as_items(wants))
                 p = handle_propose(
                     self.service,
                     owner,
                     ctx_id=t["ctx_id"],
                     base_version=t.get("base_version", 0),
                     plan=plan,
-                    changes=recorded(wants, t),
+                    changes={"items": items} if items else None,
                 )
                 if not p.get("draft_id") or p.get("refusals"):
                     raise WorkspaceError(f"Trip creation refused: {p.get('refusals')}", code="proposal_refused", status_code=422)
@@ -443,14 +444,14 @@ class CloudTripWorkspace:
                 said = word("removed", lang, what=removed)
             elif sentence:
                 day = _with_block(plan, _target_day(plan, day_date), text=sentence, start=block_start, lang=lang)
-            t = handle_turn(self.service, owner, said)
+            t, items = receive(self.service, owner, said, as_items([want] if want else []))
             p = handle_propose(
                 self.service,
                 owner,
                 ctx_id=t["ctx_id"],
                 base_version=t.get("base_version", prev_ver),
                 days=[day] if day is not None else None,
-                changes=recorded([want] if want else [], t),
+                changes={"items": items} if items else None,
             )
             if not p.get("draft_id") or p.get("refusals"):
                 raise WorkspaceError(f"Edit refused: {p.get('refusals')}", code="proposal_refused", status_code=422)

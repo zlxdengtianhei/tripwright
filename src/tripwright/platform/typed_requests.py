@@ -9,6 +9,9 @@ import hashlib
 import re
 from typing import Any
 
+from tripwright.genui.bridge import handle_turn
+from tripwright.service import Tripwright
+
 HEDGE = re.compile(r"最好|尽量|尽可能|希望|优先|if possible|ideally|preferably|would (?:like|love|prefer)|try to", re.I)
 OPTIONAL = re.compile(r"有空(?:的话|就|再)|来得及(?:的话|就|再)|可有可无|顺路(?:的话|就|再)|if (?:there(?:'|’)?s|there is|we have) time|optional", re.I)
 FORBID = re.compile(r"不要|不能|不可以|不许|不得|不去|不吃|不坐|不住|不想|千万别|(?<![特分区级性类])别(?!的|人|处|墅)|禁止|避免|拒绝|"
@@ -30,16 +33,16 @@ def strength(text: str) -> str:
     return "must" if MUST.search(text) else "prefer"
 
 
-def recorded(wants: list[str], turn: dict[str, Any], *, day: str | None = None) -> dict[str, Any] | None:
-    """The requests as ledger items quoting the message ``turn`` received, without the ones it already recorded itself."""
-    event_id = (turn.get("receipt") or {}).get("event_id")
-    already = [entry["quote"] for entry in (turn.get("recorded") or {}).get("standing") or []]
-    items = as_items([want for want in wants if not any(want in quote or quote in want for quote in already)], event_id, day=day)
-    return {"items": items} if items and event_id else None
+def receive(service: Tripwright, ledger: str, message: str, items: list[dict[str, Any]], request_id: str | None = None,
+            **more: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Take in a message together with the requests in it. Sent along, each is recorded whole; left alone, the engine picks
+    only "remember this" out of the sentence. They come back for the change, so that one without other edits makes a version too."""
+    turn = handle_turn(service, ledger, message, request_id, **({"record": {"items": items}} if items else {}), **more)
+    return turn, [{**item, "source": {**item["source"], "event": turn["receipt"]["event_id"]}} for item in items]
 
 
-def as_items(wants: list[str], event: str | None, *, day: str | None = None) -> list[dict[str, Any]]:
-    """The requests as ledger items; ``event`` is the message they quote, "this" for the one they are sent along with."""
+def as_items(wants: list[str], *, day: str | None = None) -> list[dict[str, Any]]:
+    """The requests as ledger items that quote the message they are sent along with."""
     items = []
     for want in dict.fromkeys(wants):
         how = strength(want)
@@ -48,7 +51,7 @@ def as_items(wants: list[str], event: str | None, *, day: str | None = None) -> 
             # The same sentence said twice is one request.
             "key": f"said:{hashlib.sha256(want.encode('utf-8')).hexdigest()[:12]}",
             "text": want, "quote": want, "subject": ["*"], "strength": how, "long_term": bool(LASTING.search(want)),
-            "source": {"event": event, "basis": "user_explicit"},
+            "source": {"event": "this", "basis": "user_explicit"},
             **({"scope": {"start": day, "end": day}} if day else {}),
         })
     return items

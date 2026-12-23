@@ -282,6 +282,17 @@ def test_typed_requests_keep_their_strength_and_a_repeated_one_is_one_request(si
     assert [(item["text"], item["strength"], item["kind"]) for item in items] == [("任何餐厅都不能有花生", "forbid", "constraint")]
 
 
+@pytest.mark.parametrize("want", ["两个人不超过 500 欧元，记住这个预算", "Dinner under 40 euros each, remember this", "以后每次都要靠窗的座位"])
+def test_a_typed_request_is_recorded_whole_and_once_wherever_it_is_typed(site, want):
+    """The engine picks "remember this" out of a message by itself; the amount before it must not get lost."""
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    nora.browser.post("/api/v1/trips/lake/ai-edit", json={"add_requirement": want})
+    nora.browser.post("/api/v1/trips", json={"trip_id": "hills", "title": "Hills", "start": "2030-06-01", "end": "2030-06-02", "requirements": [want]})
+    for trip in ("lake", "hills"):
+        assert [item["text"] for item in nora.browser.get(f"/api/v1/trips/{trip}").json()["items"]] == [want], trip
+
+
 # --- checks after the answer, on real data ---------------------------------------------------------------------------
 
 

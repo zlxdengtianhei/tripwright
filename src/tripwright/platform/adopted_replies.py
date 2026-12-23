@@ -10,9 +10,9 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
+from tripwright.genui.bridge import handle_commit, handle_propose
 from tripwright.platform.copy_bridge_store import BridgeProposalItem, PendingImportRecord
-from tripwright.platform.typed_requests import recorded
+from tripwright.platform.typed_requests import as_items, receive
 from tripwright.service import Tripwright
 
 KEY = "adopt"  # opens the idempotency key of a version made here
@@ -61,9 +61,10 @@ def adopt_reply(service: Tripwright, ledger: str, reply: PendingImportRecord, *,
 
     plan = service.versions.current(ledger)["plan"] or {}
     message = "\n".join([_WORDS["adopted"][column], *(f"- {f'{item.day} ' if item.day else ''}{line}" for item, line in lines)])
-    turn = handle_turn(service, ledger, message, scenario="requirements")
+    wanted = [{**entry, "kind": "goal", "strength": "optional"} if item.kind == "candidate_place" else entry
+              for item, line in lines if item.kind != "verification_todo" for entry in as_items([line], day=_in_plan(item.day, plan))]
+    turn, items = receive(service, ledger, message, wanted, scenario="requirements")
     source = {"event": turn["receipt"]["event_id"], "basis": "user_explicit"}
-    items: list[dict[str, Any]] = []
     checks = []
     for item, line in lines:
         if item.kind == "verification_todo":
@@ -71,12 +72,7 @@ def adopt_reply(service: Tripwright, ledger: str, reply: PendingImportRecord, *,
                 "question": line, "due_at": _before_departure(plan), "responsible": "agent", "subject": ["*"], "source": source,
                 "consequence": _WORDS["consequence"][column], "alternative": _WORDS["alternative"][column],
             })
-            continue
-        for entry in (recorded([line], turn, day=_in_plan(item.day, plan)) or {}).get("items", []):
-            items.append({**entry, "kind": "goal", "strength": "optional"} if item.kind == "candidate_place" else entry)
     changes = {name: entries for name, entries in (("items", items), ("pending_checks", checks)) if entries}
-    if not changes:
-        return {"version": None, "saved": len(lines), "left_to_plan": moves}  # the turn recorded all of it as standing rules
     draft = handle_propose(service, ledger, ctx_id=turn["ctx_id"], base_version=turn["base_version"], changes=changes)
     if not draft.get("draft_id") or draft.get("refusals") or draft.get("not_recorded"):
         raise ValueError(f"The reply could not be saved: {draft.get('refusals') or draft.get('not_recorded') or draft.get('notice')}")
