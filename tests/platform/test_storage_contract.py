@@ -89,6 +89,16 @@ def test_web_evidence_filters_alike_and_keeps_insertion_order(store, owner):
     assert found(bound_types=("opening_hours", "ticket_rules")) == ["W-3", "W-2", "W-0"] and found(bound_types=()) == []
 
 
+def test_the_highest_number_wins_whatever_the_order_of_writing(store, owner):
+    assert store.highest("versions", owner, "number") is None
+    for number in (9, 10, 2):  # a rebuild from Git writes older versions after newer ones; 10 is more than 9
+        store.put("versions", owner, dict(id=f"V-{number}", number=number, plan=dict(title=str(number))), insert=True)
+    store.put("versions", owner + "-else", dict(id="V-99", number=99), insert=True)
+    assert store.highest("versions", owner, "number")["id"] == "V-10"
+    with pytest.raises(ValueError, match="Unknown storage field"):
+        store.highest("versions", owner, "number;drop")
+
+
 def test_changes_moves_with_writes_from_here_and_elsewhere_and_not_without(tmp_path, store, owner):
     record = dict(id="I-1", created_at="2030-01-01T00:00:00+00:00")
     with closing(open_store(DSN if store.backend_name == "postgres" else tmp_path / "trip.sqlite")) as other:

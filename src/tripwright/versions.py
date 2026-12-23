@@ -146,8 +146,7 @@ class Versions:
         self.requery = None
 
     def current(self, owner: str) -> dict:
-        return max(self.store.all("versions", owner), key=lambda version: version["number"],
-                   default=dict(number=0, plan=None, id=None, committed_at=None))
+        return self.store.highest("versions", owner, "number") or dict(number=0, plan=None, id=None, committed_at=None)
 
     def _previous_plan(self, owner: str) -> dict | None:
         previous = self.current(owner)["plan"]

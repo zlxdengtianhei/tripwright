@@ -31,8 +31,7 @@ def unsynced_ops(store: Store, owner: str) -> list[dict]:
 
 def take(store: Store, owner: str, *, at: str | None = None) -> dict:
     with store.transaction():
-        versions = store.all("versions", owner)
-        current = max(versions, key=lambda version: version["number"], default=None)
+        current = store.highest("versions", owner, "number")
         ledger = Ledger(store)
         events = received_events(store, owner)
         head = repo_head(store, owner)

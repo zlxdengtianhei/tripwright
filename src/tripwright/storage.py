@@ -111,6 +111,7 @@ class Store:
             )
         # Open writes are found by state without reading the whole outbox (it keeps every write ever made).
         self.connection.execute("CREATE INDEX IF NOT EXISTS outbox_state ON outbox(owner, json_extract(payload, '$.state'))")
+        self.connection.execute("CREATE INDEX IF NOT EXISTS versions_number ON versions(owner, json_extract(payload, '$.number'))")
         self.connection.execute("""
             CREATE INDEX IF NOT EXISTS evidence_web_lookup ON evidence(
                 owner, json_extract(payload, '$.kind'), json_extract(payload, '$.type'),
@@ -224,6 +225,18 @@ class Store:
             row = self.connection.execute(
                 f"SELECT payload FROM {table} WHERE owner=?{holds} "
                 "ORDER BY json_extract(payload, '$.created_at') DESC, rowid DESC LIMIT 1", (owner,)
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def highest(self, table: str, owner: str, field: str) -> dict | None:
+        """The owner's record with the largest number in `field`, decoding only that row. A trip is read many times in one
+        save, and each version holds a whole plan."""
+        self._table(table)
+        if not field.isidentifier():
+            raise ValueError("Unknown storage field")
+        with self.lock:
+            row = self.connection.execute(
+                f"SELECT payload FROM {table} WHERE owner=? ORDER BY json_extract(payload, '$.{field}') DESC LIMIT 1", (owner,)
             ).fetchone()
         return json.loads(row[0]) if row else None
 
