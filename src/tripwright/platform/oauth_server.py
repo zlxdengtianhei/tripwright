@@ -21,7 +21,7 @@ from tripwright.platform.auth import AuthError, UnifiedAuthService, validate_res
 from tripwright.platform.locale import negotiate
 from tripwright.platform.oauth_clients import AppClient, ClientDirectory
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers
-from tripwright.platform.pages import render_consent
+from tripwright.platform.pages import Frame, render_consent, render_not_invited
 from tripwright.platform.quota import TOKEN_CALLS
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -143,6 +143,8 @@ def build_oauth_server_routes(
         if session is None or user is None:
             here = f"/oauth/authorize?{request.url.query}"
             return RedirectResponse(f"/auth/login?{urlencode({'next': here})}", status_code=303, headers=private_headers())
+        if not auth.may_connect_apps(user.user_id):
+            return HTMLResponse(render_not_invited(Frame(negotiate(request))), 403, headers=_consent_headers())
         params = request.query_params
         try:
             ask = await read_ask(params)
@@ -185,7 +187,7 @@ def build_oauth_server_routes(
                 return RedirectResponse(f"/oauth/authorize?{ticket['query']}", status_code=303, headers=private_headers())
             params = QueryParams(ticket["query"])
             ask = await read_ask(params)
-            if form.get("action") == "deny":
+            if form.get("action") == "deny" or not auth.may_connect_apps(session.user_id):
                 return ask.answer(issuer, error="access_denied")
             if form.get("action") != "approve":
                 raise AuthError("Choose allow or deny", code="invalid_request", status_code=400)

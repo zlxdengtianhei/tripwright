@@ -11,6 +11,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from html import unescape
 
 import pytest
 from oauth_fakes import Browser, FakeVendor, free_port, serve
@@ -692,6 +693,33 @@ def test_a_hard_time_is_not_offered_for_removal(site):
     nora.save(turn, plan)
     page = nora.browser.get("/trips/sea").text
     assert "Ferry" in page and 'value="b1"' in page and 'value="ferry"' not in page
+
+
+def map_links(page: str) -> list[tuple[str, str]]:
+    return [(unescape(address), words) for address, words in
+            re.findall(r'<a href="(https://www\.google\.com/maps[^"]+)" target="_blank" rel="noopener noreferrer">([^<]+)</a>', page)]
+
+
+def test_a_stop_opens_in_a_map(site):
+    nora = Traveler(site, "nora")
+    plan = plan_of("sea", "Sea", text="Swim, then rest")
+    plan["places"] = [{"id": name, "name": name.title(), "name_local": local, "area": "Example Bay", **more} for name, local, more in (
+        ("pier", "Seebrücke & Co", {}), ("rock", "Fels", {"coords": [48.1, 16.25]}))]
+    track = plan["days"][0]["plans"][0]["tracks"][0]["blocks"]
+    track += [{"id": f"b{n}", "start": f"{10 + n}:00", "end": f"{10 + n}:30", "kind": kind, **more} for n, (kind, more) in enumerate((
+        ("visit", {"place": "pier", "text": "Look at the boats"}), ("visit", {"place": "rock"}), ("flex", {"text": "Nap"}),
+        ("meal", {"text": "Dinner <b>at</b> Anna's (booked)"}), ("visit", {"text": "Flat, door code 4711"})), 2)]
+    nora.save(nora.call("turn", {"text": "The sea"}), plan)
+    search = "https://www.google.com/maps/search/?api=1&query="
+    assert map_links(nora.browser.get("/trips/sea", headers={"Accept-Language": "en"}).text) == [
+        (search + "Swim%20Example%20Bay", "Search in Maps"), (search + "Seebr%C3%BCcke%20%26%20Co", "Open in Maps"),
+        (search + "48.1%2C16.25", "Open in Maps"), (search + "Dinner%20%3Cb%3Eat%3C%2Fb%3E%20Anna%27s%20Example%20Bay", "Search in Maps")]
+
+
+def test_the_example_links_its_real_places_only(site):
+    links = map_links(site.get("/example?lang=zh").text)
+    assert {words for _, words in links} == {"在地图里打开"}
+    assert [address.rsplit("=", 1)[1] for address, _ in links] == ["Wien%20Hauptbahnhof", "Stephansplatz%2C%20Wien", "Naschmarkt%2C%20Wien", "Wien%20Hauptbahnhof"]
 
 
 def test_an_english_page_has_no_chinese_placeholder(site):

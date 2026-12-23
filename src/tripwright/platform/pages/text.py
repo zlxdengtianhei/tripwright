@@ -122,6 +122,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "talking in Claude or ChatGPT. It brings back the requests that apply and checks each plan against them "
         "before the plan is saved.",
     ),
+    "home.lede.alone": (
+        "TripWright 替你保管一趟行程：提过的要求、定下的安排、还没核的事。每次改动都存成新的一版。",
+        "TripWright keeps a trip for you: what you asked for, what is settled and what is still to check. Each change is saved as a "
+        "new version."),
     "home.lede.sentence": (
         "TripWright 替你保管一趟行程：提过的要求、定下的安排、还没核的事。想改就写一句话，它先给你看改前改后，"
         "你点“采用”才存。",
@@ -136,12 +140,15 @@ TEXT: dict[str, tuple[str, str]] = {
     "home.diff.case": ("什么时候", "When"),
     "home.diff.plain": ("直接问", "Asking directly"),
     "home.diff.with": ("接上 TripWright", "With TripWright"),
+    "home.diff.with.alone": ("用 TripWright", "With TripWright"),
     "home.diff.chat": ("换一个对话", "You open a new chat"),
     "home.diff.chat.plain": ("常常要把要求再讲一遍。", "You often explain your requests again."),
     "home.diff.chat.with": (
         "要求存在行程里，换对话、换应用都还在。",
         "Your requests are stored with the trip. A new chat, or another app, still has them.",
     ),
+    "home.diff.chat.with.alone": (
+        "要求存在行程里，下次打开还在。", "Your requests are stored with the trip. They are there the next time you open it."),
     "home.diff.plan": ("要一份新方案", "You ask for a new plan"),
     "home.diff.plan.plain": ("有没有照你的要求，得自己对。", "You compare it with your requests yourself."),
     "home.diff.plan.with": (
@@ -162,6 +169,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "写明出处和查询的时间。没查到，就写没查到。",
         "The source and the time of the check are given. If nothing was found, it says so.",
     ),
+    "home.diff.facts.alone": ("碰上没核过的营业时间、票价", "Opening hours or prices nobody has checked"),
+    "home.diff.facts.with.alone": (
+        "改之前列出来，提醒你自己去核。", "They are listed before you accept a change, for you to check."),
     "home.how": ("怎样开始", "How to start"),
     "home.how.create": ("登录，建一趟行程", "Sign in and create a trip"),
     "home.how.create.note": (
@@ -201,6 +211,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "以后不想让它再用，在“我的行程”页点“断开”就行。",
         "To stop an app later, choose “Disconnect” on the “My trips” page.",
     ),
+    "connect.closed": (
+        "现在只有受邀的账号能把 AI 应用接上来，这个账号还不在里面。在网站上建行程、改行程不受影响。",
+        "Only invited accounts can connect an AI app for now, and this account is not one of them. You can still create and change "
+        "trips on this site."),
     "connect.claude": ("Claude（网页、桌面版）", "Claude (web and desktop)"),
     "connect.claude.1": ('打开 <a href="https://claude.ai/customize/connectors">连接器页面</a>，点 Add，再点 Add custom connector。',
                          'Open the <a href="https://claude.ai/customize/connectors">connectors page</a>. Choose Add, then Add custom connector.'),
@@ -231,6 +245,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "login.lede": (
         "登录后可以建行程、改行程、连接你的 AI 应用。你的行程只有你的账号能打开。",
         "Sign in to create trips, change them and connect your AI app. Only your account can open your trips.",
+    ),
+    "login.lede.alone": (
+        "登录后可以建行程、改行程。你的行程只有你的账号能打开。",
+        "Sign in to create trips and change them. Only your account can open your trips.",
     ),
     "login.with": ("用 {name} 登录", "Continue with {name}"),
     "login.new": ("第一次登录会自动建好账号，不用另设密码。", "Your account is created the first time you sign in. There is no separate password."),
@@ -309,6 +327,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "还没有行程。在下面建一趟，或者先连上 AI 应用，在那里建，都行。",
         "No trips yet. Create one below, or connect an AI app first and create it there. Either works.",
     ),
+    "trips.empty.alone": ("还没有行程。在下面建一趟。", "No trips yet. Create one below."),
     "trips.new": ("新建一趟行程", "Create a trip"),
     "trips.name": ("行程名称", "Trip name"),
     "trips.name.eg": ("例如：维也纳三日", "For example: Three days in Vienna"),
@@ -444,6 +463,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "bot.command.link": ("接上网站账号", "Connect my website account"),
     "bot.trips": ("你的行程在这里，点开就能看、能改。要和 AI 商量安排，请用网站上“连接 AI 应用”的办法；这里不聊天。",
                   "Your trips are here. Open them to read and change. To plan with an AI, see “Connect an AI app” on the website; this bot does not chat."),
+    "bot.trips.alone": ("你的行程在这里，点开就能看、能改。这里不聊天。",
+                        "Your trips are here. Open them to read and change. This bot does not chat."),
     "bot.trips.open": ("打开我的行程", "Open my trips"),
     "bot.link": ("点下面的按钮，把网站账号接上。", "Use the button below to connect your website account."),
     "bot.link.open": ("接上网站账号", "Connect my account"),
@@ -451,6 +472,9 @@ TEXT: dict[str, tuple[str, str]] = {
     "trip.day": ("1 天", "1 day"),
     "trip.version": ("第 {n} 版", "Version {n}"),
     "trip.plan": ("每天的安排", "Day by day"),
+    "trip.map.open": ("在地图里打开", "Open in Maps"),
+    "trip.map.several": ("在地图里打开：", "Open in Maps: "),
+    "trip.map.search": ("在地图里搜", "Search in Maps"),
     "trip.empty_day": ("还没有安排。", "Nothing planned yet."),
     "trip.wants": ("你提过的要求", "What you asked for"),
     "trip.wants.none": ("还没有要求。记下来的每一条，以后出方案都会拿来核。", "None yet. Every request you record is checked against each later plan."),
@@ -465,6 +489,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "没认出这趟去哪里，时间先按 UTC 算。在连好的 AI 应用里说一声目的地和当地时区，就能改过来。",
         "The place of this trip was not recognized, so times are read as UTC for now. Tell your connected AI app where you are going and its time zone to correct this.",
     ),
+    "trip.zone.unknown.alone": (
+        "没认出这趟去哪里，时间先按 UTC 算。",
+        "The place of this trip was not recognized, so times are read as UTC for now."),
     "trip.want.met": ("用在", "used at"),
     "trip.want.traded": ("这一版让步了：{reason}", "Given up in this version: {reason}"),
     "trip.checks": ("还没核的事", "Still to check"),
@@ -576,8 +603,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "form.error.other": ("没有存下来，行程还是原样。请改一下再提交。", "Not saved; the trip is unchanged. Please adjust it and submit again."),
     # Example and private overview
     "example.note": (
-        "这是一趟虚构的行程，人物、场馆和活动都是编的。登录以后，你的行程就长这样。",
-        "This trip is fictional: the people, venues and events are made up. After you sign in, your own trips look like this.",
+        "这是一趟虚构的行程：人物、餐馆、场馆和活动都是编的，带地图链接的是真地方。登录以后，你的行程就长这样。",
+        "This trip is fictional: the people, restaurants, venues and events are made up; the stops with a map link are real places. After you sign in, your own trips look like this.",
     ),
     "overview.lock": ("重新锁上", "Lock again"),
     "overview.note": ("只有知道口令的人能看。", "Only people with the passcode can see this."),
@@ -588,11 +615,13 @@ _WEEKDAYS = {"zh": "周一 周二 周三 周四 周五 周六 周日".split(), "
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
-def speaker(lang: str) -> Say:
+def speaker(lang: str, *, apps: bool = True) -> Say:
+    """``apps`` is False for someone who cannot connect an AI app: a text that sends people to one has a second form,
+    ``.alone``, which does without."""
     column = LANGUAGES.index(lang)
 
     def say(key: str, **values: object) -> str:
-        sentence = TEXT[key][column]
+        sentence = (TEXT[key] if apps else TEXT.get(f"{key}.alone", TEXT[key]))[column]
         return sentence.format(**{name: escape(str(value)) for name, value in values.items()}) if values else sentence
 
     return say

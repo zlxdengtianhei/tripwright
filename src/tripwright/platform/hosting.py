@@ -656,6 +656,7 @@ def build_cloud_routes(
     limiter = rate_limiter or InMemoryRateLimiter()
     quota = Quota(limiter)
     mcp_url = auth_service.oauth_config.normalized_resource
+    apps_for_all = auth_service.oauth_config.app_accounts is None
     # a model answers sentences on the page of a trip
     asks_model = (trip_workspace is not None and model_router is not None
                   and any(p.configured() for p in model_router.providers.values()))
@@ -677,7 +678,11 @@ def build_cloud_routes(
 
     def frame(request: Request, *, user_name: str | None = None, path: str | None = None) -> pages.Frame:
         return pages.Frame(lang=negotiate(request), switch=switch_links(request, path=path), user_name=user_name,
-                           can_sign_in=oauth_login is not None)
+                           can_sign_in=oauth_login is not None, apps=may_connect(request) if user_name else apps_for_all)
+
+    def may_connect(request: Request) -> bool:
+        claims = oauth_login.authenticate_request(request)[0] if oauth_login is not None else None
+        return apps_for_all or claims is not None and auth_service.may_connect_apps(claims.user_id)
 
     def signed_in_name(request: Request) -> str | None:
         """Who is reading a page that anyone may read."""
@@ -766,6 +771,8 @@ def build_cloud_routes(
     async def connect(request):
         if oauth_login is not None and signed_in_name(request) is None:  # the address is for people with an account
             return _login_redirect(request)
+        if not may_connect(request):
+            return private_page(pages.render_not_invited(frame(request, user_name=signed_in_name(request))), 403)
         return about(request, pages.render_connect, mcp_url=mcp_url)
 
     async def privacy(request):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import stat
 from contextlib import ExitStack, asynccontextmanager
@@ -91,6 +92,17 @@ def read_identity_providers() -> list[OAuthProvider]:
     return [provider(*pair) for provider, pair in pairs if pair]
 
 
+def read_app_accounts() -> frozenset[str] | None:
+    """Who may connect an AI app. Not set: every account. Set and empty: nobody, so an emptied line never opens the door."""
+    listed = os.getenv("TRIPWRIGHT_AI_APP_ACCOUNTS")
+    if listed is None:
+        return None
+    accounts = frozenset(re.split(r"[\s,]+", listed.strip())) - {""}
+    if wrong := [one for one in accounts if not re.fullmatch(r"[a-z_]+:\S+", one)]:
+        raise ValueError(f"TRIPWRIGHT_AI_APP_ACCOUNTS: write each account as provider:id, for example github:1234567, not {wrong[0]!r}")
+    return accounts
+
+
 def _port():
     return int(os.getenv("TRIPWRIGHT_PORT") or os.getenv("PORT") or "18787")
 
@@ -116,7 +128,7 @@ def build_staging_app_from_env():
         raise ValueError("TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH is only permitted on loopback host and origin")
     bot_token = read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN")
     wechat_app = _pair("TRIPWRIGHT_WECHAT_APP_ID", "TRIPWRIGHT_WECHAT_APP_SECRET")
-    cfg = CloudHostingConfig(oauth=OAuthConfig(issuer=origin, resource_url=origin + "/mcp"),
+    cfg = CloudHostingConfig(oauth=OAuthConfig(issuer=origin, resource_url=origin + "/mcp", app_accounts=read_app_accounts()),
                              admin_token=_persistent_secret(directory, "admin_token"),
                              telegram=TelegramBot(bot_token) if bot_token else None,
                              wechat=WeChatMiniProgram(*wechat_app) if wechat_app else None,

@@ -80,7 +80,7 @@ class TelegramBot:
         """What Telegram sends along with each message. The server and the set-up command both derive it from the token."""
         return hmac.new(self._token.encode(), b"tripwright/telegram-webhook", hashlib.sha256).hexdigest()
 
-    def reply_to(self, update: dict[str, Any], *, origin: str) -> dict[str, Any] | None:
+    def reply_to(self, update: dict[str, Any], *, origin: str, apps: bool = True) -> dict[str, Any] | None:
         """The answer to a message: one button that opens the mini app. Telegram takes it as the webhook's own response."""
         message = update.get("message")
         chat = message.get("chat") if isinstance(message, dict) else None
@@ -89,7 +89,7 @@ class TelegramBot:
         text = str(message.get("text") or "")
         code = _START_WITH_CODE.fullmatch(text)
         link = f"{LINK_PATH}?code={code[1]}" if code else LINK_PATH if text == "/link" else ""
-        say = speaker(from_accept_language((message.get("from") or {}).get("language_code")) or "en")
+        say = speaker(from_accept_language((message.get("from") or {}).get("language_code")) or "en", apps=apps)
         kind = "bot.link" if link else "bot.trips"
         address = f"{origin}/app/" + (f"?next={quote(link, safe='')}" if link else "")
         return {

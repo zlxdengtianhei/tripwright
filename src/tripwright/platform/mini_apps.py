@@ -99,7 +99,8 @@ def build_mini_app_routes(
         if telegram is None or login is None or not hmac.compare_digest(sent.encode(), telegram.webhook_secret.encode()):
             return JSONResponse({"error": "not_found"}, 404)
         try:
-            answer = telegram.reply_to(await _json(request), origin=login.origin)
+            answer = telegram.reply_to(await _json(request), origin=login.origin,
+                                       apps=auth.oauth_config.app_accounts is None)
         except AuthError as exc:
             return _error(exc)
         return JSONResponse(answer or {})

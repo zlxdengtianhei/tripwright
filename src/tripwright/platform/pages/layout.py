@@ -42,10 +42,11 @@ class Frame:
     switch: dict[str, str] | None = None
     user_name: str | None = None
     can_sign_in: bool = False
+    apps: bool = True  # this server lets the reader connect an AI app
 
     @property
     def say(self) -> Say:
-        return speaker(self.lang)
+        return speaker(self.lang, apps=self.apps)
 
 
 @lru_cache(maxsize=1)
@@ -82,7 +83,7 @@ def _current(yes: bool, value: str = "page") -> str:
 
 def _navigation(frame: Frame, current: str) -> str:
     first = ("/", "nav.trips") if frame.user_name else ("/example", "nav.example")
-    opens = [first] if frame.can_sign_in and not frame.user_name else [first, ("/connect", "nav.connect")]
+    opens = [first, ("/connect", "nav.connect")] if frame.apps and (frame.user_name or not frame.can_sign_in) else [first]
     links = "".join(f'<a href="{href}"{_current(href == current)}>{frame.say(key)}</a>' for href, key in opens)
     return f'<nav class="site-nav" aria-label="{frame.say("nav.label")}">{links}</nav>'
 
