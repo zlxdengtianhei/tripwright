@@ -1,6 +1,7 @@
 """What strangers, busy apps and other sites cannot do to a site where people have accounts."""
 from __future__ import annotations
 
+import httpx
 import pytest
 from oauth_fakes import Browser, FakeVendor, configure, free_port, serve
 from starlette.requests import Request
@@ -145,6 +146,28 @@ def test_a_write_with_the_session_cookie_must_say_where_it_comes_from(tmp_path, 
             assert nora.post("/api/v1/trips", json=trip, headers=token).status_code == 201
             assert nora.post("/trips/new", data=trip, headers={"Origin": base}).status_code == 200
             assert nora.post("/auth/logout", headers={"Sec-Fetch-Site": "same-origin"}).url.path == "/auth/login"
+
+
+def test_an_app_that_keeps_listening_does_not_hold_up_the_site(tmp_path, monkeypatch):
+    """Claude opens ``subscriptions/listen`` as soon as it connects (protocol 2026-07-28) and leaves it open."""
+    port = free_port()
+    configure(monkeypatch, tmp_path, f"http://127.0.0.1:{port}")
+    app = build_staging_app_from_env()
+
+    def call(method: str, number: int, **params):
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {"name": "a listening app", "version": "1"}}
+        return {"headers": {**as_app(app.state.cloud_auth, "1"), "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method},
+                "json": {"jsonrpc": "2.0", "id": number, "method": method, "params": {**params, "_meta": meta}}}
+
+    with serve(app, port) as base, httpx.Client(base_url=base, timeout=5) as listener, httpx.Client(base_url=base, timeout=5) as other:
+        with listener.stream("POST", "/mcp", **call("subscriptions/listen", 1, notifications={"toolsListChanged": True})) as stream:
+            assert stream.status_code == 200 and stream.headers["content-type"].startswith("text/event-stream")
+            assert "subscriptions/acknowledged" in next(line for line in stream.iter_lines() if line.startswith("data:"))
+            assert other.get("/healthz").status_code == 200
+            tools = other.post("/mcp", **call("tools/list", 2)).json()["result"]["tools"]
+            assert "turn" in {tool["name"] for tool in tools}
+        assert other.get("/healthz").status_code == 200  # and after the app has gone
 
 
 def test_the_privacy_page_gives_the_contact_address_the_operator_set(tmp_path, monkeypatch):

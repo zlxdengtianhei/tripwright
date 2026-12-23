@@ -259,7 +259,8 @@ def main():
     # Driver connection diagnostics may include DSNs. Only expose sanitized readiness.
     logging.getLogger("psycopg.pool").disabled = True
     uvicorn.run(build_staging_app_from_env(), host=os.getenv("TRIPWRIGHT_HOST", "127.0.0.1"),
-                port=_port(), access_log=False)
+                port=_port(), access_log=False,
+                timeout_graceful_shutdown=5)  # an AI app may hold a listening request open for hours
 
 
 if __name__ == "__main__":

@@ -150,9 +150,10 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
 
             async def replay_receive():
                 nonlocal sent
-                message = {"type": "http.request", "body": b"" if sent else body, "more_body": False}
+                if sent:  # then wait for the app to hang up; answering at once would keep whoever listens for that spinning
+                    return await receive()
                 sent = True
-                return message
+                return {"type": "http.request", "body": body, "more_body": False}
 
             async def send_with_session(message):
                 if message["type"] == "http.response.start" and message["status"] == 200 and method == "initialize":
