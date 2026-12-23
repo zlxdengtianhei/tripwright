@@ -16,7 +16,7 @@ from pathlib import Path
 
 VISIT, SIGN_IN, WEB, AI_APP = "visit", "sign_in", "web", "ai_app"
 # Links on pages people share carry ?ref=<name>. Only known names count, so a stranger cannot fill the table.
-SOURCES = frozenset({"share", "github", "pypi"})
+SOURCES = frozenset({"share", "github", "pypi", "friends", "v2ex", "x", "reddit", "hn", "xhs", "douyin", "sspai"})
 _KEEP_DAYS = 400
 
 
