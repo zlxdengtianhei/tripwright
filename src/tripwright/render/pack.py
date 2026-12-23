@@ -299,6 +299,8 @@ def record_line(record_id: str, record: dict, pack: dict, w: dict) -> str:
         parts.append(f"「{record['quote']}」{relay(record, w)}")
         if record.get("reason"):
             parts.append(w["reason"].format(reason=record["reason"]))
+        if record.get("exception_of"):
+            parts.append(w["exception_of"].format(ids=w["join"].join(record["exception_of"])))
         if section in ("principle", "hard", "rule") or record["basis"] != "user_explicit":
             parts.append(w["basis"][record["basis"]])
     elif kind == "fact":

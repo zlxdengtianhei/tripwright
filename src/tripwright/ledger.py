@@ -589,6 +589,31 @@ def people_contain(outer: list[str], inner: list[str]) -> bool:
     return "*" in outer or ("*" not in inner and set(inner) <= set(outer))
 
 
+def excepts(first: dict, second: dict) -> bool:
+    """Whether one of two records is a recorded exception to the other."""
+    return any(other["id"] in (record.get("relations") or {}).get("exception_of", []) for record, other in ((first, second), (second, first)))
+
+
+def apply_exceptions(items: list[dict], *, subject: list[str], scope: Scope) -> tuple[set[str], dict[str, list[str]]]:
+    """How the recorded exceptions among `items` act on one read ("easy days" and "day three may be hard"):
+    `(covered, beside)`. `covered` are the items that do not apply, because an exception holds for every person and
+    moment of the read. `beside` maps an exception that holds for a part of the read only to the items it departs from
+    there; both apply, and they do not compete."""
+    ids = {item["id"] for item in items}
+    covered: set[str] = set()
+    beside: dict[str, list[str]] = {}
+    for item in items:
+        general = [item_id for item_id in item.get("relations", {}).get("exception_of", []) if item_id in ids]
+        if not general:
+            continue
+        if contains(Scope.model_validate(item["scope"]), scope) and people_contain(item["subject"], subject):
+            covered.update(general)
+        else:
+            beside[item["id"]] = general
+    beside = {item_id: [other for other in general if other not in covered] for item_id, general in beside.items() if item_id not in covered}
+    return covered, {item_id: general for item_id, general in beside.items() if general}
+
+
 CONVERSATION_RULES = [
     "Answer directly in the conversation.",
     "Answer before updating publication views.",
@@ -1883,7 +1908,7 @@ class Ledger:
                     )
                     if not touches:
                         continue
-                if declared(first, second) or compatible(first, second):
+                if declared(first, second) or compatible(first, second) or excepts(first, second):
                     continue
                 if not people_overlap(first.get("subject") or ["*"], second.get("subject") or ["*"]):
                     continue
@@ -1924,11 +1949,8 @@ class Ledger:
         # applicable preferences and facts as much as the hard conditions. focus_keys is kept for callers but no longer filters.
         selected = [item for item in view["items"] if item["status"] == "active" and item["kind"] != SETTING and (relevant(item) or item.get("always"))
                     and (item["key"] not in (exclude_keys or []) or item["strength"] in ("must", "forbid"))]
-        hidden = set()
-        for exception in selected:
-            if contains(Scope.model_validate(exception["scope"]), scope) and people_contain(exception["subject"], subject):
-                hidden.update(exception.get("relations", {}).get("exception_of", []))
-        items = [item for item in selected if item["id"] not in hidden]
+        covered, _ = apply_exceptions(selected, subject=subject, scope=scope)
+        items = [item for item in selected if item["id"] not in covered]
         facts = [fact for fact in view["facts"] if fact["status"] == "active" and relevant(fact) and aware(fact["true_from"]) <= aware(at)]
         pending = [pending for pending in view["pending_checks"] if pending["status"] == "open" and relevant(pending)]
         pending.sort(key=lambda entry: (aware(entry.get("due_at") or at) > aware(at), entry.get("due_at") or at))
