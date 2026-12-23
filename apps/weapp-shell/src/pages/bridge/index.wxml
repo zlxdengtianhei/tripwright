@@ -1,18 +1,13 @@
-<view class="kicker">COPYBRIDGE　/　虚构行程</view>
-<view class="title">复制行程，带回建议</view>
-<view class="card">
-  <view class="heading">01　复制到外部 AI</view>
-  <view class="note">复制五天行程、当前预算与待核事项，自行粘贴到外部应用。行程中不含旅伴姓名。</view>
-  <button class="action" bindtap="copyTrip">复制行程上下文</button>
-  <view class="feedback" wx:if="{{copied}}">{{copied}}</view>
+<view class="title">{{t.bridge_title}}</view>
+<view class="section">
+  <view class="heading">{{t.bridge_copy}}</view>
+  <view>{{t.bridge_copy_how}}</view>
+  <button class="action" bindtap="copyTrip">{{t.bridge_copy_go}}</button>
+  <view wx:if="{{copied}}" class="{{copyFailed ? 'alert' : 'notice'}}" role="alert">{{copied}}</view>
 </view>
-<view class="card">
-  <view class="heading">02　回填结果</view>
-  <view class="note">请先删除个人信息和凭证。提交后由行程负责人审核。</view>
-  <textarea placeholder="在此粘贴外部 AI 返回的完整结果" maxlength="12000"
-    disabled="{{busy}}" value="{{reply}}" bindinput="onReply" />
-  <view class="note">{{reply.length}} / 12000</view>
-  <view wx:if="{{!configured}}" class="note">演示版未配置云端地址，暂时只能复制和粘贴。</view>
-  <button class="action" disabled="{{!configured || !reply || busy}}" loading="{{busy}}" bindtap="submit">提交云端待审</button>
-  <view class="feedback" wx:if="{{message}}">{{message}}</view>
+<view class="section">
+  <view class="heading">{{t.bridge_paste}}</view>
+  <textarea class="field tall" maxlength="12000" placeholder="{{t.bridge_paste_eg}}" value="{{reply}}" disabled="{{busy}}" bindinput="onReply" />
+  <button class="action" disabled="{{busy || !reply}}" loading="{{busy}}" bindtap="submit">{{t.bridge_paste_go}}</button>
+  <view wx:if="{{message}}" class="{{failed ? 'alert' : 'notice'}}" role="alert">{{message}}</view>
 </view>

@@ -110,7 +110,7 @@ def test_query_result_keeps_both_parts_in_front_of_a_host_that_skipped_the_first
     monkeypatch.delenv("TRIPWRIGHT_REPLY_FLOW")  # the default flow is two messages
     two = seeded.turn("alice", "What about this place?", scenario="quick", points=[point])
     # trip60: the host writes the first message from first_part before any other tool, then goes on by itself
-    assert "Write the first message before any other tool" in two["next"] and "After checking" not in two["next"]
+    assert "Write the first message before any lookup" in two["next"] and "After checking" not in two["next"]
     assert "later" not in two["first_part"] and two["after_first_part"].startswith("After the first message is sent")
     assert list(two)[:5] == ["next", "first_part", "opening_material", "second_part_title", "after_first_part"]
     assert len(two["next"]) <= 1100

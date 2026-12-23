@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from oauth_fakes import BOT_TOKEN, telegram_launch
 
 ROOT = Path(__file__).parents[2]
 SHELL = ROOT / "apps/web-shell/dist"
@@ -28,6 +29,7 @@ def test_site_in_a_browser(tmp_path):
     env |= {
         "TRIPWRIGHT_HOST": "127.0.0.1", "TRIPWRIGHT_PORT": str(port), "TRIPWRIGHT_DATA_DIR": str(tmp_path / "data"),
         "TRIPWRIGHT_UNIFIED_WORKSPACE": "1", "TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH": "1", "TRIPWRIGHT_WEB_SHELL_DIST": str(SHELL),
+        "TRIPWRIGHT_TG_BOT_TOKEN": BOT_TOKEN,
         "TRIPWRIGHT_PROVIDERS": "synthetic",
     }
     log = (tmp_path / "server.log").open("w")
@@ -41,7 +43,7 @@ def test_site_in_a_browser(tmp_path):
                 time.sleep(0.25)
         # Chrome puts a socket under its profile, so the profile needs a short path.
         run = subprocess.run(["node", str(Path(__file__).with_name("site_browser.mjs")), origin],
-                             env={**os.environ, "CHROME": CHROME, "TMPDIR": "/tmp"}, capture_output=True, text=True, timeout=300)
+                             env={**os.environ, "CHROME": CHROME, "TMPDIR": "/tmp", "TELEGRAM_LAUNCH": telegram_launch(601, "Ada", age=-55)}, capture_output=True, text=True, timeout=300)
         assert run.returncode == 0, run.stderr[-3000:] + (tmp_path / "server.log").read_text()[-2000:]
     finally:
         server.terminate()

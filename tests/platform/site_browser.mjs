@@ -22,10 +22,12 @@ async function connect() {
   await new Promise((done, failed) => { socket.onopen = done; socket.onerror = failed })
   const waiting = new Map()
   const problems = []
+  let onVisit = () => {}
   let id = 0
   socket.onmessage = event => {
     const message = JSON.parse(event.data)
     if (message.id) { waiting.get(message.id)?.(message); waiting.delete(message.id) }
+    if (message.method === 'Page.frameNavigated' && !message.params.frame.parentId) onVisit(message.params.frame.url)
     if (message.method === 'Runtime.exceptionThrown') problems.push(message.params.exceptionDetails.exception?.description)
     if (message.method === 'Log.entryAdded' && message.params.entry.source === 'security') problems.push(message.params.entry.text)
     if (message.method === 'Network.requestWillBeSent') {
@@ -38,7 +40,7 @@ async function connect() {
     socket.send(JSON.stringify({ id, method, params }))
   })
   for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await send(domain + '.enable')
-  return { send, problems }
+  return { send, problems, visited: listen => { onVisit = listen } }
 }
 
 const page = await connect()
@@ -226,8 +228,31 @@ try {
   // Signing out ends at a page in the same language; the app then asks to sign in and comes back.
   await leave(() => click('.account button'))
   await isChinese('signed out')
-  await open('/app/')
+  await open('/app/', 'location.pathname !== "/app/"')
   assert.equal(await read('location.pathname + location.search'), '/auth/login?next=%2Fapp%2F')
+
+  // Telegram adds the launch data after the #. In a plain browser it is only a link, and must not sign anyone in.
+  const launch = '/app/#tgWebAppData=' + encodeURIComponent(process.env.TELEGRAM_LAUNCH) + '&tgWebAppVersion=9.1&tgWebAppPlatform=ios'
+  await open('/connect')
+  await open(launch, 'location.pathname !== "/app/"')
+  assert.equal(await read('location.pathname'), '/auth/login')
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.TelegramWebviewProxy = { postEvent() {} }' })
+  const seen = []
+  page.visited(url => seen.push(new URL(url).pathname))
+  await open(launch, 'document.querySelector("[data-create-trip-form]")')
+  assert.deepEqual(seen, ['/app/', '/'], 'no sign-in page on the way')
+  await isChinese('opened from Telegram')
+  await look('telegram-first-zh')
+  for (const [name, value] of [['title', '湖边周末'], ['start', '2027-02-10'], ['end', '2027-02-11']]) {
+    await read(`document.querySelector('[name=${name}]').value = '${value}'`)
+  }
+  await leave(() => click('[data-create-trip-form] button'), 'location.pathname.startsWith("/trips/")')
+  await open('/connect')
+  await open(launch, 'document.querySelector(".triplist")')
+  assert.match(await read('document.querySelector(".triplist").innerText'), /湖边周末/)
+  await look('telegram-trips-zh')
+  await open('/auth/link')
+  await look('telegram-link-zh')
   assert.deepEqual(page.problems, [])
   console.log('site browser checks passed')
 } finally {

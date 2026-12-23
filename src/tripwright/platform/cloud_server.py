@@ -26,10 +26,12 @@ from tripwright.platform.oauth_grants import OAuthGrantStore
 from tripwright.platform.oauth_login import OAuthLoginService
 from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
+from tripwright.platform.telegram import TelegramBot
 from tripwright.platform.trip_index import CloudTripIndex
 from tripwright.platform.trip_workspace import CloudTripWorkspace
 from tripwright.platform.usage import UsageLog
 from tripwright.platform.valkey_limiter import create_rate_limiter
+from tripwright.platform.wechat import WeChatMiniProgram
 from tripwright.platform.workspace_preview import load_workspace_preview
 from tripwright.ports.storage import open_store
 from tripwright.remote.config import RemoteConfig
@@ -73,16 +75,19 @@ def _persistent_secret(directory: Path, name: str) -> str:
     return token
 
 
+def _pair(id_name: str, secret_name: str) -> tuple[str, str] | None:
+    """The id and secret of one registered app, or None when neither is set."""
+    app_id, secret = read_secret_env(id_name), read_secret_env(secret_name)
+    if bool(app_id) != bool(secret):
+        raise ValueError(f"Set both {id_name} and {secret_name}(_FILE), or neither")
+    return (app_id, secret) if app_id and secret else None
+
+
 def read_identity_providers() -> list[OAuthProvider]:
     """Offer only the sign-ins this server has credentials for."""
-    providers: list[OAuthProvider] = []
-    for prefix, provider in (("TRIPWRIGHT_GITHUB", GitHubProvider), ("TRIPWRIGHT_GOOGLE", GoogleProvider)):
-        client_id, secret = read_secret_env(prefix + "_CLIENT_ID"), read_secret_env(prefix + "_CLIENT_SECRET")
-        if bool(client_id) != bool(secret):
-            raise ValueError(f"Set both {prefix}_CLIENT_ID and {prefix}_CLIENT_SECRET(_FILE), or neither")
-        if client_id and secret:
-            providers.append(provider(client_id, secret))
-    return providers
+    offered = (("TRIPWRIGHT_GITHUB", GitHubProvider), ("TRIPWRIGHT_GOOGLE", GoogleProvider))
+    pairs = [(provider, _pair(prefix + "_CLIENT_ID", prefix + "_CLIENT_SECRET")) for prefix, provider in offered]
+    return [provider(*pair) for provider, pair in pairs if pair]
 
 
 def _port():
@@ -108,9 +113,12 @@ def build_staging_app_from_env():
     origin = RemoteConfig(public_url=origin, data_dir=directory).public_url
     if enable_local_test_auth and (host_bind not in ("127.0.0.1", "::1", "localhost") or not is_loopback_origin(origin)):
         raise ValueError("TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH is only permitted on loopback host and origin")
+    bot_token = read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN")
+    wechat_app = _pair("TRIPWRIGHT_WECHAT_APP_ID", "TRIPWRIGHT_WECHAT_APP_SECRET")
     cfg = CloudHostingConfig(oauth=OAuthConfig(issuer=origin, resource_url=origin + "/mcp"),
                              admin_token=_persistent_secret(directory, "admin_token"),
-                             telegram_bot_token=read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN"))
+                             telegram=TelegramBot(bot_token) if bot_token else None,
+                             wechat=WeChatMiniProgram(*wechat_app) if wechat_app else None)
     db = read_secret_env("TRIPWRIGHT_DATABASE_URL")
     if db and not db.startswith(("postgres://", "postgresql://")):
         raise ValueError("Expected a PostgreSQL database URL")

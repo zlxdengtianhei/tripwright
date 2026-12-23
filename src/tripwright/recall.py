@@ -122,7 +122,9 @@ def aliases() -> dict:
     """The general place names the generator wrote from GeoNames (`place_aliases.yaml`): name → its spellings, the
     same shape as `names` in recall.yaml. A missing file is an empty table (an older package still runs)."""
     try:
-        loaded = yaml.safe_load(files("tripwright").joinpath("place_aliases.yaml").read_text(encoding="utf-8")) or {}
+        # libyaml when the wheel has it: the table is 460 kB, and the first turn of every new process waits for it
+        loaded = yaml.load(files("tripwright").joinpath("place_aliases.yaml").read_text(encoding="utf-8"),
+                           Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
     except (OSError, yaml.YAMLError):
         return {}
     return loaded.get("places") or {}
@@ -146,7 +148,7 @@ def name_forms() -> dict:
         for key, forms in source.items():
             merged.setdefault(key, [])
             merged[key] = list(forms or []) + merged[key]
-    cjk, latin, spaced = {}, {}, []
+    cjk, latin, spaced = {}, {}, {}
     for key in sorted(merged):
         for form in merged[key]:
             folded = fold(form)
@@ -155,11 +157,10 @@ def name_forms() -> dict:
             if CJK.search(folded):
                 cjk.setdefault(folded, key)
             elif " " in folded:
-                if not any(folded == other for other, _ in spaced):
-                    spaced.append((folded, key))
+                spaced.setdefault(folded, key)
             else:
                 latin.setdefault(folded, key)
-    return dict(cjk=cjk, latin=latin, spaced=spaced, longest=max((len(form) for form in cjk), default=0))
+    return dict(cjk=cjk, latin=latin, spaced=list(spaced.items()), longest=max((len(form) for form in cjk), default=0))
 
 
 def names_in(text: str) -> set[str]:
@@ -184,6 +185,14 @@ def names_in(text: str) -> set[str]:
                     hits.add(f"§name:{key}")
                     break
     return hits
+
+
+def warm() -> None:
+    """Load the word tables and the CJK dictionary. A new process otherwise loads them inside its first turn, which made
+    that turn several seconds longer; a server calls this in a thread as it starts."""
+    name_forms()
+    cjk_table_forms()
+    segments.words("行程")
 
 
 @cache

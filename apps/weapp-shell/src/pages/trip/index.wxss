@@ -1,0 +1,7 @@
+.line { display: flex; margin-top: 16rpx; }
+.time { width: 110rpx; flex: none; font-weight: 600; }
+.what { flex: 1; min-width: 0; }
+.choices { display: flex; gap: 16rpx; margin-top: 20rpx; }
+.choices picker { flex: 1; min-width: 0; }
+.choice { flex: 1; margin: 0; min-height: 88rpx; font-size: 28rpx; background: #fff; color: #1b2430; border: 2rpx solid #c3cdd4; border-radius: 8rpx; }
+.choice.on { border-color: #1b2430; font-weight: 600; }

@@ -158,7 +158,7 @@ async def http_server(database: Path):
     base = f"http://127.0.0.1:{port}/mcp"
     address = base + "/" + key
     try:
-        async with httpx2.AsyncClient() as client:
+        async with httpx2.AsyncClient(timeout=60) as client:
             for _ in range(1200):  # up to a minute on a loaded machine
                 if process.poll() is not None:
                     raise RuntimeError("HTTP server exited: " + process.stderr.read())
@@ -181,7 +181,7 @@ async def http_server(database: Path):
 
 @asynccontextmanager
 async def http_session(address: str):
-    async with httpx2.AsyncClient() as client:
+    async with httpx2.AsyncClient(timeout=60) as client:
         async with streamable_http_client(address, http_client=client) as streams:
             async with ClientSession(*streams) as session:
                 await session.initialize()

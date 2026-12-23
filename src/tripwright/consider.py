@@ -41,7 +41,7 @@ WORDS = {
     "zh": dict(more="另有 {n} 条没列，state(view='memory') 可看；单条的原话与来源用 explain(record_id)。", must="必须", inferred="推断", pending="长期条目待确认，没答前照用",
                next="回答前先逐条看 consider 里的 {n} 条：用到哪条、权衡掉哪条（为什么），回答里说清；标“必须”的不能动，要动先问用户；"
                     "定了基本不变的（stable）只按用户本轮的话改。",
-               ask_next="ask 里的问题照问。", people="{id}：{name}", destination="{areas}（{start}—{end}）",
+               ask_next="ask 里的问题照问。", ask_urgent="第一条末尾照 ask 里的 say 问（选项和默认一起给），别的都不问；没回之前按它的默认往下排。", people="{id}：{name}", destination="{areas}（{start}—{end}）",
                priority={"must": "必去（计划里标的）", "recommended": "推荐"},
                must_go="有没有必须要去的地方或必须守的时间？没提就当没有。",
                realtime="{regions}没接实时交通源：班次只能按时刻表给，晚点和停运要到当地 App 查。现在没有能直接接上的实时源{known}；"
@@ -59,7 +59,8 @@ WORDS = {
                pending="long-term entry awaiting confirmation, applied until answered",
                next="Before answering, go through the {n} entries in consider: say which you use and which you trade off (and why); "
                     "a must cannot change without asking the user; a stable entry changes only on the user's own words this turn.",
-               ask_next="Ask the questions in ask.", people="{id}: {name}", destination="{areas} ({start} to {end})",
+               ask_next="Ask the questions in ask.",
+               ask_urgent="End the first message with the say of each ask, options and default included, and ask nothing else; until answered plan with the default.", people="{id}: {name}", destination="{areas} ({start} to {end})",
                priority={"must": "must-see (marked in the plan)", "recommended": "recommended"},
                must_go="Is there any place you must go to, or a time you must keep? If you don't say, I take it there is none.",
                realtime="{regions}: no real-time transport source is connected, so departures are timetable only and delays and "
@@ -792,6 +793,17 @@ def format_calm_reminder(check: dict, *, language: str = "zh") -> str:
     return f"顺带备忘：{what}{price_clause}{src_clause}{avail_clause}{deadline_clause}。{default_clause}"
 
 
+def say_with_default(check: dict, language: str = "zh") -> str:
+    """A pending question as the user reads it: the question, the other way when the check names one, and what happens
+    without an answer. A question without its default leaves the user to guess what silence means."""
+    question, default = str(check["question"]).strip(), str(check.get("default_choice") or "").strip()
+    if not default or default in question:
+        return question
+    if language == "en":
+        return f"{question}{'' if question[-1:] in '.?!' else '.'} Without an answer: {default}."
+    return f"{question}{'' if question[-1:] in '。？！?' else '。'}不回就先{default}。"
+
+
 def pending_asks(store, owner: str, at: str, *, subject: list[str] | None = None,
                  scope: dict | None = None, from_user: bool = True, language: str = "zh") -> list[dict]:
     """Single source of truth for urgency-tiered pending-check asks (W-2, revised 2026-12-17).
@@ -894,7 +906,7 @@ def pending_asks(store, owner: str, at: str, *, subject: list[str] | None = None
         eff_urgency = check.get("urgency") or ("now" if check.get("resolver") == "user" else None)
         is_cod = bool(check.get("cost_of_delay"))
         has_facts = bool(check.get("facts"))
-        say_text = format_calm_reminder(check, language=lang_key) if (is_cod and has_facts) else check["question"]
+        say_text = format_calm_reminder(check, language=lang_key) if (is_cod and has_facts) else say_with_default(check, lang_key)
         entry = dict(
             id=check["id"], urgency=eff_urgency, say=say_text,
             default=check.get("default_choice"), consequence=check.get("consequence"),
