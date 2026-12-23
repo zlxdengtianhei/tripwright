@@ -113,7 +113,7 @@ class GitHubProvider(_RegisteredApp):
     authorize_url = "https://github.com/login/oauth/authorize"
     token_url = "https://github.com/login/oauth/access_token"
     user_url = "https://api.github.com/user"
-    scope = "read:user user:email"
+    scope = "read:user"
 
     def exchange_and_verify(
         self, *, code: str, code_verifier: str, nonce: str, redirect_uri: str

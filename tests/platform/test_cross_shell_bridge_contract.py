@@ -69,7 +69,7 @@ def _cloud_server(tmp_path: Path, port: int):
     )
     base = f"http://127.0.0.1:{port}"
     try:
-        for _ in range(80):
+        for _ in range(400):  # up to a minute: a busy machine takes long to import everything
             if proc.poll() is not None:
                 out = proc.stdout.read().decode("utf-8", errors="replace") if proc.stdout else ""
                 raise RuntimeError(f"cloud_server failed to start:\n{out}")

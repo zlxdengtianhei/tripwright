@@ -73,7 +73,10 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     "home.how": ("怎样开始", "How to start"),
     "home.how.1": ("登录，建一趟行程", "Sign in and create a trip"),
-    "home.how.1.note": ("写下去哪里、哪几天，再写几条要求。", "Say where, which days, and a few things that matter to you."),
+    "home.how.1.note": (
+        "写下去哪里、哪几天，再写几条要求。想让 AI 应用来建，就先做第 2 步。",
+        "Say where, which days, and a few things that matter to you. To have an AI app create it, do step 2 first.",
+    ),
     "home.how.2": ("把网址加进你的 AI 应用", "Add the address to your AI app"),
     "home.how.2.note": (
         'Claude、ChatGPT 等能添加 MCP 服务器的应用都可以。<a href="/connect">看各家步骤</a>',
@@ -204,7 +207,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "error.home": ("回到首页", "Go to the home page"),
     # Trips
     "trips.title": ("我的行程", "My trips"),
-    "trips.empty": ("还没有行程。先建一趟，写下去哪里和哪几天就行。", "No trips yet. Create one: where you are going and which days is enough."),
+    "trips.empty": (
+        "还没有行程。在下面建一趟，或者先连上 AI 应用，在那里建，都行。",
+        "No trips yet. Create one below, or connect an AI app first and create it there. Either works.",
+    ),
     "trips.new": ("新建一趟行程", "Create a trip"),
     "trips.name": ("行程名称", "Trip name"),
     "trips.name.eg": ("例如：维也纳三日", "For example: Three days in Vienna"),

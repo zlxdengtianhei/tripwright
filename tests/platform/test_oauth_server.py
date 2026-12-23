@@ -210,9 +210,10 @@ def test_provider_trouble_is_explained_and_signs_nobody_in(site, provider, answe
     assert browser.get("/api/v1/auth/me").status_code == 401
 
 
-def test_unauthenticated_mcp_call_says_where_to_sign_in(site):
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+def test_unauthenticated_mcp_call_says_where_to_sign_in(site, path):
     base, _ = site
-    refused = httpx.post(f"{base}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    refused = httpx.post(f"{base}{path}", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     assert refused.status_code == 401
     pointer = re.search(r'resource_metadata="([^"]+)"', refused.headers["www-authenticate"])[1]
     resource = httpx.get(pointer).json()

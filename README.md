@@ -7,9 +7,7 @@
 <p align="center"><img src="docs/assets/hero.png" alt="Three phone screens of a real 8-day trip page made by TripWright: the route and the list of days; one day's key times and places to go; the same day's transport legs with a map" width="100%"></p>
 <p align="center"><sub>A real 8-day trip (Budapest, Vienna and the Salzkammergut, October 2026), as the page TripWright makes. Names are replaced with codes, and places to stay show only the district.</sub></p>
 
-You deploy your own copy: [three steps](#get-started), or [look at an example trip first](#see-an-example). It also remembers your preferences across chats and records every change. It works with Claude, ChatGPT, Claude Code, Codex and other apps that support MCP (the Model Context Protocol, the open standard that lets AI apps call outside tools).
-
-There is no hosted service and no signup. Each person runs their own copy, for themselves.
+[Use the hosted site](#use-the-hosted-site), [run your own copy](#run-your-own-copy), or [look at an example trip first](#see-an-example). It also remembers your preferences across chats and records every change. It works with Claude, ChatGPT, Claude Code, Codex and other apps that support MCP (the Model Context Protocol, the open standard that lets AI apps call outside tools). The hosted site is at [trip.guiming.net](https://trip.guiming.net): sign in with GitHub or Google, and each person sees only their own trips. It is new and small; run your own copy if you want your trips on your own server and in your own Git repository.
 
 ## What you get
 
@@ -76,7 +74,13 @@ sequenceDiagram
     S-->>M: the stored sentence, marked as transcribed from a screenshot
 ```
 
-## Get started
+## Use the hosted site
+
+1. Open [trip.guiming.net](https://trip.guiming.net) and sign in with GitHub or Google. The pages follow your browser's language (Chinese or English), and you can switch.
+2. Start a trip on the page, or add `https://trip.guiming.net/mcp` to your assistant as a custom connector (Claude), a custom MCP server (ChatGPT), or with `claude mcp add --transport http tripwright https://trip.guiming.net/mcp` (Claude Code). The assistant opens a page where you sign in and choose **Allow**; there is no key to copy.
+3. Ask it: “Use TripWright: which trips are stored?” The site and the assistant read and change the same trip.
+
+## Run your own copy
 
 Three steps. You need a computer or server that can run Docker, or a Railway account. You do not need a GitHub account for the basic setup.
 
@@ -84,9 +88,7 @@ Three steps. You need a computer or server that can run Docker, or a Railway acc
 2. **Recommended: connect GitHub.** These are two separate repositories. A private repository keeps the full record of your trips; without it, they are kept only on the server. A public repository holds only the trip pages that you share, and nothing else; public pages need it. Connecting it publishes nothing by itself: after a plan is saved, the assistant asks once whether that trip gets a page and tells you what goes public (the plan as it is, addresses and names included); only a yes publishes it, and you can take a page down again. The agent runs three commands for each repository, with no restart.
 3. **Add the address to your app.** Coding agents add it for you. In Claude and ChatGPT, the account owner clicks **Add** in the app's settings. Then ask: “Use TripWright: which trips are stored?”
 
-**Or deploy on Railway in one click:** [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/tripwright) The template builds this repository, with a volume at `/data`, a public domain and a health check. When the deploy is ready, open the service's **Variables** tab and copy `TRIPWRIGHT_ADDRESS`: that is your connection address. Then go on with steps 2 and 3. Details: [deploy/RAILWAY.md](deploy/RAILWAY.md).
-
-The agent asks you only for what only you can do: sign in to Railway, type a system password, pay, or click **Add**.
+**Or deploy on Railway in one click:** [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/tripwright) The template builds this repository, with a volume at `/data`, a public domain and a health check. When the deploy is ready, open the service's **Variables** tab and copy `TRIPWRIGHT_ADDRESS`: that is your connection address. Then go on with steps 2 and 3. Details: [deploy/RAILWAY.md](deploy/RAILWAY.md). The agent asks you only for what only you can do: sign in to Railway, type a system password, pay, or click **Add**.
 
 ## Connect your assistant
 
@@ -132,7 +134,7 @@ Open `out/index.html`. The page has an EN / 中文 switch. `out/log.html` is the
 - **Deployment.** From the first Docker command to a ready service took about 13 seconds when a low-cost model followed SETUP.md alone. On Railway, a real account was ready 59 seconds after upload. Connecting a private GitHub repository with a deploy key, and upgrading an older installation, were done on a real server.
 - **Trip pages.** The scan replaces names with codes and shows places to stay by district only. If it finds something like a booking number, it publishes nothing for that build. After you connect a public repository, every trip is published by default; set `off: true` in the trip's `share.yaml` to stop one.
 - **Transport data** comes from [Transitous](https://transitous.org/sources/), [Open-Meteo](https://open-meteo.com/) and [Nominatim / OpenStreetMap](https://www.openstreetmap.org/copyright). It is mostly timetables, not live data; for a region Transitous lacks, you can run your own MOTIS with that region's timetable ([docs/transit-sources.md](docs/transit-sources.md), [中文](docs/transit-sources.zh-CN.md)). Coverage is not worldwide, and the end of timetable data is detected only for Austria. By default the service sends at most 720 Transitous route requests per rolling 24 hours. Fares are not looked up by the service: it gives prefilled Skyscanner, Google Flights and Booking.com search links and records the prices the app finds, with the time. Details: [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md).
-- **Privacy.** Your trips and messages are stored in your deployment. Your Git host, your client app and each data source handle data under their own terms. Logs may contain message text; limit who can read them. Never put unreviewed personal trips or keys in a public repository.
+- **Privacy.** Your trips and messages are stored where the service runs: on your own server if you deploy it, or on the hosted site's server. Your Git host, your client app and each data source handle data under their own terms. Logs may contain message text; limit who can read them. Never put unreviewed personal trips or keys in a public repository.
 
 ## Documentation
 
@@ -144,3 +146,5 @@ Open `out/index.html`. The page has an EN / 中文 switch. `out/log.html` is the
 ## License
 
 The code is under the [MIT license](LICENSE). Upstream data and service terms apply separately; the MIT license gives no commercial rights to the Transitous public API.
+
+<!-- mcp-name: io.github.zlxdengtianhei/tripwright -->

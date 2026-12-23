@@ -1,0 +1,16 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!src/**
+!skills/
+!skills/**
+!examples/
+!examples/fjord_demo.yaml
+!apps/
+!apps/web-shell/
+!apps/web-shell/**
+**/__pycache__
+apps/web-shell/node_modules
+apps/web-shell/dist

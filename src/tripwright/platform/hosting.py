@@ -588,7 +588,10 @@ def _hosted_page_headers(visibility: Visibility, html_content: str = "") -> dict
 
 
 def public_page(content: str) -> HTMLResponse:
-    return HTMLResponse(content, headers=_hosted_page_headers("public", content))
+    """A page about TripWright itself: the only kind search engines may list. A shared trip is public but not listed."""
+    headers = _hosted_page_headers("public", content)
+    del headers["X-Robots-Tag"]
+    return HTMLResponse(content, headers=headers)
 
 
 def private_page(content: str, status_code: int = 200) -> HTMLResponse:
@@ -724,16 +727,18 @@ def build_cloud_routes(
             if err is not None and err.status_code != 401:
                 return readable(request, err)
         if landing_html is not None:
-            return public_page(landing_html[negotiate(request)])
+            return private_page(landing_html[negotiate(request)])
         demos = [("/t/" + page.slug, page.title) for page in published()]
         demos += [("/t/" + page.slug, page.title) for page in catalog.values() if _needs_passcode(page, link_registry)]
         return public_page(pages.render_home(frame(request), mcp_url=mcp_url, demos=demos))
 
     async def example(request):
-        return public_page(pages.render_example(frame(request, user_name=signed_in_name(request))))
+        name = signed_in_name(request)
+        return (private_page if name else public_page)(pages.render_example(frame(request, user_name=name)))
 
     async def connect(request):
-        return public_page(pages.render_connect(frame(request, user_name=signed_in_name(request)), mcp_url=mcp_url))
+        name = signed_in_name(request)
+        return (private_page if name else public_page)(pages.render_connect(frame(request, user_name=name), mcp_url=mcp_url))
 
     async def shell(request):
         if require_login and oauth_login is not None:
@@ -1593,8 +1598,7 @@ def create_cloud_app(
         )
     )
     if trip_workspace is not None and oauth_login is not None:
-        mcp = trip_workspace.create_unified_mcp_app(oauth_login)
-        routes.append(Route("/mcp", mcp))
+        endpoint = mcp = trip_workspace.create_unified_mcp_app(oauth_login)
     else:
         mcp = _canvas_mcp(catalog, link_registry)
 
@@ -1605,7 +1609,9 @@ def create_cloud_app(
                     return await error(scope, receive, send)
                 await mcp(scope, receive, send)
 
-        routes.append(Route("/mcp", ProtectedMCP()))
+        endpoint = ProtectedMCP()
+    # People paste the address with or without the last slash; some clients do not follow a redirect on POST.
+    routes += [Route("/mcp", endpoint), Route("/mcp/", endpoint)]
     if legacy_remote_app is not None:
         routes.append(Mount("/", app=legacy_remote_app))
 
