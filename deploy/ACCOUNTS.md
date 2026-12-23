@@ -39,6 +39,12 @@ This sets the menu button, the descriptions and commands in English and Chinese,
 
 A person who already uses the website joins the two under **My trips → Add another way to sign in → Add Telegram**: the website shows a code, Telegram enters it, and the website asks whether that was them. Neither side alone can join the accounts. The WeChat mini program is joined the same way.
 
+## Ending an AI app's access
+
+A person sees the apps they connected under **My trips → Connected AI apps**. **Disconnect** ends the app's access and refresh tokens at once, on every device where it is connected to that account; signing out of the website does not. An app can also end its own connection at `/oauth/revoke` (RFC 7009).
+
+Connections are part of `identities.sqlite`. Restoring an older copy brings back apps that were disconnected after it was made, so tell people to check the list, or empty the table `oauth_refresh_tokens` so that every app has to ask again.
+
 ## When SQLite stops being enough
 
 Accounts and app connections are in `identities.sqlite`, the list of trips and signed-out sessions in `trips_index.sqlite`. One process on one disk is what they are for. A sign-in in progress and a code waiting to be exchanged are kept in memory: a restart in those minutes means pressing the button again. Move these to PostgreSQL before any of the following:

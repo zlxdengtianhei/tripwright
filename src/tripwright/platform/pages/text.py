@@ -47,8 +47,11 @@ TEXT: dict[str, tuple[str, str]] = {
         "keeps the earlier version. Only your account and the AI apps you approved can read them."),
     "privacy.ai": ("AI 应用", "AI apps"),
     "privacy.ai.note": (
-        "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。",
-        "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms."),
+        "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。我们记下它的名字、网址和连上的时间。"
+        "不想让它再读，就在“我的行程”页的“已连接的 AI 应用”里点“断开”，马上生效；它已经读到的内容，要在那个应用里删。",
+        "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms. We store its name, "
+        "its web address and when it connected. To stop it, open “My trips” and choose “Disconnect” under “Connected AI apps”; "
+        "this takes effect at once. What the app has already read must be deleted in that app."),
     "privacy.chat": ("对话", "Conversations"),
     "privacy.chat.note": (
         "为了让一段对话一直用同一趟行程，我们记下它用的是哪一趟。对话的编号只存散列值，180 天没用就删。",
@@ -157,6 +160,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "connect.once": (
         "第一次使用时，应用会打开这个网站请你登录，你点“允许”就连上了。不需要复制密钥。",
         "The first time, the app opens this site and asks you to sign in. Choose “Allow” and it is connected. There is no key to copy.",
+    ),
+    "connect.end": (
+        "以后不想让它再用，在“我的行程”页点“断开”就行。",
+        "To stop an app later, choose “Disconnect” on the “My trips” page.",
     ),
     "connect.claude": ("Claude（网页、桌面版）", "Claude (web and desktop)"),
     "connect.claude.1": ('打开 <a href="https://claude.ai/customize/connectors">连接器页面</a>，点 Add，再点 Add custom connector。',
@@ -279,6 +286,18 @@ TEXT: dict[str, tuple[str, str]] = {
         '想让 AI 帮你排？<a href="/connect">把 TripWright 加进 Claude 或 ChatGPT</a>，在那里说就行。',
         'Want an AI to do the planning? <a href="/connect">Add TripWright to Claude or ChatGPT</a> and tell it there.',
     ),
+    # Connected AI apps
+    "apps.title": ("已连接的 AI 应用", "Connected AI apps"),
+    "apps.note": (
+        "它们能看和改你的行程。名字是应用自己报的，认不准就看下面的网址。退出登录不会断开它们，要在这里断开。",
+        "They can read and change your trips. Each app chooses its own name, so check the address under it. Signing out does not "
+        "disconnect them; do that here.",
+    ),
+    "apps.on_device": ("在电脑上运行的程序", "A program on a computer"),
+    "apps.since": ("{day}连上", "Connected {day}"),
+    "apps.end": ("断开", "Disconnect"),
+    "apps.end.which": ("断开 {app}", "Disconnect {app}"),
+    "apps.ended": ("已断开。它现在读不到、也改不了你的行程。", "Disconnected. It can no longer read or change your trips."),
     "trips.sign_in": ("再加一种登录方式", "Add another way to sign in"),
     "trips.sign_in.why": ("加上以后，用哪一种登录都能看到同样的行程。", "After that, either way of signing in opens the same trips."),
     "trips.sign_in.add": ("加上 {provider}", "Add {provider}"),
