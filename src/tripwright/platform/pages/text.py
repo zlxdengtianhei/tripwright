@@ -93,14 +93,14 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.delete.note": (
         '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在“我的行程”页最下面点“删掉我的账号”。都是当场删，删了找不回来。'
         "删行程，会删掉它的所有版本、你说过的话、要求、页面和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
-        "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留一段时间，过期就没了。AI 应用已经读走的内容，要在那个应用里删。"
+        "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。"
         '有别的问题，请在 <a href="{url}">GitHub 上提一条</a>，不要写私人内容。',
         "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
         "“Delete my account” at the bottom of “My trips”. Both happen at once and cannot be undone. Deleting a trip removes all its "
         "versions, what you said, requests, pages and pasted replies. Deleting your account removes all trips, ways to sign in, "
         "connections to AI apps, usage counts and what the model cost that day; those apps can no longer read your trips. Requests "
         "already carried from one trip into another stay with the other one. Older backups "
-        "keep a copy for some time, until they expire. What an AI app has already read must be deleted in that app. For anything else, "
+        "keep a copy and currently have no end date. What an AI app has already read must be deleted in that app. For anything else, "
         '<a href="{url}">open an issue on GitHub</a> without private details.'),
     "copy": ("复制", "Copy"),
     "copied": ("已复制", "Copied"),
@@ -328,8 +328,8 @@ TEXT: dict[str, tuple[str, str]] = {
         "This deletes all its versions, what you said, requests, pages, and replies pasted from other AIs. Connected AI apps can no "
         "longer read it. Your other trips stay as they are."),
     "delete.trip.kept": (
-        "已经从它带到别的行程里的要求，留在那些行程里。旧备份里还会留一段时间。AI 应用已经读走的内容，要在那个应用里删。",
-        "Requests already carried from it into another trip stay there. Older backups keep a copy for some time. What an AI app has "
+        "已经从它带到别的行程里的要求，留在那些行程里。旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。",
+        "Requests already carried from it into another trip stay there. Older backups keep a copy and currently have no end date. What an AI app has "
         "already read must be deleted in that app."),
     "delete.forever": ("删了找不回来。", "This cannot be undone."),
     "delete.trip.no": ("不删，回到行程", "Keep it"),
@@ -348,8 +348,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "delete.account.apps": ("{n} 个连着的 AI 应用，马上断开", "Connected AI apps, disconnected at once ({n})"),
     "delete.account.again": ("以后用同样的方式登录，会是一个全新的空账号。", "Signing in the same way later starts a new, empty account."),
     "delete.account.kept": (
-        "旧备份里还会留一段时间。AI 应用已经读走的内容，要在那个应用里删。",
-        "Older backups keep a copy for some time. What an AI app has already read must be deleted in that app."),
+        "旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。",
+        "Older backups keep a copy and currently have no end date. What an AI app has already read must be deleted in that app."),
     "delete.account.words": ("删掉我的账号", "delete my account"),
     "delete.account.type": ("要删，就在这里输入“{words}”", "To delete it, type “{words}” here"),
     "delete.account.no": ("不删，回到我的行程", "Keep my account"),
