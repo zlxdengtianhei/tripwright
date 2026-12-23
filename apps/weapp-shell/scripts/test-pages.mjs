@@ -101,6 +101,11 @@ for (const [language, lang, when, words] of [
     [{ add_block_text: 'Go to a concert', day_date: '2027-02-11', block_start: '19:30' }])
   assert.equal(trip.data.text, '')
   assert.match(trip.data.note, /4/)
+  answer = call => call.path.endsWith('/ai-edit') ? { statusCode: 422, data: { error: 'time_taken', detail: 'Taken by “Row”. 15:30 would work.' } } : site(call)
+  trip.onText(typed('Coffee')); await trip.save()
+  assert.equal(trip.data.note, 'Taken by “Row”. 15:30 would work.', 'the site says why, and the page repeats it')
+  assert.equal(trip.data.text, 'Coffee', 'what was typed stays')
+  answer = site
   trip.choose({ currentTarget: { dataset: { kind: 'want' } } })
   trip.onText(typed('Never before 9:30'))
   await trip.save()
