@@ -7,11 +7,17 @@ SHOWN_DAY = 1  # the day the visitor home shows
 
 _TITLE = ("维也纳三日", "Three days in Vienna")
 _PEOPLE = ("Lina", "Jonas")
-# (start, certainty, what, note)
+# Real places, so that their map links lead somewhere. Every venue without one is made up.
+_PLACES = {
+    "hbf": ("维也纳中央车站", "Vienna Central Station", "Wien Hauptbahnhof"),
+    "square": ("圣斯蒂芬广场", "Stephansplatz", "Stephansplatz, Wien"),
+    "market": ("纳旭市场", "Naschmarkt", "Naschmarkt, Wien"),
+}
+# (start, certainty, what, note, place)
 _DAYS = [
     ("2027-02-10", ("到维也纳，在旧城走走", "Arrive, and a walk in the old town"), [
-        ("a1", "13:10", "fixed", ("火车到站，先寄存行李", "Train arrives; leave the bags at the station"), ("已订票", "Ticket booked")),
-        ("a2", "14:30", "estimated", ("旧城散步，走到河边", "Walk through the old town to the river"), None),
+        ("a1", "13:10", "fixed", ("火车到站，先寄存行李", "Train arrives; leave the bags at the station"), ("已订票", "Ticket booked"), "hbf"),
+        ("a2", "14:30", "estimated", ("从这里逛旧城，走到河边", "Walk through the old town to the river"), None, "square"),
         ("a3", "18:30", "estimated", ("小橡树餐馆，素食可点", "Little Oak restaurant, with vegetarian dishes"), None),
     ]),
     ("2027-02-11", ("抱石，下午休息", "Bouldering, then a free afternoon"), [
@@ -21,8 +27,8 @@ _DAYS = [
     ]),
     ("2027-02-12", ("看一个展，坐车回家", "One exhibition, then home"), [
         ("c1", "10:30", "estimated", ("旧邮局美术馆", "Old Post Office gallery"), None),
-        ("c2", "12:45", "estimated", ("集市午饭，有素食摊", "Lunch at the market; it has a vegetarian stall"), None),
-        ("c3", "15:40", "fixed", ("火车回程", "Train home"), ("已订票", "Ticket booked")),
+        ("c2", "12:45", "estimated", ("集市午饭，有素食摊", "Lunch at the market; it has a vegetarian stall"), None, "market"),
+        ("c3", "15:40", "fixed", ("火车回程", "Train home"), ("已订票", "Ticket booked"), "hbf"),
     ]),
 ]
 _WANTS = [
@@ -42,13 +48,15 @@ def example_trip(lang: str) -> dict[str, Any]:
         "plan": {
             "start": _DAYS[0][0],
             "end": _DAYS[-1][0],
+            "places": [{"id": pid, "name": names[pick], "name_local": names[2]} for pid, names in _PLACES.items()],
             "people": [{"id": name.lower(), "name": name} for name in _PEOPLE],
             "days": [{
                 "date": day,
                 "title": title[pick],
                 "plans": [{"tracks": [{"subject": [name.lower() for name in _PEOPLE], "blocks": [
-                    {"id": bid, "start": start, "certainty": certainty, "text": text[pick], "note": note[pick] if note else None}
-                    for bid, start, certainty, text, note in stops
+                    {"id": bid, "start": start, "certainty": certainty, "text": text[pick], "note": note[pick] if note else None,
+                     "place": place[0] if place else None}
+                    for bid, start, certainty, text, note, *place in stops
                 ]}]}],
             } for day, title, stops in _DAYS],
         },

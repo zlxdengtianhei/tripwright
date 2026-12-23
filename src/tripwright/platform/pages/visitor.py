@@ -20,11 +20,11 @@ def render_home(frame: Frame, *, one_sentence: bool = False, demos: list[tuple[s
         f'<tr><th scope="row">{say(f"home.diff.{case}")}</th>'
         f'<td data-label="{say("home.diff.plain")}">{say(f"home.diff.{case}.plain")}</td>'
         f'<td data-label="{say("home.diff.with")}">{say(f"home.diff.{case}.with")}</td></tr>'
-        for case in ("chat", "plan", "shots", "facts")
+        for case in (("chat", "plan", "shots", "facts") if frame.apps else ("chat", "plan", "facts"))  # a screenshot comes in through an AI app
     )
     steps = "".join(
         f'<li><span class="n">{n}</span><div><h3>{say(f"home.how.{step}")}</h3><p>{say(f"home.how.{step}.note")}</p></div></li>'
-        for n, step in enumerate(("create", "sentence" if one_sentence else "hand", "app"), 1)
+        for n, step in enumerate(["create", "sentence" if one_sentence else "hand", *(["app"] if frame.apps else [])], 1)
     )
     more = "".join(f'<a href="{escape(href)}">{escape(title[frame.lang])}</a>' for href, title in demos)
     if more:
@@ -38,6 +38,12 @@ def render_home(frame: Frame, *, one_sentence: bool = False, demos: list[tuple[s
         f'<section class="part"><h2>{say("home.self")}</h2><p>{say("home.self.note", url=SETUP_URL)}</p></section>{more}'
     )
     return document(frame, say("home.title"), body)
+
+
+def render_not_invited(frame: Frame) -> str:
+    say = frame.say
+    body = f'<h1>{say("connect.title")}</h1><p class="lede">{say("connect.closed")}</p><p><a class="btn" href="/">{say("trip.back")}</a></p>'
+    return document(frame, f'{say("connect.title")} · TripWright', body)
 
 
 def render_connect(frame: Frame, *, mcp_url: str) -> str:

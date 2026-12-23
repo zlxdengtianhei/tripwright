@@ -24,11 +24,11 @@ from tripwright.platform.pages.deletion import is_confirmed, render_account_dele
 from tripwright.platform.pages.layout import Frame
 from tripwright.platform.pages.text import refusal
 from tripwright.platform.pages.trips import render_dashboard, render_example, render_private_overview, render_trip
-from tripwright.platform.pages.visitor import render_connect, render_home, render_privacy
+from tripwright.platform.pages.visitor import render_connect, render_home, render_not_invited, render_privacy
 
 __all__ = [
     "Asked", "Frame", "change_error", "is_confirmed", "refusal",
-    "render_account_deleted", "render_connect", "render_connected_apps", "render_consent", "render_dashboard",
+    "render_account_deleted", "render_connect", "render_not_invited", "render_connected_apps", "render_consent", "render_dashboard",
     "render_delete_account", "render_delete_trip", "render_error", "render_example", "render_home",
     "render_link_code", "render_link_confirm", "render_link_entry", "render_link_offer", "render_link_sent",
     "render_login", "render_privacy", "render_private_overview", "render_share_passcode", "render_site_passcode", "render_trip",

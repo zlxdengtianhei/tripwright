@@ -337,6 +337,8 @@ class OAuthLoginService:
             return refuse(str(exc), exc.code, "invalid_token")
         if claims.provider == "anonymous":
             return refuse("Signed-in account required; anonymous tokens are not accepted here", "login_required", "invalid_token")
+        if claims.client_id and not self.auth.may_connect_apps(claims.user_id):
+            return None, not_invited()
         return claims, None
 
     def authenticate_request(
@@ -389,11 +391,18 @@ class OAuthLoginService:
         return None
 
 
+def not_invited() -> Response:
+    """No way to a better token is named: signing in again would not help."""
+    return JSONResponse({"error": "not_invited", "detail": "This account cannot connect AI apps to this server yet"},
+                        status_code=403, headers=private_headers())
+
+
 def _render_login_html(service: OAuthLoginService, request: Request, *, next_path: str, error: str = "") -> str:
     """The sign-in page. ``error`` is an error code; the page has the sentence for it."""
     query = urlencode({"next": safe_next_path(next_path)})
     return pages.render_login(
-        pages.Frame(negotiate(request), {lang: f"/auth/login?{query}&lang={lang}" for lang in LANGUAGES}, can_sign_in=True),
+        pages.Frame(negotiate(request), {lang: f"/auth/login?{query}&lang={lang}" for lang in LANGUAGES}, can_sign_in=True,
+                    apps=service.auth.oauth_config.app_accounts is None),
         providers=service.outside_providers(),
         next_path=safe_next_path(next_path),
         error=error,

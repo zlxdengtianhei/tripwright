@@ -30,7 +30,7 @@ from starlette.types import ASGIApp
 from tripwright.adapters.mcp import call_refused, create_server, request_user
 from tripwright.platform.auth import TokenClaims
 from tripwright.platform.body_limit import MAX_BODY
-from tripwright.platform.oauth_login import OAuthLoginService, private_headers
+from tripwright.platform.oauth_login import OAuthLoginService, not_invited, private_headers
 from tripwright.platform.quota import APP_CALLS, TOKEN_CALLS, Quota, caller_address
 from tripwright.platform.trip_engine import TravelerTrips
 from tripwright.platform.trip_index import FIRST_TRIP, TRIP_ID, NameTaken, TripRecord
@@ -141,6 +141,8 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
                 err = await quota("mcp-refused", caller_address(request), TOKEN_CALLS) or err
             else:
                 err = await quota("mcp", claims.user_id, APP_CALLS)
+                if err is None and not oauth_login.auth.may_connect_apps(claims.user_id):  # a token of the site itself, too
+                    err = not_invited()
             if err is not None:
                 return await err(scope, receive, send)
             if scope["method"] != "POST":  # no stream to listen to and no session to end; the protocol lets a server say so

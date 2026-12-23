@@ -77,8 +77,8 @@ sequenceDiagram
 ## Use the hosted site
 
 1. Open [trip.guiming.net](https://trip.guiming.net) and sign in with GitHub. The pages follow your browser's language (Chinese or English), and you can switch.
-2. Start a trip on the page. To use the same trip from Claude, ChatGPT, Claude Code or Codex, follow the steps on the site: they are under **Connect an AI app** once you are signed in. The assistant opens a page where you sign in and choose **Allow**; there is no key to copy.
-3. Ask it: “Use TripWright: which trips are stored?” The site and the assistant read and change the same trip.
+2. Start a trip: say where, which days, and a few things that matter to you. To change it, write one sentence on its page. You see before and after, and nothing is saved until you accept.
+3. Using the same trip from Claude, ChatGPT, Claude Code or Codex is open only to invited accounts on this site for now. To do that today, run your own copy.
 
 ## Run your own copy
 

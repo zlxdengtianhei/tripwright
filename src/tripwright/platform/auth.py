@@ -143,6 +143,8 @@ class OAuthConfig:
     scopes_supported: tuple[str, ...] = _DEFAULT_SCOPES
     resource_name: str = "TripWright Cloud MCP"
     include_dcr_fallback: bool = True
+    # The only accounts that may connect an AI app, as "provider:external id"; None: every account may.
+    app_accounts: frozenset[str] | None = None
 
     @property
     def normalized_issuer(self) -> str:
@@ -874,6 +876,11 @@ class UnifiedAuthService:
     def list_identities(self, user_id: str) -> list[UserIdentity]:
         canonical_id = self._resolve_canonical_user_id(user_id)
         return self.store.list_identities(canonical_id)
+
+    def may_connect_apps(self, user_id: str) -> bool:
+        """Read at every call, so taking an account off the list ends what its apps can do."""
+        invited = self.oauth_config.app_accounts
+        return invited is None or any(f"{one.provider}:{one.external_id}" in invited for one in self.list_identities(user_id))
 
     def authenticate_identity(self, provider: str, external_id: str, *, display_name: str = "") -> User:
         """Resolve an existing (provider, external_id) to its canonical User or provision a new one."""

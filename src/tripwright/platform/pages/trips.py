@@ -1,14 +1,17 @@
 """Pages about trips: the list, one trip, the fictional example, and the read-only overview behind a passcode."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from html import escape
 from typing import Any
 
+from tripwright.platform.change_model import HIDDEN, outgoing
 from tripwright.platform.pages.changes import WAIT_SCRIPT, Asked, ask_section
 from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
+from tripwright.render.links import google_search
 
 
 @dataclass(frozen=True)
@@ -22,10 +25,26 @@ class Stop:
     what: str
     note: str
     hard: bool = False  # a time the plan is built around; it is changed by talking, not removed here
+    maps: tuple[tuple[str, str], ...] = ()  # (name, address) of its places; without a name: the stop's own words, to search for
 
     @property
     def pin(self) -> str:
         return f'<span class="pin{"" if self.fixed else " visit"}">{self.number}</span>'
+
+
+def _in_maps(plan: dict[str, Any], day: dict[str, Any], line: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """Where a stop is on the map: its saved places, or for a visit or meal somebody typed, a search for its first words."""
+    places = {place.get("id"): place for place in plan.get("places") or []}
+    known = [places[one] for one in dict.fromkeys([line.get("place"), *(line.get("options") or [])]) if one in places]
+    if known:
+        return tuple((str(place.get("name") or place.get("name_local") or ""), google_search(
+            ",".join(map(str, place["coords"])) if place.get("coords") else str(place.get("name_local") or place.get("name")))) for place in known[:3])
+    words = re.split(r"[,，;；:：。(（\n]", str(line.get("text") or ""))[0].strip()[:120]
+    if line.get("kind") not in ("visit", "meal") or not words or outgoing(str(line.get("text"))) == HIDDEN:
+        return ()  # a rest, a ride, or words that must not go to a map service
+    title = plan.get("title")
+    near = next((str(area) for area in [day.get("area"), *(plan.get("areas") or [])] if area and area != title), "")
+    return (("", google_search(f"{words} {near}".strip())),)
 
 
 def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
@@ -48,15 +67,25 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
             named = [places.get(line.get("place")), line.get("text"), None if line.get("text") else " / ".join(options)]
             stops.append(Stop(number, str(line.get("id") or ""), str(start or ""), fixed,
                               " · ".join(dict.fromkeys(str(part) for part in named if part)),
-                              " · ".join(filter(None, [", ".join(who), line.get("note")])), hard=line in (day.get("anchors") or [])))
+                              " · ".join(filter(None, [", ".join(who), line.get("note")])), hard=line in (day.get("anchors") or []),
+                              maps=_in_maps(plan, day, line)))
         days.append((day, stops))
     return days
 
 
-def stop_list(stops: list[Stop]) -> str:
+def _map_links(say: Say, stop: Stop) -> str:
+    def words(name: str) -> str:
+        return say("trip.map.search") if not name else say("trip.map.open") if len(stop.maps) == 1 else escape(name)
+
+    links = " · ".join(f'<a href="{escape(address)}" target="_blank" rel="noopener noreferrer">{words(name)}</a>' for name, address in stop.maps)
+    lead = say("trip.map.several") if len(stop.maps) > 1 else ""
+    return f"<small>{lead}{links}</small>" if links else ""
+
+
+def stop_list(say: Say, stops: list[Stop]) -> str:
     return '<ol class="stops">' + "".join(
         f'<li>{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
-        f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}</span></li>' for stop in stops
+        f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{_map_links(say, stop)}</span></li>' for stop in stops
     ) + "</ol>"
 
 
@@ -95,7 +124,7 @@ def example_excerpt(frame: Frame) -> str:
     shown = {**detail, "items": [item for item in detail["items"] if item["id"] in met]}
     return (
         f'<section class="excerpt" aria-label="{say("home.day")}"><h2>{escape(day["title"])}</h2>'
-        f'<p class="muted small">{say("home.sample")} · {escape(detail["title"])} · {day_label(day["date"], frame.lang)}</p>{stop_list(stops)}'
+        f'<p class="muted small">{say("home.sample")} · {escape(detail["title"])} · {day_label(day["date"], frame.lang)}</p>{stop_list(say, stops)}'
         f'<h3>{say("home.checked")}</h3>{want_list(say, shown, stops)}</section>'
     )
 
@@ -127,7 +156,7 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, lead: str =
     empty = f'<p class="muted">{say("trip.empty_day")}</p>'
     blocks = "".join(
         f'<article class="day-block" id="{escape(str(day.get("date") or ""))}">{_day_heading(day, frame.lang)}'
-        f'{stop_list(day_stops) if day_stops else empty}</article>'
+        f'{stop_list(say, day_stops) if day_stops else empty}</article>'
         for day, day_stops in days
     )
     wants = want_list(say, detail, stops) if detail.get("items") else f'<p class="muted">{say("trip.wants.none")}</p>'
@@ -179,7 +208,7 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[
         f'<details{" open" if values.get("add_requirement") else ""}><summary>{say("trip.want")}</summary>'
         f'{action}><label>{say("trip.want.what")}<input name="add_requirement" maxlength="300" value="{kept("add_requirement")}" placeholder="{say("trip.want.eg")}" required></label>'
         f'<div><button class="btn primary">{say("trip.want.go")}</button></div></form></details>{drop}'
-        f'<p class="muted small">{say("trip.more")}</p></section>'
+        + (f'<p class="muted small">{say("trip.more")}</p>' if frame.apps else "") + "</section>"
     )
 
 
@@ -238,7 +267,8 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, connected_app
         f'<div><button class="btn primary">{say("trips.create")}</button></div></form></section>'
     )
     done = f'<p class="notice" role="status">{say("delete.trip.done")}</p>' if just_deleted else ""
-    body = f'<h1>{say("trips.title")}</h1>{done}{listing}<p>{say("trips.connect")}</p>{form}{connected_apps}{_more_sign_ins(say, more_sign_ins, mini_apps)}'
+    connect = f'<p>{say("trips.connect")}</p>' if frame.apps else ""
+    body = f'<h1>{say("trips.title")}</h1>{done}{listing}{connect}{form}{connected_apps}{_more_sign_ins(say, more_sign_ins, mini_apps)}'
     if enter_code:
         body += f'<section class="part"><h2>{say("trips.link.enter")}</h2><p>{say("trips.link.enter.note")}</p></section>'
     body += (f'<section class="part"><h2>{say("account.title")}</h2><p>{say("account.note")}</p>'
