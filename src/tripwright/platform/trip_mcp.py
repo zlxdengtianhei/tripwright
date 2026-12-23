@@ -87,14 +87,14 @@ class TripOfCall:
                 record = record or opened or self.index.get(user_id, asked)
                 return self._settle(user_id, known_by, record), opened
         if named is not None:
-            return self._named(user_id, tool, arguments, named).ledger_key, None
+            return named.ledger_key, None
         for conversation in known_by:
             if (record := self.index.on_trip(user_id, conversation)) is not None:
                 break
         else:
             record = self.index.active_for(user_id)
         if record is not None:
-            return self._settle(user_id, known_by, self._named(user_id, tool, arguments, record)), None
+            return self._settle(user_id, known_by, record), None
         return self.index.first_ledger(user_id), self._open(user_id, FIRST_TRIP) if tool == "turn" else None
 
     def _open(self, user_id: str, trip_id: str) -> TripRecord | None:
@@ -107,17 +107,6 @@ class TripOfCall:
         for conversation in known_by:
             self.index.settle(user_id, conversation, record)
         return record.ledger_key
-
-    def _named(self, user_id: str, tool: str, arguments: dict[str, Any], record: TripRecord) -> TripRecord:
-        """A trip started by talking takes the ID of its first plan."""
-        plan = arguments.get("plan") if tool == "propose" else None
-        wanted = plan.get("id") if isinstance(plan, dict) else None
-        if isinstance(wanted, str) and wanted != record.trip_id and TRIP_ID.fullmatch(wanted) and self.service.unnamed(record):
-            try:
-                return self.index.rename(record, wanted)
-            except NameTaken:
-                pass  # the engine refuses it and says why
-        return record
 
 
 def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, *, usage: UsageLog | None = None) -> ASGIApp:

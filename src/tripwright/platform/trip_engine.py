@@ -124,13 +124,27 @@ class TravelerTrips(Tripwright):
     def _preflight_repo_destination(self, owner: str, arguments: dict, *, first_trip: str | None = None) -> None:
         plan, here = arguments.get("plan"), self.index.by_ledger(owner)
         wanted = plan.get("id") if isinstance(plan, dict) else None
-        if here is not None and wanted not in (None, here.trip_id) and self.unnamed(here):
-            # trip_mcp names the trip after its plan before this point, unless the name cannot be used.
+        if here is not None and wanted is not None and self.unnamed(here) and not self._free(here, wanted):
             raise ValueError(f"plan.id {wanted!r} cannot be used: {ID_RULE}, and not the id of another trip in state(view='trips')")
         super()._preflight_repo_destination(owner, arguments, first_trip=first_trip)
 
-    def commit(self, owner: str, *args, **kwargs) -> dict:
-        saved = super().commit(owner, *args, **kwargs)
+    def _free(self, here: TripRecord, name: Any) -> bool:
+        if not isinstance(name, str) or not TRIP_ID.fullmatch(name):
+            return False
+        return name == here.trip_id or self.index.get(here.user_id, name) is None
+
+    def commit(self, owner: str, draft_id: str, *args, **kwargs) -> dict:
+        """A trip started by talking takes the ID of its first plan when that plan is saved, not before."""
+        here, name = self.index.by_ledger(owner), None
+        if here is not None and self.unnamed(here) and self._has("drafts", owner, draft_id):
+            name = (self.store.get("drafts", owner, draft_id).get("plan") or {}).get("id")
+        named = self.index.rename(here, name) if name and name != here.trip_id else None
+        try:
+            saved = super().commit(owner, draft_id, *args, **kwargs)
+        except BaseException:
+            if named is not None:
+                self.index.rename(named, here.trip_id)
+            raise
         self.index.saved(owner, (saved.get("plan") or {}).get("title"))
         return saved
 

@@ -7,11 +7,15 @@ through ``trip_mcp``, so both see the same versions and the same history. ``trip
 from __future__ import annotations
 
 import copy
+import logging
 import re
 import secrets
 import threading
+import traceback
+from collections.abc import Iterator
 from datetime import date, timedelta
-from functools import wraps
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
@@ -29,8 +33,10 @@ from tripwright.platform.typed_requests import recorded
 from tripwright.ports.storage import StoragePort
 from tripwright.query import QueryRouter
 from tripwright.site.islands import render_canvas_pages
-from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
+from tripwright.site.privacy import OWN_TRIP_BLOCKS, PUBLIC_BLOCKS, Policy, scan_text
 
+log = logging.getLogger("tripwright.trip_workspace")
+LINE, LINES = 1000, 20  # characters in one line of text, requests with a new trip
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 
@@ -54,6 +60,7 @@ _WORDS = {
     "column.area": ("地区", "Area"),
     "column.theme": ("主题", "Theme"),
     "column.detail": ("安排", "Plan"),
+    "amount": ("[待核金额]", "[amount to check]"),
     "open": ("还没有安排", "Nothing planned yet"),
     "evidence": ("要求与出处", "Requests and sources"),
     "evidence.summary": ("每条要求用在哪里，每个事实从哪里来。", "Where each request is met, and where each fact comes from."),
@@ -74,14 +81,14 @@ def _page_slug(trip_id: str, page: str) -> str:
     return f"{re.sub('[^a-z0-9]+', '-', trip_id)[-(31 - len(page)):].strip('-')}-{page}"
 
 
-def _clean_text_for_canvas(value: str) -> str:
+def _clean_text_for_canvas(value: str, lang: str) -> str:
     """Keep user-visible notes free of bare unverified currency literals so SpecLedgerGuard stays clean."""
     text = " ".join((value or "").split()).strip()
     for _ in range(10):
         bare = find_bare_price_literal(text)
         if not bare:
             break
-        text = text.replace(bare, "[待核金额]")
+        text = text.replace(bare, _word("amount", lang))
     return text
 
 
@@ -95,21 +102,38 @@ class WorkspaceError(ValueError):
         self.facts = facts or {}
 
 
-def _readable_refusals(action):
-    """What the engine refuses reaches the page as a refusal with a reason, never as a broken page."""
-    @wraps(action)
-    def guarded(*args, **kwargs):
-        try:
-            return action(*args, **kwargs)
-        except WorkspaceError:
-            raise
-        except ValueError as error:
-            if "chain:" in str(error):  # the engine's name for lines of one day that do not fit after each other
-                raise WorkspaceError("Something is already planned at that time. Nothing was changed.", code="time_taken",
-                                     status_code=422) from error
-            raise WorkspaceError(f"This does not fit what is already settled in the trip, so nothing was changed. {error}",
-                                 code="refused", status_code=422) from error
-    return guarded
+@contextmanager
+def _all_or_nothing(store: StoragePort) -> Iterator[None]:
+    """One change: saved as a whole, or refused with a reason and nothing of it kept, not even the message. Only the change
+    belongs inside: what fails after it is saved must not be reported as "not saved"."""
+    try:
+        with store.transaction():
+            yield
+    except WorkspaceError:
+        raise
+    except ValueError as error:
+        if "chain:" in str(error):  # the engine's name for lines of one day that do not fit after each other
+            raise WorkspaceError("Something is already planned at that time. Nothing was changed.", code="time_taken",
+                                 status_code=422) from error
+        raise WorkspaceError(f"This does not fit what is already settled in the trip, so nothing was changed. {error}",
+                             code="refused", status_code=422) from error
+
+
+def _acceptable(texts: list[str]) -> None:
+    """Refuse what a trip does not take. ``texts`` are the lines as typed."""
+    if any(len(text) > LINE for text in texts):
+        raise WorkspaceError(f"A line has at most {LINE} characters", code="too_long", status_code=422)
+    if any(ord(character) < 32 and character not in "\n\t" or 0xD800 <= ord(character) < 0xE000 for text in texts for character in text):
+        raise WorkspaceError("The text holds characters that cannot be stored", code="unreadable", status_code=422)
+    if scan_text("\n".join(texts), Policy(blocks=OWN_TRIP_BLOCKS)):
+        raise WorkspaceError("Input blocked by privacy policy", code="privacy_blocked", status_code=422)
+
+
+def _where(error: Exception) -> str:
+    """Kind and place of a failure, without its message: that may quote the traveler."""
+    codes = sorted({refusal.code for refusal in getattr(error, "refusals", [])})
+    last = traceback.extract_tb(error.__traceback__)[-1]
+    return f"{type(error).__name__}{codes or ''} at {Path(last.filename).name}:{last.lineno}"
 
 
 def _date_range(start_str: str, end_str: str) -> list[str]:
@@ -172,7 +196,7 @@ def _build_initial_plan(
 
 def _schedule_canvas_doc(trip_id: str, plan: dict[str, Any]) -> dict[str, Any]:
     def given(value: Any, placeholder: Any) -> str:
-        return "—" if not value or value == placeholder else _clean_text_for_canvas(str(value))
+        return "—" if not value or value == placeholder else " ".join(str(value).split())
 
     rows = []
     for i, day in enumerate(plan.get("days") or []):
@@ -181,9 +205,9 @@ def _schedule_canvas_doc(trip_id: str, plan: dict[str, Any]) -> dict[str, Any]:
             for tr in p.get("tracks") or []:
                 for blk in tr.get("blocks") or []:
                     st = blk.get("start") or ""
-                    txt = _clean_text_for_canvas(str(blk.get("text") or ""))
+                    txt = " ".join(str(blk.get("text") or "").split())
                     if txt:
-                        blocks.append(" · ".join(filter(None, [st, txt])))  # "14:00 元…" would read as a price
+                        blocks.append(f"{st} {txt}".strip())
         rows.append(
             {
                 "id": f"row{i}",
@@ -207,7 +231,7 @@ def _schedule_canvas_doc(trip_id: str, plan: dict[str, Any]) -> dict[str, Any]:
         "blocks": [
             {
                 "type": "comparison_table",
-                "title": _clean_text_for_canvas(str(plan.get("title") or "—")),
+                "title": str(plan.get("title") or "—"),
                 "columns": [{"key": key, "label": _both(f"column.{key}")} for key in columns],
                 "rows": rows,
             }
@@ -272,7 +296,7 @@ def _with_block(
     tracks[0]["blocks"] = sorted(
         [*(tracks[0].get("blocks") or []), {
             "id": f"add{secrets.token_hex(3)}", "start": day_slots.clock(begins), "end": day_slots.clock(ends),
-            "kind": "visit", "text": (text or instruction).strip()[:300],
+            "kind": "visit", "text": (text or instruction).strip(),
         }],
         key=lambda block: str(block.get("start") or ""),
     )
@@ -291,13 +315,13 @@ def _without_block(plan: dict[str, Any], block_id: str) -> tuple[dict[str, Any],
     raise WorkspaceError("Unknown block", code="invalid_block", status_code=400)
 
 
-def _topic_canvas(plan: dict[str, Any], title: str, body: str) -> dict[str, Any]:
+def _topic_canvas(plan: dict[str, Any], title: str, body: str, lang: str) -> dict[str, Any]:
     return {
         "slug": _page_slug(str(plan.get("id") or "trip"), "ai-topic"),
         "kind": "topic",
-        "title": title,
+        "title": (title := _clean_text_for_canvas(title, lang)),
         "pin_nav": True,
-        "blocks": [{"type": "markdown_note", "title": title, "body": _clean_text_for_canvas(body)}],
+        "blocks": [{"type": "markdown_note", "title": title, "body": _clean_text_for_canvas(body, lang)}],
     }
 
 
@@ -348,7 +372,6 @@ class CloudTripWorkspace:
             )
         return out
 
-    @_readable_refusals
     def create_trip(
         self,
         user_id: str,
@@ -366,9 +389,10 @@ class CloudTripWorkspace:
         clean_title = (title or "").strip()[:90]
         if not clean_title:
             raise WorkspaceError("title is required", code="invalid_title", status_code=400)
-        wants = [text.strip()[:300] for text in requirements or [] if text.strip()][:20]
-        if scan_text("\n".join([clean_title, initial_note or "", *wants, *(areas or [])]), Policy(blocks=PUBLIC_BLOCKS)):
-            raise WorkspaceError("Input blocked by privacy policy", code="privacy_blocked", status_code=422)
+        wants = [text.strip() for text in requirements or [] if text.strip()]
+        if len(wants) > LINES:
+            raise WorkspaceError(f"A new trip takes at most {LINES} requests", code="too_long", status_code=422)
+        _acceptable([clean_title, traveler_name, initial_note or "", *wants, *(areas or [])])
         tid = trip_id.strip().lower() if trip_id else _safe_slug(clean_title, fallback="trip")
         if not TRIP_ID.fullmatch(tid):
             raise WorkspaceError("trip_id must match [a-z0-9._-]{1,48}", code="invalid_trip_id", status_code=400)
@@ -392,25 +416,24 @@ class CloudTripWorkspace:
             raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409) from None
         owner = record.ledger_key
         try:
-            t = handle_turn(self.service, owner, "\n".join([_word("created", lang, title=clean_title, start=start, end=end), *wants]))
-            p = handle_propose(
-                self.service,
-                owner,
-                ctx_id=t["ctx_id"],
-                base_version=t.get("base_version", 0),
-                plan=plan,
-                changes=recorded(wants, t),
-                canvases=[_schedule_canvas_doc(tid, plan)],
-            )
-            if not p.get("draft_id") or p.get("refusals"):
-                raise WorkspaceError(f"Trip creation refused: {p.get('refusals')}", code="proposal_refused", status_code=422)
-            handle_commit(self.service, owner, p["draft_id"], accept_unverified=True)
+            with self._lock, _all_or_nothing(self.store):
+                t = handle_turn(self.service, owner, "\n".join([_word("created", lang, title=clean_title, start=start, end=end), *wants]))
+                p = handle_propose(
+                    self.service,
+                    owner,
+                    ctx_id=t["ctx_id"],
+                    base_version=t.get("base_version", 0),
+                    plan=plan,
+                    changes=recorded(wants, t),
+                )
+                if not p.get("draft_id") or p.get("refusals"):
+                    raise WorkspaceError(f"Trip creation refused: {p.get('refusals')}", code="proposal_refused", status_code=422)
+                handle_commit(self.service, owner, p["draft_id"], accept_unverified=True)
         except BaseException:
             self.index.forget(record)
             raise
         return self.get_trip_detail(user_id, tid)
 
-    @_readable_refusals
     def ai_edit_trip(
         self,
         user_id: str,
@@ -431,14 +454,12 @@ class CloudTripWorkspace:
         rec = self._require_trip(user_id, trip_id)
         want = (add_requirement or "").strip()
         sentence = (instruction or "").strip() or (add_block_text or "").strip()
-        if not (sentence or want or remove_block) or len(sentence) > 1000:
-            raise WorkspaceError("instruction must be 1..1000 chars", code="invalid_instruction", status_code=400)
-        joined = "\n".join(filter(None, [sentence, new_title, add_block_text, want, topic_title, topic_body]))
-        if scan_text(joined, Policy(blocks=PUBLIC_BLOCKS)):
-            raise WorkspaceError("Edit blocked by privacy policy", code="privacy_blocked", status_code=422)
+        if not (sentence or want or remove_block):
+            raise WorkspaceError("Say what to change", code="invalid_instruction", status_code=400)
+        _acceptable([text for text in (sentence, new_title, add_block_text, want, topic_title, topic_body) if text])
 
         owner = self._tenant_key(user_id, rec.trip_id)
-        with self._lock:
+        with self._lock, _all_or_nothing(self.store):
             before = self.service.versions.current(owner)
             plan = before.get("plan")
             if not plan:
@@ -453,11 +474,8 @@ class CloudTripWorkspace:
                 day = _with_block(plan, _target_day(plan, day_date, sentence), instruction=sentence, new_title=new_title,
                                   text=add_block_text, start=block_start, lang=lang)
             canvases = None
-            if day is not None:
-                next_plan = {**plan, "days": [day if d.get("date") == day["date"] else d for d in plan["days"]]}
-                canvases = [_schedule_canvas_doc(str(plan.get("id") or "trip"), next_plan)]
-                if topic_title and topic_title.strip():
-                    canvases.append(_topic_canvas(plan, topic_title.strip(), (topic_body or "").strip() or sentence))
+            if day is not None and topic_title and topic_title.strip():
+                canvases = [_topic_canvas(plan, topic_title.strip(), (topic_body or "").strip() or sentence, lang)]
             t = handle_turn(self.service, owner, said)
             p = handle_propose(
                 self.service,
@@ -495,14 +513,12 @@ class CloudTripWorkspace:
         replies = bridge.reassign_owner(from_user_id, to_user_id)
         return replies + self.index.move(from_user_id, to_user_id)
 
-    @_readable_refusals
     def adopt_reply(self, user_id: str, reply: PendingImportRecord, *, lang: str = "zh") -> dict[str, Any]:
         """Save an approved reply from another AI into the trip it was asked about."""
         owner = self._tenant_key(user_id, reply.trip_id)
-        with self._lock:
+        with self._lock, _all_or_nothing(self.store):
             return adopt_reply(self.service, owner, reply, lang=lang)
 
-    @_readable_refusals
     def answer_carried(self, user_id: str, trip_id: str, item_id: str, *, keep: bool, lang: str = "zh") -> None:
         """Whether a request brought from an earlier trip holds on this one too."""
         owner = self._tenant_key(user_id, trip_id)
@@ -511,7 +527,8 @@ class CloudTripWorkspace:
             raise WorkspaceError("Unknown request", code="invalid_request", status_code=400)
         answer = {"id": item_id, "status": "confirmed" if keep else "not_used", "source": {"event": "this", "basis": "user_explicit"}}
         said = _word("keep" if keep else "leave", lang, what=item["text"])
-        handle_turn(self.service, owner, said, scenario="requirements", record={"carry": [answer]})
+        with self._lock, _all_or_nothing(self.store):
+            handle_turn(self.service, owner, said, scenario="requirements", record={"carry": [answer]})
 
     def _requests_in_force(self, owner: str) -> list[dict[str, Any]]:
         """The trip's requests. One brought from an earlier trip carries the traveler's answer to "does it still hold":
@@ -530,33 +547,15 @@ class CloudTripWorkspace:
                 live.append(rec)
         return live
 
-    def _synthesize_graph_canvas(self, user_id: str, trip_id: str) -> dict[str, Any] | None:
-        owner = self._tenant_key(user_id, trip_id)
-        cur = self.service.versions.current(owner)
-        plan = cur.get("plan")
-        if not plan:
-            return None
-        snapshot = {
-            "trip_id": trip_id,
-            "plan": plan,
-            "items": self.store.all("items", owner),
-            "decisions": self.store.all("decisions", owner),
-            "evidence": self.store.all("evidence", owner),
-            "pending_checks": self.store.all("pending_checks", owner),
-            "usages": cur.get("usages") or [],
-        }
-        # The compiler draws the graph from the snapshot itself. Passed in, it would be screened as an AI's text, and a
-        # request such as "dinner under €35" would be refused as a price without a source.
-        doc = {
-            "slug": _page_slug(trip_id, "evidence"),
-            "kind": "graph",
-            "title": _both("evidence"),
-            "summary": _both("evidence.summary"),
-            "pin_nav": True,
-            "blocks": [{"type": "evidence_graph", "title": _both("evidence.block")}],
-        }
-        compiled = compile_pagedoc(doc, PriceLedger.from_trip_snapshot(snapshot), trip_snapshot=snapshot, trip_id=trip_id)
-        return {
+    def _drawn(self, page: str, doc: dict[str, Any], snapshot: dict[str, Any], version: dict[str, Any]) -> list[dict[str, Any]]:
+        """A page made from the trip's records, or nothing when it cannot be made: the trip opens without it."""
+        try:
+            compiled = compile_pagedoc(doc, PriceLedger.from_trip_snapshot(snapshot), trip_snapshot=snapshot,
+                                       trip_id=snapshot["trip_id"], from_records=True)
+        except Exception as error:
+            log.warning("page left out: %s of version %s: %s", page, version.get("id"), _where(error))
+            return []
+        return [{
             "slug": compiled.slug,
             "kind": compiled.kind,
             "title": compiled.title,
@@ -564,37 +563,31 @@ class CloudTripWorkspace:
             "contains_assumption": compiled.contains_assumption,
             "spec_hash": compiled.spec_hash,
             "spec": compiled.render_ir,
-            "version_id": cur.get("number", 0),
-        }
+            "version_id": version.get("number", 0),
+        }]
 
-    def _canvas_records_with_live_schedule(self, user_id: str, trip_id: str) -> list[dict[str, Any]]:
+    def _pages_of(self, user_id: str, trip_id: str) -> list[dict[str, Any]]:
+        """The pages an AI app saved, and the two the site draws from the current version: day by day, and what was asked."""
         owner = self._tenant_key(user_id, trip_id)
-        cur = self.service.versions.current(owner)
-        plan = cur.get("plan")
-        live = list(self._active_canvas_records(user_id, trip_id))
-        by_slug = {r["slug"]: r for r in live}
-        # Always keep schedule canvas fresh with the latest committed plan (including MCP-only day edits).
+        version = self.service.versions.current(owner)
+        plan = version.get("plan")
+        drawn = []
         if plan:
-            sched_doc = _schedule_canvas_doc(trip_id, plan)
-            sched_slug = sched_doc["slug"]
-            existing = by_slug.get(sched_slug)
-            if existing is None or int(existing.get("version_id") or 0) < int(cur.get("number") or 0):
-                snapshot = {"trip_id": trip_id, "plan": plan, "items": [], "evidence": [], "pending_checks": []}
-                compiled = compile_pagedoc(sched_doc, PriceLedger.from_trip_snapshot(snapshot), trip_snapshot=snapshot, trip_id=trip_id)
-                by_slug[sched_slug] = {
-                    "slug": compiled.slug,
-                    "kind": compiled.kind,
-                    "title": compiled.title,
-                    "pin_nav": compiled.pin_nav,
-                    "contains_assumption": compiled.contains_assumption,
-                    "spec_hash": compiled.spec_hash,
-                    "spec": compiled.render_ir,
-                    "version_id": cur.get("number", 0),
-                }
-            graph_rec = self._synthesize_graph_canvas(user_id, trip_id)
-            if graph_rec and graph_rec["slug"] not in by_slug:
-                by_slug[graph_rec["slug"]] = graph_rec
-        return list(by_slug.values())
+            drawn = self._drawn("schedule", _schedule_canvas_doc(trip_id, plan), {"trip_id": trip_id, "plan": plan}, version)
+            names = ("items", "decisions", "evidence", "pending_checks")
+            asked = {
+                "slug": _page_slug(trip_id, "evidence"),
+                "kind": "graph",
+                "title": _both("evidence"),
+                "summary": _both("evidence.summary"),
+                "pin_nav": True,
+                "blocks": [{"type": "evidence_graph", "title": _both("evidence.block")}],  # drawn from the snapshot
+            }
+            snapshot = {"trip_id": trip_id, "plan": plan, "usages": version.get("usages") or [],
+                        **{name: self.store.all(name, owner) for name in names}}
+            drawn += self._drawn("evidence", asked, snapshot, version)
+        slugs = {page["slug"] for page in drawn}
+        return [*(page for page in self._active_canvas_records(user_id, trip_id) if page["slug"] not in slugs), *drawn]
 
     def get_trip_detail(self, user_id: str, trip_id: str) -> dict[str, Any]:
         rec = self._require_trip(user_id, trip_id)
@@ -602,7 +595,7 @@ class CloudTripWorkspace:
         cur = self.service.versions.current(owner)
         plan = cur.get("plan") or {}
         items = self._requests_in_force(owner)
-        canvases = self._canvas_records_with_live_schedule(user_id, rec.trip_id)
+        canvases = self._pages_of(user_id, rec.trip_id)
         return {
             "trip_id": rec.trip_id,
             "owner_user_id": user_id,
@@ -633,7 +626,7 @@ class CloudTripWorkspace:
         owner = self._tenant_key(user_id, rec.trip_id)
         cur = self.service.versions.current(owner)
         plan = cur.get("plan") or {}
-        canvases = self._canvas_records_with_live_schedule(user_id, rec.trip_id)
+        canvases = self._pages_of(user_id, rec.trip_id)
         title = str(plan.get("title") or rec.title)
         start = str(plan.get("start") or "")
         end = str(plan.get("end") or "")
@@ -666,7 +659,7 @@ class CloudTripWorkspace:
             return None
         candidates = [self._require_trip(user_id, trip_id)] if trip_id else self.index.list_for(user_id)
         for rec in candidates:
-            for cv in self._canvas_records_with_live_schedule(user_id, rec.trip_id):
+            for cv in self._pages_of(user_id, rec.trip_id):
                 if cv["slug"] == slug:
                     return rec, cv
         return None
@@ -698,7 +691,7 @@ class CloudTripWorkspace:
         owner = self._tenant_key(user_id, rec.trip_id)
         plan = (self.service.versions.current(owner).get("plan") or {})
         title = str(plan.get("title") or rec.title)
-        all_cvs = self._canvas_records_with_live_schedule(user_id, rec.trip_id)
+        all_cvs = self._pages_of(user_id, rec.trip_id)
         pages = [
             CompiledPage(
                 slug=c["slug"],
@@ -720,15 +713,26 @@ class CloudTripWorkspace:
             )
             for c in all_cvs
         ]
-        rendered = render_canvas_pages(
-            pages,
-            trip_meta={
-                "title": {"zh": title, "en": title},
-                "start": plan.get("start", ""),
-                "end": plan.get("end", ""),
-            },
-        )
-        body = rendered[cv["slug"] + ".html"].replace('href="index.html"', f'href="/trips/{rec.trip_id}"')
+        meta = {"title": {"zh": title, "en": title}, "start": plan.get("start", ""), "end": plan.get("end", "")}
+
+        def render(some: list[CompiledPage]) -> dict[str, str]:
+            return render_canvas_pages(some, trip_meta=meta, rules=Policy(blocks=()))  # the traveler's own trip, for them alone
+
+        try:
+            rendered = render(pages)
+        except Exception:  # one page cannot be shown: the others are, without it
+            sound = []
+            for page in pages:
+                try:
+                    render([page])
+                    sound.append(page)
+                except Exception as error:
+                    log.warning("page left out: %s page in trip %s: %s", page.kind, rec.ledger_key.rsplit(":", 1)[-1], _where(error))
+            rendered = render(sound) if any(page.slug == cv["slug"] for page in sound) else {}
+        body = rendered.get(cv["slug"] + ".html")
+        if body is None:
+            return None
+        body = body.replace('href="index.html"', f'href="/trips/{rec.trip_id}"')
         for other in all_cvs:
             body = body.replace(f'href="{other["slug"]}.html"', f'href="/t/{other["slug"]}?trip={rec.trip_id}"')
         return body
@@ -740,7 +744,8 @@ class CloudTripWorkspace:
         owner = self._tenant_key(user_id, rec.trip_id)
         cur = self.service.versions.current(owner)
         plan = cur.get("plan") or {}
-        items = [i["text"] for i in self._requests_in_force(owner) if i.get("text")]
+        # This is copied to other AI apps, so what may not leave the trip is left out of it.
+        items = [i["text"] for i in self._requests_in_force(owner) if i.get("text") and not scan_text(i["text"], Policy(blocks=PUBLIC_BLOCKS))]
         return {
             "trip_id": rec.trip_id,
             "title": plan.get("title") or rec.title,
