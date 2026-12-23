@@ -4,7 +4,7 @@ import { copyText } from '../hostAdapter'
 import { bridgePack, bridgeIngest, bridgePending, bridgeReview, type ApiResult, type BridgePending } from '../api'
 
 export function BridgeView({ tripId }: { tripId?: string } = {}) {
-  const { t } = useLang()
+  const { lang, t } = useLang()
   const [question, setQuestion] = useState('')
   const [promptText, setPromptText] = useState('')
   const [charCount, setCharCount] = useState(0)
@@ -23,9 +23,9 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
   const [reload, setReload] = useState(0)
 
   function errorMessage(res: ApiResult<unknown>) {
-    if (tripId && res.errorKind === 'network') return t('网络不可达，请重试。', 'Network unavailable. Please retry.')
-    if (res.errorKind === 'server') return t('服务端返回 ', 'Server returned ') + res.error
-    if (res.errorKind === 'privacy') return t('隐私拦截，请移除敏感信息后重试。', 'Privacy block. Remove sensitive information and retry.')
+    if (tripId && res.errorKind === 'network') return t('没有网络，请再试一次。', 'You are offline. Please try again.')
+    if (res.errorKind === 'server') return t('没有成功：', 'That did not work: ') + res.error
+    if (res.errorKind === 'privacy') return t('里面有私密信息，去掉以后再试。', 'It holds private details. Remove them and try again.')
     return null
   }
 
@@ -36,7 +36,7 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
     void bridgePending(tripId).then(res => {
       if (!active) return
       setQueueError(res.errorKind === 'network'
-        ? t('网络不可达，离线演示期间无法加载云端待审项。', 'Offline demo. Cloud drafts are unavailable.')
+        ? t('现在没有网络，读不到之前贴回来的回答。', 'You are offline, so earlier answers cannot be loaded.')
         : errorMessage(res))
       if (!res.errorKind) setPending(prev => [
         ...prev, ...res.data.filter(item => item.status === 'pending_review' && !prev.some(p => p.id === item.id)),
@@ -55,13 +55,13 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
     setPackError(null)
     setPackBlocked(false)
     setPackSource(null)
-    const res = await bridgePack(question, tripId)
+    const res = await bridgePack(question, tripId, lang)
     setPacking(false)
     setPackSource(res.source)
     if (res.source === 'live' && !res.errorKind && queueError) setReload(n => n + 1)
     setPackBlocked(Boolean(res.data.blocked))
     setPackError(res.data.blocked
-      ? t('隐私拦截，未生成可复制文本。请移除敏感信息后重试。', 'Privacy block. No text generated. Remove sensitive information and retry.')
+      ? t('没有生成：你写的内容里有私密信息。去掉以后再试。', 'Nothing was prepared: your text holds private details. Remove them and try again.')
       : errorMessage(res))
     setPromptText(res.data.promptText)
     setCharCount(res.data.charCount)
@@ -75,7 +75,7 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
 
   const doIngest = async () => {
     if (!replyText.trim()) {
-      setNotice({ kind: 'warn', text: t('请先粘贴外部 AI 的回复文本。', 'Paste the external AI reply first.') })
+      setNotice({ kind: 'warn', text: t('请先贴上回答。', 'Paste the answer first.') })
       return
     }
     setSubmitting(true)
@@ -88,7 +88,7 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
     } else if (draft.status === 'blocked_privacy') {
       setNotice({
         kind: 'err',
-        text: t('该回复被隐私安全闸拦截：未发现可入队内容，请去掉个人敏感信息后重试。', 'Blocked by privacy gate: no content queued; remove personal data and retry.'),
+        text: t('没有收下：里面有私密信息。去掉以后再提交。', 'Not accepted: it holds private details. Remove them and submit again.'),
       })
     } else {
       setPending(prev => [draft, ...prev.filter(p => p.id !== draft.id)])
@@ -97,8 +97,8 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
         kind: 'ok',
         text:
           res.source === 'live'
-            ? t('已提交云端解析并入待审队列。', 'Submitted to cloud parser and queued for review.')
-            : t('网络不可达，已加入离线演示队列。刷新后将丢失。', 'Offline demo. This local draft will disappear on refresh.'),
+            ? t('收到了，请在下面逐条决定。', 'Received. Decide on each suggestion below.')
+            : t('现在没有网络，只留在这一页，刷新后会消失。', 'You are offline. This stays on this page only and is lost on refresh.'),
       })
       setReplyText('')
     }
@@ -109,51 +109,50 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
     if (!id.startsWith('local-')) {
       const result = await bridgeReview(id, action, tripId)
       if (!result.data) {
-        setNotice({ kind: 'err', text: errorMessage(result) ?? t('网络不可达，云端审核未确认。请重试。', 'Offline. Cloud review unconfirmed. Please retry.') })
+        setNotice({ kind: 'err', text: errorMessage(result) ?? t('没有网络，这个决定还没有存下。请再试一次。', 'You are offline and the decision was not saved. Please try again.') })
         return
       }
     }
     setPending((prev) => prev.filter((p) => p.id !== id))
     setNotice({
       kind: 'ok',
-      text: action === 'accept' ? t('已采纳该待审项。', 'Item accepted.') : t('已驳回该待审项。', 'Item rejected.'),
+      text: action === 'accept' ? t('已采纳。', 'Accepted.') : t('没有采用。', 'Rejected.'),
     })
   }
 
   return (
     <section className="view">
       <header className="hero">
-        <p className="kicker num">BRIDGE · copy-bridge</p>
-        <h1>{t('CopyBridge 合规闭环', 'CopyBridge Compliance Loop')}</h1>
+        <h1>{t('问别的 AI', 'Ask another AI')}</h1>
         <p className="lede">
           {t(
-            '零模型费的外部 AI 桥接：一键生成脱敏行程上下文复制给 ChatGPT / Claude / 豆包等，把回复粘贴回来结构化入待审队列，逐条采纳或驳回。TripWright 自身不内嵌任何 AI 对话。',
-            'Zero-model-fee external AI bridging: copy a sanitized trip context to ChatGPT / Claude / Doubao, paste the reply back for structured review. No AI chat is embedded here.',
+            '有些 AI 应用不能直接连接。把行程的要点复制过去问，再把回答贴回来，逐条决定要不要。复制的内容里不含密码、卡号和订单号。',
+            'Some AI apps cannot connect directly. Copy the main points of the trip, ask there, then paste the answer back and decide on each suggestion. Passwords, card numbers and order numbers are not in the copied text.',
           )}
         </p>
       </header>
 
       <div className="section-head">
-        <h2>{t('第 1 步 · 生成脱敏上下文', 'Step 1 · Generate sanitized context')}</h2>
+        <h2>{t('1. 复制行程要点', '1. Copy the main points')}</h2>
         {packBlocked ? (
-          <span className="badge stale">{t('隐私安全闸拦截', 'Blocked by privacy gate')}</span>
+          <span className="badge stale">{t('含私密信息', 'Private details found')}</span>
         ) : packError ? (
-          <span className="badge stale">{t('服务端错误', 'Server error')}</span>
+          <span className="badge stale">{t('没有成功', 'Failed')}</span>
         ) : packSource ? (
           <span className={packSource === 'live' ? 'badge verified' : 'badge assumption'}>
-            {packSource === 'live' ? t('云端打包', 'Cloud pack') : t('本地打包（离线演示）', 'Local pack (offline demo)')}
+            {packSource === 'live' ? t('已生成', 'Ready') : t('离线示例', 'Offline example')}
           </span>
         ) : null}
       </div>
       <div className="bridge-box">
         <textarea
           rows={2}
-          placeholder={t('（可选）这次想问外部 AI 的问题…', '(Optional) question for the external AI...')}
+          placeholder={t('这次想问什么（可不填）', 'Your question (optional)')}
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
         />
         <div className="bridge-actions">
-          <button type="button" className="btn" disabled={packing} onClick={generatePack}>{t('生成行程脱敏上下文', 'Generate sanitized context')}</button>
+          <button type="button" className="btn" disabled={packing} onClick={generatePack}>{t('生成要点', 'Prepare the text')}</button>
         </div>
         {packError ? <div role="alert" className="note err">{packError}</div> : null}
         {promptText && !packBlocked ? (
@@ -161,50 +160,50 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
             <pre className="prompt-preview">{promptText}</pre>
             <div className="bridge-actions">
               <button type="button" className="btn" onClick={doCopy}>
-                {copied ? t('已复制到剪贴板 ✓', 'Copied to clipboard ✓') : t('一键复制给外部 AI', 'Copy for external AI')}
+                {copied ? t('已复制', 'Copied') : t('复制', 'Copy')}
               </button>
-              <span className="muted small">{t('共', 'Total')} {charCount} {t('字符（已做隐私扫描）', 'chars (privacy-scanned)')}</span>
+              <span className="muted small">{charCount} {t('字，已查过私密信息', 'characters, checked for private details')}</span>
             </div>
           </>
         ) : null}
       </div>
 
       <div className="section-head">
-        <h2>{t('第 2 步 · 粘贴外部 AI 回复', 'Step 2 · Paste the external AI reply')}</h2>
+        <h2>{t('2. 贴回它的回答', '2. Paste the answer back')}</h2>
         {ingestSource ? (
           <span className={ingestSource === 'live' ? 'badge verified' : 'badge assumption'}>
-            {ingestSource === 'live' ? t('云端 ingest', 'Cloud ingest') : t('本地模拟 ingest（离线回退）', 'Local ingest (offline fallback)')}
+            {ingestSource === 'live' ? t('已收到', 'Received') : t('离线示例', 'Offline example')}
           </span>
         ) : null}
       </div>
       <div className="bridge-box">
         <textarea
           rows={6}
-          placeholder={t('把外部 AI 的回复原文（含 ---TRIPWRIGHT-REPLY-BEGIN--- / END--- 标记与 JSON）粘贴到这里…', 'Paste the raw external AI reply (with ---TRIPWRIGHT-REPLY-BEGIN--- / END--- markers and JSON) here...')}
+          placeholder={t('把整段回答贴在这里', 'Paste the whole answer here')}
           value={replyText}
           onChange={(e) => setReplyText(e.target.value)}
         />
         <div className="bridge-actions">
           <button type="button" className="btn" disabled={submitting} onClick={doIngest}>
-            {submitting ? t('提交中…', 'Submitting...') : t('提交解析入待审队列', 'Submit for structured review')}
+            {submitting ? t('正在提交…', 'Submitting…') : t('提交', 'Submit')}
           </button>
         </div>
         {notice ? <div role={notice.kind === 'err' ? 'alert' : 'status'} className={notice.kind === 'ok' ? 'note positive' : notice.kind === 'warn' ? 'note warning' : 'note err'}>{notice.text}</div> : null}
       </div>
 
       <div className="section-head">
-        <h2>{t('第 3 步 · 待审项（采纳 / 驳回）', 'Step 3 · Pending review (accept / reject)')}</h2>
+        <h2>{t('3. 逐条决定', '3. Decide on each one')}</h2>
       </div>
       {queueError && (
         <div role="alert" className="note err">
           {queueError}{' '}
           <button type="button" className="btn subtle" onClick={() => setReload(n => n + 1)}>
-            {t('重试加载', 'Retry loading')}
+            {t('重试', 'Try again')}
           </button>
         </div>
       )}
       {pending.length === 0 ? (
-        !queueError && <p className="muted">{t('暂无待审项。', 'No pending items yet.')}</p>
+        !queueError && <p className="muted">{t('还没有要决定的。', 'Nothing to decide yet.')}</p>
       ) : (
         <div className="pending-list">
           {pending.map((p) => (
@@ -212,10 +211,10 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
               <div className="card-head">
                 <div>
                   <strong>{p.summary}</strong>
-                  <div className="muted small num">{p.id} · {p.createdAt}</div>
+                  <div className="muted small num">{p.createdAt}</div>
                 </div>
                 <span className={p.status === 'blocked_privacy' ? 'badge stale' : 'badge rec'}>
-                  {p.id.startsWith('local-') ? t('离线演示', 'Offline demo') : t('待审', 'Pending')}
+                  {p.id.startsWith('local-') ? t('离线示例', 'Offline example') : t('等你决定', 'Your call')}
                 </span>
               </div>
               {p.warnings?.length > 0 ? (
@@ -227,13 +226,12 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
                 {p.items.map((item, i) => (
                   <li key={i}>
                     <span>{item.summary}{item.day ? `（${item.day}）` : ''}</span>
-                    <span className="badge">{item.kind}</span>
                   </li>
                 ))}
               </ul>
               <div className="bridge-actions">
                 <button type="button" className="btn" onClick={() => doReview(p.id, 'accept')}>{t('采纳', 'Accept')}</button>
-                <button type="button" className="btn subtle" onClick={() => doReview(p.id, 'reject')}>{t('驳回', 'Reject')}</button>
+                <button type="button" className="btn subtle" onClick={() => doReview(p.id, 'reject')}>{t('不要', 'Reject')}</button>
               </div>
             </article>
           ))}

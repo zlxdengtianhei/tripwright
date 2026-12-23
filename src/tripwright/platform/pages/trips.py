@@ -1,0 +1,239 @@
+"""Pages about trips: the list, one trip, the fictional example, and the read-only overview behind a passcode."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from html import escape
+from typing import Any
+
+from tripwright.platform.pages.example import SHOWN_DAY, example_trip
+from tripwright.platform.pages.layout import Frame, document
+from tripwright.platform.pages.text import TEXT, Say, date_span, day_label
+
+
+@dataclass(frozen=True)
+class Stop:
+    """One line of a day. ``number`` runs through the whole trip, so a request can point at the stops that meet it."""
+
+    number: int
+    id: str
+    start: str
+    fixed: bool
+    what: str
+    note: str
+
+    @property
+    def pin(self) -> str:
+        return f'<span class="pin{"" if self.fixed else " visit"}">{self.number}</span>'
+
+
+def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
+    places = {place.get("id"): place.get("name") or place.get("name_local") for place in plan.get("places") or []}
+    names = {person.get("id"): person.get("name") for person in plan.get("people") or []}
+    days, number = [], 0
+    for day in plan.get("days") or []:
+        # The first plan is the current one; the others are alternatives the traveler has not chosen.
+        tracks = (day.get("plans") or [{}])[0].get("tracks") or []
+        lines = [(anchor.get("time"), True, anchor, []) for anchor in day.get("anchors") or []]
+        for track in tracks:
+            who = [names[p] for p in track.get("subject") or [] if names.get(p)] if len(tracks) > 1 else []
+            for block in track.get("blocks") or []:
+                fixed = block.get("certainty") == "fixed" or block.get("kind") == "anchor" or bool(block.get("booking"))
+                lines.append((block.get("start"), fixed, block, who))
+        stops = []
+        for start, fixed, line, who in sorted(lines, key=lambda entry: str(entry[0] or "")):
+            number += 1
+            options = [places[p] for p in line.get("options") or [] if places.get(p)]
+            named = [places.get(line.get("place")), line.get("text"), None if line.get("text") else " / ".join(options)]
+            stops.append(Stop(number, str(line.get("id") or ""), str(start or ""), fixed,
+                              " · ".join(dict.fromkeys(str(part) for part in named if part)),
+                              " · ".join(filter(None, [", ".join(who), line.get("note")]))))
+        days.append((day, stops))
+    return days
+
+
+def stop_list(stops: list[Stop]) -> str:
+    return '<ol class="stops">' + "".join(
+        f'<li>{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
+        f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}</span></li>' for stop in stops
+    ) + "</ol>"
+
+
+def want_list(say: Say, detail: dict[str, Any], stops: list[Stop]) -> str:
+    """Each request with the stops that meet it, as recorded when the current version was saved."""
+    pins = {stop.id: stop.pin.replace("pin", "pin mini", 1) for stop in stops}
+    usages = {usage.get("item_id"): usage for usage in detail.get("usages") or []}
+    rows = []
+    for item in detail.get("items") or []:
+        usage = usages.get(item.get("id")) or {}
+        where = "".join(pins[block] for block in usage.get("block_ids") or [] if block in pins)
+        extra = f'<span class="where">{say("trip.want.met")} {where}</span>' if where else ""
+        if usage.get("status") == "traded_off" and usage.get("reason"):
+            extra = f'<small>{say("trip.want.traded", reason=usage["reason"])}</small>'
+        rows.append(f'<li><span>{escape(str(item.get("text") or ""))}</span>{extra}</li>')
+    return f'<ul class="wants">{"".join(rows)}</ul>'
+
+
+def example_excerpt(frame: Frame) -> str:
+    """The product itself on the visitor home: one day of the example trip and the requests it meets."""
+    say, detail = frame.say, example_trip(frame.lang)
+    day, stops = _numbered(detail["plan"])[SHOWN_DAY]
+    met = {usage["item_id"] for usage in detail["usages"] if {stop.id for stop in stops} & set(usage["block_ids"])}
+    shown = {**detail, "items": [item for item in detail["items"] if item["id"] in met]}
+    return (
+        f'<section class="excerpt" aria-label="{say("home.day")}"><h2>{escape(day["title"])}</h2>'
+        f'<p class="muted small">{say("home.sample")} · {escape(detail["title"])} · {day_label(day["date"], frame.lang)}</p>{stop_list(stops)}'
+        f'<h3>{say("home.checked")}</h3>{want_list(say, shown, stops)}</section>'
+    )
+
+
+def _count(say: Say, days: int) -> str:
+    return say("trip.day") if days == 1 else say("trip.days", n=days)
+
+
+def form_error(say: Say, code: str) -> str:
+    if not code:
+        return ""
+    key = f"form.error.{code}"
+    return f'<p class="alert" role="alert">{say(key if key in TEXT else "form.error.other")}</p>'
+
+
+def _day_heading(day: dict[str, Any], lang: str) -> str:
+    """The date, then the day's own title. A day nobody has named yet repeats its date as the title."""
+    date, title = day_label(day.get("date"), lang), str(day.get("title") or "")
+    named = title and title != day.get("date")
+    return f"<h3><span>{escape(date)}</span>{escape(title)}</h3>" if named else f"<h3>{escape(date)}</h3>"
+
+
+def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, aside_before: str = "", aside_after: str = "") -> str:
+    say, plan = frame.say, detail.get("plan") or {}
+    days = _numbered(plan)
+    stops = [stop for _, day_stops in days for stop in day_stops]
+    span = date_span(str(plan.get("start") or ""), str(plan.get("end") or ""), frame.lang)
+    version = int(detail.get("version") or 0)
+    meta = " · ".join(filter(None, [span, _count(say, len(days)), say("trip.version", n=version)]))
+    empty = f'<p class="muted">{say("trip.empty_day")}</p>'
+    blocks = "".join(
+        f'<article class="day-block" id="{escape(str(day.get("date") or ""))}">{_day_heading(day, frame.lang)}'
+        f'{stop_list(day_stops) if day_stops else empty}</article>'
+        for day, day_stops in days
+    )
+    wants = want_list(say, detail, stops) if detail.get("items") else f'<p class="muted">{say("trip.wants.none")}</p>'
+    checks = "".join(f'<li>{escape(str(check.get("question") or check.get("text") or ""))}</li>' for check in detail.get("pending_checks") or [])
+    if checks:
+        checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants">{checks}</ul></section>'
+    return (
+        f'{before}<h1>{escape(str(detail.get("title") or ""))}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>'
+        f'<div class="split"><section><h2>{say("trip.plan")}</h2>{blocks}</section><div class="aside">{aside_before}'
+        f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{aside_after}</div></div>'
+    )
+
+
+def render_example(frame: Frame) -> str:
+    say, detail = frame.say, example_trip(frame.lang)
+    start = f'<p class="start"><a class="btn primary" href="/auth/login">{say("home.start")}</a></p>' if frame.can_sign_in and not frame.user_name else ""
+    body = _trip_view(frame, detail, before=f'<p class="notice">{say("example.note")}</p>', aside_after=start)
+    return document(frame, f'{detail["title"]} · TripWright', body, current="/example")
+
+
+def _change_forms(frame: Frame, detail: dict[str, Any], error: str, values: dict[str, str]) -> str:
+    say = frame.say
+    action = f'<form class="fields" method="post" action="/trips/{escape(detail["trip_id"])}/ai-edit"'
+    days = _numbered(detail.get("plan") or {})
+
+    def kept(name: str) -> str:
+        return escape(values.get(name, ""))
+
+    day_options = "".join(
+        f'<option value="{escape(str(day["date"]))}"{" selected" if values.get("day_date") == day["date"] else ""}>'
+        f'{escape(day_label(day["date"], frame.lang))}</option>' for day, _ in days
+    )
+    stop_options = "".join(f'<option value="{escape(stop.id)}">{stop.number}. {escape(stop.start)} {escape(stop.what[:60])}</option>'
+                           for _, stops in days for stop in stops if stop.id)
+    drop = (
+        f'<details><summary>{say("trip.drop")}</summary>{action}><label>{say("trip.drop.what")}'
+        f'<select name="remove_block" required>{stop_options}</select></label>'
+        f'<div><button class="btn">{say("trip.drop.go")}</button></div></form></details>'
+    ) if stop_options else ""
+    return (
+        f'<section><h2>{say("trip.change")}</h2>{form_error(say, error)}'
+        f'<details{" open" if values.get("add_block_text") else ""}><summary>{say("trip.add")}</summary>'
+        f'{action} data-ai-edit-form="1"><div class="pair"><label>{say("trip.add.day")}<select name="day_date">{day_options}</select></label>'
+        f'<label>{say("trip.add.time")}<input type="time" name="block_start" value="{kept("block_start")}" required></label></div>'
+        f'<label>{say("trip.add.what")}<input name="add_block_text" maxlength="300" value="{kept("add_block_text")}" placeholder="{say("trip.add.eg")}" required></label>'
+        f'<div><button class="btn primary">{say("trip.add.go")}</button></div></form></details>'
+        f'<details{" open" if values.get("add_requirement") else ""}><summary>{say("trip.want")}</summary>'
+        f'{action}><label>{say("trip.want.what")}<input name="add_requirement" maxlength="300" value="{kept("add_requirement")}" placeholder="{say("trip.want.eg")}" required></label>'
+        f'<div><button class="btn primary">{say("trip.want.go")}</button></div></form></details>{drop}'
+        f'<p class="muted small">{say("trip.more")}</p></section>'
+    )
+
+
+def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", values: dict[str, str] | None = None) -> str:
+    """One trip of the signed-in traveler. ``values`` refills the form after a refused change."""
+    say = frame.say
+    trip_id = escape(detail["trip_id"])
+    views = "".join(
+        f'<a href="{escape(canvas["hosted_path"])}">{escape(_in_language(canvas.get("title"), frame.lang) or canvas["slug"])}</a>'
+        for canvas in detail.get("canvases") or []
+    )
+    others = (f'<section><h2>{say("trip.pages")}</h2><div class="views"><a href="/app/?trip={trip_id}">{say("trip.app")}</a>{views}</div></section>')
+    body = _trip_view(frame, detail, before=f'<p class="crumb"><a href="/">{say("trip.back")}</a></p>',
+                      aside_before=_change_forms(frame, detail, error, values or {}), aside_after=others)
+    return document(frame, f'{detail["title"]} · TripWright', body)
+
+
+def _in_language(title: Any, lang: str) -> str:
+    return str(title.get(lang) or "") if isinstance(title, dict) else str(title or "")
+
+
+def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins: list[tuple[str, str]] = (), error: str = "",
+                     values: dict[str, str] | None = None) -> str:
+    """``more_sign_ins`` are the (name, display name) of the providers this account could still add."""
+    say, kept = frame.say, {name: escape(value) for name, value in (values or {}).items()}
+    rows = "".join(
+        f'<li><a href="/trips/{escape(trip["trip_id"])}"><b>{escape(str(trip["title"]))}</b><span data-trip-version="V{int(trip.get("version") or 0)}">'
+        + " · ".join(filter(None, [
+            date_span(str(trip.get("start") or ""), str(trip.get("end") or ""), frame.lang),
+            _count(say, int(trip.get("days_count") or 0)),
+            escape(", ".join(str(area) for area in trip.get("areas") or [] if area != trip["title"])),
+        ])) + "</span></a></li>"
+        for trip in trips
+    )
+    listing = f'<ul class="triplist">{rows}</ul>' if rows else f'<p>{say("trips.empty")}</p>'
+    form = (
+        f'<section class="panel"><h2>{say("trips.new")}</h2>{form_error(say, error)}'
+        f'<form class="fields" method="post" action="/trips/new" data-create-trip-form="1">'
+        f'<label>{say("trips.name")}<input name="title" maxlength="90" value="{kept.get("title", "")}" placeholder="{say("trips.name.eg")}" required></label>'
+        f'<div class="pair"><label>{say("trips.start")}<input type="date" name="start" value="{kept.get("start", "")}" required></label>'
+        f'<label>{say("trips.end")}<input type="date" name="end" value="{kept.get("end", "")}" required></label></div>'
+        f'<label>{say("trips.areas")}<input name="areas" value="{kept.get("areas", "")}" placeholder="{say("trips.areas.eg")}"></label>'
+        f'<label>{say("trips.wants")}<textarea name="requirements" rows="3" placeholder="{say("trips.wants.eg")}">{kept.get("requirements", "")}</textarea></label>'
+        f'<div><button class="btn primary">{say("trips.create")}</button></div></form></section>'
+    )
+    body = f'<h1>{say("trips.title")}</h1>{listing}<p>{say("trips.connect")}</p>{form}{_more_sign_ins(say, more_sign_ins)}'
+    return document(frame, f'{say("trips.title")} · TripWright', body, current="/")
+
+
+def _more_sign_ins(say: Say, providers: list[tuple[str, str]]) -> str:
+    if not providers:
+        return ""
+    buttons = "".join(
+        f'<form method="post" action="/auth/oauth/{escape(name)}/start"><input type="hidden" name="link" value="1">'
+        f'<button class="btn">{say("trips.sign_in.add", provider=label)}</button></form>' for name, label in providers
+    )
+    return f'<section class="part"><h2>{say("trips.sign_in")}</h2><p>{say("trips.sign_in.why")}</p><div class="views">{buttons}</div></section>'
+
+
+def render_private_overview(frame: Frame, meta: dict[str, Any], pages: list[tuple[str, dict[str, str], dict[str, str]]]) -> str:
+    """The read-only trip behind the site passcode. ``pages`` are (slug, title, summary)."""
+    say = frame.say
+    facts = " · ".join(filter(None, [date_span(meta["start"], meta["end"], frame.lang), escape(meta.get("version_label") or "")]))
+    rows = "".join(f'<li><a href="/t/{escape(slug)}"><b>{escape(title[frame.lang])}</b><span>{escape(summary[frame.lang])}</span></a></li>'
+                   for slug, title, summary in pages)
+    title = meta["title"][frame.lang]
+    body = (
+        f'<h1>{escape(title)}</h1><p class="meta">{facts}</p><p>{say("overview.note")}</p>'
+        f'<p><a class="btn primary" href="/app/">{say("overview.open")}</a></p><ul class="triplist">{rows}</ul>'
+        f'<form method="post" action="/_gate/logout"><button class="btn">{say("overview.lock")}</button></form>'
+    )
+    return document(frame, f"{title} · TripWright", body, door=True)

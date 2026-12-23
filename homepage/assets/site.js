@@ -29,8 +29,15 @@
   var fromUrl = null;
   try { fromUrl = new URLSearchParams(location.search).get("lang"); } catch (e) { /* old browser */ }
   var initial = (fromUrl === "zh" || fromUrl === "en") ? fromUrl : stored();
-  // English by default; a choice the reader made is remembered.
-  if (initial !== "zh" && initial !== "en") initial = "en";
+  // Then the browser: its first language that this page has. Otherwise English.
+  if (initial !== "zh" && initial !== "en") {
+    var tags = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ""];
+    initial = "en";
+    for (var n = 0; n < tags.length; n++) {
+      var primary = tags[n].toLowerCase().split("-")[0];
+      if (primary === "zh" || primary === "en") { initial = primary; break; }
+    }
+  }
   apply(initial);
 
   document.addEventListener("DOMContentLoaded", function () {

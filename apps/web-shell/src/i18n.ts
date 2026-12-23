@@ -9,10 +9,37 @@ export interface LangContextValue {
   t: (zh: string, en: string) => string
 }
 
+const COOKIE = 'tw_lang'
+
+function supported(tag: string | null | undefined): Lang | null {
+  const primary = (tag ?? '').trim().toLowerCase().split('-')[0]
+  return primary === 'zh' || primary === 'en' ? primary : null
+}
+
+/** Same order as the server's platform/locale.py: address, saved choice, browser, English. */
+export function detectLang(): Lang {
+  const saved = document.cookie.match(new RegExp(`(?:^|; )${COOKIE}=([^;]*)`))?.[1]
+  return supported(new URLSearchParams(window.location.search).get('lang'))
+    ?? supported(saved)
+    ?? (navigator.languages ?? [navigator.language]).map(supported).find(Boolean)
+    ?? 'en'
+}
+
+/** Keep the choice for every page of the site, and drop ?lang= so a reload does not undo it. */
+export function saveLang(lang: Lang) {
+  const secure = window.location.protocol === 'https:' ? '; Secure' : ''
+  document.cookie = `${COOKIE}=${lang}; Max-Age=31536000; Path=/; SameSite=Lax${secure}`
+  const url = new URL(window.location.href)
+  if (url.searchParams.has('lang')) {
+    url.searchParams.delete('lang')
+    window.history.replaceState(null, '', url)
+  }
+}
+
 export const LangContext = createContext<LangContextValue>({
-  lang: 'zh',
+  lang: 'en',
   setLang: () => undefined,
-  t: (zh) => zh,
+  t: (_zh, en) => en,
 })
 
 export const useLang = (): LangContextValue => useContext(LangContext)

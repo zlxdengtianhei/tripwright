@@ -5,7 +5,6 @@ import { authTelegram } from './api'
 export type HostKind = 'telegram' | 'mcp-app' | 'web'
 export interface HostInfo {
   kind: HostKind
-  telegramUser: string | null
   callTool: ((method: string, params: Record<string, unknown>) => Promise<unknown>) | null
 }
 declare global {
@@ -27,15 +26,12 @@ function callToolBridge(method: string, params: Record<string, unknown>): Promis
   })
 }
 function detect(): HostInfo {
-  if (typeof window === 'undefined') return { kind: 'web', telegramUser: null, callTool: null }
+  if (typeof window === 'undefined') return { kind: 'web', callTool: null }
   const tg = window.Telegram?.WebApp
   if (tg && typeof tg.initData === 'string' && tg.initData.length > 0) {
     tg.ready?.(); tg.expand?.()
-    void authTelegram(tg.initData).then(userId => {
-      host.telegramUser = userId
-      window.dispatchEvent(new Event('hostchange'))
-    })
-    return { kind: 'telegram', telegramUser: null, callTool: null }
+    void authTelegram(tg.initData)
+    return { kind: 'telegram', callTool: null }
   }
   const framed = window.parent !== window
   const mcp = framed && (/[?&]host=mcp\b/.test(window.location.search) || window.name.startsWith('mcp-app'))
@@ -43,16 +39,12 @@ function detect(): HostInfo {
     const d = ev.data as Record<string, unknown> | null
     if (ev.source === window.parent && d?.jsonrpc === '2.0' && d.method === 'ui/initialize') {
       host.kind = 'mcp-app'
-      window.dispatchEvent(new Event('hostchange'))
     }
   })
-  return mcp ? { kind: 'mcp-app', telegramUser: null, callTool: callToolBridge }
-    : { kind: 'web', telegramUser: null, callTool: framed ? callToolBridge : null }
+  return mcp ? { kind: 'mcp-app', callTool: callToolBridge }
+    : { kind: 'web', callTool: framed ? callToolBridge : null }
 }
 export const host: HostInfo = detect()
-export function getHostBadge(): string {
-  return host.kind === 'telegram' ? (host.telegramUser ?? 'Telegram') : host.kind === 'mcp-app' ? 'MCP App' : 'Web'
-}
 export function getInitialSlug(): string {
   if (typeof window === 'undefined') return 'vienna-alps-demo'
   const q = new URLSearchParams(window.location.search).get('canvas')

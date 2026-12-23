@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import hmac
-import html
 import json
 import re
 import secrets
@@ -23,6 +22,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from tripwright.platform import pages
 from tripwright.platform.auth import (
     AuthError,
     TokenClaims,
@@ -38,40 +38,13 @@ from tripwright.platform.identity_providers import (
     VerifiedExternalAccount,
     pkce_challenge,
 )
-from tripwright.platform.locale import negotiate
+from tripwright.platform.locale import LANGUAGES, negotiate
 
 SESSION_COOKIE_NAME = "tw_session"
 BROWSER_COOKIE_NAME = "tw_signin"
 _BROWSER_ID_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 _STATE_TTL_S = 600
 _MAX_PENDING_STATES = 2048
-
-_ERROR_TEXT = {
-    "access_denied": ("你在登录页面点了取消。想继续的话，再选一次。", "The sign-in was cancelled. Choose again to continue."),
-    "invalid_state": (
-        "这次登录已过期、用过了，或不是从这个浏览器开始的。请重新登录。",
-        "This sign-in expired, was already used, or was started in another browser. Please sign in again.",
-    ),
-    "provider_unavailable": ("对方的登录服务暂时没有回应，请稍后再试。", "The sign-in service is not responding. Please try again shortly."),
-    "invalid_id_token": ("对方返回的身份信息没通过核验，请重试。", "The identity that came back could not be verified. Please try again."),
-    "email_unverified": (
-        "这个账号的邮箱还没验证。请先去验证邮箱，再回来登录。",
-        "The email on that account is not verified. Verify it there first, then sign in.",
-    ),
-    "identity_conflict": (
-        "你选的那个账号已经能登录另一个 Tripwright 账号，所以没有绑定，两边的行程都没有变。"
-        "要用那边的行程：先退出，再用它登录。要绑到现在这个账号：换一个没在这里用过的账号。",
-        "The account you chose already opens another Tripwright account, so nothing was linked and no trips changed. "
-        "To see the trips there, sign out and sign in with it. "
-        "To link this account, choose one you have not used here.",
-    ),
-    "link_session_changed": (
-        "绑定途中登录状态变了，没有绑定。请重新登录后再试。",
-        "You were signed out or switched accounts while linking, so nothing was linked. Sign in and try again.",
-    ),
-    "unknown_provider": ("这里没有开通这种登录方式。", "This way to sign in is not available here."),
-    "other": ("登录没有完成，请再试一次。", "Sign-in did not finish. Please try again."),
-}
 
 
 def safe_next_path(value: str | None) -> str:
@@ -282,6 +255,11 @@ class OAuthLoginService:
                 self._pending.popitem(last=False)
         return address
 
+    def outside_providers(self) -> list[tuple[str, str]]:
+        """The (name, display name) of every outside account people can sign in with now."""
+        return [(name, provider.display_name) for name, provider in self.providers.items()
+                if provider.configured() and name != LocalTestIdentityProvider.name]
+
     def take_pending(self, state: str, *, provider_name: str, browser: str) -> _PendingSignIn:
         """Spend the state. A state replayed, expired, or carried into another browser is refused."""
         with self._lock:
@@ -388,79 +366,14 @@ class OAuthLoginService:
 
 def _render_login_html(service: OAuthLoginService, request: Request, *, next_path: str, error: str = "") -> str:
     """The sign-in page. ``error`` is an error code; the page has the sentence for it."""
-    e = html.escape
-    zh, en = _ERROR_TEXT.get(error, _ERROR_TEXT["other"]) if error else ("", "")
-    error_msg = zh if negotiate(request) == "zh" else en
-    safe_next = safe_next_path(next_path)
-    err_html = f'<p role="alert" class="err">{e(error_msg)}</p>' if error_msg else ""
-    local = service.providers.get("dev_local")
-    local_block = ""
-    if local and local.configured():
-        local_block = f"""
-        <section class="card local-card">
-          <h2>本机联调测试身份（127.0.0.1 专用）</h2>
-          <p class="muted">走完整 OAuth state + PKCE + 签名会话 Cookie 通路，不依赖公网域名与第三方应用。不同账号的数据按 <code>owner_id</code> 严格隔离。</p>
-          <div class="quick-row">
-            <form method="post" action="/auth/oauth/dev_local/start">
-              <input type="hidden" name="next" value="{e(safe_next)}">
-              <input type="hidden" name="account_id" value="alice">
-              <input type="hidden" name="display_name" value="Alice (测试账号 A)">
-              <button type="submit" class="btn primary" data-test-login="alice">以 Alice 登录（测试账号 A）</button>
-            </form>
-            <form method="post" action="/auth/oauth/dev_local/start">
-              <input type="hidden" name="next" value="{e(safe_next)}">
-              <input type="hidden" name="account_id" value="bob">
-              <input type="hidden" name="display_name" value="Bob (测试账号 B)">
-              <button type="submit" class="btn secondary" data-test-login="bob">以 Bob 登录（测试账号 B）</button>
-            </form>
-          </div>
-          <form method="post" action="/auth/oauth/dev_local/start" class="custom-form">
-            <input type="hidden" name="next" value="{e(safe_next)}">
-            <label>或输入自定义测试账号 ID（字母/数字）
-              <input name="account_id" pattern="[a-z0-9][a-z0-9._-]*" placeholder="demo-traveler" required>
-            </label>
-            <label>显示名
-              <input name="display_name" placeholder="测试旅伴">
-            </label>
-            <button type="submit" class="btn">测试身份登录</button>
-          </form>
-        </section>"""
-
-    ext_rows = []
-    for key in ("github", "google", "wechat_open"):
-        p = service.providers.get(key)
-        if not p:
-            continue
-        if p.configured():
-            ext_rows.append(
-                f'<li><a class="btn" href="/auth/oauth/{e(p.name)}/start?{urlencode({"next": safe_next})}">'
-                f'使用 {e(p.display_name)} 登录</a></li>'
-            )
-        else:
-            ext_rows.append(
-                f'<li class="disabled"><strong>{e(p.display_name)}</strong>'
-                f'<span class="muted"> — {e(p.status_note())}</span></li>'
-            )
-
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>登录 · TripWright 独立云工作台</title>
-<style>
-*{{box-sizing:border-box}}body{{margin:0;background:#f5f3ee;color:#1f3a52;font:16px/1.6 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}}
-main{{max-width:640px;margin:6vh auto;padding:20px}}h1{{margin:0 0 8px;font-size:28px}}h2{{margin:0 0 8px;font-size:18px}}
-.card{{background:#fff;border:1px solid #ddd7cc;border-radius:12px;padding:20px;margin:16px 0}}
-.muted{{color:#5a6a78;font-size:14px}}.err{{background:#fef3f2;color:#b42318;border:1px solid #fecdca;padding:10px 12px;border-radius:8px}}
-.quick-row{{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}}.custom-form{{display:grid;gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid #eee7dc}}
-label{{display:grid;gap:4px;font-size:14px;font-weight:600}}input{{padding:10px 12px;border:1px solid #cfc7ba;border-radius:8px;font:inherit}}
-.btn{{display:inline-block;padding:10px 16px;border-radius:8px;border:1px solid #1f3a52;background:#fff;color:#1f3a52;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}}
-.btn.primary{{background:#1f3a52;color:#fff}}.btn.secondary{{background:#eaf1f4}}
-ul{{list-style:none;padding:0;margin:10px 0;display:grid;gap:8px}}li.disabled{{padding:10px 12px;border-radius:8px;background:#f8f6f2;border:1px dashed #d5cdc0;font-size:14px}}
-</style></head><body><main>
-<h1>TripWright 登录</h1>
-<p class="muted">登录后仅可查看和编辑本人创建的私有行程与交互画布（阶段 7 账户隔离底座）。</p>
-{err_html}{local_block}
-<section class="card"><h2>第三方 OAuth 登录（待绑定凭据）</h2><ul>{''.join(ext_rows)}</ul></section>
-</main></body></html>"""
+    query = urlencode({"next": safe_next_path(next_path)})
+    return pages.render_login(
+        pages.Frame(negotiate(request), {lang: f"/auth/login?{query}&lang={lang}" for lang in LANGUAGES}, can_sign_in=True),
+        providers=service.outside_providers(),
+        next_path=safe_next_path(next_path),
+        error=error,
+        test_accounts=LocalTestIdentityProvider.name in service.providers,
+    )
 
 
 def build_browser_auth_routes(service: OAuthLoginService, *, limited: Callable[..., Any]) -> list[Route]:

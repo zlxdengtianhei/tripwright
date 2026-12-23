@@ -152,10 +152,10 @@ def test_real_compiler_ledger_graph_and_registry(workspace, tmp_path):
         graph = result.catalog[base + "-evidence"].render_ir["evidenceGraph"]
         assert graph["summary"]["satisfied_requirements"] == 1
         assert graph["summary"]["open_gaps"] == 1
-        outputs = [result.landing_html, json.dumps(snapshot, ensure_ascii=False)]
+        outputs = [*result.landing_html.values(), json.dumps(snapshot, ensure_ascii=False)]
         for slug, page in result.catalog.items():
             assert SLUG_RE.fullmatch(slug)
-            assert "/t/" + slug in result.landing_html
+            assert "/t/" + slug in result.landing_html["zh"]
             assert not page.render_ir["degraded"]
             outputs.extend([registry.resolve(slug).html_content, json.dumps(page.render_ir, ensure_ascii=False)])
         for body in outputs:
@@ -210,7 +210,8 @@ def test_version_meta_and_long_day_block_preserved(workspace, tmp_path):
         result = load_workspace_preview(workspace, store, ShortLinkRegistry(), CopyBridge())
         assert result.trip_meta["version"] == 2
         assert result.trip_meta["version_label"] == "V2"
-        assert "V2" in result.landing_html
+        assert "V2" in result.landing_html["zh"]
+        assert "Day by day" in result.landing_html["en"] and "每日行程" not in result.landing_html["en"]
         sched_json = json.dumps(result.catalog[result.trip_id + "-schedule"].render_ir, ensure_ascii=False)
         assert "官方票务窗口购买当天往返车票" in sched_json
         assert "回程末班车 17:45" in sched_json

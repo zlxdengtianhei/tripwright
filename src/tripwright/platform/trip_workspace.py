@@ -10,7 +10,6 @@ Zero edits to core hot zones (query.py, service.py, storage.py, adapters/mcp.py)
 from __future__ import annotations
 
 import copy
-import html
 import json
 import re
 import secrets
@@ -34,6 +33,7 @@ from tripwright.genui.compiler import CompiledPage, compile_pagedoc
 from tripwright.genui.evidence_graph import build_evidence_graph
 from tripwright.genui.guard import GuardResult, PriceLedger, find_bare_price_literal
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers
+from tripwright.platform.pages.text import day_label
 from tripwright.ports.storage import StoragePort
 from tripwright.service import Tripwright
 from tripwright.site.islands import render_canvas_pages
@@ -59,6 +59,37 @@ def _safe_slug(text: str, fallback: str = "trip") -> str:
     cleaned = re.sub(r"-{2,}", "-", cleaned)[:28].strip("-")
     suffix = secrets.token_hex(3)
     return f"{cleaned or fallback}-{suffix}"
+
+
+# What the service itself writes into a trip, as (Chinese, English). The traveler's own words are never translated.
+_WORDS = {
+    "traveler": ("我", "Me"),
+    "plan": ("主方案", "Main plan"),
+    "created": ("新建行程：{title}（{start} 至 {end}）", "New trip: {title} ({start} to {end})"),
+    "removed": ("去掉这条安排：{what}", "Remove this from the plan: {what}"),
+    "schedule": ("每日行程", "Day by day"),
+    "schedule.summary": ("和当前这一版行程一致。", "Matches the current version of the trip."),
+    "column.area": ("地区", "Area"),
+    "column.theme": ("主题", "Theme"),
+    "column.detail": ("安排", "Plan"),
+    "open": ("还没有安排", "Nothing planned yet"),
+    "evidence": ("要求与出处", "Requests and sources"),
+    "evidence.summary": ("每条要求用在哪里，每个事实从哪里来。", "Where each request is met, and where each fact comes from."),
+    "evidence.block": ("逐条对照", "Line by line"),
+}
+
+
+def _word(key: str, lang: str, **values: Any) -> str:
+    return _WORDS[key][0 if lang == "zh" else 1].format(**values)
+
+
+def _both(key: str) -> dict[str, str]:
+    return dict(zip(("zh", "en"), _WORDS[key], strict=True))
+
+
+def _page_slug(trip_id: str, page: str) -> str:
+    """Address of one of the trip's own pages: at most 32 characters, keeping the unique end of the trip id."""
+    return f"{re.sub('[^a-z0-9]+', '-', trip_id)[-(31 - len(page)):].strip('-')}-{page}"
 
 
 def _clean_text_for_canvas(value: str) -> str:
@@ -250,47 +281,25 @@ def _build_initial_plan(
     areas: list[str],
     traveler_name: str,
     initial_note: str,
+    lang: str,
 ) -> dict[str, Any]:
-    dates = _date_range(start, end)
-    clean_areas = [a.strip() for a in areas if isinstance(a, str) and a.strip()] or ["市中心"]
-    primary_area = clean_areas[0]
-    days: list[dict[str, Any]] = []
-    for idx, d in enumerate(dates, 1):
-        block_text = (
-            initial_note.strip()
-            if idx == 1 and initial_note.strip()
-            else f"第 {idx} 天：探索 {primary_area} 并安排核心活动"
-        )
-        days.append(
-            {
-                "date": d,
-                "title": f"第 {idx} 天 · {primary_area}",
-                "area": primary_area,
-                "notes": None,
-                "plans": [
-                    {
-                        "id": f"P{idx}",
-                        "name": "主方案",
-                        "note": None,
-                        "tracks": [
-                            {
-                                "subject": ["p1"],
-                                "blocks": [
-                                    {
-                                        "id": f"d{idx}b1",
-                                        "start": "09:30",
-                                        "end": "12:00",
-                                        "kind": "visit",
-                                        "text": block_text,
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ],
-                "anchors": [],
-            }
-        )
+    """An empty plan. A day must have a title and an area: until the traveler gives one, they repeat the date and the
+    trip's name, which read the same in every language."""
+    clean_areas = [a.strip() for a in areas if isinstance(a, str) and a.strip()] or [title]
+    note = initial_note.strip()
+    first = [{"id": "d1b1", "start": "09:30", "end": "12:00", "kind": "visit", "text": note}] if note else []
+    days = [
+        {
+            "date": day,
+            "title": day,
+            "area": clean_areas[0],
+            "notes": None,
+            "plans": [{"id": f"P{number}", "name": _word("plan", lang), "note": None,
+                       "tracks": [{"subject": ["p1"], "blocks": first if number == 1 else []}]}],
+            "anchors": [],
+        }
+        for number, day in enumerate(_date_range(start, end), 1)
+    ]
     return {
         "id": trip_id,
         "title": title,
@@ -298,7 +307,7 @@ def _build_initial_plan(
         "end": end,
         "timezone": "Europe/Stockholm",
         "areas": clean_areas,
-        "people": [{"id": "p1", "name": traveler_name.strip() or "旅伴"}],
+        "people": [{"id": "p1", "name": traveler_name.strip() or _word("traveler", lang)}],
         "default_pace": "relaxed",
         "budgets": {},
         "places": [],
@@ -308,6 +317,9 @@ def _build_initial_plan(
 
 
 def _schedule_canvas_doc(trip_id: str, plan: dict[str, Any]) -> dict[str, Any]:
+    def given(value: Any, placeholder: Any) -> str:
+        return "—" if not value or value == placeholder else _clean_text_for_canvas(str(value))
+
     rows = []
     for i, day in enumerate(plan.get("days") or []):
         blocks = []
@@ -321,120 +333,121 @@ def _schedule_canvas_doc(trip_id: str, plan: dict[str, Any]) -> dict[str, Any]:
         rows.append(
             {
                 "id": f"row{i}",
-                "label": str(day.get("date") or f"Day {i+1}"),
+                "label": {lang: day_label(day.get("date"), lang) or f"Day {i + 1}" for lang in ("zh", "en")},
                 "cells": {
-                    "area": _clean_text_for_canvas(str(day.get("area") or "—")),
-                    "theme": _clean_text_for_canvas(str(day.get("title") or "当日安排")),
-                    "detail": " → ".join(blocks) or "待安排",
+                    "area": given(day.get("area"), plan.get("title")),
+                    "theme": given(day.get("title"), day.get("date")),
+                    "detail": " → ".join(blocks) or {"text": _both("open")},
                 },
             }
         )
+    columns = [key for key in ("area", "theme", "detail") if any(row["cells"][key] != "—" for row in rows)]
+    for row in rows:
+        row["cells"] = {key: row["cells"][key] for key in columns}
     return {
-        "slug": f"{trip_id}-schedule"[:40],
+        "slug": _page_slug(trip_id, "schedule"),
         "kind": "topic",
-        "title": "每日行程",
-        "summary": "与云端 Tripwright 核心版本实时同步的逐日行程表。",
+        "title": _both("schedule"),
+        "summary": _both("schedule.summary"),
         "pin_nav": True,
         "blocks": [
             {
                 "type": "comparison_table",
-                "title": _clean_text_for_canvas(str(plan.get("title") or "逐日安排")),
-                "columns": [
-                    {"key": "area", "label": "区域"},
-                    {"key": "theme", "label": "主题"},
-                    {"key": "detail", "label": "行程要点"},
-                ],
+                "title": _clean_text_for_canvas(str(plan.get("title") or "—")),
+                "columns": [{"key": key, "label": _both(f"column.{key}")} for key in columns],
                 "rows": rows,
             }
         ],
     }
 
 
-def _extract_edit_plan(
-    plan: dict[str, Any],
-    *,
-    instruction: str,
-    day_date: str | None = None,
-    new_title: str | None = None,
-    add_block_text: str | None = None,
-    block_start: str | None = None,
-    add_requirement: str | None = None,
-    topic_title: str | None = None,
-    topic_body: str | None = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Deterministically apply a user's AI-edit instruction onto a target day, ledger item, and canvas list."""
+def _minutes(clock: str) -> int:
+    match = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", clock)
+    if match is None:
+        raise WorkspaceError("block_start must be HH:MM", code="invalid_time", status_code=400)
+    return int(match[1]) * 60 + int(match[2])
+
+
+def _target_day(plan: dict[str, Any], day_date: str | None, instruction: str) -> dict[str, Any]:
     days = plan.get("days") or []
     if not days:
         raise WorkspaceError("Trip has no days to edit", code="empty_plan", status_code=400)
-    target_day = None
     if day_date:
-        target_day = next((d for d in days if d.get("date") == day_date), None)
-        if target_day is None:
-            raise WorkspaceError(f"Unknown day_date: {day_date}", code="invalid_day", status_code=400)
-    else:
-        m_day = re.search(r"第\s*(\d+)\s*天|day\s*(\d+)", instruction, re.I)
-        if m_day:
-            idx = int(m_day.group(1) or m_day.group(2)) - 1
-            if 0 <= idx < len(days):
-                target_day = days[idx]
-        if target_day is None:
-            target_day = days[0]
+        for day in days:
+            if day.get("date") == day_date:
+                return day
+        raise WorkspaceError(f"Unknown day_date: {day_date}", code="invalid_day", status_code=400)
+    named = re.search(r"第\s*(\d+)\s*天|day\s*(\d+)", instruction, re.I)
+    index = int(named[1] or named[2]) - 1 if named else 0
+    return days[index] if 0 <= index < len(days) else days[0]
 
-    patched_day = copy.deepcopy(target_day)
-    clean_instr = _clean_text_for_canvas(instruction)
+
+def _with_block(
+    day: dict[str, Any], *, instruction: str, new_title: str | None, text: str | None, start: str | None, lang: str,
+) -> dict[str, Any]:
+    """The day with the traveler's sentence added as written, in time order. No model reads it."""
+    day = copy.deepcopy(day)
     if new_title and new_title.strip():
-        patched_day["title"] = new_title.strip()[:90]
-    else:
-        m_title = re.search(r"(?:改成|改为|调整为|换成)\s*([^，。；\n]{2,40})", instruction)
-        if m_title:
-            patched_day["title"] = m_title.group(1).strip()
-        elif not add_block_text:
-            patched_day["title"] = f"{patched_day.get('title') or '行程'}（已按 AI 建议调整）"
-
-    plans_list = patched_day.get("plans") or []
-    if not plans_list:
-        plans_list = [{"id": "P1", "name": "主方案", "note": None, "tracks": [{"subject": ["p1"], "blocks": []}]}]
-        patched_day["plans"] = plans_list
-    tracks = plans_list[0].get("tracks") or [{"subject": ["p1"], "blocks": []}]
-    plans_list[0]["tracks"] = tracks
-    blocks = list(tracks[0].get("blocks") or [])
-    new_block_text = (add_block_text or "").strip() or f"AI 调整：{clean_instr[:140]}"
-    blocks.append(
-        {
-            "id": f"ai{secrets.token_hex(3)}",
-            "start": (block_start or "14:00").strip()[:5],
-            "end": "16:30",
-            "kind": "visit",
-            "text": new_block_text,
-        }
+        day["title"] = new_title.strip()[:90]
+    elif not text and (named := re.search(r"(?:改成|改为|调整为|换成)\s*([^，。；\n]{2,40})", instruction)):
+        day["title"] = named[1].strip()
+    if not day.get("plans"):
+        day["plans"] = [{"id": "P1", "name": _word("plan", lang), "note": None, "tracks": []}]
+    tracks = day["plans"][0].get("tracks") or [{"subject": ["p1"], "blocks": []}]
+    day["plans"][0]["tracks"] = tracks
+    begins = _minutes(start or "14:00")
+    ends = min(begins + 90, 23 * 60 + 59)
+    if ends <= begins:
+        raise WorkspaceError("block_start is too late in the day", code="invalid_time", status_code=400)
+    tracks[0]["blocks"] = sorted(
+        [*(tracks[0].get("blocks") or []), {
+            "id": f"add{secrets.token_hex(3)}", "start": f"{begins // 60:02}:{begins % 60:02}", "end": f"{ends // 60:02}:{ends % 60:02}",
+            "kind": "visit", "text": (text or instruction).strip()[:300],
+        }],
+        key=lambda block: str(block.get("start") or ""),
     )
-    tracks[0]["blocks"] = blocks
+    return day
 
-    # Rebuild full plan copy so schedule canvas reflects the newly edited day immediately.
-    next_plan = copy.deepcopy(plan)
-    next_plan["days"] = [patched_day if d.get("date") == patched_day.get("date") else d for d in days]
-    canvases: list[dict[str, Any]] = [_schedule_canvas_doc(str(plan.get("id") or "trip"), next_plan)]
 
-    if (topic_title and topic_title.strip()) or re.search(r"专题页|比对页|页面|汇总|抱石|滑雪", instruction):
-        t_title = (topic_title or "").strip() or "AI 专题建议"
-        t_body = _clean_text_for_canvas((topic_body or "").strip() or f"根据指令「{clean_instr}」生成的专属专题说明。")
-        t_slug = f"{plan.get('id', 'trip')}-ai-topic"[:40]
-        canvases.append(
-            {
-                "slug": t_slug,
-                "kind": "topic",
-                "title": t_title,
-                "summary": f"随行程更新自动生成的专题页（{patched_day.get('date')}）。",
-                "pin_nav": True,
-                "blocks": [{"type": "markdown_note", "title": t_title, "body": t_body}],
-            }
-        )
+def _without_block(plan: dict[str, Any], block_id: str) -> tuple[dict[str, Any], str]:
+    """The day that held the block, without it, and what the block said."""
+    for day in copy.deepcopy(plan.get("days") or []):
+        holders = [(day, "anchors"), *((track, "blocks") for option in (day.get("plans") or [])[:1] for track in option.get("tracks") or [])]
+        for holder, name in holders:
+            for entry in holder.get(name) or []:
+                if entry.get("id") == block_id:
+                    holder[name].remove(entry)
+                    return day, str(entry.get("text") or entry.get("place") or block_id)
+    raise WorkspaceError("Unknown block", code="invalid_block", status_code=400)
 
-    req_items: list[dict[str, Any]] = []
-    req_text = (add_requirement or "").strip()
-    if req_text:
-        req_items.append({"text": req_text, "quote": req_text})
-    return patched_day, canvases, req_items
+
+def _topic_canvas(plan: dict[str, Any], title: str, body: str) -> dict[str, Any]:
+    return {
+        "slug": _page_slug(str(plan.get("id") or "trip"), "ai-topic"),
+        "kind": "topic",
+        "title": title,
+        "pin_nav": True,
+        "blocks": [{"type": "markdown_note", "title": title, "body": _clean_text_for_canvas(body)}],
+    }
+
+
+def _recorded(wants: list[str], turn: dict[str, Any]) -> dict[str, Any] | None:
+    """The traveler's requests as ledger items, each quoting the message it came from."""
+    event_id = (turn.get("receipt") or {}).get("event_id")
+    if not wants or not event_id:
+        return None
+    return {"items": [
+        {
+            "kind": "preference",
+            "key": f"pref_{secrets.token_hex(3)}",
+            "text": want,
+            "quote": want,
+            "subject": ["*"],
+            "strength": "prefer",
+            "source": {"event": event_id, "basis": "user_explicit"},
+        }
+        for want in wants
+    ]}
 
 
 class CloudTripWorkspace:
@@ -491,13 +504,16 @@ class CloudTripWorkspace:
         start: str = "2027-02-08",
         end: str = "2027-02-10",
         areas: list[str] | None = None,
-        traveler_name: str = "旅伴",
+        traveler_name: str = "",
         initial_note: str = "",
+        requirements: list[str] | None = None,
+        lang: str = "zh",
     ) -> dict[str, Any]:
         clean_title = (title or "").strip()[:90]
         if not clean_title:
             raise WorkspaceError("title is required", code="invalid_title", status_code=400)
-        if scan_text(clean_title + "\n" + (initial_note or ""), Policy(blocks=PUBLIC_BLOCKS)):
+        wants = [text.strip()[:300] for text in requirements or [] if text.strip()][:20]
+        if scan_text("\n".join([clean_title, initial_note or "", *wants, *(areas or [])]), Policy(blocks=PUBLIC_BLOCKS)):
             raise WorkspaceError("Input blocked by privacy policy", code="privacy_blocked", status_code=422)
         if trip_id:
             tid = trip_id.strip().lower()
@@ -513,20 +529,22 @@ class CloudTripWorkspace:
             title=clean_title,
             start=start,
             end=end,
-            areas=areas or ["市中心"],
+            areas=areas or [],
             traveler_name=traveler_name,
-            initial_note=initial_note,
+            initial_note=initial_note or "",
+            lang=lang,
         )
         schedule_canvas = _schedule_canvas_doc(tid, plan)
         owner = self._tenant_key(user_id, tid)
         with self._lock:
-            t = handle_turn(self.service, owner, f"新建行程：{clean_title}（{start} 至 {end}）")
+            t = handle_turn(self.service, owner, "\n".join([_word("created", lang, title=clean_title, start=start, end=end), *wants]))
             p = handle_propose(
                 self.service,
                 owner,
                 ctx_id=t["ctx_id"],
                 base_version=t.get("base_version", 0),
                 plan=plan,
+                changes=_recorded(wants, t),
                 canvases=[schedule_canvas],
             )
             if not p.get("draft_id") or p.get("refusals"):
@@ -546,7 +564,7 @@ class CloudTripWorkspace:
         user_id: str,
         trip_id: str,
         *,
-        instruction: str,
+        instruction: str | None = None,
         day_date: str | None = None,
         new_title: str | None = None,
         add_block_text: str | None = None,
@@ -554,12 +572,16 @@ class CloudTripWorkspace:
         add_requirement: str | None = None,
         topic_title: str | None = None,
         topic_body: str | None = None,
+        remove_block: str | None = None,
+        lang: str = "zh",
     ) -> dict[str, Any]:
+        """Add one line to a day, record a request, or remove a line, and commit that as a new version."""
         rec = self._require_trip(user_id, trip_id)
-        instr = (instruction or "").strip()
-        if not instr or len(instr) > 1000:
+        want = (add_requirement or "").strip()
+        sentence = (instruction or "").strip() or (add_block_text or "").strip()
+        if not (sentence or want or remove_block) or len(sentence) > 1000:
             raise WorkspaceError("instruction must be 1..1000 chars", code="invalid_instruction", status_code=400)
-        joined = "\n".join(filter(None, [instr, new_title, add_block_text, add_requirement, topic_title, topic_body]))
+        joined = "\n".join(filter(None, [sentence, new_title, add_block_text, want, topic_title, topic_body]))
         if scan_text(joined, Policy(blocks=PUBLIC_BLOCKS)):
             raise WorkspaceError("Edit blocked by privacy policy", code="privacy_blocked", status_code=422)
 
@@ -570,44 +592,28 @@ class CloudTripWorkspace:
             if not plan:
                 raise WorkspaceError("Trip has no committed plan yet", code="empty_plan", status_code=400)
             prev_ver = int(before.get("number") or 0)
-            req_clean = (add_requirement or "").strip()
-            turn_text = instr if not req_clean or req_clean in instr else f"{instr}\n需求：{req_clean}"
-            t = handle_turn(self.service, owner, turn_text)
-            event_id = (t.get("receipt") or {}).get("event_id") or ""
-            patched_day, canvases, req_items = _extract_edit_plan(
-                plan,
-                instruction=instr,
-                day_date=day_date,
-                new_title=new_title,
-                add_block_text=add_block_text,
-                block_start=block_start,
-                add_requirement=add_requirement,
-                topic_title=topic_title,
-                topic_body=topic_body,
-            )
-            changes = None
-            if req_items and event_id:
-                changes = {
-                    "items": [
-                        {
-                            "kind": "preference",
-                            "key": f"pref_{secrets.token_hex(3)}",
-                            "text": item["text"],
-                            "quote": item["quote"],
-                            "subject": ["*"],
-                            "strength": "prefer",
-                            "source": {"event": event_id, "basis": "user_explicit"},
-                        }
-                        for item in req_items
-                    ]
-                }
+            day = None
+            said = "\n".join(filter(None, [sentence, want if want not in sentence else ""]))
+            if remove_block:
+                day, removed = _without_block(plan, remove_block)
+                said = _word("removed", lang, what=removed)
+            elif sentence:
+                day = _with_block(_target_day(plan, day_date, sentence), instruction=sentence, new_title=new_title,
+                                  text=add_block_text, start=block_start, lang=lang)
+            canvases = None
+            if day is not None:
+                next_plan = {**plan, "days": [day if d.get("date") == day["date"] else d for d in plan["days"]]}
+                canvases = [_schedule_canvas_doc(str(plan.get("id") or "trip"), next_plan)]
+                if topic_title and topic_title.strip():
+                    canvases.append(_topic_canvas(plan, topic_title.strip(), (topic_body or "").strip() or sentence))
+            t = handle_turn(self.service, owner, said)
             p = handle_propose(
                 self.service,
                 owner,
                 ctx_id=t["ctx_id"],
                 base_version=t.get("base_version", prev_ver),
-                days=[patched_day],
-                changes=changes,
+                days=[day] if day is not None else None,
+                changes=_recorded([want] if want else [], t),
                 canvases=canvases,
             )
             if not p.get("draft_id") or p.get("refusals"):
@@ -647,16 +653,17 @@ class CloudTripWorkspace:
             "decisions": self.store.all("decisions", owner),
             "evidence": self.store.all("evidence", owner),
             "pending_checks": self.store.all("pending_checks", owner),
+            "usages": cur.get("usages") or [],
         }
         graph = build_evidence_graph(snapshot)
-        slug = f"{trip_id}-evidence"[:40]
+        slug = _page_slug(trip_id, "evidence")
         doc = {
             "slug": slug,
             "kind": "graph",
-            "title": "需求与证据",
-            "summary": "来自核心账本与计划版本的实时图谱视图。",
+            "title": _both("evidence"),
+            "summary": _both("evidence.summary"),
             "pin_nav": True,
-            "blocks": [{"type": "evidence_graph", "title": "核验与需求图谱", "graph": graph}],
+            "blocks": [{"type": "evidence_graph", "title": _both("evidence.block"), "graph": graph}],
         }
         compiled = compile_pagedoc(doc, PriceLedger.from_trip_snapshot(snapshot), trip_snapshot=snapshot, trip_id=trip_id)
         return {
@@ -714,6 +721,8 @@ class CloudTripWorkspace:
             "version_id": cur.get("id"),
             "plan": plan,
             "items": items,
+            "usages": cur.get("usages") or [],
+            "pending_checks": [c for c in self.store.all("pending_checks", owner) if c.get("status") == "open"],
             "canvases": [
                 {
                     "slug": c["slug"],
@@ -941,106 +950,3 @@ class CloudTripWorkspace:
                         workspace.index.touch(claims.user_id, trip_id, title=plan.get("title"))
 
         return UnifiedProtectedMCP()
-
-
-def render_dashboard_html(user: dict[str, Any], trips: list[dict[str, Any]]) -> str:
-    e = html.escape
-    cards = []
-    for t in trips:
-        cards.append(
-            f'<article class="trip-card"><h3><a href="/trips/{e(t["trip_id"])}">{e(t["title"])}</a></h3>'
-            f'<p class="muted">版本 <strong>V{int(t.get("version", 0))}</strong> · '
-            f'{e(str(t.get("start") or ""))} – {e(str(t.get("end") or ""))} · '
-            f'共 {int(t.get("days_count", 0))} 天 · ID <code>{e(t["trip_id"])}</code></p>'
-            f'<div class="links"><a class="btn primary" href="/trips/{e(t["trip_id"])}">打开行程与 AI 修改</a>'
-            f'<a class="btn" href="/app/?trip={e(t["trip_id"])}">互动壳视图</a></div></article>'
-        )
-    trips_html = "".join(cards) or '<p class="muted">还没有私有行程，先在下方新建一个吧。</p>'
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>我的行程 · TripWright</title>
-<style>
-*{{box-sizing:border-box}}body{{margin:0;background:#f5f3ee;color:#1f3a52;font:16px/1.6 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}}
-main{{max-width:880px;margin:0 auto;padding:20px}}header{{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px}}
-.card,.trip-card{{background:#fff;border:1px solid #ddd7cc;border-radius:12px;padding:20px;margin:14px 0}}
-.muted{{color:#5a6a78;font-size:14px}}.links{{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}}
-form.create{{display:grid;gap:12px}}.row2{{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}}
-label{{display:grid;gap:4px;font-size:14px;font-weight:600}}input,textarea{{width:100%;padding:10px 12px;border:1px solid #cfc7ba;border-radius:8px;font:inherit}}
-.btn{{display:inline-block;padding:9px 15px;border-radius:8px;border:1px solid #1f3a52;background:#fff;color:#1f3a52;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}}
-.btn.primary{{background:#1f3a52;color:#fff}}
-</style></head><body><main>
-<header>
-  <div><strong>TripWright 独立云工作台</strong> · <span data-current-user="{e(user['user_id'])}">{e(user['display_name'])}</span></div>
-  <form method="post" action="/auth/logout"><button type="submit" class="btn">退出登录</button></form>
-</header>
-<section><h2>我的私有行程（仅当前账号可见）</h2>{trips_html}</section>
-<section class="card">
-  <h2>新建行程</h2>
-  <form class="create" method="post" action="/trips/new" data-create-trip-form="1">
-    <label>行程标题<input name="title" placeholder="例如：阿尔卑斯冬日三日行" required></label>
-    <div class="row2">
-      <label>开始日期<input name="start" type="date" value="2027-02-08" required></label>
-      <label>结束日期<input name="end" type="date" value="2027-02-10" required></label>
-    </div>
-    <div class="row2">
-      <label>区域（逗号分隔）<input name="areas" value="维也纳, 阿尔卑斯"></label>
-      <label>旅伴称呼<input name="traveler_name" value="{e(user['display_name'])}"></label>
-    </div>
-    <label>首日初步想法（可选）<textarea name="initial_note" rows="2" placeholder="例如：上午抵达，下午市区散步"></textarea></label>
-    <div><button type="submit" class="btn primary">创建行程（写入核心引擎 V1）</button></div>
-  </form>
-</section>
-</main></body></html>"""
-
-
-def render_trip_detail_html(user: dict[str, Any], detail: dict[str, Any]) -> str:
-    e = html.escape
-    plan = detail.get("plan") or {}
-    days_html = []
-    for d in plan.get("days") or []:
-        blks = []
-        for p in (d.get("plans") or [])[:1]:
-            for tr in p.get("tracks") or []:
-                for b in tr.get("blocks") or []:
-                    blks.append(f'<li><code>{e(str(b.get("start") or ""))}</code> {e(str(b.get("text") or ""))}</li>')
-        days_html.append(
-            f'<article class="day"><h3>{e(str(d.get("date") or ""))} · {e(str(d.get("title") or ""))}</h3>'
-            f'<ul>{"".join(blks) or "<li>待安排</li>"}</ul></article>'
-        )
-    req_html = "".join(f'<li>{e(str(i.get("text") or ""))}</li>' for i in detail.get("items") or [])
-    cv_html = "".join(
-        f'<a class="btn" href="{e(c["hosted_path"])}">{e(str((c.get("title") or {}).get("zh") or c["slug"]))}</a>'
-        for c in detail.get("canvases") or []
-    )
-    tid = detail["trip_id"]
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{e(detail['title'])} · V{int(detail['version'])} · TripWright</title>
-<style>
-*{{box-sizing:border-box}}body{{margin:0;background:#f5f3ee;color:#1f3a52;font:16px/1.6 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}}
-main{{max-width:880px;margin:0 auto;padding:20px}}header{{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}}
-.card,.day{{background:#fff;border:1px solid #ddd7cc;border-radius:12px;padding:18px;margin:12px 0}}
-.muted{{color:#5a6a78;font-size:14px}}.links{{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}}
-form.edit{{display:grid;gap:10px}}label{{display:grid;gap:4px;font-size:14px;font-weight:600}}
-input,textarea{{width:100%;padding:10px 12px;border:1px solid #cfc7ba;border-radius:8px;font:inherit}}
-.btn{{display:inline-block;padding:9px 15px;border-radius:8px;border:1px solid #1f3a52;background:#fff;color:#1f3a52;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}}
-.btn.primary{{background:#1f3a52;color:#fff}}ul{{margin:8px 0 0;padding-left:20px}}
-</style></head><body><main>
-<header>
-  <div><a href="/">← 返回我的行程</a> · <strong>{e(user['display_name'])}</strong></div>
-  <form method="post" action="/auth/logout"><button type="submit" class="btn">退出登录</button></form>
-</header>
-<h1>{e(detail['title'])}</h1>
-<p class="muted">当前版本：<strong data-trip-version="V{int(detail['version'])}">V{int(detail['version'])}</strong> · 行程 ID <code>{e(tid)}</code> · <code>{e(str(plan.get('start') or ''))} – {e(str(plan.get('end') or ''))}</code></p>
-<div class="links">{cv_html}<a class="btn primary" href="/app/?trip={e(tid)}">打开互动壳 /app/</a></div>
-<section class="card">
-  <h2>AI 修改行程（经核心引擎 turn → propose → commit 升版本）</h2>
-  <form class="edit" method="post" action="/trips/{e(tid)}/ai-edit" data-ai-edit-form="1">
-    <label>告诉 AI 你想怎么改<textarea name="instruction" rows="2" placeholder="例如：把第 1 天改成上午室内抱石热身，并生成抱石专题页" required></textarea></label>
-    <label>新增行程偏好/约束（可选）<input name="add_requirement" placeholder="例如：每天不要早于 9 点出发"></label>
-    <div><button type="submit" class="btn primary">执行 AI 修改并提交新版本</button></div>
-  </form>
-</section>
-<section><h2>当前日程（V{int(detail['version'])}）</h2>{''.join(days_html)}</section>
-{f'<section class="card"><h2>已记录偏好与约束</h2><ul>{req_html}</ul></section>' if req_html else ''}
-</main></body></html>"""

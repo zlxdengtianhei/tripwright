@@ -147,9 +147,9 @@
 <section id="where">
   <div class="wrap">
     <div class="kicker"><span class="zh">怎样连接</span><span class="en">Connect</span></div>
-    <h2><span class="zh">自己部署一份，再接进你的 App。</span><span class="en">Run your own copy. Add it to your app.</span></h2>
-    <p class="lede zh">没有公共服务，也不开放注册：每人自己部署一份，只给自己用。</p>
-    <p class="lede en">There is no public service and no signup. Each person runs their own copy, for themselves.</p>
+    <h2><span class="zh">用现成的网站，或者自己部署一份。</span><span class="en">Use the website, or run your own copy.</span></h2>
+    <p class="lede zh">在 <a href="https://trip.guiming.net/">trip.guiming.net</a> 登录，建一趟行程，再把 <code>https://trip.guiming.net/mcp</code> 加进你的 AI 应用。想把行程放在自己的机器上，就照下面三步自己部署。</p>
+    <p class="lede en">Sign in at <a href="https://trip.guiming.net/">trip.guiming.net</a>, create a trip, then add <code>https://trip.guiming.net/mcp</code> to your AI app. To keep the trips on your own machine, deploy a copy with the three steps below.</p>
     <ol class="zh">
       <li><b>起服务：</b>用 Docker（自己的电脑或任意一台机器）或 Railway。服务会生成一串密钥，连接器地址形如 <code>https://&lt;你的域名&gt;/mcp/&lt;密钥&gt;</code>。这个地址就是登录凭据，拿到它的人能读写你的行程。</li>
       <li><b>连 GitHub 私有仓</b>存行程。这一步可以不做；不做时，行程存在部署里的本地 Git 仓，备份要自己做。</li>

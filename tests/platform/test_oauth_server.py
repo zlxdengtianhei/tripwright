@@ -383,7 +383,10 @@ def test_second_sign_in_can_be_added_but_never_taken_from_another_account(site):
     assert browser.get("/auth/oauth/google/start", params={"link": "1"}).url.path == "/auth/login"
     assert browser.post("/auth/oauth/google/start", data={"link": "1"},
                         headers={"Origin": "https://evil.example"}).status_code == 403
+    offered = re.findall(r'action="(/auth/oauth/[^"]+/start)"><input type="hidden" name="link" value="1">', browser.get("/").text)
+    assert offered == ["/auth/oauth/google/start"]
     assert browser.post("/auth/oauth/google/start", data={"link": "1", "next": "/"}).url.path == "/"
+    assert 'name="link"' not in browser.get("/").text
     assert {i["provider"] for i in browser.get("/api/v1/auth/me").json()["identities"]} == {"github", "google"}
     by_google = Browser(base)
     by_google.sign_in("google")
@@ -393,7 +396,7 @@ def test_second_sign_in_can_be_added_but_never_taken_from_another_account(site):
     newcomer = Browser(base)
     newcomer.sign_in("github")
     conflict = newcomer.post("/auth/oauth/google/start", data={"link": "1", "next": "/"})
-    assert conflict.status_code == 409 and "already opens another Tripwright account" in conflict.text
+    assert conflict.status_code == 409 and "already opens another TripWright account" in conflict.text
     assert {i["provider"] for i in newcomer.get("/api/v1/auth/me").json()["identities"]} == {"github"}
 
 

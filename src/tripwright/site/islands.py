@@ -111,13 +111,15 @@ function setLang(lang,save){
   if(lang!=="zh"&&lang!=="en")return;
   root.dataset.language=lang;
   root.lang=lang==="zh"?"zh-CN":"en";
-  if(save){try{localStorage.setItem("tw-lang",lang);}catch(e){}}
+  if(root.dataset["title"+(lang==="zh"?"Zh":"En")])document.title=root.dataset["title"+(lang==="zh"?"Zh":"En")];
+  // The hosted site reads the cookie; a page opened from a file has only local storage.
+  if(save){try{localStorage.setItem("tw-lang",lang);document.cookie="tw_lang="+lang+";path=/;max-age=31536000;samesite=lax";}catch(e){}}
   document.querySelectorAll("[data-lang-button]").forEach(function(b){
     b.setAttribute("aria-pressed",String(b.dataset.langButton===lang));
   });
 }
 var qLang=new URLSearchParams(location.search).get("lang");
-var sLang=null;try{sLang=localStorage.getItem("tw-lang");}catch(e){}
+var sLang=null;try{sLang=(document.cookie.match(/(?:^|; )tw_lang=(zh|en)/)||[])[1]||localStorage.getItem("tw-lang");}catch(e){}
 setLang(qLang||sLang||root.dataset.language||"zh",Boolean(qLang));
 document.querySelectorAll("[data-lang-button]").forEach(function(b){
   b.addEventListener("click",function(){setLang(b.dataset.langButton,true);});
@@ -395,7 +397,7 @@ document.querySelectorAll("[data-tw-island]").forEach(function(host){
 
 # Atlas-consistent editorial stylesheet (strictly lowercase hex colors to avoid false flight-number scan hits).
 ISLAND_EXTRA_CSS = """
-.tw-shell{max-width:1200px;margin:0 auto;padding:0 var(--step-5)}
+.tw-shell{max-width:1200px;margin:0 auto;padding-left:var(--step-5);padding-right:var(--step-5)}
 .tw-nav{display:flex;align-items:center;gap:0;flex-wrap:wrap;max-width:1200px;margin:0 auto;padding:0 var(--step-5);border-top:1px solid var(--line)}
 .tw-nav a,.tw-nav-drawer>summary{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 var(--step-3);color:var(--ink);text-decoration:none;font-size:var(--body-size);border-top:2px solid transparent;cursor:pointer;list-style:none}
 .tw-nav a:hover,.tw-nav-drawer>summary:hover{text-decoration:underline}
@@ -452,7 +454,7 @@ ISLAND_EXTRA_CSS = """
 .tw-hl{margin:var(--step-1) 0 0;padding-left:18px;font-size:var(--body-size);color:var(--ink)}
 .tw-table-wrap{max-width:100%;overflow-x:auto;background:var(--paper);border:1px solid var(--line);border-radius:var(--r-panel)}
 .tw-table{width:100%;border-collapse:collapse;font-size:var(--body-size)}
-.tw-table th,.tw-table td{text-align:left;padding:var(--step-2) var(--step-3);border-bottom:1px solid var(--line);vertical-align:top}
+.tw-table th,.tw-table td{overflow-wrap:break-word;text-align:left;padding:var(--step-2) var(--step-3);border-bottom:1px solid var(--line);vertical-align:top}
 .tw-table thead th{background:var(--water);font-weight:700;white-space:nowrap}
 .tw-table tr.is-rec td{background:#eef4fb}
 .tw-ev-btn{background:none;border:0;padding:0;color:var(--pin);text-decoration:underline;cursor:pointer;font:inherit;font-size:var(--label-size)}
@@ -781,7 +783,7 @@ def _render_budget_calc(props: dict[str, Any], controls_state: dict[str, Any], f
     if props.get("showResetControls", True):
         reset_bar = (
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
-            f'<span class="tw-badge modified" data-modified-summary hidden>{_lbl("含自定义修改", "Custom overrides active")}</span>'
+            f'<span class="tw-badge modified" data-modified-summary hidden>{_lbl("你改过", "Changed by you")}</span>'
             f'<button type="button" class="tw-btn subtle" data-reset-all disabled>{_lbl("恢复默认", "Reset defaults")}</button>'
             f"</div>"
         )
@@ -829,7 +831,7 @@ def _render_budget_calc(props: dict[str, Any], controls_state: dict[str, Any], f
             )
         day_html = (
             f'<div class="tw-days-box"><div class="tw-days-head">'
-            f'<strong>{_lbl("按天灵活切换（默认可一键恢复，修改自动保存在本机）", "Per-day overrides (saved locally, one-click reset)")}</strong>'
+            f'<strong>{_lbl("每天做什么（改动只存在这台设备上）", "What to do each day (changes stay on this device)")}</strong>'
             f"</div>{''.join(rows)}</div>"
         )
 
@@ -906,7 +908,7 @@ def _render_spot_cards(props: dict[str, Any], fares_map: dict[str, Any] | None =
 def _render_comparison_table(props: dict[str, Any], fares_map: dict[str, Any] | None = None) -> str:
     cols = props.get("columns") or []
     rows = props.get("rows") or []
-    head_cells = f'<th>{_lbl("方案 / 地点", "Option")}</th>' + "".join(f'<th>{_bi(c["label"], fares_map=fares_map)}</th>' for c in cols)
+    head_cells = f'<th>{_lbl("项目", "Item")}</th>' + "".join(f'<th>{_bi(c["label"], fares_map=fares_map)}</th>' for c in cols)
     body_rows: list[str] = []
     for row in rows:
         rec = ' class="is-rec"' if row.get("recommended") else ""
@@ -1057,25 +1059,25 @@ def _render_evidence_graph(props: dict[str, Any], fares_map: dict[str, Any] | No
     kpis = (
         f'<div class="tw-graph-kpis">'
         f'<div class="tw-kpi"><strong class="tw-num">{_esc(str(summary.get("satisfied_requirements", 0)))}/{_esc(str(summary.get("total_requirements", 0)))}</strong>'
-        f'<span>{_lbl("需求已满足", "Requirements met")}</span></div>'
+        f'<span>{_lbl("要求已满足", "Requests met")}</span></div>'
         f'<div class="tw-kpi"><strong class="tw-num">{_esc(ratio_pct)}</strong>'
-        f'<span>{_lbl("行程已核比例", "Verified ratio")}</span></div>'
+        f'<span>{_lbl("安排已核的比例", "Plan checked")}</span></div>'
         f'<div class="tw-kpi"><strong class="tw-num">{_esc(str(summary.get("verified_evidence", 0)))}</strong>'
-        f'<span>{_lbl("已核官方出处", "Verified sources")}</span></div>'
+        f'<span>{_lbl("查过的出处", "Sources checked")}</span></div>'
         f'<div class="tw-kpi"><strong class="tw-num">{_esc(str(summary.get("open_gaps", 0)))}</strong>'
-        f'<span>{_lbl("待核缺口", "Open gaps")}</span></div>'
+        f'<span>{_lbl("还没核的事", "Still to check")}</span></div>'
         f"</div>"
     )
 
     filters = (
         f'<div class="tw-filters" role="group" aria-label="Filter graph">'
-        f'<button type="button" class="tw-btn subtle" data-graph-view-btn="swimlane" aria-pressed="true">{_lbl("泳道视图", "Swimlane view")}</button>'
-        f'<button type="button" class="tw-btn subtle" data-graph-view-btn="outline" aria-pressed="false">{_lbl("大纲树视图", "Outline tree")}</button>'
+        f'<button type="button" class="tw-btn subtle" data-graph-view-btn="swimlane" aria-pressed="true">{_lbl("分栏看", "Columns")}</button>'
+        f'<button type="button" class="tw-btn subtle" data-graph-view-btn="outline" aria-pressed="false">{_lbl("逐条看", "List")}</button>'
         f'<span class="tw-nav-sep" aria-hidden="true"></span>'
-        f'<button type="button" class="tw-btn subtle" data-graph-filter="all" aria-pressed="true">{_lbl("全部节点", "All")}</button>'
-        f'<button type="button" class="tw-btn subtle" data-graph-filter="requirement" aria-pressed="false">{_lbl("需求满足", "Requirements")}</button>'
-        f'<button type="button" class="tw-btn subtle" data-graph-filter="evidence" aria-pressed="false">{_lbl("证据来源", "Evidence")}</button>'
-        f'<button type="button" class="tw-btn subtle" data-graph-filter="pending" aria-pressed="false">{_lbl("未核缺口", "Open gaps")}</button>'
+        f'<button type="button" class="tw-btn subtle" data-graph-filter="all" aria-pressed="true">{_lbl("全部", "All")}</button>'
+        f'<button type="button" class="tw-btn subtle" data-graph-filter="requirement" aria-pressed="false">{_lbl("要求", "Requests")}</button>'
+        f'<button type="button" class="tw-btn subtle" data-graph-filter="evidence" aria-pressed="false">{_lbl("出处", "Sources")}</button>'
+        f'<button type="button" class="tw-btn subtle" data-graph-filter="pending" aria-pressed="false">{_lbl("还没核", "Not checked")}</button>'
         f"</div>"
     )
 
@@ -1099,7 +1101,7 @@ def _render_evidence_graph(props: dict[str, Any], fares_map: dict[str, Any] | No
                 )
                 items_li.append(f'<li class="tw-outline-item"><span><strong>{_render_text_with_fares(str(pl.get("label") or pl["id"]), fares_map)}</strong></span><span>{ev_tags}</span></li>')
             if not items_li:
-                items_li.append(f'<li class="tw-outline-item muted small">{_lbl("尚无绑定行程项", "No linked plan items yet")}</li>')
+                items_li.append(f'<li class="tw-outline-item muted small">{_lbl("还没排进行程", "Not in the plan yet")}</li>')
             branches.append(
                 f'<details class="tw-outline-branch" data-outline-kind="requirement" open>'
                 f'<summary><span>{_render_text_with_fares(str(req.get("label") or req["id"]), fares_map)} <span class="muted small tw-num">· {_esc(req["id"])}</span></span>'
@@ -1109,12 +1111,12 @@ def _render_evidence_graph(props: dict[str, Any], fares_map: dict[str, Any] | No
         if pendings:
             gap_li = "".join(
                 f'<li class="tw-outline-item"><span>{_render_text_with_fares(str(p.get("label") or p["id"]), fares_map)}</span>'
-                f'<span class="tw-badge gap">{_lbl("待核缺口", "Open gap")}</span></li>'
+                f'<span class="tw-badge gap">{_lbl("还没核", "Not checked")}</span></li>'
                 for p in pendings
             )
             branches.append(
                 f'<details class="tw-outline-branch" data-outline-kind="pending" open>'
-                f'<summary><span>{_lbl("全部待核缺口汇总", "All Open Verification Gaps")} ({len(pendings)})</span>'
+                f'<summary><span>{_lbl("还没核的事", "Still to check")} ({len(pendings)})</span>'
                 f'<span class="tw-badge gap">{_lbl("待核", "Open")}</span></summary>'
                 f'<ul class="tw-outline-list">{gap_li}</ul></details>'
             )
@@ -1135,7 +1137,7 @@ def _render_evidence_graph(props: dict[str, Any], fares_map: dict[str, Any] | No
                 b_cls = "verified" if n.get("verified") else "stale"
                 b_txt = _lbl("已核", "Verified") if n.get("verified") else _lbl("待复核", "Stale")
             else:
-                b_cls, b_txt = "gap", _lbl("待核缺口", "Open gap")
+                b_cls, b_txt = "gap", _lbl("还没核", "Not checked")
             extra = ""
             if kind == "evidence" and n.get("url"):
                 extra = f'<div><a href="{_esc(n["url"])}" target="_blank" rel="noopener noreferrer">{_render_text_with_fares(str(n.get("source") or "Source"), fares_map)} ↗</a></div>'
@@ -1155,16 +1157,15 @@ def _render_evidence_graph(props: dict[str, Any], fares_map: dict[str, Any] | No
 
     cols_html = (
         '<div class="tw-graph-cols">'
-        + render_col("requirement", "需求记录与决定", "Requirements & Decisions")
-        + render_col("evidence", "已核证据出处", "Verified Evidence")
-        + render_col("pending", "未核缺口", "Unverified Gaps")
+        + render_col("requirement", "要求与决定", "Requests and decisions")
+        + render_col("evidence", "查过的出处", "Sources checked")
+        + render_col("pending", "还没核的事", "Still to check")
         + "</div>"
     )
 
     return (
         f'<section class="tw-section">'
-        f'<div class="tw-section-head"><h2>{_bi(props.get("title"), fares_map=fares_map)}</h2>'
-        f'<span class="tw-badge verified">{_lbl("已隐藏 AI 中间比价杂音", "AI scratch hidden")}</span></div>'
+        f'<div class="tw-section-head"><h2>{_bi(props.get("title"), fares_map=fares_map)}</h2></div>'
         f"{kpis}{filters}"
         f'<div data-graph-pane="swimlane"><div class="tw-graph-svg-wrap">{_render_evidence_graph_svg(graph, fares_map=fares_map)}</div>'
         f"{cols_html}</div>"
@@ -1230,7 +1231,6 @@ def _render_island_body(page: CompiledPage, *, trip_id: str) -> str:
     return (
         f'<div data-tw-island="{_esc(page.slug)}" data-trip-id="{_esc(trip_id)}" data-spec-hash="{_esc(page.spec_hash)}">'
         f'<section class="tw-hero">'
-        f'<p class="kicker tw-num">{_esc(page.kind.upper())} · {_esc(page.slug)}</p>'
         f'<h1>{_bi(page.title, fares_map=fares_map)}</h1>{hero_summary}</section>'
         f'{"".join(banners)}{"".join(sections)}{evidence_drawer}{spec_script}'
         f"</div>"
@@ -1247,25 +1247,38 @@ def _page_shell(
     default_lang: str = "zh",
 ) -> str:
     base_css = themes.style(theme_name)
-    html_lang = "zh-CN" if default_lang == "zh" else "en"
-    return (
-        f'<!doctype html><html lang="{html_lang}" data-language="{default_lang}"><head>'
+    titles = {lang: _esc(f"{title[lang]} · {trip_title[lang]}") for lang in ("zh", "en")}
+    return with_language(
+        f'<!doctype html><html lang="" data-language="" data-title-zh="{titles["zh"]}" data-title-en="{titles["en"]}"><head>'
         f'<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">'
-        f'<title>{_esc(title["en"])} · {_esc(trip_title["en"])}</title>'
+        f"<title></title>"
         f"<style>{base_css}\n{ISLAND_EXTRA_CSS}</style></head>"
         f'<body data-theme="{_esc(theme_name)}">'
         f'<header class="top"><div class="bar tw-shell">'
         f'<a class="brand" href="index.html">{_bi(trip_title)}</a>'
         f'<div class="lang" role="group" aria-label="Language">'
-        f'<button type="button" data-lang-button="zh" aria-pressed="{ "true" if default_lang == "zh" else "false" }">中文</button>'
-        f'<button type="button" data-lang-button="en" aria-pressed="{ "true" if default_lang == "en" else "false" }">EN</button>'
+        f'<button type="button" data-lang-button="zh" aria-pressed="false">中文</button>'
+        f'<button type="button" data-lang-button="en" aria-pressed="false">EN</button>'
         f"</div></div>{nav_html}</header>"
         f'<main class="tw-shell">{main_html}</main>'
-        f'<footer class="tw-shell">{_lbl("TripWright 确定性静态交互岛 · 零 eval · 离线可用 · 票价与营业时间均绑定已核账本。", "TripWright deterministic static island · zero eval · offline-ready · verified ledger bound.")}</footer>'
+        f'<footer class="tw-shell">{_lbl("TripWright · 票价和营业时间会变，出发前请看官方页面。", "TripWright · Prices and opening hours change; check the official page before you go.")}</footer>'
         f"<script>{ISLAND_RUNTIME_JS}</script>"
-        f"</body></html>"
+        f"</body></html>",
+        default_lang,
     )
+
+
+def with_language(page_html: str, lang: str) -> str:
+    """A rendered canvas page that opens in ``lang``. Both languages are in the page; only the head says which one shows."""
+    head = re.match(r'<!doctype html><html lang="[^"]*" data-language="[^"]*" data-title-zh="([^"]*)" data-title-en="([^"]*)">', page_html)
+    if head is None:
+        return page_html
+    html_tag = re.sub(r' lang="[^"]*" data-language="[^"]*"', f' lang="{"zh-CN" if lang == "zh" else "en"}" data-language="{lang}"', head[0], count=1)
+    page_html = html_tag + page_html[head.end():]
+    page_html = re.sub(r"<title>.*?</title>", lambda _: f"<title>{head[1] if lang == 'zh' else head[2]}</title>", page_html, count=1, flags=re.S)
+    return re.sub(r'data-lang-button="(zh|en)" aria-pressed="\w+"',
+                  lambda m: f'data-lang-button="{m[1]}" aria-pressed="{"true" if m[1] == lang else "false"}"', page_html)
 
 
 _SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)

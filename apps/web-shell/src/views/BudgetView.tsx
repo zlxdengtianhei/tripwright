@@ -126,7 +126,6 @@ export function BudgetView({ ir, tripId }: { ir: Record<string, unknown>; tripId
   return (
     <section className="view">
       <header className="hero">
-        <p className="kicker num">{String(ir.kind ?? 'module').toUpperCase()} · {String(ir.slug ?? '')}</p>
         <h1>{pickBi(ir.title, lang)}</h1>
         <p className="lede">{pickBi(ir.summary, lang)}</p>
       </header>
@@ -135,7 +134,7 @@ export function BudgetView({ ir, tripId }: { ir: Record<string, unknown>; tripId
         <div className="banner warn">
           <span>
             <span className="badge assumption">{t('含未核估算', 'Contains estimates')}</span>{' '}
-            {t('标有「未核估算」的条目无官网出处，请在出行前核实。', 'Items marked "Unverified estimate" have no official source; confirm before booking.')}
+            {t('标着“未核估算”的价格没有官网出处，订之前请查一下。', 'Prices marked “Unverified estimate” have no official source; check them before you book.')}
           </span>
         </div>
       ) : null}
@@ -143,9 +142,9 @@ export function BudgetView({ ir, tripId }: { ir: Record<string, unknown>; tripId
       <div className="section-head">
         <h2>{pickBi(workbench.title, lang)}</h2>
         <div className="reset-bar">
-          {anyModified ? <span className="badge modified">{t('含自定义修改', 'Custom overrides active')}</span> : null}
+          {anyModified ? <span className="badge modified">{t('你改过', 'Changed by you')}</span> : null}
           <button type="button" className="btn subtle" disabled={!anyModified} onClick={resetAll}>
-            {t('一键恢复默认', 'Reset defaults')}
+            {t('全部改回', 'Reset all')}
           </button>
         </div>
       </div>
@@ -153,10 +152,10 @@ export function BudgetView({ ir, tripId }: { ir: Record<string, unknown>; tripId
       {best && second ? (
         <div className="banner">
           <div>
-            <strong>{t('当前较优方案', 'Current best option')}: </strong>
+            <strong>{t('现在更省的方案', 'Best option now')}: </strong>
             <span>{pickBi(best.sc.label, lang)}（{fmtCents(best.val, currency)}）</span>
           </div>
-          <div className="num">{t('差价节省', 'Savings delta')}: <strong>{fmtCents(delta, currency)}</strong></div>
+          <div className="num">{t('省下', 'You save')}: <strong>{fmtCents(delta, currency)}</strong></div>
         </div>
       ) : null}
 
@@ -195,7 +194,7 @@ export function BudgetView({ ir, tripId }: { ir: Record<string, unknown>; tripId
 
       <div className="days-box">
         <div className="days-head">
-          <strong>{t('按天调整活动（修改保存在本机，可单天改回）', 'Choose daily activities (saved locally, per-day reset)')}</strong>
+          <strong>{t('每天做什么（改动只存在这台设备上）', 'What to do each day (changes stay on this device)')}</strong>
         </div>
         {dayOverrides.map((d) => {
           const modified = String(current[d.controlKey]) !== String(d.defaultOption)

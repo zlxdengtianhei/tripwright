@@ -65,9 +65,11 @@ def test_unauthenticated_guards_oauth_state_and_revocation(tmp_path, monkeypatch
     with TestClient(app, base_url="http://127.0.0.1:18790") as client:
         assert client.get("/healthz").json() == {"status": "ok"}
 
-        # Browser routes redirect to /auth/login; API and /mcp return 401.
-        r_root = client.get("/", follow_redirects=False)
-        assert r_root.status_code == 303 and r_root.headers["location"].startswith("/auth/login")
+        # Anyone may read the home page; pages about trips redirect to /auth/login; API and /mcp return 401.
+        assert 'href="/auth/login"' in client.get("/").text
+        for page in ("/trips/some-trip", "/t/some-page"):
+            guarded = client.get(page, headers={"Accept": "text/html"}, follow_redirects=False)
+            assert guarded.status_code == 303 and guarded.headers["location"].startswith("/auth/login")
         for api_path in ["/api/v1/auth/me", "/api/v1/trips", "/api/v1/canvases"]:
             r = client.get(api_path)
             assert r.status_code == 401
