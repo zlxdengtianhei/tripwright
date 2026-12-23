@@ -1248,7 +1248,11 @@ def build_cloud_routes(
         routes += build_browser_auth_routes(oauth_login, limited=limited)
     if trip_workspace is not None:
         from tripwright.platform.oauth_login import private_headers
+        from tripwright.platform.trip_changes import TripChanges
         from tripwright.platform.trip_workspace import WorkspaceError
+
+        asks_model = model_router is not None and any(p.configured() for p in model_router.providers.values())
+        changes = TripChanges(trip_workspace, model_router) if asks_model else None
 
         async def api_list_trips(request: Request) -> Response:
             claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
@@ -1313,20 +1317,46 @@ def build_cloud_routes(
                     trip_workspace.ai_edit_trip,
                     claims.user_id,
                     request.path_params["trip_id"],
-                    instruction=str(body.get("instruction") or ""),
                     day_date=str(body["day_date"]) if body.get("day_date") else None,
-                    new_title=str(body["new_title"]) if body.get("new_title") else None,
                     add_block_text=str(body["add_block_text"]) if body.get("add_block_text") else None,
                     block_start=str(body["block_start"]) if body.get("block_start") else None,
                     add_requirement=str(body["add_requirement"]) if body.get("add_requirement") else None,
-                    topic_title=str(body["topic_title"]) if body.get("topic_title") else None,
-                    topic_body=str(body["topic_body"]) if body.get("topic_body") else None,
                     remove_block=str(body["remove_block"]) if body.get("remove_block") else None,
                     lang=negotiate(request),
                 )
             except (AuthError, WorkspaceError) as exc:
                 return not_saved(request, exc)
             return JSONResponse(detail, status_code=200, headers=private_headers())
+
+        async def api_change(request: Request) -> Response:
+            """A sentence becomes a draft; a decision on a draft, or taking the last accepted one back, answers with the trip."""
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",))
+            if err is not None:
+                return err
+            tid, lang = request.path_params["trip_id"], negotiate(request)
+            try:
+                if changes is None:
+                    raise WorkspaceError("This site has no model", code="model_unavailable", status_code=503)
+                body = await _read_json_object(request)
+                if "sentence" in body:
+                    return JSONResponse({"draft": await changes.draft(claims.user_id, tid, str(body["sentence"]), lang=lang)},
+                                        headers=private_headers())
+                detail = await run_in_threadpool(decide_change, claims.user_id, tid, body, lang)
+            except (AuthError, WorkspaceError) as exc:
+                return JSONResponse({"error": exc.code, "detail": pages.change_error(lang, exc.code) or str(exc)},
+                                    status_code=exc.status_code, headers=private_headers())
+            return JSONResponse({"trip": detail, "undo": await run_in_threadpool(changes.undoable, claims.user_id, tid) is not None},
+                                headers=private_headers())
+
+        def decide_change(user_id: str, tid: str, fields: Mapping[str, Any], lang: str) -> dict[str, Any]:
+            decision, draft_id = str(fields.get("decision") or ""), str(fields.get("draft") or "")
+            if decision == "adopt":
+                return changes.adopt(user_id, tid, draft_id)
+            if decision == "discard":
+                return changes.discard(user_id, tid, draft_id)
+            if decision == "undo" and str(fields.get("version") or "").isdecimal():
+                return changes.undo(user_id, tid, int(fields["version"]), lang=lang)
+            raise WorkspaceError("decision must be adopt, discard or undo", code="invalid_decision", status_code=400)
 
         def web_page(action):
             """A page of a signed-in traveler: find who asks, hand over, and answer a missing trip with a page."""
@@ -1369,8 +1399,36 @@ def build_cloud_routes(
 
         async def web_trip_detail(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
+            return await trip_page(request, user, tid)
+
+        async def trip_page(request: Request, user, tid: str, *, error: str = "", facts: dict[str, Any] | None = None,
+                            values: dict[str, str] | None = None, status: int = 200) -> Response:
             detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
-            return private_page(pages.render_trip(frame(request, user_name=user.display_name), detail))
+            asked = None
+            if changes is not None:
+                asked = pages.Asked(draft=changes.waiting(user.user_id, tid),
+                                    undo=await run_in_threadpool(changes.undoable, user.user_id, tid) is not None)
+            view = frame(request, user_name=user.display_name, path=f"/trips/{tid}")
+            return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked), status)
+
+        async def web_change(request: Request, user) -> Response:
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            tid, lang = request.path_params["trip_id"], negotiate(request)
+            if changes is None:
+                raise WorkspaceError("This site has no model", code="model_unavailable", status_code=404)
+            waiting = changes.waiting(user.user_id, tid) if "decision" in fields else None
+            try:
+                if "decision" in fields:
+                    await run_in_threadpool(decide_change, user.user_id, tid, fields, lang)
+                else:
+                    await changes.draft(user.user_id, tid, fields.get("sentence", ""), lang=lang)
+            except WorkspaceError as exc:
+                if exc.status_code == 404:
+                    raise
+                if waiting is not None:
+                    fields["sentence"] = waiting["sentence"]
+                return await trip_page(request, user, tid, error=exc.code, values=fields, status=exc.status_code)
+            return RedirectResponse(f"/trips/{tid}#change", status_code=303, headers=private_headers())
 
         async def web_answer_carried(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
@@ -1382,17 +1440,14 @@ def build_cloud_routes(
         async def web_edit_trip(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
             tid = request.path_params["trip_id"]
-            names = ("instruction", "day_date", "new_title", "add_block_text", "block_start", "add_requirement",
-                     "topic_title", "topic_body", "remove_block")
+            names = ("day_date", "add_block_text", "block_start", "add_requirement", "remove_block")
             try:
                 await run_in_threadpool(trip_workspace.ai_edit_trip, user.user_id, tid,
                                         **{name: fields.get(name) or None for name in names}, lang=negotiate(request))
             except WorkspaceError as exc:
                 if exc.status_code == 404:
                     raise
-                detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
-                view = frame(request, user_name=user.display_name, path=f"/trips/{tid}")
-                return private_page(pages.render_trip(view, detail, error=exc.code, facts=exc.facts, values=fields), exc.status_code)
+                return await trip_page(request, user, tid, error=exc.code, facts=exc.facts, values=fields, status=exc.status_code)
             return RedirectResponse(f"/trips/{tid}", status_code=303, headers=private_headers())
 
         routes += [
@@ -1402,6 +1457,8 @@ def build_cloud_routes(
             Route("/api/v1/trips/{trip_id:str}/ai-edit", limited(api_ai_edit_trip, 30), methods=["POST"]),
             Route("/trips/new", limited(web_page(web_create_trip), 30), methods=["POST"]),
             Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail)), methods=["GET"]),
+            Route("/api/v1/trips/{trip_id:str}/changes", limited(api_change, 20), methods=["POST"]),
+            Route("/trips/{trip_id:str}/changes", limited(web_page(web_change), 20), methods=["POST"]),
             Route("/trips/{trip_id:str}/ai-edit", limited(web_page(web_edit_trip), 30), methods=["POST"]),
             Route("/trips/{trip_id:str}/carried", limited(web_page(web_answer_carried)), methods=["POST"]),
         ]

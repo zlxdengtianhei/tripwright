@@ -11,9 +11,12 @@ import ipaddress
 import math
 import os
 import socket
+import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal, Protocol
 from urllib.parse import quote, urlparse
 
@@ -24,7 +27,8 @@ Tier = Literal["fast", "reasoning", "multimodal"]
 HAIKU_MAX_INPUT_TOKENS = 85_000
 haiku_max_input_tokens = HAIKU_MAX_INPUT_TOKENS
 CLAUDE_HAIKU_MODEL = "claude-haiku-5-5"
-CLAUDE_SONNET_MODEL = "claude-sonnet-5-5"
+CLAUDE_SONNET_MODEL = "claude-sonnet-5-6"
+CLAUDE_OPUS_MODEL = "claude-opus-5-6"
 # gemini-3.8-flash is intentionally not used: its price doubles on 2027-01-01.
 VERTEX_FAST_MODEL = "gemini-3.1-flash-lite"
 VERTEX_REASONING_MODEL = "gemini-4-hydrogen"
@@ -32,15 +36,19 @@ VERTEX_MULTIMODAL_MODEL = "gemini-3.1-flash-lite"
 DEFAULT_SITE_DAILY_LIMIT_USD = 2.00
 BYOK_GUIDANCE = "请改用免费 `/mcp` 通道或自带 BYOK Key"
 
-# Conservative placeholder prices in USD per million tokens. They are configuration, not a claim
-# about future vendor price sheets; deployments can replace them without changing routing logic.
+# USD per million input and output tokens. Claude prices are the list prices of December 2026
+# (platform.claude.com/docs/en/about-claude/pricing); Haiku's hold for prompts up to 100,000 tokens, which
+# HAIKU_MAX_INPUT_TOKENS keeps to. The others are conservative placeholders. Deployments can replace them.
 DEFAULT_MODEL_PRICING = {
-    CLAUDE_HAIKU_MODEL: (1.00, 5.00),
-    CLAUDE_SONNET_MODEL: (3.00, 15.00),
+    CLAUDE_HAIKU_MODEL: (0.10, 0.50),
+    CLAUDE_SONNET_MODEL: (2.00, 10.00),
+    CLAUDE_OPUS_MODEL: (4.00, 20.00),
     VERTEX_FAST_MODEL: (0.10, 0.40),
     VERTEX_REASONING_MODEL: (1.20, 5.00),
     "openai-compatible": (0.50, 2.00),
 }
+# A cached input token costs this share of the input price; every other model takes a tenth.
+CACHE_READ_SHARE = {CLAUDE_SONNET_MODEL: 0.05, CLAUDE_OPUS_MODEL: 0.05}
 
 
 def _redact(text: str, secrets: list[str | None]) -> str:
@@ -78,6 +86,10 @@ class ProviderError(RuntimeError):
 
 class ProviderUnavailable(ProviderError):
     pass
+
+
+class AnswerTimeout(ProviderUnavailable):
+    """The request was sent and no answer came in time. The vendor may still charge for it."""
 
 
 class HaikuInputLimitError(ValueError):
@@ -218,6 +230,11 @@ class ModelRequest:
     input_tokens: int
     cache_control: dict[str, str] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Only providers with ``structured = True`` take these three.
+    tools: list[dict[str, Any]] | None = None
+    output_schema: dict[str, Any] | None = None
+    effort: str | None = None
+    timeout_s: float = 60.0
 
 
 @dataclass
@@ -231,6 +248,8 @@ class ModelResponse:
     cache_creation_input_tokens: int = 0
     cache_read_input_tokens: int = 0
     raw: Any = field(default=None, repr=False)
+    stop_reason: str | None = None
+    content: list[dict[str, Any]] = field(default_factory=list, repr=False)  # as sent back in the next request
 
 
 class ModelProvider(Protocol):
@@ -244,6 +263,7 @@ class ModelProvider(Protocol):
 class AnthropicMessagesProvider:
     name = "claude_platform"
     vendor = "anthropic"
+    structured = True
 
     def __init__(self, api_key: str | None = None, *, base_url: str = "https://api.anthropic.com", client: httpx.AsyncClient | None = None):
         self.api_key = api_key if api_key is not None else os.environ.get("ANTHROPIC_API_KEY")
@@ -261,17 +281,28 @@ class AnthropicMessagesProvider:
         }
         if request.system_prefix:
             payload["system"] = [{"type": "text", "text": request.system_prefix, "cache_control": request.cache_control or {"type": "ephemeral"}}]
+        if request.tools:
+            payload["tools"] = request.tools
+        output = {}
+        if request.effort:
+            output["effort"] = request.effort
+        if request.output_schema:
+            output["format"] = {"type": "json_schema", "schema": request.output_schema}
+        if output:
+            payload["output_config"] = output
         return payload
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
         if not self.configured():
             raise ProviderUnavailable(self.name, "API key is not configured", retryable=True)
         payload = self.build_payload(request)
-        headers = {"x-api-key": self.api_key or "", "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        headers = {"x-api-key": self.api_key or "", "anthropic-version": "2026-10-21", "content-type": "application/json"}
         close_client = self.client is None
-        client = self.client or httpx.AsyncClient(timeout=60)
+        client = self.client or httpx.AsyncClient()
         try:
-            response = await client.post(f"{self.base_url}/v1/messages", json=payload, headers=headers)
+            response = await client.post(f"{self.base_url}/v1/messages", json=payload, headers=headers, timeout=request.timeout_s)
+        except httpx.ReadTimeout:
+            raise AnswerTimeout(self.name, "no answer in time", retryable=True) from None
         except Exception as exc:
             raise ProviderUnavailable(self.name, _redact(str(exc), [self.api_key]), retryable=True, secrets=[self.api_key]) from None
         finally:
@@ -286,7 +317,8 @@ class AnthropicMessagesProvider:
             )
             raise ProviderError(self.name, body_preview, status_code=response.status_code, retryable=retryable, secrets=[self.api_key]) from None
         data = response.json()
-        text = "".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text")
+        content = data.get("content") or []
+        text = "".join(block.get("text", "") for block in content if block.get("type") == "text")
         usage = data.get("usage", {})
         return ModelResponse(
             provider=self.name,
@@ -298,6 +330,8 @@ class AnthropicMessagesProvider:
             cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens", 0) or 0),
             cache_read_input_tokens=int(usage.get("cache_read_input_tokens", 0) or 0),
             raw=data,
+            stop_reason=data.get("stop_reason"),
+            content=content,
         )
 
 
@@ -450,6 +484,34 @@ class MemorySpendBackend:
         return self.values[key]
 
 
+class SqliteSpendBackend:
+    """Totals in a file, so a restart does not hand out the day's money again. Only the limits of the day read them, so
+    what is older than yesterday is deleted."""
+
+    def __init__(self, path: str | Path):
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._conn.execute("PRAGMA busy_timeout=2000")
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("CREATE TABLE IF NOT EXISTS totals (key TEXT PRIMARY KEY, amount REAL NOT NULL, "
+                           "day TEXT NOT NULL DEFAULT CURRENT_DATE) WITHOUT ROWID")
+
+    def get(self, key: str) -> float:
+        with self._lock:
+            row = self._conn.execute("SELECT amount FROM totals WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else 0.0
+
+    def increment(self, key: str, amount: float) -> float:
+        with self._lock:
+            self._conn.execute("DELETE FROM totals WHERE day < date('now', '-1 day')")
+            return self._conn.execute(
+                "INSERT INTO totals (key, amount) VALUES (?, ?) ON CONFLICT DO UPDATE SET amount = amount + excluded.amount "
+                "RETURNING amount", (key, amount)).fetchone()[0]
+
+    def close(self) -> None:
+        self._conn.close()
+
+
 class RedisSpendBackend:
     """Redis/Valkey adapter for SpendLedger; the client only needs GET and INCRBYFLOAT."""
 
@@ -485,7 +547,9 @@ class SpendLedger:
         site_daily_limit_usd: float = DEFAULT_SITE_DAILY_LIMIT_USD,
         user_daily_limit_usd: float | None = None,
         user_rate_per_minute: int = 30,
+        user_daily_asks: int | None = None,
     ):
+        self.user_daily_asks = user_daily_asks
         self.backend = backend or MemorySpendBackend()
         self.site_daily_limit_usd = site_daily_limit_usd
         self.user_daily_limit_usd = user_daily_limit_usd
@@ -511,6 +575,23 @@ class SpendLedger:
         self.backend.increment(user_key, estimated_cost_usd)
         self.backend.increment(site_key, estimated_cost_usd)
         return estimated_cost_usd
+
+    def take_ask(self, user_id: str, *, now: datetime | None = None) -> None:
+        """Count one thing a person asked for, however many requests it takes. ``cost`` limits are checked per request."""
+        if self.user_daily_asks is None:
+            return
+        key = self._asks_key(user_id, now)
+        used = self.backend.increment(key, 1)
+        if used > self.user_daily_asks:
+            self.backend.increment(key, -1)
+            raise BudgetExceededError(kind="user_daily_asks", user_id=user_id, limit=self.user_daily_asks, current=used - 1, unit="asks/day")
+
+    def give_back_ask(self, user_id: str, *, now: datetime | None = None) -> None:
+        if self.user_daily_asks is not None:
+            self.backend.increment(self._asks_key(user_id, now), -1)
+
+    def _asks_key(self, user_id: str, now: datetime | None) -> str:
+        return f"user:{user_id}:asks:{(now or datetime.now(timezone.utc)).strftime('%Y-%m-%d')}"
 
     def settle(self, user_id: str, reserved_cost_usd: float, actual_cost_usd: float, *, now: datetime | None = None) -> None:
         user_key, site_key, _ = self.keys(user_id, now)
@@ -552,7 +633,7 @@ def cost_for(
     effective_input = (
         input_tokens
         + cache_creation_input_tokens * 1.25
-        + cache_read_input_tokens * 0.10
+        + cache_read_input_tokens * CACHE_READ_SHARE.get(model, 0.10)
     )
     return (effective_input * input_price + output_tokens * output_price) / 1_000_000
 
@@ -572,7 +653,9 @@ class ModelRouter:
         byok_provider_factory: Any | None = None,
         circuit_breaker_threshold: int = 3,
         circuit_breaker_seconds: float = 60.0,
+        claude_reasoning_model: str = CLAUDE_SONNET_MODEL,
     ):
+        self.claude_reasoning_model = claude_reasoning_model
         self.providers: dict[str, ModelProvider] = providers if providers is not None else {
             "claude_platform": AnthropicMessagesProvider(),
             "gcp_vertex": VertexAIProvider(),
@@ -615,10 +698,15 @@ class ModelRouter:
         max_output_tokens: int = 2048,
         user_id: str = "anonymous",
         input_tokens: int | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        output_schema: dict[str, Any] | None = None,
+        effort: str | None = None,
+        timeout_s: float = 60.0,
     ) -> ModelResponse:
+        shape = {"tools": tools, "output_schema": output_schema, "effort": effort, "timeout_s": timeout_s}
         if tier not in ("fast", "reasoning", "multimodal"):
             raise ValueError("tier must be fast, reasoning or multimodal")
-        estimated = estimate_input_tokens(messages, system_prefix)
+        estimated = estimate_input_tokens([messages, tools, output_schema], system_prefix)
         if input_tokens is not None:
             if int(input_tokens) < 0:
                 raise ValueError("input_tokens must be >= 0")
@@ -630,17 +718,19 @@ class ModelRouter:
         if byok is not None:
             provider = self.byok_provider_factory(byok) if self.byok_provider_factory is not None else self._byok_provider(byok)
             model = byok.model or self._model_for(provider.name, tier, tokens, provider)
-            request = self._request(provider.name, tier, model, messages, system_prefix, max_output_tokens, tokens)
+            request = self._request(provider.name, tier, model, messages, system_prefix, max_output_tokens, tokens, **shape)
             response = await self._call(provider, request)
             response.cost_usd = 0.0
             self._telemetry("byok", request, response, note="byok_zero_persistence")
             return response
 
-        candidates = self._candidates(tier)
+        candidates = [name for name in self._candidates(tier)
+                      if not (tools or output_schema) or getattr(self.providers[name], "structured", False)]
         if not candidates:
             raise ProviderUnavailable("model_router", "no model providers are registered", retryable=True)
         estimates = [self._estimate_for(name, tier, tokens, max_output_tokens) for name in candidates]
-        reserved = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0))
+        asked_at = datetime.now(timezone.utc)  # an answer after midnight settles the day it was reserved on
+        reserved = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at)
         errors: list[str] = []
         try:
             for index, name in enumerate(candidates):
@@ -661,7 +751,7 @@ class ModelRouter:
                     errors.append(str(exc))
                     self._telemetry("fallback", None, None, provider=name, reason="haiku_guardrail_fallback")
                     continue
-                request = self._request(name, tier, model, messages, system_prefix, max_output_tokens, tokens)
+                request = self._request(name, tier, model, messages, system_prefix, max_output_tokens, tokens, **shape)
                 try:
                     response = await self._call(provider, request)
                 except ProviderError as exc:
@@ -683,13 +773,15 @@ class ModelRouter:
                     cache_read_input_tokens=response.cache_read_input_tokens,
                 )
                 response.cost_usd = actual
-                self.ledger.settle(user_id, reserved, actual)
+                self.ledger.settle(user_id, reserved, actual, now=asked_at)
                 self._telemetry("success", request, response)
                 return response
+        except AnswerTimeout:
+            raise  # what was reserved stays spent: the vendor may charge for the answer nobody waited for
         except BaseException:
-            self.ledger.refund(user_id, reserved)
+            self.ledger.refund(user_id, reserved, now=asked_at)
             raise
-        self.ledger.refund(user_id, reserved)
+        self.ledger.refund(user_id, reserved, now=asked_at)
         raise ProviderUnavailable("model_router", "; ".join(errors) or "no configured provider", retryable=True)
 
     def _circuit_open(self, name: str) -> bool:
@@ -724,7 +816,7 @@ class ModelRouter:
                         raise ProviderError(name, "Haiku input guardrail sends this request to the fallback provider", retryable=True)
                     return CLAUDE_SONNET_MODEL
                 return CLAUDE_HAIKU_MODEL
-            return CLAUDE_SONNET_MODEL
+            return self.claude_reasoning_model
         if vendor == "vertex" or name == "gcp_vertex":
             if tier == "fast":
                 return VERTEX_FAST_MODEL
@@ -733,7 +825,7 @@ class ModelRouter:
             return VERTEX_MULTIMODAL_MODEL
         return getattr(provider, "default_model", "openai-compatible")
 
-    def _request(self, name: str, tier: Tier, model: str, messages: list[dict[str, Any]], system_prefix: str, max_output_tokens: int, input_tokens: int) -> ModelRequest:
+    def _request(self, name: str, tier: Tier, model: str, messages: list[dict[str, Any]], system_prefix: str, max_output_tokens: int, input_tokens: int, **shape: Any) -> ModelRequest:
         provider = self.providers.get(name)
         vendor = getattr(provider, "vendor", name) if provider is not None else name
         cache = {"type": "ephemeral"} if vendor == "anthropic" or name == "claude_platform" else None
@@ -746,6 +838,7 @@ class ModelRouter:
             max_output_tokens=max_output_tokens,
             input_tokens=input_tokens,
             cache_control=cache,
+            **shape,
         )
 
     async def _call(self, provider: ModelProvider, request: ModelRequest) -> ModelResponse:
@@ -757,6 +850,8 @@ class ModelRouter:
                     secrets.append(v)
         try:
             return await provider.complete(request)
+        except AnswerTimeout:
+            raise
         except ProviderError as exc:
             redacted = _redact(str(exc), secrets)
             raise ProviderError(

@@ -52,6 +52,20 @@ TEXT: dict[str, tuple[str, str]] = {
         "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms. We store its name, "
         "its web address and when it connected. To stop it, open “My trips” and choose “Disconnect” under “Connected AI apps”; "
         "this takes effect at once. What the app has already read must be deleted in that app."),
+    "privacy.model": ("在本站用一句话改行程", "Changing a trip in one sentence here"),
+    "privacy.model.note": (
+        "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的安排和备注、存下的地点、"
+        "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
+        "行程里哪段文字像是有密码、卡号、证件号、门禁码或订单号，那一段不发；你写的那句话照原样发。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
+        "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 怎样处理，由它的商业条款决定。",
+        "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
+        "and time zone, the stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
+        "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. A text "
+        "in the trip that looks like it holds a password, a card, an ID, a door code or a booking number is left out; your sentence is sent as "
+        "you wrote it. When the model needs weather or a "
+        "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
+        "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
+        "that within days. Anthropic handles what it receives under its commercial terms."),
     "privacy.chat": ("对话", "Conversations"),
     "privacy.chat.note": (
         "为了让一段对话一直用同一趟行程，我们记下它用的是哪一趟。对话的编号只存散列值，180 天没用就删。",
@@ -391,7 +405,55 @@ TEXT: dict[str, tuple[str, str]] = {
     "trip.checks": ("还没核的事", "Still to check"),
     "trip.pages": ("其他看法", "Other views"),
     "trip.app": ("互动视图", "Interactive view"),
+    # A change in one sentence: the model proposes, the traveler decides
+    "ask.title": ("用一句话改", "Change it in one sentence"),
+    "ask.what": ("想怎么改", "What should change"),
+    "ask.eg": ("例如：第二天下雨，换成室内的；午饭早一点", "For example: it rains on day two, make it indoors; lunch a bit earlier"),
+    "ask.go": ("看看怎么改", "Show me the change"),
+    "ask.wait": ("正在读行程、想怎么改，通常 5 到 20 秒", "Reading the trip and working out the change, usually 5 to 20 seconds"),
+    "ask.note": ("先给你看改前改后，你点“采用”才会存。", "You see before and after first. It is saved only when you choose “Accept”."),
+    "ask.answer": ("回答它，或者换个说法", "Answer, or put it another way"),
+    "ask.said": ("你说：{sentence}", "You said: {sentence}"),
+    "ask.draft": ("改成这样？还没有存", "Like this? Not saved yet"),
+    "ask.question": ("先问你一句", "One question first"),
+    "ask.no_change": ("这句没有改动行程", "This did not change the trip"),
+    "ask.refused": ("这样改存不进去，行程没有变", "This cannot be saved; the trip is unchanged"),
+    "ask.added": ("新加", "Added"),
+    "ask.removed": ("去掉", "Removed"),
+    "ask.changed": ("改动", "Changed"),
+    "ask.day_title": ("这一天的标题", "Title of the day"),
+    "ask.requests": ("碰到你提过的这几条", "What you asked for before, and this change"),
+    "ask.kept": ("守住了", "Met"),
+    "ask.given_up": ("这次让步", "Given up here"),
+    "ask.exception": ("这次例外", "An exception this time"),
+    "ask.remember": ("还会记下这几条要求", "These requests would be recorded too"),
+    "ask.unchecked": ("还没核实，去之前自己查一下", "Not verified; check before you rely on it"),
+    "ask.adopt": ("采用", "Accept"),
+    "ask.discard": ("不要", "Discard"),
+    "ask.close": ("知道了", "Close"),
+    "ask.saved": ("已经采用刚才的改动，现在是第 {n} 版。", "The change is saved. This is version {n}."),
+    "ask.undo": ("撤回这次改动", "Take this change back"),
+    "ask.why.time_taken": ("有两条安排在时间上重叠。", "Two stops would overlap."),
+    "ask.why.too_tight": ("赶不上那天定好的时间：{about}。", "It would not leave enough time for what is fixed that day: {about}."),
+    "ask.why.booked": ("这一条已经订好或时间定死了：{about}。先改预订，再改行程。", "This is booked or has a fixed time: {about}. Change the booking first, then the trip."),
+    "ask.why.must": ("你说过必须守：{about}。要破例，就在这句话里写明这次例外。", "You said this must hold: {about}. To make an exception, say so in the sentence."),
+    "ask.why.decided": ("它会改掉你在 AI 应用里定下的一件事。在那里说一声再改。", "It would change something you settled in your AI app. Say so there to change it."),
+    "ask.why.no_such_day": ("{about} 不在这趟行程里。", "{about} is not a day of this trip."),
+    "ask.why.private": ("新写的文字里有存不了的内容，例如密码、卡号、证件号，或者会盖掉一段不给模型看的文字。", "The new text holds something a trip does not take, such as a password, a card or an ID number, or it would replace text the model is not shown."),
+    "ask.why.other": ("和行程里已经定下的内容对不上。换个说法再试。", "It does not fit what is settled in the trip. Try putting it another way."),
+    "ask.connect": ('可以接着用<a href="/connect">连好的 AI 应用</a>改，不受这个额度限制。', 'You can go on in <a href="/connect">a connected AI app</a>, which this limit does not cover.'),
+    "change.error.invalid_sentence": ("请写一句话，最多 600 字。", "Please write a sentence of at most 600 characters."),
+    "change.error.budget_spent": ("今天的免费额度用完了，行程没有变。明天（UTC 零点以后）再来。", "Today’s free allowance is used up; the trip is unchanged. It starts again at midnight UTC."),
+    "change.error.ask_limit": ("你今天在这里能用的次数用完了，行程没有变。明天（UTC 零点以后）再来。", "You have used today’s number of sentences here; the trip is unchanged. It starts again at midnight UTC."),
+    "change.error.too_fast": ("太快了，请过一分钟再试。行程没有变。", "Too fast. Please try again in a minute. The trip is unchanged."),
+    "change.error.model_unavailable": ("模型这会儿没有给出能用的回答，行程没有变。请稍后再试。", "The model did not give a usable answer just now; the trip is unchanged. Please try again later."),
+    "change.error.too_long": ("这趟行程太长，这里的模型读不下。行程没有变。", "This trip is too long for the model here. The trip is unchanged."),
+    "change.error.trip_moved": ("行程在这之后又改过，所以没有存。看一眼现在的样子，再说一遍。", "The trip was changed after this, so nothing was saved. Look at it as it is now and say it again."),
+    "change.error.draft_gone": ("这份改动已经不在了，行程没有变。请再说一遍。", "This change is no longer here; the trip is unchanged. Please say it again."),
+    "change.error.nothing_to_adopt": ("这个回答里没有可以采用的改动。", "There is no change to accept in this answer."),
+    "change.error.empty_plan": ("这趟行程还没有存下的方案，没法改。", "This trip has no saved plan to change yet."),
     "trip.change": ("改一改", "Make a change"),
+    "trip.change.self": ("自己动手改", "Edit it yourself"),
     "trip.add": ("加一条安排", "Add to a day"),
     "trip.add.day": ("哪一天", "Day"),
     "trip.add.time": ("几点", "Time"),
@@ -406,8 +468,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "trip.drop.what": ("哪一条", "Which one"),
     "trip.drop.go": ("去掉", "Remove"),
     "trip.more": (
-        '要重排一天、换掉一处或查营业时间，在<a href="/connect">连好的 AI 应用</a>里说一句就行。',
-        'To rearrange a day, swap a place or check opening hours, just say so in <a href="/connect">a connected AI app</a>.',
+        '要接着聊、存攻略或核营业时间，在<a href="/connect">连好的 AI 应用</a>里说一句就行。',
+        'To talk it through, save guides or check opening hours, just say so in <a href="/connect">a connected AI app</a>.',
     ),
     "trip.back": ("我的行程", "My trips"),
     "form.error.privacy_blocked": (

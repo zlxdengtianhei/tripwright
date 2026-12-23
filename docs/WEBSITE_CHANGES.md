@@ -1,0 +1,56 @@
+# Changing a trip in one sentence
+
+A signed-in traveler writes one sentence. The site answers with a draft: every stop before and after, the reasons, the requests it touches and the facts nobody checked. Nothing is stored until the traveler accepts, and an accepted change can be taken back. The website uses `/trips/{id}/changes` (HTML forms); other clients use the JSON interface below, with the same session cookie or a token with the `trip:write` scope.
+
+All three calls are `POST /api/v1/trips/{trip_id}/changes` with a JSON object. The language of messages follows `?lang=`, the language cookie, then `Accept-Language`.
+
+| Send | Get |
+| --- | --- |
+| `{"sentence": "Lunch an hour earlier on day two"}` (at most 600 characters) | `{"draft": {…}}` after 5 to 20 seconds; wait up to 90 |
+| `{"decision": "adopt", "draft": "<draft.id>"}` | `{"trip": {…}, "undo": true}`; the trip has a new version. Sending it twice saves once |
+| `{"decision": "discard", "draft": "<draft.id>"}` | `{"trip": {…}, "undo": …}`; the trip is as it was |
+| `{"decision": "undo", "version": <trip.version>}` | `{"trip": {…}, "undo": false}`; a new version with the content from before the change |
+
+`trip` is the object `GET /api/v1/trips/{trip_id}` returns. `undo` says whether the current version is a change accepted here and nothing came after it.
+
+## The draft
+
+```json
+{
+  "id": "k3J…", "sentence": "…", "base_version": 4,
+  "outcome": "change",
+  "say": "One or two sentences from the model",
+  "changes": [{"change": "changed", "why": "…",
+               "before": {"date": "2027-02-11", "start": "13:00", "end": "14:00", "what": "Lunch", "note": ""},
+               "after": {"date": "2027-02-11", "start": "12:00", "end": "13:00", "what": "Lunch", "note": ""}}],
+  "titles": [{"date": "2027-02-11", "before": "Old town", "after": "Museums"}],
+  "requests": [{"id": "…", "text": "Never leave before 9:30", "strength": "must", "status": "kept", "reason": "…"}],
+  "new_requests": ["always a coffee first"],
+  "unchecked": ["Opening hours of the café"],
+  "refused": []
+}
+```
+
+- `outcome`: `change` can be accepted. `question` asks something back; send the answer as the next `sentence`, the server remembers the question. `no_change` explains in `say` why nothing changes. `refused` means the trip's own rules did not take what the model proposed; `refused` lists `{code, about}` with the codes `must`, `booked`, `time_taken`, `too_tight`, `decided`, `no_such_day`, `private`, `other`. `time_taken` also has `when` (the time of the stop in the way, which is `about`) and `free` (up to two start times that would work).
+- `change`: `added` (no `before`), `removed` (no `after`) or `changed`. Both sides come from the stored plan and the checked draft, not from the model's account of them.
+- `status` of a request: `kept`, `given_up` (never a must), `exception` (the sentence itself says so).
+- All strings are plain text; escape them when you show them.
+
+A trip has one open draft; a new sentence replaces it. Drafts are kept in memory for a day and are gone after a restart.
+
+## Errors
+
+The body is `{"error": code, "detail": message}`; `detail` can be shown as it is. The trip is unchanged in every case.
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_sentence`, `empty_plan`, `invalid_decision` | nothing to work on |
+| 409 | `trip_moved` | the trip changed after the draft or the accepted change; say it again |
+| 409 | `draft_gone`, `nothing_to_adopt` | the draft was dropped, replaced or holds no change |
+| 422 | `refused`, `privacy_blocked`, `too_long` | against what is settled; looks like a password or a card; too long for the model |
+| 429 | `budget_spent`, `ask_limit`, `too_fast` | the site's money for the day, this person's sentences for the day, or too many in a minute |
+| 503 | `model_unavailable` | no usable answer, or a site without a model key |
+
+## Running it
+
+The site offers this when `TRIPWRIGHT_ANTHROPIC_API_KEY` (or `…_FILE`) is set. `TRIPWRIGHT_MODEL_DAILY_USD` (2) limits what the site spends in a UTC day and `TRIPWRIGHT_MODEL_DAILY_ASKS` (15) how many sentences one person gets an answer to. Both counts are kept in `spend.sqlite` in the data folder, so a restart does not reset them.

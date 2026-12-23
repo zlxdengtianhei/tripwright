@@ -20,7 +20,7 @@ from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import open_copy_bridge_store
 from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
 from tripwright.platform.magic_delivery import StagingInboxDelivery
-from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter
+from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter, SpendLedger, SqliteSpendBackend
 from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider, OAuthProvider, is_loopback_origin
 from tripwright.platform.oauth_grants import OAuthGrantStore
 from tripwright.platform.oauth_login import OAuthLoginService
@@ -130,7 +130,9 @@ def build_staging_app_from_env():
             "persistent disk: trips, accounts and ownership are then kept and backed up together (deploy/ACCOUNTS.md).")
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
-    models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}) if key else None
+    models = None
+    daily_usd = float(os.getenv("TRIPWRIGHT_MODEL_DAILY_USD") or 2)
+    daily_asks = int(os.getenv("TRIPWRIGHT_MODEL_DAILY_ASKS") or 15)
     providers = read_identity_providers()
     seed = not workspace and not unified_workspace and os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
     expose = seed and os.getenv("TRIPWRIGHT_EXPOSE_TOKEN_IN_STAGING") == "1"
@@ -157,6 +159,11 @@ def build_staging_app_from_env():
             if hasattr(limiter, "close"):
                 initializing.callback(limiter.close)
             catalog = seed_staging(store, registry, bridge) if seed else {}
+            if key:
+                spend = SqliteSpendBackend(directory / "spend.sqlite")
+                initializing.callback(spend.close)
+                models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}, ledger=SpendLedger(
+                    spend, site_daily_limit_usd=daily_usd, user_daily_asks=daily_asks))
         except Exception:
             raise RuntimeError("Cloud storage initialization failed") from None
 

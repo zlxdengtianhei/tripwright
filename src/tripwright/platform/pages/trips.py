@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from html import escape
 from typing import Any
 
+from tripwright.platform.pages.changes import WAIT_SCRIPT, Asked, ask_section
 from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
@@ -114,7 +115,7 @@ def _day_heading(day: dict[str, Any], lang: str) -> str:
     return f"<h3><span>{escape(date)}</span>{escape(title)}</h3>" if named else f"<h3>{escape(date)}</h3>"
 
 
-def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, aside_before: str = "", aside_after: str = "") -> str:
+def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, lead: str = "", aside_before: str = "", aside_after: str = "") -> str:
     say, plan = frame.say, detail.get("plan") or {}
     days = _numbered(plan)
     stops = [stop for _, day_stops in days for stop in day_stops]
@@ -134,7 +135,7 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, aside_befor
     if checks:
         checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants">{checks}</ul></section>'
     return (
-        f'{before}<h1>{escape(str(detail.get("title") or ""))}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>'
+        f'{before}<h1>{escape(str(detail.get("title") or ""))}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{lead}'
         f'<div class="split"><section><h2>{say("trip.plan")}</h2>{blocks}</section><div class="aside">{aside_before}'
         f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{aside_after}</div></div>'
     )
@@ -147,7 +148,7 @@ def render_example(frame: Frame) -> str:
     return document(frame, f'{detail["title"]} · TripWright', body, current="/example")
 
 
-def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[str, Any], values: dict[str, str]) -> str:
+def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[str, Any], values: dict[str, str], *, title: str) -> str:
     say = frame.say
     action = f'<form class="fields" method="post" action="/trips/{escape(detail["trip_id"])}/ai-edit"'
     days = _numbered(detail.get("plan") or {})
@@ -169,7 +170,7 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[
         f'<div><button class="btn">{say("trip.drop.go")}</button></div></form></details>'
     ) if stop_options else ""
     return (
-        f'<section><h2>{say("trip.change")}</h2>{form_error(frame, error, facts)}'
+        f'<section><h2>{say(title)}</h2>{form_error(frame, error, facts)}'
         f'<details{" open" if values.get("add_block_text") else ""}><summary>{say("trip.add")}</summary>'
         f'{action} data-ai-edit-form="1"><div class="pair"><label>{say("trip.add.day")}<select name="day_date">{day_options}</select></label>'
         f'<label>{say("trip.add.time")}<input type="time" name="block_start" value="{kept("block_start")}" required></label></div>'
@@ -183,17 +184,25 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[
 
 
 def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts: dict[str, Any] | None = None,
-                values: dict[str, str] | None = None) -> str:
-    """One trip of the signed-in traveler. After a refused change, ``error`` and ``facts`` say why and ``values`` refills the form."""
-    say = frame.say
+                values: dict[str, str] | None = None, asked: Asked | None = None) -> str:
+    """One trip of the signed-in traveler. After a refused change, ``error`` and ``facts`` say why and ``values`` refills the
+    form. ``asked`` is None on a site without a model: the page then offers only the forms."""
+    say, values = frame.say, values or {}
+    by_sentence = asked is not None and bool((detail.get("plan") or {}).get("days"))
+    about_sentence = "sentence" in values or "decision" in values
+    lead = ask_section(frame, detail["trip_id"], int(detail.get("version") or 0), asked, error=error if about_sentence else "",
+                       sentence=values.get("sentence", "")) if by_sentence else ""
+    forms = _change_forms(frame, detail, "" if about_sentence else error, facts or {}, values,
+                          title="trip.change.self" if by_sentence else "trip.change")
     trip_id = escape(detail["trip_id"])
     views = "".join(
         f'<a href="{escape(canvas["hosted_path"])}">{escape(_in_language(canvas.get("title"), frame.lang) or canvas["slug"])}</a>'
         for canvas in detail.get("canvases") or []
     )
     others = (f'<section><h2>{say("trip.pages")}</h2><div class="views"><a href="/app/?trip={trip_id}">{say("trip.app")}</a>{views}</div></section>')
-    body = _trip_view(frame, detail, before=f'<p class="crumb"><a href="/">{say("trip.back")}</a></p>',
-                      aside_before=_change_forms(frame, detail, error, facts or {}, values or {}), aside_after=others)
+    body = _trip_view(frame, detail, before=f'<p class="crumb"><a href="/">{say("trip.back")}</a></p>', lead=lead, aside_before=forms, aside_after=others)
+    if lead:
+        body += f"<script>{WAIT_SCRIPT}</script>"
     return document(frame, f'{detail["title"]} · TripWright', body)
 
 

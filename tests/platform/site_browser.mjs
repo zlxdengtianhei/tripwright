@@ -163,6 +163,42 @@ try {
   await read(`document.querySelectorAll('.aside details').forEach(part => { part.open = false })`)
   await look('trip-en')
 
+  // One sentence: shown first, dropped without a trace, then accepted, then taken back.
+  const plan = () => read('document.querySelector(".stops").innerText')
+  const version = () => read('document.querySelector("[data-trip-version]").dataset.tripVersion')
+  const [planBefore, versionBefore] = [await plan(), await version()]
+  const ask = async () => {
+    await tabTo('[name=sentence]')
+    await type('The concert should start later')
+    await tabTo('[data-wait] button')
+    // Chrome answers the key press only when the next page is there, so the page itself notes what it showed meanwhile.
+    await read(`document.addEventListener('submit', event => {
+      sessionStorage.meanwhile = event.target.innerText + event.target.querySelector('button').disabled })`)
+    await leave(() => press('Enter'), 'document.querySelector(".answer")')
+    assert.match(await read('sessionStorage.meanwhile'), /Reading the trip[^]*true$/)
+  }
+  await ask()
+  assert.match(await read('document.querySelector(".answer del").innerText'), /^19:30/)
+  assert.match(await read('document.querySelector(".answer ins").innerText'), /^20:15–22:00 Go to a concert/)
+  assert.deepEqual([await plan(), await version()], [planBefore, versionBefore], 'a draft changed the trip')
+  await speaks('en', 'draft')
+  await look('trip-draft-en')
+  await tabTo('[value=discard]')
+  await leave(() => press('Enter'), '!document.querySelector(".answer")')
+  assert.deepEqual([await plan(), await version()], [planBefore, versionBefore], 'a dropped draft changed the trip')
+  await ask()
+  await leave(() => click('.lang a[hreflang=zh-CN]'))
+  await look('trip-draft-zh')
+  await leave(() => click('.lang a[hreflang=en]'))
+  await tabTo('[value=adopt]')
+  await leave(() => press('Enter'), 'document.querySelector(".saved")')
+  assert.match(await plan(), /20:15/)
+  assert.notEqual(await version(), versionBefore)
+  await look('trip-saved-en')
+  await tabTo('[value=undo]')
+  await leave(() => press('Enter'), '!document.querySelector(".saved")')
+  assert.equal(await plan(), planBefore)
+
   // One switch holds on every page, after a reload, and in the web app; a switch in the app holds on the site.
   await leave(() => click('.lang a[hreflang=zh-CN]'))
   const isChinese = where => read('document.documentElement.lang').then(lang => assert.equal(lang, 'zh-CN', where))

@@ -18,7 +18,7 @@ def clock(minutes: int) -> str:
     return f"{minutes // 60:02}:{minutes % 60:02}"
 
 
-def _minutes(value: Any) -> int:
+def minutes_of(value: Any) -> int:
     hours, minutes = str(value).split(":")[:2]
     return int(hours) * 60 + int(minutes)
 
@@ -49,13 +49,13 @@ def lines(plan: dict[str, Any], day: dict[str, Any], people: list[str]) -> list[
     found = []
     for track in (day.get("plans") or [{}])[0].get("tracks") or []:
         for block in track.get("blocks") or [] if set(track.get("subject") or []) & set(people) else []:
-            start = _minutes(block["start"])
-            end = _minutes(block["end"]) if block.get("end") else start
+            start = minutes_of(block["start"])
+            end = minutes_of(block["end"]) if block.get("end") else start
             when = f"{clock(start)}–{block['end']}" if block.get("end") else clock(start)
             found.append(Line(start - int(block.get("transfer_minutes") or 0), end if end >= start else 24 * 60, when, what(block)))
     for anchor in day.get("anchors") or []:
         if set(anchor.get("subject") or []) & set(people):
-            time = _minutes(anchor["time"])
+            time = minutes_of(anchor["time"])
             margin = int(anchor.get("buffer_minutes") or 0) + int(anchor.get("travel_minutes") or 0)
             found.append(Line(time - margin, time, clock(time), what(anchor)))
     return sorted(found, key=lambda line: line.start)

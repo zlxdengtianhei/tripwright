@@ -483,7 +483,7 @@ def test_a_line_without_a_time_takes_a_free_one_until_the_day_is_full(site):
     nora = Traveler(site, "nora")
     nora.make("lake")
     for number in range(40):
-        added = nora.browser.post("/api/v1/trips/lake/ai-edit", json={"instruction": f"Stop {number}", "day_date": "2030-05-01"},
+        added = nora.browser.post("/api/v1/trips/lake/ai-edit", json={"add_block_text": f"Stop {number}", "day_date": "2030-05-01"},
                                   headers={"Accept-Language": "en"})
         if added.status_code != 200:
             break
@@ -662,7 +662,7 @@ def test_an_english_page_has_no_chinese_placeholder(site):
     nora = Traveler(site, "nora")
     nora.make("lake")
     made = nora.browser.post("/api/v1/trips/lake/ai-edit", headers={"Accept-Language": "en"}, json={
-        "instruction": "Lunch for €20", "day_date": "2030-05-01", "topic_title": "Lunch for €20", "topic_body": "About €20 each"})
+        "add_block_text": "Lunch for €20", "day_date": "2030-05-01"})
     assert made.status_code == 200, made.text
     for canvas in made.json()["canvases"]:
         page = nora.browser.get(canvas["hosted_path"], headers={"Accept-Language": "en"})
