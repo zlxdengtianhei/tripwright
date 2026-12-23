@@ -19,7 +19,7 @@ UNSETTLED = "有新原话还没归属：有账先记账，没账用 ack_events �
 
 
 def version_number(store: Store, owner: str) -> int:
-    return max((version["number"] for version in store.all("versions", owner)), default=0)
+    return (store.highest("versions", owner, "number") or {"number": 0})["number"]
 
 
 def outdated(store: Store, owner: str, job: dict, current: dict | None = None) -> list[str]:

@@ -866,8 +866,7 @@ class Ledger:
 
     def _plan(self, owner: str) -> dict:
         """The committed plan; the ledger reads only its people and ID."""
-        versions = self.store.all("versions", owner)
-        return (max(versions, key=lambda version: version["number"])["plan"] if versions else None) or {}
+        return (self.store.highest("versions", owner, "number") or {}).get("plan") or {}
 
     def _people(self, owner: str, proposal: Proposal) -> tuple[set[str], str | None]:
         """The trip's people a speaker must be one of: the committed plan's; before any plan is committed, the people of

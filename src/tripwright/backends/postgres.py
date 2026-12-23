@@ -242,6 +242,13 @@ class PostgresStore:
         row = cursor.fetchone()
         return self._decode(row[0]) if row else None
 
+    def highest(self, table: str, owner: str, field: str) -> dict | None:
+        self._table(table)
+        row = self._execute(
+            f"SELECT payload FROM {table} WHERE owner=%s ORDER BY ({self._text_path(field)})::numeric DESC NULLS LAST LIMIT 1", (owner,)
+        ).fetchone()
+        return self._decode(row[0]) if row else None
+
     def changes(self) -> tuple[int, str]:
         """A value that differs whenever this object or another connection has written since it was last read. The
         second part is the set of transactions visible now: every commit moves it, and unlike the write-ahead log

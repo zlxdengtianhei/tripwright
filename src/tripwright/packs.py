@@ -122,10 +122,10 @@ def bound_plan(store: Store, owner: str, snapshot: dict) -> dict | None:
     version_id = snapshot.get("plan_version_id")
     if version_id is None:
         return None
-    for version in store.all("versions", owner):
-        if version["id"] == version_id:
-            return version["plan"]
-    raise ValueError(f"Snapshot plan version {version_id} is not in the store")
+    try:
+        return store.get("versions", owner, version_id)["plan"]
+    except ValueError:
+        raise ValueError(f"Snapshot plan version {version_id} is not in the store") from None
 
 
 def changed_days(before: dict | None, after: dict | None) -> list[str]:

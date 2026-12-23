@@ -55,6 +55,7 @@ the way, say that they can answer that on this page.
 - If the sentence itself states a wish that should hold for later plans ("every day", "from now on", "记住"), copy that \
 part of the sentence exactly into `new_requests`. It is stored alone, so take enough of the sentence that it says the whole wish: \
 from "dinner under 40 euros, remember this budget" copy all of it, not "remember this budget".
+- With `no_change` or `question` nothing is recorded either. Do not say that something was noted.
 
 When the sentence is vague
 - If one reading is clearly the likely one, do that and say in `say` what you assumed.
