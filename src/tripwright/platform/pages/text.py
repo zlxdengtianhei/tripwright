@@ -396,6 +396,11 @@ TEXT: dict[str, tuple[str, str]] = {
         "Not saved: this looks like it holds a password, a card number, an ID number or an order number. Remove it and submit again.",
     ),
     "form.error.time_taken": ("没有存：那段时间已经有安排了。换一个时间再加。", "Not saved: something is already planned at that time. Choose another time."),
+    "form.error.time_taken.by": ("没有存：{when} 已经有“{what}”。改到 {free} 可以。", "Not saved: “{what}” is already planned for {when}. {free} would work."),
+    "form.error.time_taken.full": (
+        "没有存：{when} 已经有“{what}”，这一天也没有别的空档。换一天，或先去掉一条。",
+        "Not saved: “{what}” is already planned for {when}, and the day has no other room. Choose another day, or remove something first."),
+    "form.error.day_full": ("没有存：这一天排满了。换一天，或先去掉一条。", "Not saved: this day is full. Choose another day, or remove something first."),
     "form.error.refused": ("没有存：这一改和行程里已经定下的内容对不上。行程没有变。", "Not saved: this change does not fit what is already settled in the trip. The trip is unchanged."),
     "form.error.invalid_title": ("请写一个行程名称。", "Please enter a trip name."),
     "form.error.invalid_dates": ("请检查日期：结束不能早于开始，一趟最长 31 天。", "Please check the dates: the last day cannot come before the first, and a trip can have at most 31 days."),
@@ -455,3 +460,13 @@ def date_span(start: str, end: str, lang: str) -> str:
         return f"{first.day}–{tail}"
     year = f" {first.year}" if first.year != last.year else ""
     return f"{first.day} {_MONTHS[first.month - 1]}{year} – {tail}"
+
+
+def refusal(code: str, facts: dict, lang: str) -> str:
+    """Why a form was not saved, as plain text; a page escapes it."""
+    key, facts = f"form.error.{code}", dict(facts)
+    if code == "time_taken" and facts:
+        free = facts.pop("free")
+        key += ".by" if free else ".full"
+        facts["free"] = ("、" if lang == "zh" else " or ").join(free)
+    return TEXT.get(key, TEXT["form.error.other"])[0 if lang == "zh" else 1].format(**facts)

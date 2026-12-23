@@ -7,7 +7,7 @@ from typing import Any
 
 from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
-from tripwright.platform.pages.text import TEXT, Say, date_span, day_label
+from tripwright.platform.pages.text import Say, date_span, day_label, refusal
 
 
 @dataclass(frozen=True)
@@ -102,11 +102,8 @@ def _count(say: Say, days: int) -> str:
     return say("trip.day") if days == 1 else say("trip.days", n=days)
 
 
-def form_error(say: Say, code: str) -> str:
-    if not code:
-        return ""
-    key = f"form.error.{code}"
-    return f'<p class="alert" role="alert">{say(key if key in TEXT else "form.error.other")}</p>'
+def form_error(frame: Frame, code: str, facts: dict[str, Any] | None = None) -> str:
+    return f'<p class="alert" role="alert">{escape(refusal(code, facts or {}, frame.lang))}</p>' if code else ""
 
 
 def _day_heading(day: dict[str, Any], lang: str) -> str:
@@ -149,7 +146,7 @@ def render_example(frame: Frame) -> str:
     return document(frame, f'{detail["title"]} · TripWright', body, current="/example")
 
 
-def _change_forms(frame: Frame, detail: dict[str, Any], error: str, values: dict[str, str]) -> str:
+def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[str, Any], values: dict[str, str]) -> str:
     say = frame.say
     action = f'<form class="fields" method="post" action="/trips/{escape(detail["trip_id"])}/ai-edit"'
     days = _numbered(detail.get("plan") or {})
@@ -171,7 +168,7 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, values: dict
         f'<div><button class="btn">{say("trip.drop.go")}</button></div></form></details>'
     ) if stop_options else ""
     return (
-        f'<section><h2>{say("trip.change")}</h2>{form_error(say, error)}'
+        f'<section><h2>{say("trip.change")}</h2>{form_error(frame, error, facts)}'
         f'<details{" open" if values.get("add_block_text") else ""}><summary>{say("trip.add")}</summary>'
         f'{action} data-ai-edit-form="1"><div class="pair"><label>{say("trip.add.day")}<select name="day_date">{day_options}</select></label>'
         f'<label>{say("trip.add.time")}<input type="time" name="block_start" value="{kept("block_start")}" required></label></div>'
@@ -184,8 +181,9 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, values: dict
     )
 
 
-def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", values: dict[str, str] | None = None) -> str:
-    """One trip of the signed-in traveler. ``values`` refills the form after a refused change."""
+def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts: dict[str, Any] | None = None,
+                values: dict[str, str] | None = None) -> str:
+    """One trip of the signed-in traveler. After a refused change, ``error`` and ``facts`` say why and ``values`` refills the form."""
     say = frame.say
     trip_id = escape(detail["trip_id"])
     views = "".join(
@@ -194,7 +192,7 @@ def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", values
     )
     others = (f'<section><h2>{say("trip.pages")}</h2><div class="views"><a href="/app/?trip={trip_id}">{say("trip.app")}</a>{views}</div></section>')
     body = _trip_view(frame, detail, before=f'<p class="crumb"><a href="/">{say("trip.back")}</a></p>',
-                      aside_before=_change_forms(frame, detail, error, values or {}), aside_after=others)
+                      aside_before=_change_forms(frame, detail, error, facts or {}, values or {}), aside_after=others)
     return document(frame, f'{detail["title"]} · TripWright', body)
 
 
@@ -219,7 +217,7 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins
     )
     listing = f'<ul class="triplist">{rows}</ul>' if rows else f'<p>{say("trips.empty")}</p>'
     form = (
-        f'<section class="panel"><h2>{say("trips.new")}</h2>{form_error(say, error)}'
+        f'<section class="panel"><h2>{say("trips.new")}</h2>{form_error(frame, error)}'
         f'<form class="fields" method="post" action="/trips/new" data-create-trip-form="1">'
         f'<label>{say("trips.name")}<input name="title" maxlength="90" value="{kept.get("title", "")}" placeholder="{say("trips.name.eg")}" required></label>'
         f'<div class="pair"><label>{say("trips.start")}<input type="date" name="start" value="{kept.get("start", "")}" required></label>'
