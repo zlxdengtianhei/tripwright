@@ -1248,7 +1248,7 @@ def build_cloud_routes(
     if oauth_login is not None:
         from tripwright.platform.oauth_login import build_browser_auth_routes
 
-        routes += build_browser_auth_routes(oauth_login, limited=limited)
+        routes += build_browser_auth_routes(oauth_login, limited=limited, show=private_page)
     if trip_workspace is not None:
         from tripwright.platform.oauth_login import private_headers
         from tripwright.platform.trip_changes import TripChanges

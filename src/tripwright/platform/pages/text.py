@@ -41,10 +41,11 @@ TEXT: dict[str, tuple[str, str]] = {
         "signed in, complete a sign-in, and remember your language."),
     "privacy.trips": ("行程", "Your trips"),
     "privacy.trips.note": (
-        "你和你连接的 AI 应用写进来的行程、要求和攻略，存在我们的服务器上，每次修改都留旧版本。只有你的账号，"
-        "和你授权过的 AI 应用能读。",
+        "你和你连接的 AI 应用写进来的行程、要求和攻略，存在我们的服务器上，每次修改都留旧版本。在网站上只有你的账号，"
+        "和你授权过的 AI 应用能读；维护服务器的人在技术上能打开数据库。",
         "The trips, requests and guides that you and your connected AI apps write are stored on our server, and every change "
-        "keeps the earlier version. Only your account and the AI apps you approved can read them."),
+        "keeps the earlier version. On the site, only your account and the AI apps you approved can read them; whoever maintains "
+        "the server is technically able to open the database."),
     "privacy.ai": ("AI 应用", "AI apps"),
     "privacy.ai.note": (
         "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。我们记下它的名字、网址和连上的时间。"
@@ -85,9 +86,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "addresses, browser models or content in these counts, and drop them after 13 months."),
     "privacy.backup": ("备份", "Backups"),
     "privacy.backup.note": (
-        "每晚做一次加密备份，只用来恢复网站。从网站上删掉的内容，旧备份里还会留着。",
+        "每晚做一次加密备份，只用来恢复网站。从网站上删掉的内容，旧备份里还会留着；旧备份现在没有清理期限。",
         "An encrypted backup is made every night and used only to restore the site. Content deleted from the site remains in "
-        "older backups."),
+        "older backups, which currently have no end date."),
     "privacy.delete": ("删除与联系", "Deletion and contact"),
     "privacy.delete.note": (
         '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在“我的行程”页最下面点“删掉我的账号”。都是当场删，删了找不回来。'

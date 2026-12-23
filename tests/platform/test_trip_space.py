@@ -746,3 +746,32 @@ def test_a_new_account_plans_two_trips_by_talking_and_finds_them_after_a_restart
             _, _, turn = asyncio.run(connect_ai_app(base, "github", look_again, tokens=tokens))
             assert text in {entry["text"] for entry in turn["memory"]["pending"]}  # nobody has answered it yet
             assert [trip["trip_id"] for trip in browser.get("/api/v1/trips").json()["trips"]] == ["island", "sea"]
+
+
+def test_no_page_can_be_framed_by_another_site(site):
+    """Only Telegram's web client may show these pages in a frame. Every route is asked, so a page added later is covered too."""
+    ann = Traveler(site, "ann")
+    ann.make("harbour")
+    stranger = TestClient(site.app, base_url=ORIGIN)
+    known = {"trip_id": "harbour", "slug": "harbour-schedule", "provider": "github"}
+    seen = set()
+    for route in site.app.routes:
+        if "GET" not in (getattr(route, "methods", None) or ()):
+            continue
+        path = re.sub(r"\{(\w+)(?::\w+)?\}", lambda name: known.get(name[1], "x"), route.path)
+        for visitor in (ann.browser, stranger):
+            page = visitor.get(path, headers={"Accept": "text/html"}, follow_redirects=False)
+            if page.headers.get("content-type", "").startswith("text/html"):
+                assert re.search(r"frame-ancestors ('none'|https://web\.telegram\.org)$", page.headers.get("content-security-policy", "")), path
+                seen.add(path)
+    assert {"/", "/auth/login", "/privacy", "/trips/harbour", "/t/harbour-schedule"} <= seen
+
+
+def test_a_neighbouring_subdomain_cannot_act_for_a_signed_in_person(site):
+    ann = Traveler(site, "ann")
+    ann.make("harbour")
+    del ann.browser.headers["Origin"]
+    want = {"add_requirement": "Sent by another site"}
+    for where in ("same-site", "cross-site", "none"):
+        assert ann.browser.post("/trips/harbour/ai-edit", data=want, headers={"Sec-Fetch-Site": where}).status_code == 403
+    assert ann.browser.post("/trips/harbour/ai-edit", data=want, headers={"Sec-Fetch-Site": "same-origin"}, follow_redirects=False).status_code == 303
