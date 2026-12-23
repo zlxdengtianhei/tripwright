@@ -53,7 +53,7 @@ def sign_in(client: TestClient) -> None:
 
 @pytest.mark.parametrize("accept,lang", BROWSERS)
 def test_every_page_follows_the_browser_and_one_switch_holds(app, accept, lang):
-    visitor_pages = {"/": 200, "/example": 200, "/connect": 200, "/privacy": 200, "/auth/login": 200, "/no-such-page": 404}
+    visitor_pages = {"/": 200, "/example": 200, "/privacy": 200, "/auth/login": 200, "/no-such-page": 404}
     with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN, "Accept-Language": accept}) as client:
         for path, status in visitor_pages.items():
             response = client.get(path)
@@ -102,7 +102,7 @@ def test_switch_never_links_to_another_host(app):
 
 def test_search_engines_may_list_only_the_pages_about_the_site(app):
     with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN}) as client:
-        for path in ("/", "/example", "/connect", "/privacy"):
+        for path in ("/", "/example", "/privacy"):
             assert "x-robots-tag" not in client.get(path).headers, path
         assert "noindex" in client.get("/auth/login").headers["x-robots-tag"]
         sign_in(client)
@@ -110,6 +110,17 @@ def test_search_engines_may_list_only_the_pages_about_the_site(app):
         views = re.findall(r'href="(/t/[^"]+)"', trip.text)
         for path in ("/", "/example", "/connect", "/privacy", trip.url.path, *views, "/no-such-page"):
             assert "noindex" in client.get(path).headers["x-robots-tag"], path
+
+
+def test_the_address_for_ai_apps_is_shown_after_signing_in(app):
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN}) as client:
+        for path in ("/", "/example", "/privacy", "/auth/login"):
+            page = client.get(path).text
+            assert "/mcp" not in page and 'href="/connect"' not in page, path
+        asked = client.get("/connect", follow_redirects=False)
+        assert (asked.status_code, asked.headers["location"]) == (303, "/auth/login?next=%2Fconnect")
+        sign_in(client)
+        assert ORIGIN + "/mcp" in client.get("/connect").text and 'href="/connect"' in client.get("/").text
 
 
 def test_visits_sign_ins_and_site_use_are_counted(app, tmp_path):

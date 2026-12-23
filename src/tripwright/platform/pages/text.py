@@ -178,8 +178,8 @@ TEXT: dict[str, tuple[str, str]] = {
         "Add or remove a stop, or note a request. Each change is saved as a new version."),
     "home.how.app": ("也可以在 AI 应用里接着聊", "Or carry on in your AI app"),
     "home.how.app.note": (
-        'Claude、ChatGPT 这类应用登录后，能接上同一趟行程。<a href="/connect">看各家步骤</a>',
-        'Claude, ChatGPT and similar apps can work on the same trip once you sign in. <a href="/connect">See the steps for each app</a>'),
+        "Claude、ChatGPT 这类应用能接上同一趟行程。登录以后，页面上有各家的步骤。",
+        "Claude, ChatGPT and similar apps can work on the same trip. The steps for each app are on the site once you sign in."),
     "home.self": ("也可以放在自己的机器上", "Or run it on your own machine"),
     "home.self.note": (
         'TripWright 是开源软件，可以自己部署一份，行程就存在你自己那里。<a href="{url}">看部署说明</a>',

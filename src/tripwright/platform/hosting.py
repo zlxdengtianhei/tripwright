@@ -764,6 +764,8 @@ def build_cloud_routes(
         return about(request, pages.render_example)
 
     async def connect(request):
+        if oauth_login is not None and signed_in_name(request) is None:  # the address is for people with an account
+            return _login_redirect(request)
         return about(request, pages.render_connect, mcp_url=mcp_url)
 
     async def privacy(request):

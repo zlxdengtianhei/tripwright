@@ -77,7 +77,7 @@ sequenceDiagram
 ## 直接用网站
 
 1. 打开 [trip.guiming.net](https://trip.guiming.net)，用 GitHub 登录。页面按浏览器语言显示中文或英文，也能自己切换。
-2. 在网页上建一趟行程。想在 Claude、ChatGPT、Claude Code 或 Codex 里用同一趟行程，照[网站上的步骤](https://trip.guiming.net/connect)接上。助手会打开一页，你登录后点 **允许** 就连上了，不用抄密钥。
+2. 在网页上建一趟行程。想在 Claude、ChatGPT、Claude Code 或 Codex 里用同一趟行程，登录后点菜单里的**连接 AI 应用**，照那里的步骤接上。助手会打开一页，你登录后点 **允许** 就连上了，不用抄密钥。
 3. 问一句：“用 TripWright：存了哪些行程？”网站和助手读写的是同一份行程。
 
 ## 自己部署一份
