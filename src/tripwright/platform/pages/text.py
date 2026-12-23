@@ -41,12 +41,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "和你授权过的 AI 应用能读。",
         "The trips, requests and guides that you and your connected AI apps write are stored on our server, and every change "
         "keeps the earlier version. Only your account and the AI apps you approved can read them."),
-    "privacy.ai": ("AI 应用与模型", "AI apps and models"),
+    "privacy.ai": ("AI 应用", "AI apps"),
     "privacy.ai.note": (
-        "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。在本站用一句话让模型帮忙时，"
-        "那句话和用得上的行程内容会发给 Anthropic 的模型服务。",
-        "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms. When you ask "
-        "the model on this site for help, your sentence and the parts of the trip it needs are sent to Anthropic's model service."),
+        "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。",
+        "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms."),
     "privacy.count": ("使用次数", "Usage counts"),
     "privacy.count.note": (
         "我们按天数每个账号用了几次，用来知道有多少人在用。不记网络地址、浏览器型号和内容，13 个月后不再保留。",
