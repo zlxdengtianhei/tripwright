@@ -31,7 +31,14 @@ class UsageLog:
             "CREATE TABLE IF NOT EXISTS usage_days (day TEXT NOT NULL, action TEXT NOT NULL, account TEXT NOT NULL, "
             "times INTEGER NOT NULL, PRIMARY KEY (day, action, account)) WITHOUT ROWID"
         )
-        self._conn.execute("DELETE FROM usage_days WHERE day < ?", (self._day(-_KEEP_DAYS),))
+        self._tidied = ""
+        self._tidy()
+
+    def _tidy(self) -> None:
+        """Drop what is older than the privacy page says, once a day: a server can run for months."""
+        if self._tidied != self._day():
+            self._conn.execute("DELETE FROM usage_days WHERE day < ?", (self._day(-_KEEP_DAYS),))
+            self._tidied = self._day()
 
     def _day(self, offset: int = 0) -> str:
         return (datetime.fromtimestamp(self._clock(), timezone.utc) + timedelta(days=offset)).date().isoformat()
@@ -40,6 +47,7 @@ class UsageLog:
         """Count one action. Counting never breaks the request it counts."""
         try:
             with self._lock:
+                self._tidy()
                 self._conn.execute(
                     "INSERT INTO usage_days VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET times = times + 1",
                     (self._day(), action, account),

@@ -10,9 +10,10 @@ link-local addresses are refused, redirects included, so a remote service cannot
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date as Date
-import ipaddress
 import re
 import unicodedata
 from html.parser import HTMLParser
@@ -21,6 +22,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .common import user_agent
+from .public_fetch import NO_ANSWER, Pinned, pin_public_address
 
 
 class PageUnavailable(Exception):
@@ -100,15 +102,12 @@ def is_fare_results_url(url: str | None) -> bool:
     return False
 
 
-async def refuse_private(host: str, port: int):
+async def _public_addresses(url: str) -> list[Pinned]:
     try:
-        addresses = await asyncio.get_running_loop().getaddrinfo(host, port, type=0)
-    except OSError as error:
-        raise PageUnavailable(f"cannot resolve {host}: {error}") from None
-    for *_, address in addresses:
-        ip = ipaddress.ip_address(address[0].split("%")[0])
-        if not ip.is_global or ip.is_multicast:
-            raise PageUnavailable(f"{host} is not a public address; the page was not fetched")
+        return await asyncio.to_thread(pin_public_address, httpx.URL(url))
+    except ValueError as error:
+        problem = "is not a public address" if "public" in str(error) else "does not resolve"
+        raise PageUnavailable(f"{urlsplit(url).hostname} {problem}; the page was not fetched") from None
 
 
 class Text(HTMLParser):
@@ -1714,18 +1713,34 @@ class PageReader:
         self.check_address = check_address
         self.user_agent = user_agent()
 
+    @asynccontextmanager
+    async def _first_answer(self, addresses: list[Pinned]) -> AsyncIterator[httpx.Response]:
+        headers = {"User-Agent": self.user_agent, "Accept": "text/html,text/plain;q=0.9"}
+        for left, address in enumerate(addresses, 1 - len(addresses)):
+            request = self.client.build_request("GET", address.url, headers=headers | address.headers, timeout=self.timeout,
+                                                extensions=address.extensions)
+            try:
+                response = await self.client.send(request, stream=True, follow_redirects=False)
+            except NO_ANSWER:
+                if left == 0:
+                    raise
+                continue
+            try:
+                yield response
+            finally:
+                await response.aclose()
+            return
+
     async def fetch(self, url: str) -> FetchedPage:
         original = url
         for _ in range(self.redirects + 1):
             try:
-                host, port = public_url(url)
+                public_url(url)
             except ValueError as error:
                 raise PageUnavailable(f"{url}: {error}") from None
-            if self.check_address:
-                await refuse_private(host, port)
+            addresses = await _public_addresses(url) if self.check_address else [Pinned(httpx.URL(url), {}, {})]
             try:
-                async with self.client.stream("GET", url, timeout=self.timeout, follow_redirects=False,
-                                              headers={"User-Agent": self.user_agent, "Accept": "text/html,text/plain;q=0.9"}) as response:
+                async with self._first_answer(addresses) as response:
                     if response.is_redirect and response.headers.get("location"):
                         url = urljoin(url, response.headers["location"])
                         continue

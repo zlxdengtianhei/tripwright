@@ -121,6 +121,10 @@ type Catalog = ApiResult<typeof demoCanvases> & {
   signedIn?: boolean
   /** Signed in, but the account has no trip yet. */
   noTrips?: boolean
+  /** The site answered and has no such trip for this person, or could not read it. The example must not stand in for it. */
+  failed?: boolean
+  /** This trip exists and nothing is planned in it yet. */
+  unplanned?: boolean
   /** The whole site waits behind a passcode. */
   locked?: boolean
 }
@@ -144,7 +148,9 @@ export async function loadCanvases(): Promise<Catalog> {
   }
   return {
     data: demoCanvases, source: 'demo', status: res.status,
-    noTrips: cookieAccount, locked: reply?.error === 'site_passcode_required',
+    noTrips: cookieAccount && !reply?.trip_meta, unplanned: cookieAccount && !!reply?.trip_meta, tripMeta: reply?.trip_meta,
+    failed: res.status !== 401 && ((res.status ?? 0) >= 500 || (!res.ok && !!reply?.error)),
+    locked: reply?.error === 'site_passcode_required',
   }
 }
 

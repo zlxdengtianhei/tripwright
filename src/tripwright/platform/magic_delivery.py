@@ -15,7 +15,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from tripwright.platform.public_fetch import pin_public_address
+from tripwright.providers.public_fetch import NO_ANSWER, Pinned, pin_public_address
 
 
 class MagicDeliveryPort(Protocol):
@@ -71,17 +71,18 @@ class WebhookMagicDelivery:
             raise ValueError("Invalid delivery endpoint")
 
     def deliver(self, email, magic_url, token, *, expires_in_seconds):
-        target, headers, extensions = self._url, {}, {}
+        message = dict(email=email, magic_url=magic_url, token=token, expires_in_seconds=expires_in_seconds)
+        bearer = {"Authorization": f"Bearer {self._bearer}"} if self._bearer else {}
         try:
-            if not self._test:
-                target, headers, extensions = pin_public_address(self._url)
-            if self._bearer:
-                headers["Authorization"] = f"Bearer {self._bearer}"
+            addresses = [Pinned(self._url, {}, {})] if self._test else pin_public_address(self._url)
             with httpx.Client(timeout=8, trust_env=False, follow_redirects=False) as client:
-                response = client.post(
-                    target, headers=headers, extensions=extensions,
-                    json=dict(email=email, magic_url=magic_url, token=token, expires_in_seconds=expires_in_seconds),
-                )
+                for left, address in enumerate(addresses, 1 - len(addresses)):
+                    try:
+                        response = client.post(address.url, headers=address.headers | bearer, extensions=address.extensions, json=message)
+                        break
+                    except NO_ANSWER:
+                        if left == 0:
+                            raise
                 response.raise_for_status()
         except ValueError:
             raise ValueError("Unsafe delivery address") from None

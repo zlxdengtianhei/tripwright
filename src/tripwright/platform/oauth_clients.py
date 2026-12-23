@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from tripwright.platform.auth import AuthError, UnifiedAuthService, validate_redirect_uri
-from tripwright.platform.public_fetch import pin_public_address
+from tripwright.providers.public_fetch import NO_ANSWER, Pinned, pin_public_address
 
 _MAX_DOCUMENT_BYTES = 5 * 1024
 _FETCH_DEADLINE_S = 8.0
@@ -47,23 +47,31 @@ def redirect_uri_allowed(requested: str, registered: Sequence[str]) -> bool:
 def fetch_client_document(url: str) -> tuple[Any, str]:
     """Return (JSON document, Cache-Control header). Raises ValueError on anything but a small public JSON answer."""
     deadline = time.monotonic() + _FETCH_DEADLINE_S
-    target, headers, extensions = pin_public_address(httpx.URL(url))
-    headers |= {"Accept": "application/json", "Accept-Encoding": "identity"}
+    for address in pin_public_address(httpx.URL(url)):
+        try:
+            return _read_document(address, deadline)
+        except NO_ANSWER:
+            if time.monotonic() > deadline:
+                break
+        except httpx.HTTPError:
+            break
+    raise ValueError("Client document is unavailable")
+
+
+def _read_document(address: Pinned, deadline: float) -> tuple[Any, str]:
+    headers = address.headers | {"Accept": "application/json", "Accept-Encoding": "identity"}
     body = bytearray()
-    try:
-        with (
-            httpx.Client(timeout=4, trust_env=False, follow_redirects=False) as client,
-            client.stream("GET", target, headers=headers, extensions=extensions) as response,
-        ):
-            if response.status_code != 200:
-                raise ValueError("Client document is unavailable")
-            for chunk in response.iter_raw():
-                body += chunk
-                if len(body) > _MAX_DOCUMENT_BYTES or time.monotonic() > deadline:
-                    raise ValueError("Client document is too large or too slow")
-            return json.loads(body), response.headers.get("cache-control", "")
-    except httpx.HTTPError:
-        raise ValueError("Client document is unavailable") from None
+    with (
+        httpx.Client(timeout=4, trust_env=False, follow_redirects=False) as client,
+        client.stream("GET", address.url, headers=headers, extensions=address.extensions) as response,
+    ):
+        if response.status_code != 200:
+            raise ValueError("Client document is unavailable")
+        for chunk in response.iter_raw():
+            body += chunk
+            if len(body) > _MAX_DOCUMENT_BYTES or time.monotonic() > deadline:
+                raise ValueError("Client document is too large or too slow")
+        return json.loads(body), response.headers.get("cache-control", "")
 
 
 def _is_document_url(client_id: str) -> bool:

@@ -102,6 +102,15 @@ try {
   }
   assert.equal((await api.loadCanvases()).noTrips, true)
   assert.equal((await api.bridgePack('test', 'mine', 'en')).data.promptText, 'en')
+  globalThis.fetch = async () => Response.json({ canvases: [], signed_in: true, trip_meta: { trip_id: 'mine', title: 'Mine', dates: '' } })
+  const empty = await api.loadCanvases()
+  assert.deepEqual([empty.noTrips, empty.unplanned, empty.tripMeta.trip_id], [false, true, 'mine'])
+  for (const answer of [() => Response.json({ error: 'trip_not_found' }, { status: 404 }), () => new Response('Internal Server Error', { status: 500 })]) {
+    globalThis.fetch = async () => answer()
+    assert.equal((await api.loadCanvases()).failed, true, 'the example must not stand in for a trip that cannot be read')
+  }
+  globalThis.fetch = async () => new Response('<h1>Not found</h1>', { status: 404 })
+  assert.equal((await api.loadCanvases()).failed, false, 'a static copy of the page still shows the example')
   globalThis.fetch = async () => Response.json({ error: 'login_required' }, { status: 401 })
   assert.deepEqual([(await api.loadCanvases()).status, (await api.loadCanvases()).locked], [401, false])
   globalThis.fetch = async () => Response.json({ error: 'site_passcode_required' }, { status: 401 })
