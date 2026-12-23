@@ -92,6 +92,27 @@ try {
   }
   console.log('Language order: address, saved choice, browser, English OK')
 
+  const { CanvasView } = await server.ssrLoadModule('/src/App.tsx')
+  const both = (zh, en) => ({ zh, en })
+  const page = (...blocks) => renderToStaticMarkup(createElement(i18n.LangContext.Provider,
+    { value: { lang: 'en', setLang() {}, t: (_zh, en) => en } },
+    createElement(CanvasView, { tripId: 'sample', ir: {
+      title: both('标题', 'Page title'), root: 'root',
+      elements: { root: { type: 'PageShell', props: {}, children: blocks.map((_, i) => 'b' + i) },
+        ...Object.fromEntries(blocks.map((block, i) => ['b' + i, block])) },
+    } })))
+  const note = { type: 'MarkdownNote', props: { title: null, body: both('先带水', 'Bring water') } }
+  const matrix = page({ type: 'DecisionMatrix', props: {
+    title: both('选馆', 'Pick a gym'), criteria: [{ key: 'near', label: both('近', 'Near'), weight: 2 }],
+    options: [{ id: 'o1', label: both('岩壁甲', 'Gym A'), scores: { near: 4 }, weightedScore: 8, summary: both('离家近', 'Close by') }],
+  } })
+  for (const text of ['Page title', 'Pick a gym', 'Near', 'Gym A', '>4<', '>8<', 'Close by']) assert(matrix.includes(text), text)
+  const future = page(note, { type: 'NotInventedYet', props: { id: 'secret-id', rows: [{ label: both('缆车', 'Cable car') }] } })
+  assert(future.includes('Bring water') && future.includes('Cable car') && !future.includes('secret-id'))
+  const cards = page({ type: 'SpotCardGrid', props: { cards: [] } }, note)
+  assert(cards.includes('Bring water') && cards.split('<h1').length === 2)
+  console.log('Decision tables, unknown blocks and notes beside a main view are all shown OK')
+
   const tab = new Map()
   window.sessionStorage = {
     getItem: key => tab.get(key) ?? null,
