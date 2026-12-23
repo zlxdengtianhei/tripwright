@@ -13,6 +13,8 @@
 | `TRIPWRIGHT_GOOGLE_CLIENT_ID`, `TRIPWRIGHT_GOOGLE_CLIENT_SECRET` | From a Google OAuth web client with redirect URI `<origin>/auth/oauth/google/callback`. |
 | `TRIPWRIGHT_TG_BOT_TOKEN` | Optional. The token @BotFather gave for your bot; it opens the site inside Telegram. |
 | `TRIPWRIGHT_WECHAT_APP_ID`, `TRIPWRIGHT_WECHAT_APP_SECRET` | Optional. From your WeChat mini program or test account; people then sign in from the mini program. See [docs/WECHAT.md](../docs/WECHAT.md). |
+| `TRIPWRIGHT_ANTHROPIC_API_KEY` | Optional. An Anthropic API key; people can then change a trip on its page by writing one sentence. See [docs/WEBSITE_CHANGES.md](../docs/WEBSITE_CHANGES.md). |
+| `TRIPWRIGHT_MODEL_DAILY_USD`, `TRIPWRIGHT_MODEL_DAILY_ASKS` | Optional limits on that key: `2` US dollars a day for the whole site and `15` sentences a day for one person. Set a limit at Anthropic too. |
 
 Every value can come from a file instead: append `_FILE` to the name and give the path. A sign-in button appears only when both of its values are set; one without the other stops the start.
 
@@ -53,7 +55,7 @@ Addresses are those the proxy reports, so set `FORWARDED_ALLOW_IPS` to the proxy
 
 ## When SQLite stops being enough
 
-Accounts and app connections are in `identities.sqlite`, the list of trips and signed-out sessions in `trips_index.sqlite`. One process on one disk is what they are for. A sign-in in progress and a code waiting to be exchanged are kept in memory: a restart in those minutes means pressing the button again. Move these to PostgreSQL before any of the following:
+Trips are in `cloud.sqlite`, accounts and app connections in `identities.sqlite`, the list of trips and signed-out sessions in `trips_index.sqlite`; back these up together. `usage.sqlite` (daily counts) and `spend.sqlite` (what the model cost today) can be lost without harm to anyone's trips. SQLite is for one process on one disk. A sign-in in progress and a code waiting to be exchanged are kept in memory: a restart in those minutes means pressing the button again. Move these to PostgreSQL before any of the following:
 
 - a second process or machine serves the same site, including a rolling deployment that overlaps two versions;
 - the platform gives no persistent disk, as on Cloud Run;
