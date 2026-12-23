@@ -13,13 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from tripwright import agents, consider, packs, policy, version_brief
 from tripwright import locks as lock_paths
-from tripwright.flow import FULL, PLANNING, SHORT_ROAD, Flow
+from tripwright.flow import FULL, PLANNING, SHORT_ROAD, UNDO_HOST, UNDO_SHORT, Flow
 from tripwright.checks import check_plan, departure_clock
 from tripwright.events import Events
 from tripwright.jobs import Jobs
 from tripwright.ledger import Carry, Changes, Fact, Item, Ledger, PendingCheck, Proposal, Relation, changes_validation_message
 from tripwright.query import QueryRouter, checked_arguments, lookup_failed
-from tripwright import catalog, decide, fares, recall, standing, stays, trips
+from tripwright import catalog, decide, fares, gaps, recall, second_part, standing, stays, trips
 from tripwright.render import first_part
 from tripwright.render.opening import material as opening_material
 from tripwright.repo import files as repo_files, layout, memory, notices, replay
@@ -27,6 +27,7 @@ from tripwright.repo.outbox import Outbox
 from tripwright.storage import Store, clock, encode, identifier, now
 from tripwright.trip import Trip, aware, blank_plan, input_problems, json_type, local_instant, plan_problems, plan_shapes
 from tripwright.usage import checked_usages
+from tripwright.verify_ledger import ask_with_draft, check_objects, complete_checks
 from tripwright.versions import Versions, commit_key, ledger_only, proposal_key
 
 # What a turn may record from the message it receives (CONTRACTS 1.3): first-hand facts, items, their relations and the
@@ -385,13 +386,19 @@ WAITING_STALE = dict(zh="草稿 {draft} 在等用户这句回话（{n} 条没核
 # (replays of 2026-11-22: with “state(view='memory') 可看” and “按坐标或站名查” in the same field, hosts read the plan,
 # the memory and the files for 1 to 6 minutes before writing anything).
 OPEN_FIRST = dict(
-    zh="先写第一条消息，再调别的工具：1—5 行首句直接给能照着走的动作（不用套话与表格；条件写在动作前），"
-       "只照 first_part、opening_material、consider 和常识直出，推演与深查留给第二段；存档时刻写“存档写 X，还没核”，未存写“没核”。"
-       "发完再去核、存，另发第二段（标题 second_part_title，先说不同），不等回话。" + SEPARATE_PARTS["zh"] + WORK_NOTES["zh"],
-    en="Write the first message before any other tool: 1–5 action-first lines you can act on (condition before action; no filler or tables) "
-       "directly from first_part, opening_material, consider and common sense, leaving deep checks for part 2; "
-       "stored times go as “the plan stores X, not checked yet”. Then check, save, and send part 2 "
-       "(heading second_part_title, what differs first) without waiting. " + SEPARATE_PARTS["en"] + " " + WORK_NOTES["en"])
+    zh="先写第一条消息，再查：1—5 行首句直接给能照着走的动作（不用套话与表格；条件写在动作前），"
+       "只照 first_part、opening_material、consider 和常识直出；存档时刻写“存档写 X，还没核”，未存写“没核”。"
+       "能在后台跑子代理的宿主：派一个后台 tripwright-researcher（任务照抄 second_part.brief），随即把第一条写成这次回复的结尾、结束回复，"
+       "自己不查、不等它；它回来会叫醒你，那时调 result(second_part.job_id) 写第二段。"
+       "没有后台的，或不用查、只要存改动的：第一条先写成正文，再调 result(second_part.job_id) 照它自己查、自己存。存档就能答全又不用存的，一条答完。" + SEPARATE_PARTS["zh"] + WORK_NOTES["zh"],
+    en="Write the first message before any lookup: 1–5 action-first lines you can act on (no filler or tables) "
+       "from first_part, opening_material, consider and common sense; "
+       "stored times go as “the plan stores X, not checked yet”. If you can run subagents: dispatch one background "
+       "tripwright-researcher with second_part.brief, then end this reply with the first message; look nothing up, "
+       "do not wait: its report wakes you, then result(second_part.job_id) gives part 2. Without them, or with only "
+       "a change to save: the first message as text, then look up and save by that result. If what is "
+       "stored answers it all, that is the answer. "
+       + SEPARATE_PARTS["en"] + " " + WORK_NOTES["en"])
 NON_USER_LEAD = dict(
     zh="本轮为系统/非用户唤醒：只核对或更新服务端状态，输出末尾不向用户提任何问题（ask 已清空），也不发催办提醒。",
     en="System/non-user turn: check or update server state only; ask nothing at the end (ask is empty) and send no reminders.")
@@ -676,14 +683,15 @@ def whole_sentences(text: str, limit: int) -> str:
     return text[:cut + 1].rstrip() if cut > 0 else text[:limit]
 
 
-def _add_turn_hint(response: dict, hint: str, language: str, *, bound: int) -> None:
-    """Insert a turn hint without removing or altering existing text (original strings remain subsequences)."""
+def _add_turn_hint(response: dict, hint: str, language: str, *, bound: int, lookup: bool = False) -> None:
+    """Insert a turn hint without removing or altering existing text (original strings remain subsequences). A `lookup` hint
+    of a turn that opens with a first message goes only into `after_first_part`: named beside "write first", it was done first."""
     sep = " " if language == "en" else ""
     if response.get("after_first_part"):
         after = response["after_first_part"]
         prefix = next((p for p in (AFTER_OPEN[language], AFTER_FIRST[language]) if after.startswith(p)), "")
         response["after_first_part"] = prefix + hint + sep + after[len(prefix):]
-        if len(response["next"]) + len(sep) + len(hint) <= bound:
+        if not (lookup and prefix == AFTER_OPEN[language]) and len(response["next"]) + len(sep) + len(hint) <= bound:
             response["next"] = response["next"] + sep + hint
     elif response.get("next"):
         response["next"] = response["next"] + sep + hint
@@ -691,12 +699,14 @@ def _add_turn_hint(response: dict, hint: str, language: str, *, bound: int) -> N
 
 def with_fares(response: dict, language: str, *, bound: int, plan: dict | None = None) -> dict:
     """A turn that answers a price question (fares.asks): the `fares` block right after `next`, the field a host reads
-    first, and one sentence pointing to it in `next` when it fits the bound and at the head of `after_first_part`. A
+    first, and one sentence pointing to it in `next` when it fits the bound (not when a first message comes before any
+    lookup) and at the head of `after_first_part`. A
     stored plan whose legs put a night on the way (stays.nights) adds that night's step to the block (2026-12-13)."""
     pointer = fares.POINTER["en" if language == "en" else "zh"]
     space = " " if language == "en" else ""
     said = dict(response)
-    if len(said["next"]) + len(space) + len(pointer) <= bound:
+    opens = str(said.get("after_first_part") or "").startswith(AFTER_OPEN[language])
+    if not opens and len(said["next"]) + len(space) + len(pointer) <= bound:
         said["next"] = said["next"] + space + pointer
     if said.get("after_first_part"):
         opening = AFTER_OPEN[language] if said["after_first_part"].startswith(AFTER_OPEN[language]) else ""
@@ -877,6 +887,8 @@ class Tripwright:
             resolved_speaker = person_id(speaker, plan_for_people, "speaker")
             resolved_subject = person_list(subject, plan_for_people, "subject")
             resolved_record = normalize_record_people(record, plan_for_people, "record")
+            if isinstance(resolved_record, dict) and resolved_record.get("pending_checks"):
+                resolved_record = dict(resolved_record, pending_checks=check_objects(resolved_record["pending_checks"]))
             # S5: a record of the wrong shape (or one the ledger refuses, below) never refuses the turn: the message is
             # received and the first part drafted as without it; recorded.not_recorded says what was left out and where to
             # send it again
@@ -928,9 +940,13 @@ class Tripwright:
                     try:
                         with self.store.attempt():
                             downgraded_verbatim = nature == "user_verbatim" and not native_ref
+                            entries = placeholder_sources(record_input, event_id, downgraded_verbatim=downgraded_verbatim)
+                            if entries.get("pending_checks"):
+                                entries["pending_checks"] = complete_checks(entries["pending_checks"], plan=active_plan, event_id=event_id,
+                                                                            at=receipt["received_at"], language=language)
                             changes, recorded = self._record(
                                 owner,
-                                placeholder_sources(record_input, event_id, downgraded_verbatim=downgraded_verbatim),
+                                entries,
                                 event_id,
                                 language=language,
                             )
@@ -962,8 +978,11 @@ class Tripwright:
                     recorded = dict(recorded, not_in_effect=ineffective)
                 # What the last turn asked and this message leaves unanswered takes its default (M1, R-58, R-67).
                 # Non-user turns (wake-up, upgrade, reconnect, researcher report) never count as user silence.
-                silent = (consider.defaults(self.store, owner, self._asked(owner, event_id), record_input, at=now(), language=language)
-                          if from_user else [])
+                before = self._asked(owner, event_id) if from_user else []
+                silent = consider.defaults(self.store, owner, before, record_input, at=now(), language=language)
+                # a gap (gaps.py) is asked once whatever the answer is: the host reads the answer, the service does not
+                closed = [dict(id=question["id"], scope=question.get("scope") or {}) for question in before
+                          if str(question["id"]).startswith(gaps.KINDS)]
                 if silent:
                     recorded = dict(recorded, defaulted=silent)
                 self.ledger.ensure_profile(owner)
@@ -976,14 +995,14 @@ class Tripwright:
                                     records=[record["id"] for record in adopted_records],
                                     replay=dict(evidence=adopted_records))
             else:
-                op = prior
+                op, closed = prior, []
                 recorded = prior.get("recorded", recorded)
             context_id = identifier("CTX")
             context = self.versions.context(owner, event_id, subject=subject, scope=dict(scope or {}, channel=channel),
                                             scenario=scenario, focus_keys=focus_keys, exclude_keys=exclude_keys, context_id=context_id)
             # The memory this question must weigh, what it must ask and the offer to draft a question (M1). What
             # silence settled is stored with this context first, so this turn does not ask it again.
-            context.update(language=language, settled=recorded.get("defaulted", []))
+            context.update(language=language, settled=[*recorded.get("defaulted", []), *closed])
             self.store.put("contexts", owner, context)
             shown = self.present_pack(owner, kind="narrow", scenario=scenario, pack_id=context_id, snapshot=context["snapshot"],
                                       at=context["snapshot"]["taken_at"], subject=subject, scope=dict(scope or {}, channel=channel),
@@ -996,6 +1015,9 @@ class Tripwright:
             share_question = self._share_question(owner, plan or None, language) if current["number"] else None
             if share_question:
                 asked.append(share_question)
+            # What tomorrow's times or tonight's deadline hang on is asked alone; the setup questions wait a turn.
+            urgent = gaps.asks(self.store, owner, plan or None, text, at=at, language=language) if from_user and scenario != "system" else []
+            asked = urgent or asked
             considered = consider.build(self.store, owner, pack=shown["pack"], plan=plan or None, scenario=scenario, at=at, language=language)
             context.update(pack=shown["pack"], asked=[dict(id=question["id"], scope=question.get("scope", {})) for question in asked],
                            options_pending=bool(recorded.get("crowding")))
@@ -1041,7 +1063,8 @@ class Tripwright:
                 links=links["text"], review=links["review"])
             if pending:
                 response["memory"] = dict(pending=pending, ask=MEMORY_ASK[language])
-                asked.append(dict(id="memory", say=response["memory"]["ask"], default=packs.WORDS[language]["memory_default"],
+                if not urgent:
+                    asked.append(dict(id="memory", say=response["memory"]["ask"], default=packs.WORDS[language]["memory_default"],
                                   record=dict(carry=[dict(id=entry["id"], status="confirmed or not_used") for entry in pending])))
             told = packs.point_facts(self.store, owner, plan or None, points, anchors, at, language,
                                      person=packs.asker(plan, speaker, subject), words=text) if points is not None and plan else None
@@ -1055,7 +1078,7 @@ class Tripwright:
             # trip message opens with a short first message written before any other tool, on the road or not; the
             # service's first_part, when there is one, is material for it, not a text to send as it is (replays of
             # 2026-11-22: two of three drafts sent as they were did not answer the question).
-            opens = bool(scenario != "system" and self._reply_flow() == "two")
+            opens = bool(from_user and scenario != "system" and self._reply_flow() == "two")
             opening = opening_material(plan or {}, at, language) if road or opens else None
             recalled = self._recall(owner, plan or None, text, points, at, event_id, language)
             cut = recalled["cut"]  # counted before the opening takes its lines out of found: those lines carry the mark too
@@ -1075,7 +1098,7 @@ class Tripwright:
             # its ask moment; non-user turns always return `ask == []` and touch no pending check's asked_count.
             if not from_user:
                 asked = []
-            else:
+            elif not urgent:
                 asked += consider.pending_asks(self.store, owner, at, subject=subject, scope=scope,
                                                from_user=from_user, language=language)
             if opening is not None and recalled["found"]:
@@ -1108,11 +1131,10 @@ class Tripwright:
                              if language == "en" else f"第一条末尾加一行：记下了，以后照做：{quotes}（不对就回“撤回”）。")
                 if language == "en":
                     lead = REPLY_IN_ENGLISH + " " + lead
-                if not from_user:
-                    lead = NON_USER_LEAD["en" if language == "en" else "zh"] + (" " if language == "en" else "") + lead
                 response = dict(next=lead, first_part=first, opening_material=opening, second_part_title=second_title,
-                                after_first_part=AFTER_OPEN[language] + instructions, **response)
-            elif first and self._reply_flow() == "two":
+                                after_first_part=AFTER_OPEN[language] + instructions,
+                                second_part=dict(job_id=context_id, brief=second_part.brief(context_id, text, language)), **response)
+            elif first and from_user and self._reply_flow() == "two":
                 first = dict(first, later=first_part.LATER[language])
                 send = SEND_IN_ENGLISH if language == "en" and message_language(first["text"]) == "zh" else SEND_AND_END[language]
                 response = dict(next=send, first_part=first, second_part_title=second_title,
@@ -1175,15 +1197,9 @@ class Tripwright:
                                               full_line=FULL[language]["quick_road"] if road else None)
             # The agent acts on the instruction it reads first: whom to dispatch leads it (2026-11-12 live runs: as a
             # separate field only, a short planning edit went to the requirements role 2 times in 10).
+            # A reply that opens with a first message has it in second_part.brief: whoever reads `after_first_part` does the lookups.
             named = response["flow"]["dispatch"]
-            if named and scenario in PLANNING and opens:
-                # whom to dispatch comes right after the first message, never before it (trip60)
-                lead = ("Then dispatch " if language == "en" else "第一条发出后先派 ") + ("; " if language == "en" else "；").join(
-                    f"{entry['role']} ({entry['why']})" if language == "en" else f"{entry['role']}（{entry['why']}）" for entry in named)
-                lead += ". " if language == "en" else "。"
-                todo_tail = ((" " if language == "en" else "") + verify_todo_guide(verify_todos, language=language)) if verify_todos else ""
-                response["after_first_part"] = with_use(AFTER_OPEN[language] + whole_sentences(lead + instructions, 700)) + todo_tail
-            elif named and scenario in PLANNING:  # on the road the first instruction stays the first part or the answer
+            if named and scenario in PLANNING and not opens:  # on the road the first instruction stays the first part or the answer
                 lead = ("Dispatch " if language == "en" else "先派 ") + ("; " if language == "en" else "；").join(
                     f"{entry['role']} ({entry['why']})" if language == "en" else f"{entry['role']}（{entry['why']}）" for entry in named)
                 lead += ". " if language == "en" else "。"
@@ -1216,7 +1232,7 @@ class Tripwright:
             if scenario != "system" and asks_page(text):
                 _add_turn_hint(response, PAGE_HINT[lang_key], lang_key, bound=hint_bound)
             if scenario in ("plan", "replan", "compare"):
-                _add_turn_hint(response, PLAN_VENUES[lang_key], lang_key, bound=hint_bound)
+                _add_turn_hint(response, PLAN_VENUES[lang_key], lang_key, bound=hint_bound, lookup=True)
             if ask_fares:
                 response = with_fares(response, language, bound=next_bound, plan=plan)
         if self.repository is not None:
@@ -1564,7 +1580,8 @@ class Tripwright:
             notes.append(("Say what changed: " if en else "回答里说一句这次改了什么：")
                          + w["join"].join(f"{line['old']} → {line['new']}" for line in recorded["replaced"]) + ("." if en else "。"))
         if asked:
-            notes.append(consider.words(language or self.language)["ask_next"])
+            notes.append(consider.words(language or self.language)[
+                "ask_urgent" if str(asked[0]["id"]).startswith(gaps.KINDS) else "ask_next"])
         notes.extend(considered.get("hints", []))  # whose line is whose, and the user's line wins: the first message too
         separator = " " if en else ""
         kept = []
@@ -2235,6 +2252,12 @@ class Tripwright:
                                     "record the page with query(kind=\"web_evidence\") first")
         arguments["changes"] = normalize_record_people(arguments.get("changes") or {}, arguments.get("plan") or
                                                          self.versions.current(owner)["plan"], "changes")
+        if isinstance(arguments["changes"], dict) and arguments["changes"].get("pending_checks") and self._has("contexts", owner, arguments.get("ctx_id")):
+            context = self.store.get("contexts", owner, arguments["ctx_id"])
+            # at the turn's own time, so a retry of the same proposal is the same proposal
+            arguments["changes"] = dict(arguments["changes"], pending_checks=complete_checks(
+                arguments["changes"]["pending_checks"], plan=arguments.get("plan") or self.versions.current(owner)["plan"],
+                event_id=context["source_event"], at=context["snapshot"]["taken_at"], language=context.get("language") or self.language))
         try:
             Changes.model_validate(arguments["changes"])
         except ValidationError as error:
@@ -2500,6 +2523,7 @@ class Tripwright:
                     self.committer.set_head(self.committer.head_record()["commit"], trip=first_trip)
                 draft = self.store.get("drafts", owner, draft_id)
                 context = self.store.get("contexts", owner, draft["ctx_id"])
+                context.pop("second_part", None)  # the host's reading order, nothing a replay needs
                 prior = self.outbox.add(owner, kind="commit", tool="commit", key=idempotency_key, draft_id=draft_id,
                                         version_id=version["id"], records=list(draft["changes"].get("items", []) and
                                                                                [item["id"] for item in draft["changes"]["items"]]),
@@ -2545,11 +2569,24 @@ class Tripwright:
         ineffective = self._settings_not_in_effect(owner, [item for item in self.store.all("items", owner) if item["id"] in ids],
                                                    self._reply_language(owner)) if ids else []
         noted = [entry for entry in draft.get("settings_noted") or [] if entry["id"] in ids]
-        return dict(version, accepted=True, write=self.write_ref(owner, prior),
+        carried = self._carried(owner, draft, version) if draft.get("restored_from") is None else None
+        return dict(**(dict(second_part=carried) if carried else {}), **version, accepted=True, write=self.write_ref(owner, prior),
                     **(dict(page=page_info) if page_info is not None else {}),
                     **(dict(lock_changes=locks) if locks else {}),
                     **(dict(tell_user=undo) if undo else {}), **(dict(settings_not_in_effect=ineffective) if ineffective else {}),
                     **(dict(settings_noted=noted) if noted else {}))
+
+    def _carried(self, owner: str, draft: dict, version: dict) -> dict | None:
+        """What the second message must carry after this commit: what this message's lookups and the places the version
+        adds or changes have on record, and the questions only the user can answer that this draft raised."""
+        context = self.store.get("contexts", owner, draft["ctx_id"])
+        language = "en" if context.get("language") == "en" else "zh"
+        before = self.store.get("versions", owner, version["base_version_id"])["plan"] if version["base_version_id"] else None
+        found = self._findings(owner, context, version["plan"], places=second_part.changed_places(before, version["plan"]),
+                               page_checks=draft.get("page_checks") or [])
+        asks = ask_with_draft(self.store, owner, event_id=draft["source_event"], at=now(), language=language,
+                              asked={entry["id"] for entry in context.get("asked") or []})
+        return second_part.receipt(found, asks, (context.get("second_part") or {}).get("assumed") or [], language)
 
     def _saved_say(self, owner: str, draft: dict, version: dict, ask_first: bool, *, replay: bool = False) -> dict | None:
         """The sentence the answer ends with after this commit (tell_user.say), or None. An undo: the version it went back
@@ -2826,11 +2863,53 @@ class Tripwright:
     def result(self, owner: str, job_id: str, *, cancel: bool = False, ack_events: list[str] | None = None,
                report: dict | None = None) -> dict:
         self.bound(owner)
+        if second_part.is_second_part(job_id):
+            return self._second_part(owner, job_id)
         # result keeps its contract's exact shape (CONTRACTS 1.4): no flow line here
         if cancel:
             return self.jobs.cancel(owner, job_id)
         response = self._job_result(owner, job_id, ack_events)
         return self._verifier_report(owner, response, report) if report is not None else response
+
+    def hold_second_part(self, owner: str, response: dict) -> dict:
+        """A turn's response as a host gets it: when the answer opens with a first message, what only the second one needs
+        waits under `second_part.job_id` (second_part.py)."""
+        if not isinstance(response, dict) or not response.get("second_part"):
+            return response
+        shown, kept = second_part.held(response)
+        with self.store.transaction():
+            context = self.store.get("contexts", owner, response["second_part"]["job_id"])
+            if shown.get("versions"):  # going back to a version is the first message's business, and the kept flow explained it
+                language = "en" if context.get("language") == "en" else "zh"
+                full = (kept.get("flow") or {}).get("full") or ""  # said in full once, then short
+                shown["versions_use"] = (UNDO_HOST if UNDO_HOST[language] in full else UNDO_SHORT)[language]
+            self.store.put("contexts", owner, dict(context, second_part=kept))
+        return shown
+
+    def _findings(self, owner: str, context: dict, plan: dict | None, *, places: set[str] = frozenset(),
+                  page_checks: list[dict] = ()) -> dict:
+        since = self.store.get("events", owner, context["source_event"])["receipt"]["received_at"]
+        return second_part.findings(self.store, owner, plan, since=since, at=now(), places=places, page_checks=page_checks,
+                                    language="en" if context.get("language") == "en" else "zh")
+
+    def _second_part(self, owner: str, job_id: str) -> dict:
+        """result() of a turn's `second_part.job_id`: the work the turn kept back; once lookups are recorded, what they
+        found, which part 2 must carry. The researcher reads it first, the main agent when it is woken; reading changes
+        nothing, and it never goes stale: the user's message does not change."""
+        context = self.store.get("contexts", owner, job_id)
+        kept = context.get("second_part")
+        if kept is None:
+            raise ValueError(f"{job_id} holds no second part; pass the second_part.job_id a turn returned")
+        language = "en" if context.get("language") == "en" else "zh"
+        found = self._findings(owner, context, self.versions.current(owner)["plan"])
+        carried = second_part.receipt(found, [], kept.get("assumed") or [], language)
+        if not any(found.values()):
+            work = {"next": kept.get("after_first_part"), "then": second_part.THEN[language],
+                    **{key: value for key, value in kept.items() if key != "after_first_part"}}
+        else:
+            work = dict(next=second_part.REPORTED[language], second_part_title=kept.get("second_part_title"), **carried,
+                        steps=kept.get("after_first_part"), offer=kept.get("offer"))
+        return dict(job_id=job_id, status="second_part", result=work)
 
     def _verifier_report(self, owner: str, response: dict, report: dict) -> dict:
         """The verifier's own verdict, handed back with `result(job_id, report=...)` (analysis 5.14, 2026-11-13). Before,

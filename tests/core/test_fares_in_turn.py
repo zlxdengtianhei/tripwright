@@ -34,7 +34,7 @@ def test_a_price_question_gets_the_fares_block_right_after_next(service):
     answer = service.turn("alice", QUESTION)
     assert list(answer)[:2] == ["next", "fares"]
     assert answer["fares"] == fares.block("zh")
-    assert answer["next"].endswith(fares.POINTER["zh"]) and len(answer["next"]) <= 1100
+    assert fares.POINTER["zh"] not in answer["next"] and len(answer["next"]) <= 1100  # a lookup named beside "write first" was done first
     # the steps name the fare tools, a page the host can open, the links, and the recording call
     steps = "".join(answer["fares"]["do"])
     assert "Kiwi.com" in steps and "trivago" in steps and "Skyscanner" in steps and "query(kind='links')" in steps
@@ -48,7 +48,7 @@ def test_a_price_question_gets_the_fares_block_right_after_next(service):
 
 def test_an_english_price_question_gets_the_english_block(service):
     answer = service.turn("alice", ENGLISH)
-    assert answer["fares"] == fares.block("en") and fares.POINTER["en"] in answer["next"]
+    assert answer["fares"] == fares.block("en") and answer["after_first_part"].startswith(AFTER_OPEN["en"] + fares.POINTER["en"])
     assert "Never estimate a price" in answer["fares"]["do"][0]
 
 

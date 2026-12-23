@@ -109,7 +109,7 @@ def test_p6_a_must_item_older_than_the_undone_turns_is_named_as_still_in_force(t
     assert dinner(trip) == "19:00"
     turn = call(server, "turn", text="撤回", scenario="replan", speaker="p1")
     assert not turn["ask"]  # nothing is asked before the undo, and nothing after it
-    assert UNDO_HOST["zh"] in (turn["flow"].get("full") or "") or UNDO_SHORT["zh"] in (turn["flow"].get("reminder") or "")
+    assert turn["versions_use"] in (UNDO_HOST["zh"], UNDO_SHORT["zh"])
     back = call(server, "propose", ctx_id=turn["ctx_id"], restore_version=2)
     assert back["undo"]["done"] and dinner(trip) == "17:00"
     item = next(i for i in trip.store.all("items", "alice") if i["key"] == "dinner-1900")

@@ -27,7 +27,7 @@ Your assistant's model still writes the answers. The service itself (the Docker 
 ```mermaid
 flowchart LR
     U(["You"]) -->|"each message"| M["Main agent<br/>calls turn first, writes the answer,<br/>proposes and commits plan changes"]
-    M <-->|"7 MCP tools"| S["tripwright service<br/>each turn returns what applies now<br/>and flow.dispatch: whom to send next"]
+    M <-->|"7 MCP tools"| S["tripwright service<br/>each turn returns what applies now<br/>and second_part: what to look up next"]
     M -->|"a fact to check"| Q["Researcher<br/>transport, weather, opening hours,<br/>each with its source"]
     M -->|"a draft that changes the plan"| V["Verifier<br/>checks the draft against<br/>everything you asked for"]
     S <-->|"master copy (optional)"| G[("Your private<br/>Git repository")]

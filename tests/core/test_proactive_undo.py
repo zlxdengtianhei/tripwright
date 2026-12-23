@@ -69,7 +69,7 @@ def test_undo_restores_the_version_in_the_same_turn_and_offers_the_cautious_mode
     turn, back, answer = host_undo(server, 1)
     assert back["restore_version"] == 1 and back["version"] == 3 and back["done"]
     assert answer["next"].startswith("撤回已经做好了（服务已回到第 1 版") and answer["status"] == "committed"
-    assert turn["flow"]["dispatch"] == []  # an undo is no new requirement
+    assert "restore_version" in turn["versions_use"]  # how to go back is beside the versions
     assert back["say"] == "已撤回：计划回到第 1 版。" + OFFER and back["offer"] == "cautious_mode"
     # a second change and a second undo: the plan comes back, the offer does not
     host_change(server, trip, "b", dinner=("18:30", "19:30"))

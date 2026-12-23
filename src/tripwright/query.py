@@ -22,7 +22,7 @@ from tripwright.evidence import (
 from tripwright.providers import connections as views
 from tripwright.providers.common import request_scope
 from tripwright.providers.pages import (
-    FetchedPage, PageReader, PageUnavailable, can_adopt_hours_excerpt, can_adopt_price_excerpt,
+    FetchedPage, PageReader, PageUnavailable, can_adopt_hours_excerpt, can_adopt_price_excerpt, closure_notice,
     extract_page_hours, extract_page_price, hours_excerpt, is_fare_results_url,
     pick_same_origin_link, price_excerpt, public_url, quote_on, validate_verbatim_hours_quote,
 )
@@ -2029,6 +2029,8 @@ def _same_web_record(record: dict, new: dict) -> bool:
 # the page, and the reply said only "Recorded only"; none of the hosts recorded them again with propose's target, and all
 # 6 stayed unverified at commit. Said only when the page was read and the quote found there: that is a record that would
 # count if it were bound.
+CLOSURE_NOTICE = ("Recorded: the page announces a closure. It counts as checked, and as nothing's opening hours: a visit planned for the "
+                  "days it covers has to move, and the user is told first.")
 UNBOUND_HOURS = ("Recorded, quote found on the page, but tied to no planned block, so it does not count for any block's opening "
                  "hours. To count it: after propose, record it again with the target tell_user.verify gives for that block (the "
                  "same url and quote); before propose, add target={block_id you will propose, date, place_id, "
@@ -3214,7 +3216,7 @@ class QueryRouter:
         fetched_text: str | None = None
         page_excerpt: str | None = None
         adopted_from: str | None = None
-        excerpt_adopted = False
+        excerpt_adopted = closure = False
         target_date = (target.get("date") if isinstance(target, dict) else None) or arguments.get("date")
         if read_from == "search_snippet":
             check = "A search snippet is not the page; the quote was not checked."
@@ -3233,7 +3235,11 @@ class QueryRouter:
                 fetched_text = await self.pages.text(arguments["url"])
                 found = quote_on(arguments["quote"], fetched_text)
                 verbatim_rejected = False
-                if found is True and arguments["type"] == "opening_hours":
+                if found is True and arguments["type"] == "opening_hours" and closure_notice(arguments["quote"]):
+                    # it has no opening times to validate; refused as such, the closure itself was on record as unchecked
+                    arguments, closure = dict(arguments, type="other"), True
+                    check = "A closure notice: recorded as what the page says, not as opening hours."
+                elif found is True and arguments["type"] == "opening_hours":
                     ok_verbatim, expanded_excerpt, reject_why = validate_verbatim_hours_quote(
                         arguments["quote"], fetched_text,
                         target_date=target_date,
@@ -3341,7 +3347,7 @@ class QueryRouter:
                 target=dict(pending_target),
                 pending_binding=True,
             )
-            if (evidence.get("read_from", "page") == "page"
+            if (not closure and evidence.get("read_from", "page") == "page"
                     and bool(evidence.get("counts_as_checked"))
                     and evidence.get("quote_found") is not False):
                 evidence["facts"] = [target_fact]
@@ -3373,9 +3379,11 @@ class QueryRouter:
         earlier = stored_web(self.store, owner, evidence)
         targeted = bound_target is not None or pending_target is not None
         if earlier is not None:
-            earlier_ok = bool(earlier.get("counts_as_checked") and (not targeted or earlier.get("facts")))
+            earlier_ok = bool(earlier.get("counts_as_checked") and (closure or not targeted or earlier.get("facts")))
             words = ("已存过 {id}（{when} 读的同一页同一句），没再记" if language == "zh" else "Already recorded as {id} (the same page and quote, read {when}); not recorded again")
-            if bound_target is not None and earlier_ok:
+            if closure:
+                reused_notice = CLOSURE_NOTICE
+            elif bound_target is not None and earlier_ok:
                 reused_notice = (
                     f"Bound to the target block's {target_fact}: propose, commit and recheck recognize it automatically "
                     "(no need to add evidence_ids). Call commit(draft_id) without accept_unverified if no other unverified outside facts remain. "
@@ -3409,7 +3417,7 @@ class QueryRouter:
                         notice=reused_notice)
         self.store.put("evidence", owner, evidence, insert=True)
         counted = evidence["counts_as_checked"]
-        verified_here = bool(counted and (not targeted or evidence.get("facts")))
+        verified_here = bool(counted and (closure or not targeted or evidence.get("facts")))
         unverified_reason = evidence.get("not_counted") or (
             f"{target_fact} target requires reading the official page (read_from='page')" if targeted and not evidence.get("facts") else None
         )
@@ -3428,7 +3436,9 @@ class QueryRouter:
                       ", ".join(f"{u['field']}={u['value']!r}" for u in unmatched))
             summary += (f"；注意：{labels} 未对上服务地名表，票价已记下（见 unmatched）" if language == "zh" else
                         f"; note: {labels} did not match the service's place table (fare still recorded; see unmatched)")
-        if bound_target is not None and verified_here:
+        if closure:
+            recorded_notice = CLOSURE_NOTICE
+        elif bound_target is not None and verified_here:
             recorded_notice = (
                 f"Bound to the target block's {target_fact}: propose, commit and recheck recognize it automatically "
                 "(no need to add evidence_ids). Call commit(draft_id) without accept_unverified if no other unverified outside facts remain. "

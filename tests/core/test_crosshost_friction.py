@@ -40,14 +40,14 @@ def test_role_accepts_the_published_reference_path_only():
 MODELS = {"facts": Fact, "pending_checks": PendingCheck, "decisions": Decision}
 BAD = {
     "facts": dict(key="note", text="test", quote="test"),
-    "pending_checks": dict(text="Check?", due_at="2030-01-01T10:00:00+00:00"),
+    "pending_checks": dict(note="Check?"),
     "decisions": dict(question="Which?", options=["A", "B"], choice="A", key="test", quote="A"),
 }
 
 
 @pytest.mark.parametrize("part,missing,extra", [
     ("facts", ["value", "true_from", "invalidated_by"], ["quote"]),
-    ("pending_checks", ["question", "responsible", "consequence", "alternative"], ["text"]),
+    ("pending_checks", ["question"], ["note"]),  # the service fills in the rest
     ("decisions", ["decided_by"], ["key", "quote"]),
 ])
 @pytest.mark.parametrize("entry", ["turn", "propose"])
