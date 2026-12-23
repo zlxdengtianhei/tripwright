@@ -117,7 +117,7 @@ def test_the_web_app_opens_before_anyone_is_known_and_only_telegram_may_frame_it
     (tmp_path / "shell").mkdir()
     (tmp_path / "shell/index.html").write_text("<!doctype html>app")
     monkeypatch.setenv("TRIPWRIGHT_WEB_SHELL_DIST", str(tmp_path / "shell"))
-    with TestClient(build_staging_app_from_env(), base_url="https://trip.example") as client:
+    with TestClient(build_staging_app_from_env(), base_url="https://trip.example", headers={"Origin": "https://trip.example"}) as client:
         shell = client.get("/app/?trip=not-mine")
         assert shell.status_code == 200 and shell.headers["cache-control"] == "private, no-store"
         assert shell.headers["content-security-policy"] == "frame-ancestors https://web.telegram.org"

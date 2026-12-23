@@ -177,7 +177,12 @@ def configure(monkeypatch, directory, origin: str) -> None:
 
 class Browser(httpx.Client):
     def __init__(self, base_url: str) -> None:
-        super().__init__(base_url=base_url, follow_redirects=True, timeout=30, headers={"Accept-Language": "en"})
+        super().__init__(base_url=base_url, follow_redirects=True, timeout=30, headers={"Accept-Language": "en"},
+                         event_hooks={"request": [self._say_where_from]})
+
+    def _say_where_from(self, request: httpx.Request) -> None:
+        if request.method == "POST":
+            request.headers.setdefault("Origin", str(self.base_url).rstrip("/"))
 
     def click_sign_in(self, page: httpx.Response, provider: str) -> httpx.Response:
         link = re.search(rf'href="(/auth/oauth/{provider}/start[^"]*)"', page.text)
