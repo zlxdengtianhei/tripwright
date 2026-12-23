@@ -1433,6 +1433,12 @@ def build_cloud_routes(
             trips = await run_in_threadpool(trip_workspace.list_trips, claims.user_id)
             return JSONResponse({"trips": trips}, headers=private_headers())
 
+        def not_saved(request: Request, exc: AuthError | WorkspaceError) -> Response:
+            """What an app shows when a change was refused: the page's own sentence, and the facts in it."""
+            facts = getattr(exc, "facts", {})
+            detail = pages.refusal(exc.code, facts, negotiate(request)) if exc.status_code == 422 else str(exc)
+            return JSONResponse({"error": exc.code, "detail": detail, **facts}, status_code=exc.status_code, headers=private_headers())
+
         async def api_create_trip(request: Request) -> Response:
             claims, err = _require_workspace_user(request, required_scopes=("trip:write",))
             if err is not None:
@@ -1455,11 +1461,11 @@ def build_cloud_routes(
                     areas=areas or None,
                     traveler_name=str(body.get("traveler_name") or ""),
                     initial_note=str(body.get("initial_note") or ""),
+                    requirements=[str(line) for line in body["requirements"]] if isinstance(body.get("requirements"), list) else None,
                     lang=negotiate(request),
                 )
             except (AuthError, WorkspaceError) as exc:
-                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
-                                    headers=private_headers())
+                return not_saved(request, exc)
             return JSONResponse(detail, status_code=201, headers=private_headers())
 
         async def api_get_trip(request: Request) -> Response:
@@ -1491,10 +1497,11 @@ def build_cloud_routes(
                     add_requirement=str(body["add_requirement"]) if body.get("add_requirement") else None,
                     topic_title=str(body["topic_title"]) if body.get("topic_title") else None,
                     topic_body=str(body["topic_body"]) if body.get("topic_body") else None,
+                    remove_block=str(body["remove_block"]) if body.get("remove_block") else None,
+                    lang=negotiate(request),
                 )
             except (AuthError, WorkspaceError) as exc:
-                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
-                                    headers=private_headers())
+                return not_saved(request, exc)
             return JSONResponse(detail, status_code=200, headers=private_headers())
 
         def web_page(action):
@@ -1561,7 +1568,7 @@ def build_cloud_routes(
                     raise
                 detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
                 view = frame(request, user_name=user.display_name, path=f"/trips/{tid}")
-                return private_page(pages.render_trip(view, detail, error=exc.code, values=fields), exc.status_code)
+                return private_page(pages.render_trip(view, detail, error=exc.code, facts=exc.facts, values=fields), exc.status_code)
             return RedirectResponse(f"/trips/{tid}", status_code=303, headers=private_headers())
 
         routes += [
