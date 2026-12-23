@@ -56,12 +56,13 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.model.note": (
         "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的安排和备注、存下的地点、"
         "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
-        "哪段文字像是有密码、卡号、证件号或订单号，那一段不发。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
+        "行程里哪段文字像是有密码、卡号、证件号、门禁码或订单号，那一段不发；你写的那句话照原样发。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
         "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 怎样处理，由它的商业条款决定。",
         "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
         "and time zone, the stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
         "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. A text "
-        "that looks like it holds a password, a card, an ID or an order number is left out. When the model needs weather or a "
+        "in the trip that looks like it holds a password, a card, an ID, a door code or a booking number is left out; your sentence is sent as "
+        "you wrote it. When the model needs weather or a "
         "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
         "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
         "that within days. Anthropic handles what it receives under its commercial terms."),
@@ -438,7 +439,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.why.must": ("你说过必须守：{about}。要破例，就在这句话里写明这次例外。", "You said this must hold: {about}. To make an exception, say so in the sentence."),
     "ask.why.decided": ("它会改掉你在 AI 应用里定下的一件事。在那里说一声再改。", "It would change something you settled in your AI app. Say so there to change it."),
     "ask.why.no_such_day": ("{about} 不在这趟行程里。", "{about} is not a day of this trip."),
-    "ask.why.private": ("新写的文字像是有密码、卡号、证件号或订单号。", "The new text looks like it holds a password, a card number, an ID number or an order number."),
+    "ask.why.private": ("新写的文字里有存不了的内容，例如密码、卡号、证件号，或者会盖掉一段不给模型看的文字。", "The new text holds something a trip does not take, such as a password, a card or an ID number, or it would replace text the model is not shown."),
     "ask.why.other": ("和行程里已经定下的内容对不上。换个说法再试。", "It does not fit what is settled in the trip. Try putting it another way."),
     "ask.connect": ('可以接着用<a href="/connect">连好的 AI 应用</a>改，不受这个额度限制。', 'You can go on in <a href="/connect">a connected AI app</a>, which this limit does not cover.'),
     "change.error.invalid_sentence": ("请写一句话，最多 600 字。", "Please write a sentence of at most 600 characters."),
@@ -451,11 +452,6 @@ TEXT: dict[str, tuple[str, str]] = {
     "change.error.draft_gone": ("这份改动已经不在了，行程没有变。请再说一遍。", "This change is no longer here; the trip is unchanged. Please say it again."),
     "change.error.nothing_to_adopt": ("这个回答里没有可以采用的改动。", "There is no change to accept in this answer."),
     "change.error.empty_plan": ("这趟行程还没有存下的方案，没法改。", "This trip has no saved plan to change yet."),
-    "change.error.privacy_blocked": (
-        "没有发出去：里面像是有密码、卡号、证件号或订单号。去掉以后再写。",
-        "Not sent: this looks like it holds a password, a card number, an ID number or an order number. Remove it and write again.",
-    ),
-    "change.error.refused": ("没有存：这一改和行程里已经定下的内容对不上。行程没有变。", "Not saved: this change does not fit what is already settled in the trip. The trip is unchanged."),
     "trip.change": ("改一改", "Make a change"),
     "trip.change.self": ("自己动手改", "Edit it yourself"),
     "trip.add": ("加一条安排", "Add to a day"),
@@ -477,9 +473,11 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     "trip.back": ("我的行程", "My trips"),
     "form.error.privacy_blocked": (
-        "没有存：里面像是有密码、卡号、证件号或订单号。去掉以后再提交。",
-        "Not saved: this looks like it holds a password, a card number, an ID number or an order number. Remove it and submit again.",
+        "没有存：里面像是有密码或密钥、银行卡号或证件号。行程用不到它们，连上的 AI 应用却都会读到。去掉那一段再提交；门禁码和订单号可以写。",
+        "Not saved: this looks like it holds a password or key, a card number or an ID number. The trip does not need it, and every AI app you connect would read it. Remove that part and submit again; door codes and booking numbers are fine.",
     ),
+    "form.error.too_long": ("没有存：一条最多 1000 字，新建时最多写 20 条要求。请拆短再提交。", "Not saved: a line can have at most 1,000 characters, and a new trip at most 20 requests. Please shorten it and submit again."),
+    "form.error.unreadable": ("没有存：里面有存不了的特殊字符。请重新输入那一段再提交。", "Not saved: the text holds special characters that cannot be stored. Please type that part again and submit."),
     "form.error.time_taken": ("没有存：那段时间已经有安排了。换一个时间再加。", "Not saved: something is already planned at that time. Choose another time."),
     "form.error.time_taken.by": ("没有存：{when} 已经有“{what}”。改到 {free} 可以。", "Not saved: “{what}” is already planned for {when}. {free} would work."),
     "form.error.time_taken.full": (

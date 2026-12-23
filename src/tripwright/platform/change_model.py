@@ -76,6 +76,7 @@ Fields of an edit
 - `add`: a new stop. Give `stop` a new name such as "new1", with date, start, end, kind and text.
 - `edit`: `stop` is an existing ID and `date` the day it is on afterwards. Null start, end or note keeps the old value. Null \
 text keeps text and place. With a text, `place` is the ID of a saved place or null.
+- "(kept private)" stands for text you are not shown. To keep it, leave that field null.
 - `remove`: `stop` and its `date`; everything else null.
 - `rename_day`: `date` and the new title in `text`.
 """
@@ -174,12 +175,15 @@ def read_answer(text: str) -> Answer:
 # --- the trip as the model reads it ----------------------------------------------------------------------------------
 
 
+HIDDEN = "(kept private)"
+
+
 def _shown(text: Any) -> str | None:
     """Stored text as it may leave this server: a line that looks like it holds a password, a card, an identity document
-    or a booking number stays here."""
+    a door code or a booking number stays here."""
     if not text:
         return None
-    return "(kept private)" if scan_text(str(text), Policy(blocks=PUBLIC_BLOCKS)) else str(text)
+    return HIDDEN if scan_text(str(text), Policy(blocks=PUBLIC_BLOCKS)) else str(text)
 
 
 def _held(plan: dict[str, Any]) -> set[str]:
@@ -270,6 +274,8 @@ def edited_days(plan: dict[str, Any], answer: Answer, *, plan_name: str) -> tupl
         raise RefusedEdit(f"There is no stop {stop!r} in the current plan")
 
     for edit in answer.edits:
+        if any(HIDDEN.strip("()") in (text or "") for text in (edit.text, edit.note)):
+            raise RefusedEdit("Text you were not shown would be lost; leave text and note null to keep what is there", code="private")
         if edit.action == "rename_day":
             tracks(edit.date)
             if not (edit.text or "").strip():

@@ -374,6 +374,14 @@ class OAuthLoginService:
                     status_code=403,
                     headers=private_headers(),
                 )
+        elif (not fetch_site and request.method not in ("GET", "HEAD")
+              and SESSION_COOKIE_NAME in request.cookies and extract_bearer_token(request) is None):
+            # Every browser says where a POST comes from. Without that, nothing shows that this site asked for it.
+            return JSONResponse(
+                {"error": "csrf_origin_mismatch", "detail": "Send the Origin header with a request that uses the session cookie"},
+                status_code=403,
+                headers=private_headers(),
+            )
         return None
 
 

@@ -21,6 +21,7 @@ class Stop:
     fixed: bool
     what: str
     note: str
+    hard: bool = False  # a time the plan is built around; it is changed by talking, not removed here
 
     @property
     def pin(self) -> str:
@@ -47,7 +48,7 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
             named = [places.get(line.get("place")), line.get("text"), None if line.get("text") else " / ".join(options)]
             stops.append(Stop(number, str(line.get("id") or ""), str(start or ""), fixed,
                               " · ".join(dict.fromkeys(str(part) for part in named if part)),
-                              " · ".join(filter(None, [", ".join(who), line.get("note")]))))
+                              " · ".join(filter(None, [", ".join(who), line.get("note")])), hard=line in (day.get("anchors") or [])))
         days.append((day, stops))
     return days
 
@@ -162,7 +163,7 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[
         f'{escape(day_label(day["date"], frame.lang))}</option>' for day, _ in days
     )
     stop_options = "".join(f'<option value="{escape(stop.id)}">{stop.number}. {escape(stop.start)} {escape(stop.what[:60])}</option>'
-                           for _, stops in days for stop in stops if stop.id)
+                           for _, stops in days for stop in stops if stop.id and not stop.hard)
     drop = (
         f'<details><summary>{say("trip.drop")}</summary>{action}><label>{say("trip.drop.what")}'
         f'<select name="remove_block" required>{stop_options}</select></label>'

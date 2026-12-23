@@ -26,6 +26,7 @@ from starlette.types import ASGIApp
 from tripwright.adapters.mcp import create_server, request_user
 from tripwright.platform.auth import TokenClaims
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers
+from tripwright.platform.quota import APP_CALLS, TOKEN_CALLS, Quota, caller_address
 from tripwright.platform.trip_engine import TravelerTrips
 from tripwright.platform.trip_index import FIRST_TRIP, TRIP_ID, NameTaken, TripRecord
 from tripwright.platform.usage import AI_APP, UsageLog
@@ -87,14 +88,14 @@ class TripOfCall:
                 record = record or opened or self.index.get(user_id, asked)
                 return self._settle(user_id, known_by, record), opened
         if named is not None:
-            return self._named(user_id, tool, arguments, named).ledger_key, None
+            return named.ledger_key, None
         for conversation in known_by:
             if (record := self.index.on_trip(user_id, conversation)) is not None:
                 break
         else:
             record = self.index.active_for(user_id)
         if record is not None:
-            return self._settle(user_id, known_by, self._named(user_id, tool, arguments, record)), None
+            return self._settle(user_id, known_by, record), None
         return self.index.first_ledger(user_id), self._open(user_id, FIRST_TRIP) if tool == "turn" else None
 
     def _open(self, user_id: str, trip_id: str) -> TripRecord | None:
@@ -108,19 +109,8 @@ class TripOfCall:
             self.index.settle(user_id, conversation, record)
         return record.ledger_key
 
-    def _named(self, user_id: str, tool: str, arguments: dict[str, Any], record: TripRecord) -> TripRecord:
-        """A trip started by talking takes the ID of its first plan."""
-        plan = arguments.get("plan") if tool == "propose" else None
-        wanted = plan.get("id") if isinstance(plan, dict) else None
-        if isinstance(wanted, str) and wanted != record.trip_id and TRIP_ID.fullmatch(wanted) and self.service.unnamed(record):
-            try:
-                return self.index.rename(record, wanted)
-            except NameTaken:
-                pass  # the engine refuses it and says why
-        return record
 
-
-def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, *, usage: UsageLog | None = None) -> ASGIApp:
+def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, *, quota: Quota, usage: UsageLog | None = None) -> ASGIApp:
     transport = create_server(service, local_user=None, manage_jobs=False).streamable_http_app(
         stateless_http=True,
         json_response=True,
@@ -137,6 +127,10 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
                 return await transport(scope, receive, send)
             request = Request(scope, receive)
             claims, err = oauth_login.authenticate_bearer(request, required_scopes=("trip:read",))
+            if claims is None:
+                err = await quota("mcp-refused", caller_address(request), TOKEN_CALLS) or err
+            else:
+                err = await quota("mcp", claims.user_id, APP_CALLS)
             if err is not None:
                 return await err(scope, receive, send)
             if scope["method"] != "POST":  # no stream to listen to and no session to end; the protocol lets a server say so

@@ -7,6 +7,7 @@ from starlette.testclient import TestClient
 
 from tripwright.platform.cloud_server import build_staging_app_from_env
 
+SITE = "http://127.0.0.1:18790"
 EXPECTED_SEVEN_TOOLS = {"turn", "query", "propose", "commit", "result", "state", "explain"}
 
 
@@ -68,7 +69,7 @@ def test_local_test_auth_fail_closed_off_loopback(tmp_path, monkeypatch):
 def test_unauthenticated_guards_oauth_state_and_revocation(tmp_path, monkeypatch):
     _configure_local_env(monkeypatch, tmp_path / "auth_guard")
     app = build_staging_app_from_env()
-    with TestClient(app, base_url="http://127.0.0.1:18790") as client:
+    with TestClient(app, base_url=SITE, headers={"Origin": SITE}) as client:
         assert client.get("/healthz").json() == {"status": "ok"}
 
         # Anyone may read the home page; pages about trips redirect to /auth/login; API and /mcp return 401.
@@ -101,7 +102,8 @@ def test_unauthenticated_guards_oauth_state_and_revocation(tmp_path, monkeypatch
         assert client.get(cb_url, headers={"Accept": "application/json"}).status_code == 400
 
         # Anonymous guest tokens must NOT bypass require_login on workspace, auth/me, or /mcp.
-        anon_tok = client.post("/api/v1/auth/anonymous", json={"display_name": "Anon"}).json()["access_token"]
+        assert client.post("/api/v1/auth/anonymous", json={"display_name": "Anon"}).status_code == 404
+        anon_tok = client.app.state.cloud_auth.create_anonymous_session()["access_token"]
         anon_hdr = {"Authorization": f"Bearer {anon_tok}"}
         assert client.get("/api/v1/auth/me", headers=anon_hdr).status_code == 401
         assert client.get("/api/v1/trips", headers=anon_hdr).status_code == 401
@@ -130,7 +132,7 @@ def test_unauthenticated_guards_oauth_state_and_revocation(tmp_path, monkeypatch
         assert client.get("/api/v1/auth/me", headers={"Cookie": f"tw_session={bad_cookie}"}).status_code == 401
 
     # Restarted instance MUST still reject the logged-out cookie (persisted revocation table).
-    with TestClient(build_staging_app_from_env(), base_url="http://127.0.0.1:18790") as after_restart:
+    with TestClient(build_staging_app_from_env(), base_url=SITE, headers={"Origin": SITE}) as after_restart:
         assert after_restart.get("/api/v1/auth/me", headers={"Cookie": f"tw_session={captured_cookie}"}).status_code == 401
 
 
@@ -138,7 +140,7 @@ def test_full_e2e_login_create_ai_edit_7tool_mcp_web_isolation_and_restart(tmp_p
     data_dir = tmp_path / "stage7_data"
     _configure_local_env(monkeypatch, data_dir)
 
-    with TestClient(build_staging_app_from_env(), base_url="http://127.0.0.1:18790") as alice_client:
+    with TestClient(build_staging_app_from_env(), base_url=SITE, headers={"Origin": SITE}) as alice_client:
         # 1. Alice logs in with local test identity.
         _login_local(alice_client, "alice", "Alice Tester")
         me = alice_client.get("/api/v1/auth/me").json()
@@ -339,7 +341,7 @@ def test_full_e2e_login_create_ai_edit_7tool_mcp_web_isolation_and_restart(tmp_p
         assert ro_write.status_code == 403
 
         # 6. Strict cross-user owner_id isolation (Bob sees ZERO of Alice's data).
-        bob_client = TestClient(alice_client.app, base_url="http://127.0.0.1:18790")
+        bob_client = TestClient(alice_client.app, base_url=SITE, headers={"Origin": SITE})
         _login_local(bob_client, "bob", "Bob Outsider")
         bob_tok = _app_token(bob_client)
         assert bob_client.get("/api/v1/trips").json()["trips"] == []
@@ -362,7 +364,7 @@ def test_full_e2e_login_create_ai_edit_7tool_mcp_web_isolation_and_restart(tmp_p
             assert "确认护具与护照" not in forbidden.text
 
     # 7. Cross-restart persistence: new app instance on same data_dir retains latest version + cookie session!
-    with TestClient(build_staging_app_from_env(), base_url="http://127.0.0.1:18790") as restarted:
+    with TestClient(build_staging_app_from_env(), base_url=SITE, headers={"Origin": SITE}) as restarted:
         restarted.cookies.set("tw_session", saved_alice_cookie)
         v3_after = restarted.get(f"/api/v1/trips/{trip_id}")
         assert v3_after.status_code == 200

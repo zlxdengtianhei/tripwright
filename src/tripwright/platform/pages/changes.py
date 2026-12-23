@@ -25,8 +25,9 @@ class Asked:
 
 
 def change_error(lang: str, code: str) -> str:
-    key = f"change.error.{code}"
-    return speaker(lang)(key) if key in TEXT else ""
+    """Why a sentence or a decision led to nothing; what the forms refuse too is said in the forms' words."""
+    key = next((key for key in (f"change.error.{code}", f"form.error.{code}") if key in TEXT), None)
+    return speaker(lang)(key) if key else ""
 
 
 def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error: str, sentence: str) -> str:

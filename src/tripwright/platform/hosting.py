@@ -39,6 +39,7 @@ from tripwright.platform.mini_apps import build_mini_app_routes
 from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDelivery
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter
 from tripwright.platform.oauth_server import build_oauth_server_routes
+from tripwright.platform.quota import Quota, caller_address
 from tripwright.platform.telegram import WEB_CLIENT, TelegramBot
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, RateLimiterPort
 from tripwright.platform.wechat import WeChatMiniProgram
@@ -645,27 +646,17 @@ def build_cloud_routes(
     catalog = canvas_catalog if canvas_catalog is not None else {}
     monitor = db_monitor or (DatabaseMonitor(storage_port) if storage_port is not None else None)
     limiter = rate_limiter or InMemoryRateLimiter()
+    quota = Quota(limiter)
     mcp_url = auth_service.oauth_config.normalized_resource
 
     def limited(endpoint, limit=60):
         @wraps(endpoint)
         async def handler(request):
-            ip = request.client.host if request.client else "unknown"
-            blocked = await quota(endpoint.__name__, ip, limit)
+            blocked = await quota(endpoint.__name__, caller_address(request), limit)
             if blocked is not None:
                 return readable(request, blocked)
             return await endpoint(request)
         return handler
-
-    async def quota(route, identity, limit):
-        try:
-            result = await run_in_threadpool(limiter.check_and_consume, f"{route}:{identity}",
-                                             limit=limit, window_seconds=60)
-        except Exception:
-            return JSONResponse({"error": "quota_unavailable"}, 503)
-        if not result.allowed:
-            return JSONResponse({"error": "rate_limited"}, 429,
-                                headers={"Retry-After": str(result.reset_after_seconds)})
 
     def readable(request: Request, response: Response) -> Response:
         """The same refusal as a page when a person's browser asked for one; programs keep the JSON."""
@@ -1203,7 +1194,7 @@ def build_cloud_routes(
                 "pending_bridge_imports": await run_in_threadpool(copy_bridge.count_pending),
             },
         }
-        blocked = await quota("health", request.client.host if request.client else "unknown", 60)
+        blocked = await quota("health", caller_address(request), 60)
         if blocked is not None:
             return blocked
         try:
@@ -1234,7 +1225,6 @@ def build_cloud_routes(
         Route("/api/v1/canvases/compile", limited(compile_preview, 15), methods=["POST"]),
         Route("/api/v1/canvases/{slug:str}", limited(canvas_detail)),
         Route("/api/v1/guidance/inspect", limited(inspect_guidance)),
-        Route("/api/v1/chat/preview", limited(chat_preview, 10), methods=["POST"]),
         Route("/api/v1/copy-bridge/{trip_id:str}/export", limited(bridge_export), methods=["GET", "POST"]),
         Route("/api/v1/copy-bridge/{trip_id:str}/import", limited(bridge_import), methods=["POST"]),
         Route("/api/v1/copy-bridge/{trip_id:str}/pending", limited(bridge_pending)),
@@ -1242,10 +1232,14 @@ def build_cloud_routes(
         Route("/api/v1/copy-bridge/{trip_id:str}/pending/{import_id:str}/review", limited(bridge_review), methods=["POST"]),
         *build_mini_app_routes(auth_service, oauth_login, telegram=cfg.telegram, wechat=cfg.wechat, limited=limited,
                                require_user=_require_workspace_user, frame=frame, show=private_page),
-        Route("/api/v1/auth/anonymous", limited(auth_anonymous, 20), methods=["POST"]),
-        Route("/api/v1/auth/merge", auth_merge_anonymous, methods=["POST"]),
         Route("/admin/health", admin_health, methods=["GET"]),
     ]
+    if not require_login:  # the demonstration: guests get a token without signing in
+        routes += [
+            Route("/api/v1/chat/preview", limited(chat_preview, 10), methods=["POST"]),
+            Route("/api/v1/auth/anonymous", limited(auth_anonymous, 20), methods=["POST"]),
+            Route("/api/v1/auth/merge", limited(auth_merge_anonymous, 20), methods=["POST"]),
+        ]
     if web_shell_dist and (web_shell_dist / "index.html").is_file():
         routes += [Route("/app", limited(shell)), Route("/app/{path:path}", limited(shell))]
     if oauth_login is not None:
@@ -1528,7 +1522,7 @@ def create_cloud_app(
     if trip_workspace is not None and oauth_login is not None:
         from tripwright.platform.trip_mcp import create_trip_mcp_app
 
-        endpoint = mcp = create_trip_mcp_app(trip_workspace.service, oauth_login, usage=usage)
+        endpoint = mcp = create_trip_mcp_app(trip_workspace.service, oauth_login, quota=Quota(limiter), usage=usage)
     else:
         mcp = _canvas_mcp(catalog, link_registry)
 

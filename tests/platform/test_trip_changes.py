@@ -382,6 +382,25 @@ def test_what_is_sent_is_this_trip_and_nothing_private(site, claude):
     assert ask(nora, "My password: hunter3333").json()["error"] == "privacy_blocked" and len(claude.requests) == 1
 
 
+def test_what_the_model_is_not_shown_is_not_lost_either(site, claude):
+    def door(plan):
+        plan["end"] = "2030-06-02"
+        plan["days"].append({**json.loads(json.dumps(plan["days"][0])), "date": "2030-06-02", "plans": []})
+        plan["days"][0]["plans"][0]["tracks"][0]["blocks"][0]["note"] = "The door code is 4711"
+
+    nora = Traveler(site, "nora")
+    sea(nora, change=door)
+    claude.script = [answer(edit("edit", "b1", note="(kept private)", start="11:00", end="12:00")), answer(edit("edit", "b1", "2030-06-02"))]
+    draft = ask(nora, "Walk on the second day").json()["draft"]
+    assert "4711" not in json.dumps(claude.requests) and "leave text and note null" in claude.requests[1]["messages"][-1]["content"]
+    decide(nora, "adopt", draft=draft["id"])
+    plan = nora.browser.get("/api/v1/trips/sea").json()["plan"]
+    assert plan["days"][1]["plans"][0]["tracks"][0]["blocks"][0]["note"] == "The door code is 4711"
+    # Written by the traveler for this trip, a door code is taken, as in the forms.
+    claude.script = [answer(edit("edit", "b1", "2030-06-02", note="The door code is 0815"))]
+    assert ask(nora, "Note there: the door code is 0815").json()["draft"]["outcome"] == "change"
+
+
 def test_nobody_asks_or_decides_on_another_persons_trip(site, claude):
     nora, omar = Traveler(site, "nora"), Traveler(site, "omar")
     sea(nora)

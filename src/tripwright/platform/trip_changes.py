@@ -25,10 +25,9 @@ from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
 from tripwright.platform import change_model, day_slots
 from tripwright.platform.change_model import Answer, RefusedEdit, UnusableAnswer
 from tripwright.platform.model_router import BudgetExceededError, HaikuInputLimitError, ModelRouter, ProviderError
-from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, schedule_page, word
+from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, acceptable, all_or_nothing, word
 from tripwright.platform.typed_requests import recorded
 from tripwright.repo import snapshot
-from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
 
 log = logging.getLogger("tripwright.trip_changes")
 SENTENCE_LIMIT = 600
@@ -89,8 +88,7 @@ class TripChanges:
         sentence = " ".join((sentence or "").split())
         if not sentence or len(sentence) > SENTENCE_LIMIT:
             raise WorkspaceError(f"Write one sentence of at most {SENTENCE_LIMIT} characters", code="invalid_sentence", status_code=400)
-        if scan_text(sentence, Policy(blocks=PUBLIC_BLOCKS)):
-            raise WorkspaceError("Sentence blocked by privacy policy", code="privacy_blocked", status_code=422)
+        acceptable([sentence])
         ledger, plan, requests, seen = await run_in_threadpool(self._read, user_id, trip_id)
         asked = self._open(ledger)
         earlier = {"sentence": asked.sentence, "question": asked.say} if asked and asked.view["outcome"] == "question" else None
@@ -119,7 +117,7 @@ class TripChanges:
     def adopt(self, user_id: str, trip_id: str, draft_id: str) -> dict[str, Any]:
         ledger = self.workspace.require_trip(user_id, trip_id).ledger_key
         try:
-            with self.workspace.writing, self.store.transaction():
+            with self.workspace.writing, all_or_nothing(self.store):
                 made = f"{KEY}:{draft_id}:"  # pressing the button twice saves once
                 if not any(str(version.get("idempotency_key") or "").startswith(made) for version in self.store.all("versions", ledger)):
                     draft = self._named(ledger, draft_id)
@@ -138,7 +136,7 @@ class TripChanges:
     def undo(self, user_id: str, trip_id: str, version: int, *, lang: str = "zh") -> dict[str, Any]:
         """Take back the accepted change that made ``version``; refused once something was saved after it."""
         ledger = self.workspace.require_trip(user_id, trip_id).ledger_key
-        with self.workspace.writing, self.store.transaction():
+        with self.workspace.writing, all_or_nothing(self.store):
             current = self.service.versions.current(ledger)
             base = self._made_from(current)
             if base is None or current["number"] != version:
@@ -221,9 +219,10 @@ class TripChanges:
             days, names = change_model.edited_days(plan, answer, plan_name=word("plan", draft.lang))
         except RefusedEdit as error:
             raise _Refused(str(error), [{"code": error.code, "about": error.about}]) from None
-        texts = [*(str(edit.text or "") + "\n" + str(edit.note or "") for edit in answer.edits)]
-        if scan_text("\n".join(texts), Policy(blocks=PUBLIC_BLOCKS)):
-            raise _Refused("The new text looks like it holds a password, a card, an ID or an order number", [{"code": "private", "about": ""}])
+        try:
+            acceptable([text for edit in answer.edits for text in (edit.text, edit.note) if text])
+        except WorkspaceError as error:
+            raise _Refused(str(error), [{"code": "private", "about": ""}]) from None
         known = {item["id"] for item in requests}
         status = {"kept": "used", "given_up": "traded_off", "exception": "not_applicable"}
         draft.days = days or None
@@ -242,12 +241,9 @@ class TripChanges:
     def _propose(self, draft: Draft, plan: dict[str, Any], requests: list[dict[str, Any]]) -> dict[str, Any]:
         turn = handle_turn(self.service, draft.ledger, draft.sentence, f"{KEY}:{draft.id}")
         changes = {**(recorded(draft.new_requests, turn) or {}), "why": draft.say}
-        canvases = None
-        if draft.days:
-            canvases = [schedule_page(str(plan.get("id") or "trip"), _with_days(plan, draft.days))]
         try:
             proposal = handle_propose(self.service, draft.ledger, ctx_id=turn["ctx_id"], base_version=draft.base, days=draft.days,
-                                      changes=changes, usages=draft.usages or None, canvases=canvases)
+                                      changes=changes, usages=draft.usages or None)
         except ValueError as error:
             raise _Refused(str(error), [{"code": "other", "about": ""}]) from None
         if not proposal.get("draft_id") or proposal.get("refusals") or proposal.get("status") == "rejected":
@@ -261,7 +257,7 @@ class TripChanges:
         try:
             proposal = self._propose(draft, plan, self.workspace.requests_in_force(draft.ledger))
             handle_commit(self.service, draft.ledger, proposal["draft_id"], f"{KEY}:{draft.id}:{draft.base}", accept_unverified=True)
-        except (_Refused, ValueError) as error:
+        except _Refused as error:
             raise WorkspaceError(f"This does not fit what is settled in the trip, so nothing was changed. {error}", code="refused",
                                  status_code=422) from error
 

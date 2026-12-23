@@ -34,10 +34,13 @@ POLICY_WORD = "private policy word"
 # repository has them). Only what someone holding the page could use directly is stopped: keys and tokens, payment card
 # numbers, identity document numbers and booking or ticket references. This is the one place to change that list: add
 # a category here and give its patterns in BLOCKED; `Policy.blocks` and the share pages read it from here.
-PUBLIC_BLOCKS = ("credential", "bank card", "identity document", "booking reference")  # credential: keys, tokens, passwords, door codes
+PUBLIC_BLOCKS = ("credential", "door code", "bank card", "identity document", "booking reference")  # credential: keys, tokens, passwords
+# What a traveler's own trip does not take either: nothing there needs it, and every AI app they connect would read it.
+# The code of the door and the number of a booking belong in it; they stay out of what is copied or shared.
+OWN_TRIP_BLOCKS = ("credential", "bank card", "identity document")
 # The older, stricter scan (`share.yaml` redact: true, and the private site build): every category above, plus emails,
 # phone numbers, flight numbers and any long number that looks like an order.
-REDACTED_BLOCKS = ("email", "order-like identifier", "flight number", "phone number", "credential", "bank card", "identity document")
+REDACTED_BLOCKS = ("email", "order-like identifier", "flight number", "phone number", "credential", "door code", "bank card", "identity document")
 
 CREDENTIAL = (
     re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])", re.I),
@@ -51,9 +54,12 @@ CREDENTIAL = (
     # a labelled key or password: its value has a digit (a word after "secret:" is a description, not a key)
     re.compile(r"(?:api[ _-]?key|access[ _-]?token|auth[ _-]?token|secret|password|passwd|wi-?fi\s*(?:password|key)|密码|口令|密钥|令牌)"
                r"\s*[:=：]\s*(?=[A-Za-z0-9_\-+/=.]*\d)[A-Za-z0-9_\-+/=.]{6,}", re.I),
-    # the code that opens the door of the stay, whose address the page shows
+)
+# the code that opens the door of the stay, whose address the page shows
+DOOR = (
     re.compile(r"(?:门禁码|门禁密码|门锁密码|开门密码|密码锁|钥匙盒|door\s*code|key\s*(?:box|safe)\s*code|lock\s*box\s*code|keybox|"
-               r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)\s*[:：#]?\s*[A-Za-z0-9#*]{3,}", re.I),
+               r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)"
+               r"\s*(?:[:：#]?\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)\s*(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,})", re.I),
 )
 CARD = re.compile(r"(?<![\d+.,/-])(?:\d{4}[ -]){3}\d{1,7}(?![\d.,])|(?<![\d+.,/-])\d{13,19}(?![\d.,])")
 IDENTITY = (
@@ -105,6 +111,7 @@ DETECTORS = {
     "email": lambda line: bool(EMAIL.search(line)),
     "order-like identifier": lambda line: any(pattern.search(line) for pattern in ORDER),
     "credential": lambda line: any(pattern.search(line) for pattern in CREDENTIAL),
+    "door code": lambda line: any(pattern.search(line) for pattern in DOOR),
     "bank card": lambda line: bool(bank_cards(line)),
     "identity document": lambda line: bool(identity_numbers(line)),
     "booking reference": lambda line: any(pattern.search(line) for pattern in BOOKING),

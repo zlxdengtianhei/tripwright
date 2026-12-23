@@ -49,7 +49,7 @@ class Traveler:
     """One account: its browser, and its AI app."""
 
     def __init__(self, site: TestClient, name: str) -> None:
-        self.browser = TestClient(site.app, base_url=ORIGIN)
+        self.browser = TestClient(site.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
         started = self.browser.post("/auth/oauth/dev_local/start", data={"account_id": name, "display_name": name.title(), "next": "/"},
                                     follow_redirects=False)
         self.browser.get(started.headers["location"], follow_redirects=False)
@@ -505,20 +505,168 @@ def test_a_guessed_length_gives_way_to_what_follows(site):
     assert [(block["start"], block["end"]) for block in blocks] == [("14:00", "15:00"), ("15:00", "16:30")]
 
 
-def test_a_trip_with_amounts_in_what_was_asked_and_in_its_address_can_be_opened(site, monkeypatch):
+def test_an_address_that_reads_as_an_amount_is_only_an_address(site, monkeypatch):
     nora = Traveler(site, "nora")
     monkeypatch.setattr("tripwright.platform.trip_workspace.secrets.token_hex", lambda size: "cad1a9d2"[:size * 2])
-    made = nora.browser.post("/api/v1/trips", json={"title": "Lake", "start": "2030-05-01", "end": "2030-05-02",
-                                                    "requirements": ["晚饭每人不超过 35 欧"]}, headers={"Accept-Language": "en"})
+    made = nora.browser.post("/api/v1/trips", json={"title": "Lake", "start": "2030-05-01", "end": "2030-05-02"})
     assert made.status_code == 201 and made.json()["trip_id"] == "lake-cad1a9", made.text
-    for change in ({"add_requirement": "Keep 500 kr for taxis"}, {"add_block_text": "元大都遗址", "day_date": "2030-05-01", "block_start": "14:00"}):
-        saved = nora.browser.post("/api/v1/trips/lake-cad1a9/ai-edit", json=change)
-        assert saved.status_code == 200, saved.text
-    page = nora.browser.get("/trips/lake-cad1a9")
-    assert page.status_code == 200 and "晚饭每人不超过 35 欧" in page.text and "Keep 500 kr for taxis" in page.text
-    views = [canvas["hosted_path"] for canvas in saved.json()["canvases"]]
-    assert len(views) == 2 and all(nora.browser.get(view).status_code == 200 for view in views)
-    assert "晚饭每人不超过 35 欧" in nora.browser.get(next(view for view in views if "evidence" in view)).text
+    assert all(nora.browser.get(canvas["hosted_path"]).status_code == 200 for canvas in made.json()["canvases"])
+
+
+def opens(nora: Traveler, trip_id: str) -> dict:
+    """The trip opens everywhere it is shown, with both of its own pages; what the API says about it."""
+    detail = nora.browser.get(f"/api/v1/trips/{trip_id}")
+    assert nora.browser.get(f"/trips/{trip_id}").status_code == 200 and detail.status_code == 200
+    listed = nora.browser.get(f"/api/v1/canvases?trip={trip_id}")
+    assert listed.status_code == 200 and {canvas["slug"].rsplit("-", 1)[1] for canvas in listed.json()["canvases"]} == {"schedule", "evidence"}
+    for canvas in listed.json()["canvases"]:
+        assert nora.browser.get(canvas["hosted_path"]).status_code == 200, canvas["slug"]
+        assert nora.browser.get(f"/api/v1/canvases/{canvas['slug']}?trip={trip_id}").status_code == 200, canvas["slug"]
+    return detail.json()
+
+
+TAKEN = ["Keep total budget under $500", "预算 500 欧元以内", "给朋友带2块巧克力", "120 EUR", "14:00 元大都遗址", "门禁码 4829", "Our door code is 4829",
+         "Booking reference ABC1234", "<script>alert(1)</script> & \"quotes\"", "🏖️ \u202eright to left\u202c Ünïcödé", "{0} {name} %s \\", "x" * 1000]
+REFUSED = ["Wi-Fi password: abc12345", "银行卡 4111 1111 1111 1111", "护照号 E12345678", "y" * 1001, "zero \x00 byte", "half \ud800 pair"]
+
+
+@pytest.mark.parametrize("text", TAKEN + REFUSED, ids=lambda text: ascii(text[:24]))
+def test_what_a_traveler_writes_is_kept_or_refused_and_the_trip_still_opens(site, text):
+    nora, fine = Traveler(site, "nora"), text in TAKEN
+
+    def sent(path: str, body: dict):
+        return nora.browser.post(path, content=json.dumps(body), headers={"Content-Type": "application/json", "Accept-Language": "en"})
+
+    # a new trip
+    made = sent("/api/v1/trips", {"title": "Lake", "trip_id": "lake", "start": "2030-05-01", "end": "2030-05-02", "requirements": [text]})
+    assert made.status_code == (201 if fine else 422), made.text
+    assert list(nora.trips()) == (["lake"] if fine else [])
+    if fine:
+        assert text in [item["text"] for item in opens(nora, "lake")["items"]]
+    else:
+        assert made.json()["detail"].startswith("Not saved: ") and "something" not in made.json()["error"]
+    # the forms of a trip
+    nora.make("city")
+    for field, extra in (("add_requirement", {}), ("add_block_text", {"day_date": "2030-05-01"})):
+        before = nora.trips()["city"]["version"]
+        saved = sent("/api/v1/trips/city/ai-edit", {field: text, **extra})
+        assert saved.status_code == (200 if fine else 422), saved.text
+        assert nora.trips()["city"]["version"] == before + fine
+    city = opens(nora, "city")
+    blocks = city["plan"]["days"][0]["plans"][0]["tracks"][0]["blocks"]
+    assert [item["text"] for item in city["items"]] == ([text] if fine else []) and [block["text"] for block in blocks] == ([text] if fine else [])
+
+
+@pytest.mark.parametrize("text", TAKEN + ["Wi-Fi password: abc12345", "护照号 E12345678", ":fare[nothing]"], ids=lambda text: ascii(text[:24]))
+def test_what_an_ai_app_saves_never_keeps_the_trip_from_opening(site, text):
+    nora = Traveler(site, "nora")
+    turn = nora.call("turn", {"text": text, "record": {"items": [lasting(text)]}})
+    nora.save(turn, plan_of("sea", text[:80], text=text))
+    assert nora.browser.get("/").status_code == 200
+    if text.startswith(":fare"):  # the page renderer refuses the token; the trip opens without that page
+        assert nora.browser.get("/trips/sea").status_code == 200 and nora.browser.get("/api/v1/canvases?trip=sea").status_code == 200
+    else:
+        assert text in [item["text"] for item in opens(nora, "sea")["items"]]
+
+
+@pytest.mark.parametrize("text", TAKEN[:6], ids=ascii)
+def test_an_adopted_reply_never_keeps_the_trip_from_opening(site, text):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    held = nora.browser.post("/api/v1/copy-bridge/lake/import", json={"raw_text": text})
+    if held.status_code == 422:  # a door code in another AI's reply is turned away before it waits for an answer
+        assert "门禁码" in text and opens(nora, "lake")["items"] == []
+        return
+    answer = nora.browser.post(f"/api/v1/copy-bridge/lake/pending/{held.json()['import_id']}/review", json={"decision": "approve"})
+    assert answer.status_code == 200, answer.text
+    assert text in [item["text"] for item in opens(nora, "lake")["items"]]
+
+
+def test_what_is_private_in_a_trip_is_not_copied_to_another_ai(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake", requirements=["Our door code is 4829", "Booking reference ABC1234", "A room with a view"])
+    copied = nora.browser.post("/api/v1/copy-bridge/lake/export", json={})
+    copied = copied if copied.status_code == 200 else nora.browser.get("/api/v1/copy-bridge/lake/export")
+    assert copied.status_code == 200 and "A room with a view" in copied.text
+    assert "4829" not in copied.text and "ABC1234" not in copied.text
+
+
+def test_a_page_that_cannot_be_made_is_left_out_and_noted_without_the_travelers_words(site, monkeypatch, caplog):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    from tripwright.platform import trip_workspace
+
+    compile_page, render_pages = trip_workspace.compile_pagedoc, trip_workspace.render_canvas_pages
+
+    def no_graph(doc, *args, **kwargs):
+        if doc["kind"] == "graph":
+            raise ValueError("cannot draw: Surprise party for Omar")
+        return compile_page(doc, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(trip_workspace, "compile_pagedoc", no_graph)
+        saved = nora.browser.post("/api/v1/trips/lake/ai-edit", json={"add_requirement": "Surprise party for Omar"})
+        assert saved.status_code == 200 and [canvas["slug"] for canvas in saved.json()["canvases"]] == ["lake-schedule"]
+        assert nora.browser.get("/trips/lake").status_code == nora.browser.get("/t/lake-schedule?trip=lake").status_code == 200
+        assert nora.browser.get("/t/lake-evidence?trip=lake").status_code == 404
+
+    def no_graph_page(pages, **kwargs):
+        if any(page.kind == "graph" for page in pages):
+            raise ValueError("cannot show: Surprise party for Omar")
+        return render_pages(pages, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(trip_workspace, "render_canvas_pages", no_graph_page)
+        assert nora.browser.get("/t/lake-schedule?trip=lake").status_code == 200
+        assert nora.browser.get("/t/lake-evidence?trip=lake").status_code == 404
+    notes = [record.getMessage() for record in caplog.records if "page left out" in record.getMessage()]
+    assert any("evidence of version V-" in note and "ValueError at test_trip_space.py" in note for note in notes)
+    assert "Surprise" not in caplog.text
+
+
+def test_a_change_that_is_refused_leaves_nothing_of_itself(site, monkeypatch):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    service = site.app.state.trip_workspace.service
+    ledger = site.app.state.trip_workspace.index.get(nora.user_id, "lake").ledger_key
+    before = {table: service.store.all(table, ledger) for table in ("events", "items", "versions", "drafts")}
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "commit", lambda *_, **__: (_ for _ in ()).throw(ValueError("Commit refused: a booked item")))
+        assert nora.browser.post("/api/v1/trips/lake/ai-edit", json={"add_requirement": "以后每次都要靠窗的座位"}).status_code == 422
+    assert before == {table: service.store.all(table, ledger) for table in before}
+
+
+def test_a_proposal_that_is_refused_does_not_name_the_trip(site):
+    nora = Traveler(site, "nora")
+    turn = nora.call("turn", {"text": "To the sea"})
+    broken = plan_of("sea", "Sea") | {"days": [{"date": "not a day"}]}
+    nora.refused("propose", {"ctx_id": turn["ctx_id"], "base_version": 0, "plan": broken})
+    assert nora.trips() == {}
+    draft = nora.call("propose", {"ctx_id": turn["ctx_id"], "base_version": 0, "plan": plan_of("sea-2030", "Sea")})
+    assert nora.trips() == {}
+    nora.call("commit", {"draft_id": draft["draft_id"], "accept_unverified": True})
+    assert list(nora.trips()) == ["sea-2030"]
+
+
+def test_a_hard_time_is_not_offered_for_removal(site):
+    nora = Traveler(site, "nora")
+    turn = nora.call("turn", {"text": "The ferry leaves at five"})
+    plan = plan_of("sea", "Sea")
+    plan["days"][0]["anchors"] = [{"id": "ferry", "time": "17:00", "text": "Ferry", "subject": ["p1"], "buffer_minutes": 20}]
+    nora.save(turn, plan)
+    page = nora.browser.get("/trips/sea").text
+    assert "Ferry" in page and 'value="b1"' in page and 'value="ferry"' not in page
+
+
+def test_an_english_page_has_no_chinese_placeholder(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    made = nora.browser.post("/api/v1/trips/lake/ai-edit", headers={"Accept-Language": "en"}, json={
+        "add_block_text": "Lunch for €20", "day_date": "2030-05-01"})
+    assert made.status_code == 200, made.text
+    for canvas in made.json()["canvases"]:
+        page = nora.browser.get(canvas["hosted_path"], headers={"Accept-Language": "en"})
+        assert page.status_code == 200 and "待核金额" not in page.text
 
 
 def test_an_overlap_an_ai_app_proposes_is_explained_and_not_saved(site):
