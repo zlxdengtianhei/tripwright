@@ -5,7 +5,7 @@
  *   GET  /api/v1/canvases                                  -> canvas list
  *   GET  /api/v1/canvases/{slug}                           -> single canvas IR
  *   POST /api/v1/auth/anonymous                            -> anonymous guest token
- *   POST /api/v1/auth/telegram                             -> Telegram initData token
+ *   POST /api/v1/auth/telegram                             -> site session for a Telegram launch
  *   POST /api/v1/copy-bridge/{trip_id}/export              -> privacy-scanned prompt
  *   POST /api/v1/copy-bridge/{trip_id}/import              -> parse & queue reply
  *   GET  /api/v1/copy-bridge/{trip_id}/pending             -> pending review items
@@ -45,19 +45,17 @@ function restoreGuest(): Session | null {
 
 let session = restoreGuest()
 let inFlightSession: Promise<LoginResult> | null = null
-let telegramInit: string | null = null
 
 function setSession(value: Session | null) {
   session = value
   try {
-    if (value && !telegramInit) window.sessionStorage.setItem(guestKey, JSON.stringify(value))
+    if (value) window.sessionStorage.setItem(guestKey, JSON.stringify(value))
     else window.sessionStorage.removeItem(guestKey)
   } catch { /* Continue with an in-memory session. */ }
 }
 
 export function resetSessionForTest() {
   inFlightSession = null
-  telegramInit = null
   cookieAccount = false
   setSession(null)
 }
@@ -85,9 +83,9 @@ async function requestJson<T>(path: string, init?: RequestInit, auth?: Session |
 function ensureSession(): Promise<LoginResult> {
   if (session) return Promise.resolve(session)
   if (inFlightSession) return inFlightSession
-  const login = requestJson<Payload>(telegramInit ? '/api/v1/auth/telegram' : '/api/v1/auth/anonymous', {
+  const login = requestJson<Payload>('/api/v1/auth/anonymous', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(telegramInit ? { init_data: telegramInit } : { display_name: 'Web Guest' }),
+    body: JSON.stringify({ display_name: 'Web Guest' }),
   }).then((res): LoginResult => {
     const token = res.data?.access_token
     const user = res.data?.user as Payload | undefined
@@ -102,14 +100,13 @@ function ensureSession(): Promise<LoginResult> {
   return login
 }
 
-export async function authTelegram(initData: string) {
-  if (telegramInit !== initData) {
-    telegramInit = initData
-    inFlightSession = null
-    setSession(null)
-  }
-  const auth = await ensureSession()
-  return 'token' in auth ? auth.userId || null : null
+/** Open a site session for whoever Telegram says is here. The answer is where to go; the session is a cookie. */
+export async function signInWithTelegram(launch: string, next: string, framed: boolean): Promise<string> {
+  const res = await requestJson<Payload>('/api/v1/auth/telegram', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ init_data: launch, next, framed }),
+  })
+  if (!res.ok || typeof res.data?.next !== 'string') throw new Error(String(res.data?.error ?? 'offline'))
+  return res.data.next
 }
 
 async function canvasSession() {
@@ -124,6 +121,10 @@ type Catalog = ApiResult<typeof demoCanvases> & {
   signedIn?: boolean
   /** Signed in, but the account has no trip yet. */
   noTrips?: boolean
+  /** The site answered and has no such trip for this person, or could not read it. The example must not stand in for it. */
+  failed?: boolean
+  /** This trip exists and nothing is planned in it yet. */
+  unplanned?: boolean
   /** The whole site waits behind a passcode. */
   locked?: boolean
 }
@@ -147,7 +148,9 @@ export async function loadCanvases(): Promise<Catalog> {
   }
   return {
     data: demoCanvases, source: 'demo', status: res.status,
-    noTrips: cookieAccount, locked: reply?.error === 'site_passcode_required',
+    noTrips: cookieAccount && !reply?.trip_meta, unplanned: cookieAccount && !!reply?.trip_meta, tripMeta: reply?.trip_meta,
+    failed: res.status !== 401 && ((res.status ?? 0) >= 500 || (!res.ok && !!reply?.error)),
+    locked: reply?.error === 'site_passcode_required',
   }
 }
 

@@ -16,8 +16,8 @@ from typing import Any
 
 from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
 from tripwright.genui.compiler import CompiledPage, compile_pagedoc
-from tripwright.genui.evidence_graph import build_evidence_graph
 from tripwright.genui.guard import GuardResult, PriceLedger, find_bare_price_literal
+from tripwright.platform import day_slots
 from tripwright.platform.adopted_replies import adopt_reply
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import PendingImportRecord
@@ -87,10 +87,13 @@ def _clean_text_for_canvas(value: str) -> str:
 
 
 class WorkspaceError(ValueError):
-    def __init__(self, message: str, *, code: str, status_code: int) -> None:
+    """``facts`` fill in the sentence the page shows for ``code`` (pages/text.py)."""
+
+    def __init__(self, message: str, *, code: str, status_code: int, facts: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.status_code = status_code
+        self.facts = facts or {}
 
 
 def _readable_refusals(action):
@@ -181,7 +184,7 @@ def schedule_page(trip_id: str, plan: dict[str, Any]) -> dict[str, Any]:
                     st = blk.get("start") or ""
                     txt = _clean_text_for_canvas(str(blk.get("text") or ""))
                     if txt:
-                        blocks.append(f"{st} {txt}".strip())
+                        blocks.append(" · ".join(filter(None, [st, txt])))  # "14:00 元…" would read as a price
         rows.append(
             {
                 "id": f"row{i}",
@@ -232,20 +235,36 @@ def _target_day(plan: dict[str, Any], day_date: str | None) -> dict[str, Any]:
     return days[0]
 
 
-def _with_block(day: dict[str, Any], *, text: str, start: str | None, lang: str) -> dict[str, Any]:
+def _room_for(plan: dict[str, Any], day: dict[str, Any], people: list[str], start: str | None) -> tuple[int, int]:
+    """From when to when a new line goes. Without a time it takes the free one nearest to the early afternoon."""
+    taken = day_slots.lines(plan, day, people)
+    if not start:
+        if not (free := day_slots.free_starts(taken)):
+            raise WorkspaceError("The day has no room for another line. Nothing was changed.", code="day_full", status_code=422)
+        begins = day_slots.nearest(free, day_slots.AFTERNOON)
+        return begins, day_slots.end_of(taken, begins)
+    begins = _minutes(start)
+    if begins >= day_slots.LAST_MINUTE:
+        raise WorkspaceError("block_start is too late in the day", code="invalid_time", status_code=400)
+    try:
+        return begins, day_slots.end_of(taken, begins)
+    except day_slots.Taken as clash:
+        free = [day_slots.clock(minutes) for minutes in day_slots.either_side(day_slots.free_starts(taken), begins)]
+        raise WorkspaceError(f"{clash.line.when} is taken. Nothing was changed.", code="time_taken", status_code=422,
+                             facts={"when": clash.line.when, "what": clash.line.what, "free": free}) from None
+
+
+def _with_block(plan: dict[str, Any], day: dict[str, Any], *, text: str, start: str | None, lang: str) -> dict[str, Any]:
     """The day with the traveler's sentence added as written, in time order. No model reads it."""
     day = copy.deepcopy(day)
     if not day.get("plans"):
         day["plans"] = [{"id": "P1", "name": word("plan", lang), "note": None, "tracks": []}]
     tracks = day["plans"][0].get("tracks") or [{"subject": ["p1"], "blocks": []}]
     day["plans"][0]["tracks"] = tracks
-    begins = _minutes(start or "14:00")
-    ends = min(begins + 90, 23 * 60 + 59)
-    if ends <= begins:
-        raise WorkspaceError("block_start is too late in the day", code="invalid_time", status_code=400)
+    begins, ends = _room_for(plan, day, tracks[0].get("subject") or [], start)
     tracks[0]["blocks"] = sorted(
         [*(tracks[0].get("blocks") or []), {
-            "id": f"add{secrets.token_hex(3)}", "start": f"{begins // 60:02}:{begins % 60:02}", "end": f"{ends // 60:02}:{ends % 60:02}",
+            "id": f"add{secrets.token_hex(3)}", "start": day_slots.clock(begins), "end": day_slots.clock(ends),
             "kind": "visit", "text": text[:300],
         }],
         key=lambda block: str(block.get("start") or ""),
@@ -272,6 +291,8 @@ class CloudTripWorkspace:
         self.store = store
         self.index = index
         self.service = TravelerTrips(store, index, query_router=query_router)
+        # Two changes of one trip must wait for each other. One lock per trip was measured and saves no time: the store
+        # has one connection, and a change holds its transaction from the message to the saved version.
         self.writing = threading.RLock()
 
     def _tenant_key(self, user_id: str, trip_id: str) -> str:
@@ -408,7 +429,7 @@ class CloudTripWorkspace:
                 day, removed = _without_block(plan, remove_block)
                 said = word("removed", lang, what=removed)
             elif sentence:
-                day = _with_block(_target_day(plan, day_date), text=sentence, start=block_start, lang=lang)
+                day = _with_block(plan, _target_day(plan, day_date), text=sentence, start=block_start, lang=lang)
             canvases = None
             if day is not None:
                 next_plan = {**plan, "days": [day if d.get("date") == day["date"] else d for d in plan["days"]]}
@@ -499,15 +520,15 @@ class CloudTripWorkspace:
             "pending_checks": self.store.all("pending_checks", owner),
             "usages": cur.get("usages") or [],
         }
-        graph = build_evidence_graph(snapshot)
-        slug = _page_slug(trip_id, "evidence")
+        # The compiler draws the graph from the snapshot itself. Passed in, it would be screened as an AI's text, and a
+        # request such as "dinner under €35" would be refused as a price without a source.
         doc = {
-            "slug": slug,
+            "slug": _page_slug(trip_id, "evidence"),
             "kind": "graph",
             "title": _both("evidence"),
             "summary": _both("evidence.summary"),
             "pin_nav": True,
-            "blocks": [{"type": "evidence_graph", "title": _both("evidence.block"), "graph": graph}],
+            "blocks": [{"type": "evidence_graph", "title": _both("evidence.block")}],
         }
         compiled = compile_pagedoc(doc, PriceLedger.from_trip_snapshot(snapshot), trip_snapshot=snapshot, trip_id=trip_id)
         return {

@@ -12,6 +12,9 @@ services:
     env_file:
       - ${SITE_HOME:?set SITE_HOME}/site.env
     environment:
+      # This is the site people sign in to. Said here, a line missing from site.env cannot turn it into the demo.
+      TRIPWRIGHT_UNIFIED_WORKSPACE: "1"
+      TRIPWRIGHT_STAGING_SEED: "0"
       # Requests arrive from the tunnel container. Trust it to name the visitor, so each visitor has their own rate limit.
       FORWARDED_ALLOW_IPS: 172.16.0.0/12,192.168.0.0/16
     ports:

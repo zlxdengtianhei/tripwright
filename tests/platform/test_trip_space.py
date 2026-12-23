@@ -96,14 +96,12 @@ class Traveler:
         draft = self.call("propose", {"ctx_id": turn["ctx_id"], "base_version": turn["base_version"], "plan": plan}, **where)
         return self.call("commit", {"draft_id": draft["draft_id"], "accept_unverified": True}, **where)
 
-    def join_code(self) -> str:
-        """What this account shows, for another one to be joined into it."""
-        issued = self.browser.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {self.token}"})
-        assert issued.status_code == 201, issued.text
-        return issued.json()["code"]
-
-    def join(self, code: str):
-        return self.browser.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {self.token}"}, json={"code": code})
+    def join(self, owner: Traveler):
+        """This account becomes part of ``owner``'s: the owner shows a code, this one enters it, the owner agrees."""
+        auth = self.browser.app.state.cloud_auth
+        code = auth.issue_link_code(owner.user_id).code
+        auth.claim_link_code(code, user_id=self.user_id, provider="dev_local")
+        return owner.browser.post("/auth/link", data={"code": code, "act": "confirm"}, follow_redirects=False)
 
 
 def plan_of(trip_id: str, title: str, *, day: str = "2030-06-01", text: str = "Walk along the beach") -> dict:
@@ -324,13 +322,11 @@ def test_joining_two_accounts_keeps_every_trip_and_renames_the_second_of_a_pair(
     nora.make("lake", title="Nora's lake"), omar.make("lake", title="Omar's lake"), omar.make("city", title="Omar's city")
     draft_turn = omar.call("turn", {"text": "Sail on the lake", "trip": "lake"}, chat="omar-1")
     held = omar.browser.post("/api/v1/copy-bridge/lake/import", json={"raw_text": "Bring a warm jacket"}).json()["import_id"]
-    joined = omar.join(nora.join_code())
-    assert joined.status_code == 200, joined.text
-    assert joined.json()["merge_result"]["migrated_resources"] == 3
+    joined = omar.join(nora)
+    assert joined.status_code == 303, joined.text
     assert {name: trip["title"] for name, trip in nora.trips().items()} == {
         "lake": "Nora's lake", "lake-2": "Omar's lake", "city": "Omar's city"}
 
-    omar.token = joined.json()["access_token"]
     assert current(omar, chat="omar-1") == "lake-2"  # the conversation is still on its trip
     day = omar.call("state", {"view": "day", "date": "2030-05-01"}, chat="omar-1")["json"] | {"title": "Sailing"}
     draft = omar.call("propose", {"ctx_id": draft_turn["ctx_id"], "days": [day]}, chat="omar-1")
@@ -349,10 +345,10 @@ def test_a_join_that_breaks_off_can_be_done_again(site, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(index, "move", lambda *_: (_ for _ in ()).throw(RuntimeError("disk full")))
         with pytest.raises(RuntimeError):
-            omar.join(nora.join_code())
+            omar.join(nora)
     assert [trip["title"] for trip in omar.trips().values()] == ["Omar's lake"]  # still there for the one who tries again
     assert omar.make("lake")["version"] == 1  # and goes on being used meanwhile
-    assert omar.join(nora.join_code()).status_code == 200
+    assert omar.join(nora).status_code == 303
     assert {name: trip["title"] for name, trip in nora.trips().items()} == {"lake": "Nora's lake", "lake-2": "Omar's lake", "lake-3": "Lake"}
     assert {name: nora.browser.get(f"/api/v1/trips/{name}").json()["plan"]["id"] for name in nora.trips()} == {
         name: name for name in nora.trips()}
@@ -464,18 +460,87 @@ def test_a_new_trip_keeps_the_time_of_the_place_it_goes_to(site):
     assert "read as UTC for now" not in nora.browser.get("/trips/kyoto", headers={"Accept-Language": "en"}).text
 
 
-def test_a_refusal_of_the_engine_is_a_sentence_and_changes_nothing(site):
+def test_a_time_that_is_taken_names_what_is_there_offers_others_and_keeps_the_words(site):
     nora = Traveler(site, "nora")
     nora.make("lake")
-    line = {"day_date": "2030-05-01", "block_start": "14:00", "add_block_text": "Row on the lake"}
-    page = {"Accept": "text/html", "Accept-Language": "en"}
-    assert nora.browser.post("/trips/lake/ai-edit", data=line, headers=page).status_code == 200
-    again = nora.browser.post("/trips/lake/ai-edit", data=line, headers=page)
-    assert again.status_code == 422 and "already planned at that time" in again.text
-    refused = nora.browser.post("/api/v1/trips/lake/ai-edit", json=line)
+    line = {"day_date": "2030-05-02", "block_start": "14:00", "add_block_text": "Row <fast> on the lake"}
+    assert nora.browser.post("/trips/lake/ai-edit", data=line).status_code == 200
+    for lang, words in (("en", ("“Row &lt;fast&gt; on the lake” is already planned for 14:00–15:30. 12:30 or 15:30 would work.",)),
+                        ("zh", ("14:00–15:30 已经有“Row &lt;fast&gt; on the lake”。改到 12:30、15:30 可以。",))):
+        again = nora.browser.post("/trips/lake/ai-edit", data={**line, "block_start": "14:30", "add_block_text": "Coffee & cake"},
+                                  headers={"Accept-Language": lang})
+        assert again.status_code == 422
+        for kept in (*words, 'value="14:30"', 'value="Coffee &amp; cake"', 'value="2030-05-02" selected', "<details open>"):
+            assert kept in again.text, kept
+    refused = nora.browser.post("/api/v1/trips/lake/ai-edit", json=line, headers={"Accept-Language": "en"})
     assert refused.status_code == 422 and refused.json() == {
-        "error": "time_taken", "detail": "Something is already planned at that time. Nothing was changed."}
+        "error": "time_taken", "when": "14:00–15:30", "what": "Row <fast> on the lake", "free": ["12:30", "15:30"],
+        "detail": "Not saved: “Row <fast> on the lake” is already planned for 14:00–15:30. 12:30 or 15:30 would work."}
     assert nora.trips()["lake"]["version"] == 2
+
+
+def test_a_line_without_a_time_takes_a_free_one_until_the_day_is_full(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    for number in range(40):
+        added = nora.browser.post("/api/v1/trips/lake/ai-edit", json={"add_block_text": f"Stop {number}", "day_date": "2030-05-01"},
+                                  headers={"Accept-Language": "en"})
+        if added.status_code != 200:
+            break
+        blocks = added.json()["plan"]["days"][0]["plans"][0]["tracks"][0]["blocks"]
+        assert all(before["end"] <= after["start"] for before, after in zip(blocks, blocks[1:]))
+        if number == 1:
+            assert [block["start"] for block in blocks] == ["14:00", "15:30"]
+    assert number >= 8 and added.status_code == 422
+    assert added.json() == {"error": "day_full", "detail": "Not saved: this day is full. Choose another day, or remove something first."}
+
+
+def test_a_guessed_length_gives_way_to_what_follows(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    for start in ("15:00", "14:00"):
+        added = nora.browser.post("/api/v1/trips/lake/ai-edit", json={"add_block_text": "Stop", "day_date": "2030-05-01", "block_start": start})
+        assert added.status_code == 200, added.text
+    blocks = added.json()["plan"]["days"][0]["plans"][0]["tracks"][0]["blocks"]
+    assert [(block["start"], block["end"]) for block in blocks] == [("14:00", "15:00"), ("15:00", "16:30")]
+
+
+def test_a_trip_with_amounts_in_what_was_asked_and_in_its_address_can_be_opened(site, monkeypatch):
+    nora = Traveler(site, "nora")
+    monkeypatch.setattr("tripwright.platform.trip_workspace.secrets.token_hex", lambda size: "cad1a9d2"[:size * 2])
+    made = nora.browser.post("/api/v1/trips", json={"title": "Lake", "start": "2030-05-01", "end": "2030-05-02",
+                                                    "requirements": ["晚饭每人不超过 35 欧"]}, headers={"Accept-Language": "en"})
+    assert made.status_code == 201 and made.json()["trip_id"] == "lake-cad1a9", made.text
+    for change in ({"add_requirement": "Keep 500 kr for taxis"}, {"add_block_text": "元大都遗址", "day_date": "2030-05-01", "block_start": "14:00"}):
+        saved = nora.browser.post("/api/v1/trips/lake-cad1a9/ai-edit", json=change)
+        assert saved.status_code == 200, saved.text
+    page = nora.browser.get("/trips/lake-cad1a9")
+    assert page.status_code == 200 and "晚饭每人不超过 35 欧" in page.text and "Keep 500 kr for taxis" in page.text
+    views = [canvas["hosted_path"] for canvas in saved.json()["canvases"]]
+    assert len(views) == 2 and all(nora.browser.get(view).status_code == 200 for view in views)
+    assert "晚饭每人不超过 35 欧" in nora.browser.get(next(view for view in views if "evidence" in view)).text
+
+
+def test_an_overlap_an_ai_app_proposes_is_explained_and_not_saved(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    nora.browser.post("/api/v1/trips/lake/ai-edit", json={"day_date": "2030-05-01", "block_start": "14:00", "add_block_text": "Row"})
+    turn = nora.call("turn", {"text": "Coffee at 14:30"})
+    day = nora.call("state", {"view": "day", "date": "2030-05-01"})["json"]
+    day["plans"][0]["tracks"][0]["blocks"].append({"id": "c1", "start": "14:30", "end": "15:00", "kind": "visit", "text": "Coffee"})
+    draft = nora.call("propose", {"ctx_id": turn["ctx_id"], "base_version": turn["base_version"], "days": [day]})
+    assert draft["status"] == "rejected" and "-60.0 minutes available" in str(draft["checks"]["conflicts"])
+    assert "Commit refused: chain:" in nora.refused("commit", {"draft_id": draft["draft_id"], "accept_unverified": True})
+    assert nora.trips()["lake"]["version"] == 2
+
+
+def test_changes_of_one_trip_wait_for_each_other(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    with ThreadPoolExecutor(6) as pool:
+        answers = list(pool.map(lambda number: nora.browser.post("/api/v1/trips/lake/ai-edit", json={
+            "add_block_text": f"Stop {number}", "day_date": "2030-05-01"}).status_code, range(6)))
+    assert answers == [200] * 6 and nora.trips()["lake"]["version"] == 7
 
 
 # --- all of it with the official MCP client --------------------------------------------------------------------------

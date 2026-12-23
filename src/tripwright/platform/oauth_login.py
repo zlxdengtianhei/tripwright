@@ -27,6 +27,7 @@ from tripwright.platform.auth import (
     AuthError,
     TokenClaims,
     UnifiedAuthService,
+    User,
     _b64url_decode,
     _b64url_encode,
     extract_bearer_token,
@@ -284,15 +285,22 @@ class OAuthLoginService:
             code=code, code_verifier=pending.code_verifier, nonce=pending.nonce, redirect_uri=pending.redirect_uri,
         )
 
-    def open_session(self, account: VerifiedExternalAccount) -> str:
-        """Find or create the person this account opens and return their session cookie value."""
+    def admit(self, account: VerifiedExternalAccount) -> User:
+        """Find or create the person this account opens."""
         user = self.auth.authenticate_identity(account.provider, account.external_id, display_name=account.display_name)
-        cookie, _ = self.cookies.issue(
-            user_id=user.user_id, provider=account.provider, scopes=self.auth.oauth_config.scopes_supported,
-        )
         if self._usage is not None:
             self._usage.note(SIGN_IN, user.user_id)
-        return cookie
+        return user
+
+    def keep_signed_in(self, response: Response, user: User, provider: str, *, framed: bool = False) -> None:
+        """Give this browser a session. ``framed`` is for a page inside another site's frame, where browsers drop a Lax cookie."""
+        value, _ = self.cookies.issue(user_id=user.user_id, provider=provider, scopes=self.auth.oauth_config.scopes_supported)
+        framed = framed and self.secure_cookies  # browsers take SameSite=None only together with Secure
+        response.set_cookie(SESSION_COOKIE_NAME, value, max_age=self.cookies.ttl_s, path="/", httponly=True,
+                            secure=self.secure_cookies, samesite="none" if framed else "lax")
+        if framed:  # tie it to the framing site; http.cookies only knows this attribute from Python 3.14
+            name, header = response.raw_headers.pop()
+            response.raw_headers.append((name, header + b"; Partitioned"))
 
     def browser_session(self, request: Request) -> TokenClaims | None:
         claims = self.cookies.verify(request.cookies.get(SESSION_COOKIE_NAME))
@@ -440,7 +448,7 @@ def build_browser_auth_routes(service: OAuthLoginService, *, limited: Callable[.
             account = await run_in_threadpool(service.verify_account, pending, query.get("code", ""))
             response = RedirectResponse(next_path, status_code=303, headers=private_headers())
             if pending.link_user_id is None:
-                set_cookie(response, SESSION_COOKIE_NAME, service.open_session(account), service.cookies.ttl_s)
+                service.keep_signed_in(response, service.admit(account), account.provider)
             else:
                 session = service.browser_session(request)
                 if session is None or session.user_id != pending.link_user_id:

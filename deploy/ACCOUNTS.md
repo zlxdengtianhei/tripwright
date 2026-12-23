@@ -11,6 +11,8 @@
 | `TRIPWRIGHT_DATA_DIR` | A persistent directory. It holds the signing key, accounts, app connections and trips; losing it signs everyone out and loses their trips. |
 | `TRIPWRIGHT_GITHUB_CLIENT_ID`, `TRIPWRIGHT_GITHUB_CLIENT_SECRET` | From a GitHub OAuth App with callback `<origin>/auth/oauth/github/callback`. |
 | `TRIPWRIGHT_GOOGLE_CLIENT_ID`, `TRIPWRIGHT_GOOGLE_CLIENT_SECRET` | From a Google OAuth web client with redirect URI `<origin>/auth/oauth/google/callback`. |
+| `TRIPWRIGHT_TG_BOT_TOKEN` | Optional. The token @BotFather gave for your bot; it opens the site inside Telegram. |
+| `TRIPWRIGHT_WECHAT_APP_ID`, `TRIPWRIGHT_WECHAT_APP_SECRET` | Optional. From your WeChat mini program or test account; people then sign in from the mini program. See [docs/WECHAT.md](../docs/WECHAT.md). |
 
 Every value can come from a file instead: append `_FILE` to the name and give the path. A sign-in button appears only when both of its values are set; one without the other stops the start.
 
@@ -23,6 +25,19 @@ Give the app `<origin>/mcp` and choose OAuth if it asks. The app opens a browser
 The app is identified by its published client document (Claude and ChatGPT do this) or by dynamic registration. The server must be able to reach `claude.ai` and `chatgpt.com` over HTTPS to read those documents. An app token opens trips only; it cannot link sign-ins or merge accounts.
 
 To test on your own computer without GitHub or Google, set `TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH=1` with a `http://127.0.0.1:<port>` origin. The server refuses this setting on any other address.
+
+## Open the site in Telegram
+
+Create a bot with @BotFather, set `TRIPWRIGHT_TG_BOT_TOKEN`, start the site on its public address, then run once in the same environment:
+
+```bash
+python -m tripwright.platform.telegram_setup --dry-run   # what it will set
+python -m tripwright.platform.telegram_setup             # set it; run again after a change of address or token
+```
+
+This sets the menu button, the descriptions and commands in English and Chinese, and the address Telegram sends messages to. Someone who opens the bot is signed in by Telegram's signature and sees the same pages as on the website. The bot answers every message with a button to open them; it does not chat and keeps no messages.
+
+A person who already uses the website joins the two under **My trips → Add another way to sign in → Add Telegram**: the website shows a code, Telegram enters it, and the website asks whether that was them. Neither side alone can join the accounts. The WeChat mini program is joined the same way.
 
 ## When SQLite stops being enough
 

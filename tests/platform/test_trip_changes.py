@@ -235,6 +235,52 @@ def test_an_overlap_goes_back_to_the_model_which_corrects_it(site, claude):
     assert claude.requests[1]["messages"][1]["content"][0] == {"type": "thinking", "thinking": "", "signature": "sig"}
 
 
+def test_a_time_that_stays_taken_is_explained_as_for_a_line_added_by_hand(site, claude):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    before = everything(site, nora)
+    claude.script = [answer({**SWIM, "start": "10:30", "end": "11:30"})] * trip_changes.ROUNDS
+    draft = ask(nora, "Swim at half past ten").json()["draft"]
+    assert draft["refused"] == [{"code": "time_taken", "about": "Walk along the beach", "when": "10:00–11:00", "free": ["08:30", "11:00"]}]
+    assert "free starts nearby: 08:30, 11:00" in claude.requests[1]["messages"][-1]["content"]
+    page = nora.browser.get("/trips/sea", headers=HTML).text
+    assert "Not saved: “Walk along the beach” is already planned for 10:00–11:00. 08:30 or 11:00 would work." in page
+    claude.script = [answer(edit("edit", "b1", start="11:00", end="12:00"), SWIM)] * trip_changes.ROUNDS
+    assert ask(nora, "Walk an hour later and swim").json()["draft"]["refused"][0]["code"] == "time_taken"
+    assert everything(site, nora) == before
+
+
+@pytest.mark.parametrize("amount", ["$500", "500 欧元", "2块巧克力", "门禁 4711#"])
+def test_a_trip_stays_open_after_a_change_that_names_an_amount(site, claude, amount):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    claude.script = [answer(edit("add", "new1", start="18:00", end="20:00", kind="meal", text=f"Dinner, {amount}", note=f"At most {amount}"),
+                            edit("rename_day", None, text=f"A day for {amount}"), say=f"Dinner within {amount}.",
+                            new_requests=[f"dinner stays within {amount}"], unchecked=[f"Whether {amount} is enough"])]
+    draft = ask(nora, f"Add dinner; from now on dinner stays within {amount}").json()["draft"]
+    assert draft["outcome"] == "change", draft
+    assert nora.browser.get("/trips/sea", headers=HTML).status_code == 200
+    saved = decide(nora, "adopt", draft=draft["id"])
+    assert saved.status_code == 200, saved.text
+    assert f"Dinner, {amount}" in nora.browser.get("/trips/sea", headers=HTML).text
+    assert nora.browser.get("/api/v1/trips/sea").status_code == 200 and nora.browser.get("/api/v1/canvases").status_code == 200
+    views = [canvas["hosted_path"] for canvas in saved.json()["trip"]["canvases"]]
+    assert views and all(nora.browser.get(view).status_code == 200 for view in views)
+
+
+def test_without_the_model_no_sentence_reaches_the_trip(site, claude):
+    """Neither the page nor the older address saves a sentence as it stands when nobody has read it."""
+    nora = Traveler(site, "nora")
+    sea(nora)
+    before = everything(site, nora)
+    claude.script = [529]
+    assert nora.browser.post("/trips/sea/changes", data={"sentence": "Move the walk"}, headers=HTML).status_code == 503
+    old = {"instruction": "Move the walk", "new_title": "Walks", "topic_title": "Walks", "topic_body": "All of them"}
+    assert nora.browser.post("/api/v1/trips/sea/ai-edit", json=old).status_code == 400
+    assert nora.browser.post("/trips/sea/ai-edit", data=old).status_code == 400
+    assert everything(site, nora) == before
+
+
 # --- when the model does not deliver ---------------------------------------------------------------------------------
 
 

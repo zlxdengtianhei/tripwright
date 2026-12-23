@@ -8,40 +8,59 @@ const server = await createServer({
   root: fileURLToPath(new URL('../', import.meta.url)), esbuild: { jsx: 'automatic' },
   configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
 })
-const calls = []
-let ready = false
-let expanded = false
-globalThis.window = Object.assign(new EventTarget(), {
-  location: { search: '' },
-  Telegram: { WebApp: {
-    initData: 'fictional-demo',
-    ready() { ready = true },
-    expand() { expanded = true },
-  } },
-})
-globalThis.fetch = async (url, init) => {
-  const path = new URL(url, 'https://demo.example.invalid').pathname
-  calls.push({ path, init })
-  if (path === '/api/v1/auth/telegram') {
-    return Response.json({ access_token: 'demo-session', user: { user_id: 'demo-account' } })
-  }
-  if (path.endsWith('/canvases')) return Response.json({ canvases: [{ slug: 'vienna-alps-demo' }] })
-  if (path === '/api/v1/copy-bridge/vienna-alps-demo/pending') {
-    return Response.json({
-      trip_id: 'vienna-alps-demo',
-      pending: [{ import_id: 'preview-1', created_at: '2027-02-08T09:00:00Z', parsed: { status: 'pending_review', summary: 'demo', items: [], warnings: [] } }],
-    })
-  }
-  return new Response(null, { status: 503 })
-}
+const LAUNCH = 'user=%7B%22id%22%3A7%7D&auth_date=1&hash=ab'
+const at = (hash, search = '') => ({ hash, search })
+globalThis.window = Object.assign(new EventTarget(), { location: at('') })
+window.parent = window
 try {
   const adapter = await server.ssrLoadModule('/src/hostAdapter.ts')
   const api = await server.ssrLoadModule('/src/api.ts')
-  assert(ready && expanded)
-  assert.equal(adapter.host.kind, 'telegram')
+
+  // Launch data counts only inside Telegram: in a browser it is a link that would sign the visitor in as someone else.
+  const launched = '#tgWebAppData=' + encodeURIComponent(LAUNCH) + '&tgWebAppVersion=9.1'
+  window.location = at(launched)
+  assert.equal(adapter.telegramLaunch(), null)
+  const posted = []
+  window.TelegramWebviewProxy = { postEvent: name => posted.push(name) }
+  assert.equal(adapter.telegramLaunch(), LAUNCH)
+  window.location = at('#tgWebAppData=other&' + launched.slice(1))
+  assert.equal(adapter.telegramLaunch(), null, 'two launches in one address cannot both be true')
+  window.location = at('#budget')
+  assert.equal(adapter.telegramLaunch(), null)
+  window.location = at(launched, '?next=%2Fauth%2Flink')
+  let sent
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/v1/auth/telegram')
+    assert.equal(init.credentials, 'same-origin')
+    sent = JSON.parse(init.body)
+    return Response.json({ user: { user_id: 'demo-account' }, next: '/auth/link' })
+  }
+  assert.equal(await adapter.enterFromTelegram(LAUNCH), '/auth/link')
+  assert.deepEqual(sent, { init_data: LAUNCH, next: '/auth/link', framed: false })
+  assert.deepEqual(posted, ['web_app_ready', 'web_app_expand'])
+  delete window.TelegramWebviewProxy
+  window.parent = {}
+  assert.equal(adapter.telegramLaunch(), LAUNCH, "Telegram's web client shows the page in a frame")
+  await adapter.enterFromTelegram(LAUNCH)
+  assert.equal(sent.framed, true)
+  window.parent = window
+  globalThis.fetch = async () => Response.json({ error: 'expired_init_data' }, { status: 401 })
+  await assert.rejects(adapter.enterFromTelegram(LAUNCH), /expired_init_data/)
+  console.log('Telegram launch: read only inside Telegram, one session request, frame and refusal OK')
+
+  globalThis.fetch = async (url) => {
+    const path = new URL(url, 'https://demo.example.invalid').pathname
+    if (path === '/api/v1/auth/anonymous') return Response.json({ access_token: 'demo-session', user: { user_id: 'demo-account' } })
+    if (path.endsWith('/canvases')) return Response.json({ canvases: [{ slug: 'vienna-alps-demo' }] })
+    if (path === '/api/v1/copy-bridge/vienna-alps-demo/pending') {
+      return Response.json({
+        trip_id: 'vienna-alps-demo',
+        pending: [{ import_id: 'preview-1', created_at: '2027-02-08T09:00:00Z', parsed: { status: 'pending_review', summary: 'demo', items: [], warnings: [] } }],
+      })
+    }
+    return new Response(null, { status: 503 })
+  }
   assert.equal((await api.loadCanvases()).source, 'live')
-  assert.deepEqual(JSON.parse(calls[0].init.body), { init_data: 'fictional-demo' })
-  assert.equal(calls[1].init.headers.get('Authorization'), 'Bearer demo-session')
   assert.equal((await api.bridgePending()).data[0].id, 'preview-1')
   const failedReview = await api.bridgeReview('preview-1', 'accept')
   assert.equal(failedReview.source, 'live')
@@ -49,7 +68,7 @@ try {
   assert.equal(failedReview.errorKind, 'server')
   assert.equal(failedReview.data, null)
   assert.equal((await api.loadCanvas('vienna-alps-demo')).source, 'demo')
-  console.log('Telegram session, canvas fallback, pending list and HTTP 503 review failure OK')
+  console.log('Canvas fallback, pending list and HTTP 503 review failure OK')
 
   const meta = { trip_id: 'sample-journey', title: { zh: '云朵岛', en: 'Cloud Isle' }, dates: '2031' }
   globalThis.fetch = async (url, init) => {
@@ -83,6 +102,15 @@ try {
   }
   assert.equal((await api.loadCanvases()).noTrips, true)
   assert.equal((await api.bridgePack('test', 'mine', 'en')).data.promptText, 'en')
+  globalThis.fetch = async () => Response.json({ canvases: [], signed_in: true, trip_meta: { trip_id: 'mine', title: 'Mine', dates: '' } })
+  const empty = await api.loadCanvases()
+  assert.deepEqual([empty.noTrips, empty.unplanned, empty.tripMeta.trip_id], [false, true, 'mine'])
+  for (const answer of [() => Response.json({ error: 'trip_not_found' }, { status: 404 }), () => new Response('Internal Server Error', { status: 500 })]) {
+    globalThis.fetch = async () => answer()
+    assert.equal((await api.loadCanvases()).failed, true, 'the example must not stand in for a trip that cannot be read')
+  }
+  globalThis.fetch = async () => new Response('<h1>Not found</h1>', { status: 404 })
+  assert.equal((await api.loadCanvases()).failed, false, 'a static copy of the page still shows the example')
   globalThis.fetch = async () => Response.json({ error: 'login_required' }, { status: 401 })
   assert.deepEqual([(await api.loadCanvases()).status, (await api.loadCanvases()).locked], [401, false])
   globalThis.fetch = async () => Response.json({ error: 'site_passcode_required' }, { status: 401 })

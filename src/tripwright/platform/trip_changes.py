@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from tripwright.evidence import verify_noise_reason
 from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
-from tripwright.platform import change_model
+from tripwright.platform import change_model, day_slots
 from tripwright.platform.change_model import Answer, RefusedEdit, UnusableAnswer
 from tripwright.platform.model_router import BudgetExceededError, HaikuInputLimitError, ModelRouter, ProviderError
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, schedule_page, word
@@ -63,7 +63,7 @@ class Draft:
 class _Refused(Exception):
     """The engine or the edit rules do not take this change. ``for_model`` says why in the engine's words."""
 
-    def __init__(self, for_model: str, reasons: list[dict[str, str]]) -> None:
+    def __init__(self, for_model: str, reasons: list[dict[str, Any]]) -> None:
         super().__init__(for_model)
         self.for_model, self.reasons = for_model, reasons
 
@@ -251,7 +251,7 @@ class TripChanges:
         except ValueError as error:
             raise _Refused(str(error), [{"code": "other", "about": ""}]) from None
         if not proposal.get("draft_id") or proposal.get("refusals") or proposal.get("status") == "rejected":
-            raise _why(proposal, requests)
+            raise _why(proposal, plan, draft.days or [], requests)
         return proposal
 
     def _save(self, draft: Draft) -> None:
@@ -296,16 +296,43 @@ def _with_days(plan: dict[str, Any], days: list[dict[str, Any]]) -> dict[str, An
     return {**plan, "days": [new.get(day["date"], day) for day in plan["days"]]}
 
 
-def _why(proposal: dict[str, Any], requests: list[dict[str, Any]]) -> _Refused:
+def _in_the_way(plan: dict[str, Any], day: dict[str, Any], stop: str) -> dict[str, Any] | None:
+    """What the engine's refusal of two stops at one time is about, as for a line added by hand: the one that was there, and
+    when the other would fit. ``stop`` is the later of the two."""
+    stored = {block["id"]: block for old in plan["days"] for track in (old.get("plans") or [{}])[0].get("tracks") or [] for block in track["blocks"]}
+    for track in day["plans"][0]["tracks"]:
+        order = [block["id"] for block in track["blocks"]]
+        if stop not in order or order[0] == stop:
+            continue
+        later, earlier = track["blocks"][order.index(stop)], track["blocks"][order.index(stop) - 1]
+        moved, there = (earlier, later) if later == stored.get(stop) else (later, earlier)
+        others = {**day, "plans": [{"tracks": [{**each, "blocks": [block for block in each["blocks"] if block["id"] != moved["id"]]}
+                                               for each in day["plans"][0]["tracks"]]}]}
+        taken = day_slots.lines(plan, others, track["subject"])
+        free = day_slots.either_side(day_slots.free_starts(taken), day_slots.minutes_of(moved["start"]))
+        what = _stops([{**day, "plans": [{"tracks": [{"blocks": [there]}]}]}], {place["id"]: place.get("name") or "" for place in plan.get("places") or []})
+        return {"code": "time_taken", "about": what[there["id"]]["what"], "when": "–".join(filter(None, [there["start"], there.get("end")])),
+                "free": [day_slots.clock(start) for start in free]}
+    return None
+
+
+def _why(proposal: dict[str, Any], plan: dict[str, Any], days: list[dict[str, Any]], requests: list[dict[str, Any]]) -> _Refused:
     """The engine's refusal, for the model in the engine's words and for the traveler as reasons."""
     texts = {item["id"]: item["text"] for item in requests}
+    fixed = {anchor["id"]: anchor["text"] for day in days for anchor in day.get("anchors") or []}
+    by_date = {day["date"]: day for day in days}
     reasons, words = [], [str(line) for line in proposal.get("refusals") or []]
     for check in (proposal.get("checks") or {}).get("conflicts") or []:
         kind, _, rest = check["id"].partition(":")
         item = texts.get(rest.split(":")[0])
         code = {"chain": "time_taken", "anchor": "too_tight", "paid-booking": "booked", "preserved-anchor": "booked",
                 "locked": "decided"}.get(kind, "must" if item else "other")
-        reasons.append({"code": code, "about": item or ""})
+        parts = rest.split(":")  # chain:<day>:<plan>:<person>:<stop>, anchor:<day>:<plan>:<anchor>:<person>
+        clash = _in_the_way(plan, by_date[parts[0]], parts[-1]) if kind == "chain" and parts[0] in by_date else None
+        about = item or (fixed.get(parts[-2], "") if kind == "anchor" and len(parts) > 2 else "")
+        reasons.append(clash or {"code": code, "about": about})
+        if clash:
+            words.append(f"{clash['when']} is taken by {clash['about']!r}; free starts nearby: {', '.join(clash['free']) or 'none that day'}")
         words.append(f"{check['id']}: must not be broken: {item}" if item else f"{check['id']}: {check['text']}")
     if proposal.get("notice"):
         words.append(str(proposal["notice"]))

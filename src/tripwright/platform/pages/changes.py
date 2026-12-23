@@ -6,7 +6,7 @@ from html import escape
 from typing import Any
 
 from tripwright.platform.pages.layout import Frame
-from tripwright.platform.pages.text import TEXT, Say, day_label, speaker
+from tripwright.platform.pages.text import TEXT, Say, day_label, refusal, speaker
 
 # The button says what is happening while the model reads; without scripts the page simply takes a while.
 WAIT_SCRIPT = """document.querySelectorAll("form[data-wait]").forEach(function(f){f.addEventListener("submit",function(){
@@ -65,7 +65,7 @@ def _answer(frame: Frame, trip_id: str, draft: dict[str, Any]) -> str:
         f'<h3>{say("ask.draft" if outcome == "change" else "ask." + outcome)}</h3>',
         f'<p class="muted small">{say("ask.said", sentence=draft["sentence"])}</p>',
         f'<p>{escape(draft["say"])}</p>' if draft["say"] else "",
-        "".join(f'<p>{_reason(say, reason)}</p>' for reason in draft["refused"]),
+        "".join(f'<p>{_reason(frame, reason)}</p>' for reason in draft["refused"]),
         _revisions(frame, draft),
         _listed(say, "ask.requests", requests),
         _listed(say, "ask.remember", "".join(f"<li>{escape(want)}</li>" for want in draft["new_requests"])),
@@ -80,11 +80,13 @@ def _answer(frame: Frame, trip_id: str, draft: dict[str, Any]) -> str:
     )
 
 
-def _reason(say: Say, reason: dict[str, str]) -> str:
+def _reason(frame: Frame, reason: dict[str, Any]) -> str:
+    if "free" in reason:  # the same sentence as for a line added by hand
+        return escape(refusal("time_taken", {"when": reason["when"], "what": reason["about"], "free": reason["free"]}, frame.lang))
     key = f"ask.why.{reason['code']}"
     if key not in TEXT or ("{about}" in TEXT[key][0] and not reason["about"]):
         key = "ask.why.other"
-    return say(key, about=reason["about"])
+    return frame.say(key, about=reason["about"])
 
 
 def _listed(say: Say, title: str, rows: str) -> str:

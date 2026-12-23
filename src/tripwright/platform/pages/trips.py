@@ -8,7 +8,7 @@ from typing import Any
 from tripwright.platform.pages.changes import WAIT_SCRIPT, Asked, ask_section
 from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
-from tripwright.platform.pages.text import TEXT, Say, date_span, day_label
+from tripwright.platform.pages.text import Say, date_span, day_label, refusal
 
 
 @dataclass(frozen=True)
@@ -103,11 +103,8 @@ def _count(say: Say, days: int) -> str:
     return say("trip.day") if days == 1 else say("trip.days", n=days)
 
 
-def form_error(say: Say, code: str) -> str:
-    if not code:
-        return ""
-    key = f"form.error.{code}"
-    return f'<p class="alert" role="alert">{say(key if key in TEXT else "form.error.other")}</p>'
+def form_error(frame: Frame, code: str, facts: dict[str, Any] | None = None) -> str:
+    return f'<p class="alert" role="alert">{escape(refusal(code, facts or {}, frame.lang))}</p>' if code else ""
 
 
 def _day_heading(day: dict[str, Any], lang: str) -> str:
@@ -150,7 +147,7 @@ def render_example(frame: Frame) -> str:
     return document(frame, f'{detail["title"]} · TripWright', body, current="/example")
 
 
-def _change_forms(frame: Frame, detail: dict[str, Any], error: str, values: dict[str, str], *, title: str) -> str:
+def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[str, Any], values: dict[str, str], *, title: str) -> str:
     say = frame.say
     action = f'<form class="fields" method="post" action="/trips/{escape(detail["trip_id"])}/ai-edit"'
     days = _numbered(detail.get("plan") or {})
@@ -172,7 +169,7 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, values: dict
         f'<div><button class="btn">{say("trip.drop.go")}</button></div></form></details>'
     ) if stop_options else ""
     return (
-        f'<section><h2>{say(title)}</h2>{form_error(say, error)}'
+        f'<section><h2>{say(title)}</h2>{form_error(frame, error, facts)}'
         f'<details{" open" if values.get("add_block_text") else ""}><summary>{say("trip.add")}</summary>'
         f'{action} data-ai-edit-form="1"><div class="pair"><label>{say("trip.add.day")}<select name="day_date">{day_options}</select></label>'
         f'<label>{say("trip.add.time")}<input type="time" name="block_start" value="{kept("block_start")}" required></label></div>'
@@ -185,16 +182,17 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, values: dict
     )
 
 
-def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", values: dict[str, str] | None = None,
-                asked: Asked | None = None) -> str:
-    """One trip of the signed-in traveler. ``values`` refills the form after a refused change. ``asked`` is None on a site
-    without a model: the page then offers only the forms."""
+def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts: dict[str, Any] | None = None,
+                values: dict[str, str] | None = None, asked: Asked | None = None) -> str:
+    """One trip of the signed-in traveler. After a refused change, ``error`` and ``facts`` say why and ``values`` refills the
+    form. ``asked`` is None on a site without a model: the page then offers only the forms."""
     say, values = frame.say, values or {}
     by_sentence = asked is not None and bool((detail.get("plan") or {}).get("days"))
     about_sentence = "sentence" in values or "decision" in values
     lead = ask_section(frame, detail["trip_id"], int(detail.get("version") or 0), asked, error=error if about_sentence else "",
                        sentence=values.get("sentence", "")) if by_sentence else ""
-    forms = _change_forms(frame, detail, "" if about_sentence else error, values, title="trip.change.self" if by_sentence else "trip.change")
+    forms = _change_forms(frame, detail, "" if about_sentence else error, facts or {}, values,
+                          title="trip.change.self" if by_sentence else "trip.change")
     trip_id = escape(detail["trip_id"])
     views = "".join(
         f'<a href="{escape(canvas["hosted_path"])}">{escape(_in_language(canvas.get("title"), frame.lang) or canvas["slug"])}</a>'
@@ -211,9 +209,11 @@ def _in_language(title: Any, lang: str) -> str:
     return str(title.get(lang) or "") if isinstance(title, dict) else str(title or "")
 
 
-def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins: list[tuple[str, str]] = (), error: str = "",
+def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins: list[tuple[str, str]] = (),
+                     mini_apps: list[str] = (), enter_code: bool = False, error: str = "",
                      values: dict[str, str] | None = None) -> str:
-    """``more_sign_ins`` are the (name, display name) of the providers this account could still add."""
+    """``more_sign_ins`` are the (name, display name) of the providers this account could still add, ``mini_apps`` the
+    apps it could still be opened from. ``enter_code`` offers the other side of that: joining an account made on the website."""
     say, kept = frame.say, {name: escape(value) for name, value in (values or {}).items()}
     rows = "".join(
         f'<li><a href="/trips/{escape(trip["trip_id"])}"><b>{escape(str(trip["title"]))}</b><span data-trip-version="V{int(trip.get("version") or 0)}">'
@@ -226,7 +226,7 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins
     )
     listing = f'<ul class="triplist">{rows}</ul>' if rows else f'<p>{say("trips.empty")}</p>'
     form = (
-        f'<section class="panel"><h2>{say("trips.new")}</h2>{form_error(say, error)}'
+        f'<section class="panel"><h2>{say("trips.new")}</h2>{form_error(frame, error)}'
         f'<form class="fields" method="post" action="/trips/new" data-create-trip-form="1">'
         f'<label>{say("trips.name")}<input name="title" maxlength="90" value="{kept.get("title", "")}" placeholder="{say("trips.name.eg")}" required></label>'
         f'<div class="pair"><label>{say("trips.start")}<input type="date" name="start" value="{kept.get("start", "")}" required></label>'
@@ -235,16 +235,21 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins
         f'<label>{say("trips.wants")}<textarea name="requirements" rows="3" placeholder="{say("trips.wants.eg")}">{kept.get("requirements", "")}</textarea></label>'
         f'<div><button class="btn primary">{say("trips.create")}</button></div></form></section>'
     )
-    body = f'<h1>{say("trips.title")}</h1>{listing}<p>{say("trips.connect")}</p>{form}{_more_sign_ins(say, more_sign_ins)}'
+    body = f'<h1>{say("trips.title")}</h1>{listing}<p>{say("trips.connect")}</p>{form}{_more_sign_ins(say, more_sign_ins, mini_apps)}'
+    if enter_code:
+        body += f'<section class="part"><h2>{say("trips.link.enter")}</h2><p>{say("trips.link.enter.note")}</p></section>'
     return document(frame, f'{say("trips.title")} · TripWright', body, current="/")
 
 
-def _more_sign_ins(say: Say, providers: list[tuple[str, str]]) -> str:
-    if not providers:
+def _more_sign_ins(say: Say, providers: list[tuple[str, str]], mini_apps: list[str]) -> str:
+    if not providers and not mini_apps:
         return ""
     buttons = "".join(
         f'<form method="post" action="/auth/oauth/{escape(name)}/start"><input type="hidden" name="link" value="1">'
         f'<button class="btn">{say("trips.sign_in.add", provider=label)}</button></form>' for name, label in providers
+    ) + "".join(
+        f'<form method="post" action="/auth/link/new"><input type="hidden" name="to" value="{escape(name)}">'
+        f'<button class="btn">{say(f"trips.link.{name}")}</button></form>' for name in mini_apps
     )
     return f'<section class="part"><h2>{say("trips.sign_in")}</h2><p>{say("trips.sign_in.why")}</p><div class="views">{buttons}</div></section>'
 

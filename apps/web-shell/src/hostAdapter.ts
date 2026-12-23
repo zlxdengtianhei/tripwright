@@ -1,50 +1,27 @@
-/** Multi-host thin adapter: one build for Web/PWA/Telegram Mini App/MCP Apps.
- * Detects host once; TMA auto-auths via POST /api/v1/auth/telegram; MCP hosts
- * get a JSON-RPC postMessage tool-call bridge; copyText degrades gracefully. */
-import { authTelegram } from './api'
-export type HostKind = 'telegram' | 'mcp-app' | 'web'
-export interface HostInfo {
-  kind: HostKind
-  callTool: ((method: string, params: Record<string, unknown>) => Promise<unknown>) | null
+/** What the app around this page gives us. Today only Telegram gives anything: who opened the page. */
+import { signInWithTelegram } from './api'
+
+type TelegramApp = { postEvent(name: string, data: string): void }
+const telegramApp = () => (window as { TelegramWebviewProxy?: TelegramApp }).TelegramWebviewProxy
+
+/** The signed launch data Telegram puts after the # (https://core.telegram.org/bots/webapps).
+ * An ordinary browser never has it. A link that carries it there would sign the visitor in as whoever made the link,
+ * so it counts only inside a Telegram app, or in a frame, which the server allows to Telegram's web client alone. */
+export function telegramLaunch(): string | null {
+  const sent = new URLSearchParams(window.location.hash.slice(1)).getAll('tgWebAppData')
+  const inside = telegramApp() !== undefined || window.parent !== window
+  return inside && sent.length === 1 && sent[0] ? sent[0] : null
 }
-declare global {
-  interface Window { Telegram?: { WebApp?: { initData?: string; ready?: () => void; expand?: () => void; initDataUnsafe?: { user?: { id?: number } } } } }
+
+/** Sign in with the launch data and return the page to open. Throws when the site refuses it. */
+export async function enterFromTelegram(launch: string): Promise<string> {
+  const app = telegramApp()
+  app?.postEvent('web_app_ready', '""')
+  app?.postEvent('web_app_expand', '""')
+  const next = new URLSearchParams(window.location.search).get('next') ?? '/'
+  return signInWithTelegram(launch, next, window.parent !== window)
 }
-let rpcSeq = 1
-function callToolBridge(method: string, params: Record<string, unknown>): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const id = rpcSeq++
-    const onMsg = (ev: MessageEvent) => {
-      const d = ev.data as Record<string, unknown> | null
-      if (ev.source === window.parent && d && d.jsonrpc === '2.0' && d.id === id) {
-        window.removeEventListener('message', onMsg)
-        d.error ? reject(new Error(String(d.error))) : resolve(d.result)
-      }
-    }
-    window.addEventListener('message', onMsg)
-    window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*')
-  })
-}
-function detect(): HostInfo {
-  if (typeof window === 'undefined') return { kind: 'web', callTool: null }
-  const tg = window.Telegram?.WebApp
-  if (tg && typeof tg.initData === 'string' && tg.initData.length > 0) {
-    tg.ready?.(); tg.expand?.()
-    void authTelegram(tg.initData)
-    return { kind: 'telegram', callTool: null }
-  }
-  const framed = window.parent !== window
-  const mcp = framed && (/[?&]host=mcp\b/.test(window.location.search) || window.name.startsWith('mcp-app'))
-  if (framed) window.addEventListener('message', (ev) => {
-    const d = ev.data as Record<string, unknown> | null
-    if (ev.source === window.parent && d?.jsonrpc === '2.0' && d.method === 'ui/initialize') {
-      host.kind = 'mcp-app'
-    }
-  })
-  return mcp ? { kind: 'mcp-app', callTool: callToolBridge }
-    : { kind: 'web', callTool: framed ? callToolBridge : null }
-}
-export const host: HostInfo = detect()
+
 export function getInitialSlug(): string {
   if (typeof window === 'undefined') return 'vienna-alps-demo'
   const q = new URLSearchParams(window.location.search).get('canvas')

@@ -78,6 +78,10 @@ export function App() {
 
   if (!catalog) return <Loading t={t} />
   if (door) return <p className="shell"><a href={door}>{t('请先登录', 'Please sign in')}</a></p>
+  if (catalog.failed) return <p className="shell"><a href="/">{catalog.status === 404
+    ? t('你的账号里没有这趟行程，回到我的行程', 'Your account has no such trip. Back to your trips')
+    : t('这趟行程现在打不开，回到我的行程再试', 'This trip cannot be opened right now. Go back to your trips and try again')}</a></p>
+  if (catalog.unplanned) return <p className="shell"><a href={`/trips/${encodeURIComponent(meta.trip_id)}`}>{t('这趟还没有安排，先去加一条', 'Nothing is planned yet. Add the first line')}</a></p>
   if (catalog.noTrips) return <p className="shell"><a href="/">{t('还没有行程，先去建一趟', 'No trips yet. Create one first')}</a></p>
 
   return (

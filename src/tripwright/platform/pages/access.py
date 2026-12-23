@@ -1,4 +1,4 @@
-"""Doors and dead ends: sign-in, passcodes, permission for an AI app, and errors."""
+"""Doors and dead ends: sign-in, joining two accounts, passcodes, permission for an AI app, and errors."""
 from __future__ import annotations
 
 import re
@@ -44,6 +44,62 @@ def render_login(
             f'<div><button class="btn">{say("login.test.go")}</button></div></div></form>'
         )
     return _door(frame, say("login.title"), inner, current="/auth/login")
+
+
+def _link_form(code: str, buttons: str) -> str:
+    return f'<form method="post" action="/auth/link"><input type="hidden" name="code" value="{escape(code)}"><div class="choices">{buttons}</div></form>'
+
+
+def _way(frame: Frame, provider: str) -> str:
+    key = f"link.way.{provider}"
+    return TEXT[key if key in TEXT else "link.way.other"][0 if frame.lang == "zh" else 1]
+
+
+def render_link_entry(frame: Frame, *, error: str = "") -> str:
+    """Where a mini app's own account enters the code that the website shows."""
+    say, alert = frame.say, ""
+    if error:
+        key = f"link.error.{error}"
+        alert = f'<p class="alert" role="alert">{say(key if key in TEXT else "link.error.other")}</p>'
+    form = (
+        f'{alert}<p>{say("link.enter.how")}</p><form class="fields" method="get" action="/auth/link"><label>{say("link.enter.code")}'
+        '<input name="code" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>'
+        f'<button class="btn primary">{say("link.enter.go")}</button></form>'
+    )
+    return _door(frame, say("link.enter.title"), form)
+
+
+def _titled(frame: Frame, key: str, **values: str) -> str:
+    """A title in plain text: ``_door`` escapes it, so a person's name goes in unescaped."""
+    return TEXT[key][0 if frame.lang == "zh" else 1].format(**values)
+
+
+def render_link_offer(frame: Frame, *, code: str, owner: str, ways: list[str]) -> str:
+    """Before a code is used: whose account it is, so nobody hands their trips to a stranger by accident."""
+    say = frame.say
+    joined = ("、" if frame.lang == "zh" else ", ").join(dict.fromkeys(_way(frame, way) for way in ways))
+    buttons = f'<button class="btn primary" name="act" value="claim">{say("link.offer.go")}</button><a class="btn" href="/">{say("link.offer.no")}</a>'
+    inner = f'<p>{say("link.offer.what", owner=owner, ways=joined)}</p><p class="notice">{say("link.offer.care")}</p>{_link_form(code, buttons)}'
+    return _door(frame, _titled(frame, "link.offer.title", owner=owner), inner)
+
+
+def render_link_sent(frame: Frame, *, owner: str) -> str:
+    return _door(frame, frame.say("link.sent.title"), f'<p>{frame.say("link.sent.what", owner=owner)}</p>')
+
+
+def render_link_code(frame: Frame, *, code: str, to: str, bot: str | None) -> str:
+    """The website's side while nobody has entered the code. ``to`` is the mini app the person picked."""
+    say = frame.say
+    key = f"link.code.{to}" if f"link.code.{to}" in TEXT else "link.code.telegram"
+    how = say("link.code.telegram.open", url=f"https://t.me/{bot}?start={code}", bot=bot) if bot else say(key)
+    return _door(frame, say("link.code.title"), f'<p class="code">{code[:4]} {code[4:]}</p><p>{how}</p><p>{say("link.code.then")}</p>')
+
+
+def render_link_confirm(frame: Frame, *, code: str, provider: str, name: str) -> str:
+    say = frame.say
+    buttons = f'<button class="btn primary" name="act" value="confirm">{say("link.confirm.go")}</button><a class="btn" href="/">{say("link.confirm.no")}</a>'
+    inner = f'<p>{say("link.confirm.what", app=_way(frame, provider), name=name)}</p><p class="notice">{say("link.confirm.care")}</p>{_link_form(code, buttons)}'
+    return _door(frame, say("link.confirm.title"), inner)
 
 
 def _passcode(frame: Frame, kind: str, *, action: str = "", hidden: str = "", outside: bool = False) -> str:

@@ -31,7 +31,7 @@ All three calls are `POST /api/v1/trips/{trip_id}/changes` with a JSON object. T
 }
 ```
 
-- `outcome`: `change` can be accepted. `question` asks something back; send the answer as the next `sentence`, the server remembers the question. `no_change` explains in `say` why nothing changes. `refused` means the trip's own rules did not take what the model proposed; `refused` lists `{code, about}` with the codes `must`, `booked`, `time_taken`, `too_tight`, `decided`, `no_such_day`, `private`, `other`.
+- `outcome`: `change` can be accepted. `question` asks something back; send the answer as the next `sentence`, the server remembers the question. `no_change` explains in `say` why nothing changes. `refused` means the trip's own rules did not take what the model proposed; `refused` lists `{code, about}` with the codes `must`, `booked`, `time_taken`, `too_tight`, `decided`, `no_such_day`, `private`, `other`. `time_taken` also has `when` (the time of the stop in the way, which is `about`) and `free` (up to two start times that would work).
 - `change`: `added` (no `before`), `removed` (no `after`) or `changed`. Both sides come from the stored plan and the checked draft, not from the model's account of them.
 - `status` of a request: `kept`, `given_up` (never a must), `exception` (the sentence itself says so).
 - All strings are plain text; escape them when you show them.

@@ -126,7 +126,7 @@ async def over_http(directory: Path) -> dict:
     base = f"http://127.0.0.1:{port}/mcp"
     address = base + "/" + key
     try:
-        async with httpx2.AsyncClient() as client:
+        async with httpx2.AsyncClient(timeout=60) as client:
             for attempt in range(200):
                 if process.poll() is not None:
                     raise RuntimeError("HTTP server exited: " + process.stderr.read())
@@ -137,7 +137,7 @@ async def over_http(directory: Path) -> dict:
                     await asyncio.sleep(0.05)
             else:
                 raise RuntimeError("HTTP server did not start")
-        async with httpx2.AsyncClient() as client:
+        async with httpx2.AsyncClient(timeout=60) as client:
             async with streamable_http_client(address, http_client=client) as streams:
                 async with ClientSession(*streams) as session:
                     await session.initialize()

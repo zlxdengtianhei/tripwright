@@ -1,18 +1,9 @@
 {
-  "pages": ["pages/budget/index", "pages/topics/index", "pages/bridge/index"],
+  "pages": ["pages/trips/index", "pages/trip/index", "pages/link/index", "pages/bridge/index"],
   "window": {
-    "navigationBarBackgroundColor": "#F5F3EE",
+    "navigationBarTitleText": "TripWright",
+    "navigationBarBackgroundColor": "#FFFFFF",
     "navigationBarTextStyle": "black",
-    "backgroundColor": "#F5F3EE"
-  },
-  "tabBar": {
-    "color": "#566776",
-    "selectedColor": "#B85A2B",
-    "backgroundColor": "#FFFFFF",
-    "list": [
-      { "pagePath": "pages/budget/index", "text": "行程预算" },
-      { "pagePath": "pages/topics/index", "text": "抱石专题" },
-      { "pagePath": "pages/bridge/index", "text": "复制与回填" }
-    ]
+    "backgroundColor": "#F4F5F3"
   }
 }
