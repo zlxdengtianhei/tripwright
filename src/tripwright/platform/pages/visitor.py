@@ -53,7 +53,7 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
         f'<p>{say("connect.code.1")}</p><pre class="line">claude mcp add --transport http tripwright {url}</pre>'
         f'<p>{say("connect.code.2")}</p><pre class="line">codex mcp add tripwright --url {url}\ncodex mcp login tripwright</pre>'
     )
-    says = "".join(f"<li>{say(f'connect.say.{n}')}</li>" for n in (1, 2, 3))
+    says = "".join(f"<li>{say(f'connect.say.{n}')}</li>" for n in range(4))
     body = (
         f'<h1>{say("connect.title")}</h1><p class="lede">{say("connect.lede")}</p>{copy_line(say, mcp_url)}<p>{say("connect.once")}</p>'
         + app("claude", f'<ol class="steps">{steps("claude")}</ol>')

@@ -1,0 +1,124 @@
+"""Stand-ins for GitHub and Google, and a small browser. All accounts are made up."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import re
+import secrets
+import socket
+import threading
+import time
+from contextlib import contextmanager
+from html import unescape
+from urllib.parse import parse_qsl, urlencode
+
+import httpx
+import jwt
+import uvicorn
+from cryptography.hazmat.primitives.asymmetric import rsa
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse, RedirectResponse
+from starlette.routing import Route
+
+from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider
+
+CLIENT_ID, CLIENT_SECRET = "fake-client-id", "fake-client-secret"
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@contextmanager
+def serve(app, port: int):
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 60
+    while not server.started:
+        assert thread.is_alive() and time.monotonic() < deadline, "server did not start"
+        time.sleep(0.02)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(15)
+
+
+class FakeVendor:
+    """Checks what the real services check: secret, single-use code, redirect_uri and PKCE."""
+
+    def __init__(self) -> None:
+        self.github_user = {"id": 1001, "login": "nora", "name": "Nora Example"}
+        self.google_claims = {"sub": "g-2001", "name": "Gus Example", "email": "gus@example.com", "email_verified": True}
+        self.override: dict = {}
+        self.token_answer = None  # a response to give instead of redeeming the code
+        self.signing_key = self.published_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self._codes: dict[str, dict] = {}
+        self.app = Starlette(routes=[
+            Route("/{vendor}/authorize", self._authorize),
+            Route("/{vendor}/token", self._token, methods=["POST"]),
+            Route("/github/user", self._user),
+            Route("/google/certs", self._certs),
+        ])
+
+    async def _authorize(self, request):
+        query = dict(request.query_params)
+        assert query["client_id"] == CLIENT_ID and query["code_challenge_method"] == "S256"
+        code = secrets.token_urlsafe(16)
+        self._codes[code] = query
+        return RedirectResponse(f"{query['redirect_uri']}?{urlencode({'code': code, 'state': query['state']})}", 302)
+
+    async def _token(self, request):
+        if self.token_answer is not None:
+            return self.token_answer
+        form = dict(parse_qsl((await request.body()).decode()))
+        asked = self._codes.pop(form.get("code", ""), None)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).rstrip(b"=").decode()
+        if (asked is None or form["client_secret"] != CLIENT_SECRET or form["redirect_uri"] != asked["redirect_uri"]
+                or challenge != asked["code_challenge"]):
+            return JSONResponse({"error": "bad_verification_code"})
+        if request.path_params["vendor"] == "github":
+            return JSONResponse({"access_token": "gho_fake", "token_type": "bearer"})
+        now = int(time.time())
+        claims = {"iss": "https://accounts.google.com", "aud": CLIENT_ID, "iat": now, "exp": now + 600,
+                  "nonce": asked["nonce"], **self.google_claims, **self.override}
+        return JSONResponse({"id_token": jwt.encode(claims, self.signing_key, "RS256", headers={"kid": "k1"})})
+
+    async def _user(self, request):
+        assert request.headers["authorization"] == "Bearer gho_fake"
+        return JSONResponse(self.github_user)
+
+    async def _certs(self, _request):
+        key = jwt.algorithms.RSAAlgorithm.to_jwk(self.published_key.public_key(), as_dict=True)
+        return JSONResponse({"keys": [{**key, "kid": "k1", "alg": "RS256", "use": "sig"}]})
+
+    def install(self, monkeypatch, base: str) -> None:
+        for provider in (GitHubProvider, GoogleProvider):
+            monkeypatch.setattr(provider, "authorize_url", f"{base}/{provider.name}/authorize")
+            monkeypatch.setattr(provider, "token_url", f"{base}/{provider.name}/token")
+            monkeypatch.setenv(f"TRIPWRIGHT_{provider.name.upper()}_CLIENT_ID", CLIENT_ID)
+            monkeypatch.setenv(f"TRIPWRIGHT_{provider.name.upper()}_CLIENT_SECRET", CLIENT_SECRET)
+        monkeypatch.setattr(GitHubProvider, "user_url", f"{base}/github/user")
+        monkeypatch.setattr(GoogleProvider, "jwks_url", f"{base}/google/certs")
+
+
+class Browser(httpx.Client):
+    def __init__(self, base_url: str) -> None:
+        super().__init__(base_url=base_url, follow_redirects=True, timeout=30, headers={"Accept-Language": "en"})
+
+    def click_sign_in(self, page: httpx.Response, provider: str) -> httpx.Response:
+        link = re.search(rf'href="(/auth/oauth/{provider}/start[^"]*)"', page.text)
+        assert link, f"no {provider} button on the page"
+        return self.get(unescape(link[1]))
+
+    def sign_in(self, provider: str = "github", next_path: str = "/") -> httpx.Response:
+        return self.click_sign_in(self.get("/auth/login", params={"next": next_path}), provider)
+
+    def answer_consent(self, page: httpx.Response, action: str) -> httpx.Response:
+        assert page.url.path == "/oauth/authorize" and page.status_code == 200, page.text
+        fields = {unescape(k): unescape(v) for k, v in re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', page.text)}
+        return self.post("/oauth/authorize", data={**fields, "action": action}, follow_redirects=False,
+                         headers={"Origin": str(self.base_url).rstrip("/")})

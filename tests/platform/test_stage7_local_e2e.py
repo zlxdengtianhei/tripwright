@@ -59,7 +59,7 @@ def test_local_test_auth_fail_closed_off_loopback(tmp_path, monkeypatch):
         build_staging_app_from_env()
 
 
-def test_unauthenticated_guards_oauth_state_revocation_and_external_stubs(tmp_path, monkeypatch):
+def test_unauthenticated_guards_oauth_state_and_revocation(tmp_path, monkeypatch):
     _configure_local_env(monkeypatch, tmp_path / "auth_guard")
     app = build_staging_app_from_env()
     with TestClient(app, base_url="http://127.0.0.1:18790") as client:
@@ -76,10 +76,9 @@ def test_unauthenticated_guards_oauth_state_revocation_and_external_stubs(tmp_pa
             assert r.headers.get("cache-control") == "private, no-store"
         assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 401
 
-        # External OAuth providers are unconfigured stubs (503, zero outbound calls).
+        # A provider without credentials does not exist here.
         for ext in ("github", "google", "wechat_open"):
-            r_ext = client.get(f"/auth/oauth/{ext}/start", headers={"Accept": "application/json"})
-            assert r_ext.status_code == 503
+            assert client.get(f"/auth/oauth/{ext}/start").status_code == 404
 
         # Open redirect blocked; tampered & replayed OAuth state rejected.
         start = client.post(

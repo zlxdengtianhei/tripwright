@@ -111,6 +111,10 @@ def test_consent_page(lang):
     assert "&lt;Claude&gt;" in page and "<Claude>" not in page and '"><script>' not in page
     assert "claude.ai" in page and "new:scope" in page
     assert page.count('name="action"') == 2 and 'value="approve"' in page and 'value="deny"' in page
+    assert 'class="notice"' not in page
+    for host in ("localhost:8123", "127.0.0.1", "::1", "[::1]:9000"):  # Any program on the device can ask from there.
+        assert 'class="notice"' in pages.render_consent(lang=lang, client_name="CLI", redirect_host=host, scopes=("trip:read",),
+                                                        user_display="Lina", hidden_fields={})
     shown = re.sub("<style.*?</style>|<[^>]+>", " ", page, flags=re.S)
     assert bool(HAN.search(shown)) == (lang == "zh")
 

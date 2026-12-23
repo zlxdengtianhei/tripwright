@@ -93,9 +93,9 @@ TEXT: dict[str, tuple[str, str]] = {
     # Connect
     "connect.title": ("连接你的 AI 应用", "Connect your AI app"),
     "connect.lede": (
-        "加一次网址，之后在那个应用里说话，就能看到和改动你在这里的行程。先在网站上建好一趟，再去连接。",
-        "Add this address once. From then on you can read and change your trips by talking in that app. Create a trip "
-        "on this site first, then connect.",
+        "加一次网址，之后在那个应用里说话，就能建行程、看行程、改行程。存下的都能在这个网站上看到。",
+        "Add this address once. From then on you can create, read and change trips by talking in that app. Whatever is "
+        "saved there also shows on this site.",
     ),
     "connect.once": (
         "第一次使用时，应用会打开这个网站请你登录，你点“允许”就连上了。不需要复制密钥。",
@@ -117,6 +117,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "connect.code.1": ("Claude Code：运行下面这行，再输入 <code>/mcp</code> 登录。", "Claude Code: run this line, then enter <code>/mcp</code> to sign in."),
     "connect.code.2": ("Codex：依次运行这两行。", "Codex: run these two lines."),
     "connect.say": ("连上以后可以这样说", "Things you can say"),
+    "connect.say.0": ("用 TripWright 建一趟行程：2 月 10 日到 12 日去维也纳。", "Use TripWright to create a trip: Vienna, 10 to 12 February."),
     "connect.say.1": ("用 TripWright：我周四有哪些安排？", "Use TripWright: what is planned for Thursday?"),
     "connect.say.2": ("记住：每天九点半以后再出门。", "Remember: never leave before 9:30."),
     "connect.say.3": ("把周五上午换成一家博物馆，存之前核一下营业时间。", "Swap Friday morning for a museum, and check its opening hours before you save."),
@@ -141,9 +142,29 @@ TEXT: dict[str, tuple[str, str]] = {
     "login.test.as": ("以 {name} 登录", "Sign in as {name}"),
     "login.test.id": ("或者自己起一个账号名（小写字母、数字）", "Or choose an account name (lower-case letters, digits)"),
     "login.test.go": ("登录", "Sign in"),
-    "login.error.access_denied": ("你在登录页面点了取消。想继续的话，再点一次。", "The sign-in was cancelled. Choose a button below to try again."),
-    "login.error.invalid_state": ("这次登录已经过期或用过了，请再点一次登录。", "This sign-in link has expired or was already used. Please sign in again."),
-    "login.error.provider_not_configured": ("这种登录方式暂时不能用，请换一种。", "This way to sign in is not available now. Please choose another."),
+    "login.error.access_denied": ("你在登录页面点了取消。想继续的话，再选一次。", "The sign-in was cancelled. Choose again to continue."),
+    "login.error.invalid_state": (
+        "这次登录已过期、用过了，或不是从这个浏览器开始的。请重新登录。",
+        "This sign-in expired, was already used, or was started in another browser. Please sign in again.",
+    ),
+    "login.error.provider_unavailable": ("对方的登录服务暂时没有回应，请稍后再试。", "The sign-in service is not responding. Please try again shortly."),
+    "login.error.invalid_id_token": ("对方返回的身份信息没通过核验，请重试。", "The identity that came back could not be verified. Please try again."),
+    "login.error.email_unverified": (
+        "这个账号的邮箱还没验证。请先去验证邮箱，再回来登录。",
+        "The email on that account is not verified. Verify it there first, then sign in.",
+    ),
+    "login.error.identity_conflict": (
+        "你选的那个账号已经能登录另一个 TripWright 账号，所以没有绑定，两边的行程都没有变。"
+        "要用那边的行程：先退出，再用它登录。要绑到现在这个账号：换一个没在这里用过的账号。",
+        "The account you chose already opens another TripWright account, so nothing was linked and no trips changed. "
+        "To see the trips there, sign out and sign in with it. "
+        "To link this account, choose one you have not used here.",
+    ),
+    "login.error.link_session_changed": (
+        "绑定途中登录状态变了，没有绑定。请重新登录后再试。",
+        "You were signed out or switched accounts while linking, so nothing was linked. Sign in and try again.",
+    ),
+    "login.error.unknown_provider": ("这里没有开通这种登录方式。", "This way to sign in is not available here."),
     "login.error.other": ("登录没有完成，请再试一次。", "Sign-in did not finish. Please try again."),
     # Passcodes
     "gate.title": ("这个网站需要口令", "This site needs a passcode"),
@@ -162,6 +183,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "consent.care": (
         "只有你刚才在这个应用里点了连接，才选“允许”。",
         "Allow this only if you have just started the connection in that app yourself.",
+    ),
+    "consent.local": (
+        "{client} 说它在你自己的这台设备上运行。网站核不了这一点：不是你刚刚打开的程序，就选“拒绝”。",
+        "{client} says it runs on this device. This site cannot check that: if you did not just start it, choose “Deny”.",
     ),
     "consent.allow": ("允许", "Allow"),
     "consent.deny": ("拒绝", "Deny"),
@@ -194,6 +219,9 @@ TEXT: dict[str, tuple[str, str]] = {
         '想让 AI 帮你排？<a href="/connect">把 TripWright 加进 Claude 或 ChatGPT</a>，在那里说就行。',
         'Want an AI to do the planning? <a href="/connect">Add TripWright to Claude or ChatGPT</a> and tell it there.',
     ),
+    "trips.sign_in": ("再加一种登录方式", "Add another way to sign in"),
+    "trips.sign_in.why": ("加上以后，用哪一种登录都能看到同样的行程。", "After that, either way of signing in opens the same trips."),
+    "trips.sign_in.add": ("加上 {provider}", "Add {provider}"),
     "trip.days": ("{n} 天", "{n} days"),
     "trip.day": ("1 天", "1 day"),
     "trip.version": ("第 {n} 版", "Version {n}"),

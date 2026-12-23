@@ -101,7 +101,8 @@ textarea{resize:vertical}
 @media(max-width:760px){
 .site-nav{margin-left:0;order:3;flex-basis:100%;border-top:1px solid var(--line)}
 .site-bar>.lang{order:1}.site-bar>.btn,.site-bar>.account{order:2}
-.site-bar{column-gap:var(--step-2);padding-bottom:0}
+.site-bar{column-gap:var(--step-2)}
+.site-bar:has(.site-nav){padding-bottom:0}
 .account span{display:none}
 .site-bar .lang a{min-width:44px;padding:0 var(--step-2)}
 .hero{padding:var(--step-5) 0}

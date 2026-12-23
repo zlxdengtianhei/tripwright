@@ -21,7 +21,9 @@ from tripwright.platform.copy_bridge_store import open_copy_bridge_store
 from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
 from tripwright.platform.magic_delivery import StagingInboxDelivery
 from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter
-from tripwright.platform.oauth_login import OAuthLoginService, is_loopback_origin
+from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider, OAuthProvider, is_loopback_origin
+from tripwright.platform.oauth_grants import OAuthGrantStore
+from tripwright.platform.oauth_login import OAuthLoginService
 from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
 from tripwright.platform.trip_workspace import CloudTripIndex, CloudTripWorkspace
@@ -68,6 +70,18 @@ def _persistent_secret(directory: Path, name: str) -> str:
     return token
 
 
+def read_identity_providers() -> list[OAuthProvider]:
+    """Offer only the sign-ins this server has credentials for."""
+    providers: list[OAuthProvider] = []
+    for prefix, provider in (("TRIPWRIGHT_GITHUB", GitHubProvider), ("TRIPWRIGHT_GOOGLE", GoogleProvider)):
+        client_id, secret = read_secret_env(prefix + "_CLIENT_ID"), read_secret_env(prefix + "_CLIENT_SECRET")
+        if bool(client_id) != bool(secret):
+            raise ValueError(f"Set both {prefix}_CLIENT_ID and {prefix}_CLIENT_SECRET(_FILE), or neither")
+        if client_id and secret:
+            providers.append(provider(client_id, secret))
+    return providers
+
+
 def _port():
     return int(os.getenv("TRIPWRIGHT_PORT") or os.getenv("PORT") or "18787")
 
@@ -100,6 +114,7 @@ def build_staging_app_from_env():
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
     models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}) if key else None
+    providers = read_identity_providers()
     seed = not workspace and not unified_workspace and os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
     expose = seed and os.getenv("TRIPWRIGHT_EXPOSE_TOKEN_IN_STAGING") == "1"
     shell = os.getenv("TRIPWRIGHT_WEB_SHELL_DIST")
@@ -115,9 +130,11 @@ def build_staging_app_from_env():
             # Keep account mappings and merged guest revocations across JWT key reuse.
             identities = SQLiteIdentityStore(directory / "identities.sqlite")
             initializing.callback(identities.close)
+            grants = OAuthGrantStore(directory / "identities.sqlite")
+            initializing.callback(grants.close)
             signing_secret = _persistent_secret(directory, "signing_secret")
             auth = UnifiedAuthService(
-                identities, oauth_config=cfg.oauth, token_secret=signing_secret,
+                identities, oauth_config=cfg.oauth, token_secret=signing_secret, grants=grants,
             )
             limiter = create_rate_limiter(valkey or "")
             if hasattr(limiter, "close"):
@@ -145,6 +162,7 @@ def build_staging_app_from_env():
                 auth,
                 origin=origin,
                 signing_secret=signing_secret,
+                providers=providers,
                 enable_local_test_auth=enable_local_test_auth,
                 revocation_store=trip_index,
             )

@@ -186,7 +186,9 @@ def _in_language(title: Any, lang: str) -> str:
     return str(title.get(lang) or "") if isinstance(title, dict) else str(title or "")
 
 
-def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, error: str = "", values: dict[str, str] | None = None) -> str:
+def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins: list[tuple[str, str]] = (), error: str = "",
+                     values: dict[str, str] | None = None) -> str:
+    """``more_sign_ins`` are the (name, display name) of the providers this account could still add."""
     say, kept = frame.say, {name: escape(value) for name, value in (values or {}).items()}
     rows = "".join(
         f'<li><a href="/trips/{escape(trip["trip_id"])}"><b>{escape(str(trip["title"]))}</b><span data-trip-version="V{int(trip.get("version") or 0)}">'
@@ -208,8 +210,18 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, error: str = 
         f'<label>{say("trips.wants")}<textarea name="requirements" rows="3" placeholder="{say("trips.wants.eg")}">{kept.get("requirements", "")}</textarea></label>'
         f'<div><button class="btn primary">{say("trips.create")}</button></div></form></section>'
     )
-    body = f'<h1>{say("trips.title")}</h1>{listing}<p>{say("trips.connect")}</p>{form}'
+    body = f'<h1>{say("trips.title")}</h1>{listing}<p>{say("trips.connect")}</p>{form}{_more_sign_ins(say, more_sign_ins)}'
     return document(frame, f'{say("trips.title")} · TripWright', body, current="/")
+
+
+def _more_sign_ins(say: Say, providers: list[tuple[str, str]]) -> str:
+    if not providers:
+        return ""
+    buttons = "".join(
+        f'<form method="post" action="/auth/oauth/{escape(name)}/start"><input type="hidden" name="link" value="1">'
+        f'<button class="btn">{say("trips.sign_in.add", provider=label)}</button></form>' for name, label in providers
+    )
+    return f'<section class="part"><h2>{say("trips.sign_in")}</h2><p>{say("trips.sign_in.why")}</p><div class="views">{buttons}</div></section>'
 
 
 def render_private_overview(frame: Frame, meta: dict[str, Any], pages: list[tuple[str, dict[str, str], dict[str, str]]]) -> str:
