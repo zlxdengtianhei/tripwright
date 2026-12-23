@@ -15,6 +15,7 @@ from tripwright.genui.schema import PageDoc
 from tripwright.guidance import GuidanceRouter, load_pack
 from tripwright.guidance.topic_tracker import SQLiteTopicBackend
 from tripwright.repo import files, workspace
+from tripwright.second_part import held
 from tripwright.service import Tripwright
 from tripwright.storage import Store, TABLES
 
@@ -100,6 +101,7 @@ def test_explicit_cue_only_adds_one_key(service, monkeypatch, text):
     monkeypatch.setattr(service, "turn", capture)
     result = client(service)("turn", text=text)
     cue = result.pop("page_cue")
+    native, _ = held(native)
     assert cue["action"] == "create" and cue["role_ref"] == "tripwright-main/pages.md"
     assert result == native
     assert calls == [("turn.page_cue", True)]

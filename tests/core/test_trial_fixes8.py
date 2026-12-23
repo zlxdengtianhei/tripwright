@@ -736,9 +736,9 @@ def test_item4_repro_page_request_prompts_commit_not_other_tool_zh_and_en(tmp_pa
             assert _is_subsequence(SAY_BEFORE_SAVE["en"], en["after_first_part"])
             assert len(en["next"]) <= 1100
 
-        # Price + webpage together still keeps fares.POINTER at end of next and head of after_first_part
+        # Price + webpage: the page hint in both fields, the price lookup only after the first message
         both_zh = service.turn("alice", "帮我查巴黎住两晚多少钱并生成一个行程网页", scenario="plan")
-        assert both_zh["next"].endswith(fares.POINTER["zh"])
+        assert fares.POINTER["zh"] not in both_zh["next"]
         assert both_zh["after_first_part"].startswith(AFTER_OPEN["zh"] + fares.POINTER["zh"])
         assert "trips/<id>/" in both_zh["next"] and "trips/<id>/" in both_zh["after_first_part"]
 

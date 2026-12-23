@@ -35,7 +35,8 @@ SMALLEST = 2_000  # a TRIPWRIGHT_TOOL_TEXT_LIMIT below this, or not a whole numb
 NOTE = ("This result was longer than hosts read whole ({limit} characters), so the parts below were shortened; "
         "nothing else was. Each says how to get what was left out.")
 LAST = ("hard_nodes", "ask", "opening_material", "first_part")  # stage 4
-KEPT = {("page_cue",), ("consider",), ("recall", "catalog", "omitted"), ("trimmed",), ("trips",), ("tell_user",), ("ask_user",), ("verify_todo",)} | {(name,) for name in LAST}  # stage 2 leaves these
+KEPT = {("page_cue",), ("consider",), ("recall", "catalog", "omitted"), ("trimmed",), ("trips",), ("tell_user",), ("ask_user",), ("verify_todo",),
+        ("second_part",), ("must_include",), ("not_read",)} | {(name,) for name in LAST}  # stage 2 leaves these
 
 Note = dict  # {part, how: a template with {n}, n}
 Step = Callable[[dict], "tuple[dict, Note | None]"]
@@ -58,6 +59,8 @@ def fit(tool: str, result: Any, budget: int | None = None) -> Any:
     budget = limit() if budget is None else budget
     if not isinstance(result, dict) or size(result) <= budget:
         return result
+    if tool == "result" and result.get("status") == "second_part":  # the later half of a turn: shortened as a turn is
+        return dict(result, result=fit("turn", result["result"], budget - size(result) + size(result["result"])))
     out, notes = result, {}
     # stage 1 runs each step once; stages 2-4 run their one step until it has nothing left to cut
     for steps, repeat in ((FIRST.get(tool, ()), False), ((ordinary,), True), ((requirements,), True), ((last,), True)):
