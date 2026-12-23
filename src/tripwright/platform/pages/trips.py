@@ -201,6 +201,7 @@ def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts:
     )
     others = (f'<section><h2>{say("trip.pages")}</h2><div class="views"><a href="/app/?trip={trip_id}">{say("trip.app")}</a>{views}</div></section>')
     body = _trip_view(frame, detail, before=f'<p class="crumb"><a href="/">{say("trip.back")}</a></p>', lead=lead, aside_before=forms, aside_after=others)
+    body += f'<p class="ends"><a href="/trips/{trip_id}/delete">{say("delete.trip.link")}</a></p>'
     if lead:
         body += f"<script>{WAIT_SCRIPT}</script>"
     return document(frame, f'{detail["title"]} · TripWright', body)
@@ -211,7 +212,7 @@ def _in_language(title: Any, lang: str) -> str:
 
 
 def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, connected_apps: str = "", more_sign_ins: list[tuple[str, str]] = (),
-                     mini_apps: list[str] = (), enter_code: bool = False, error: str = "",
+                     mini_apps: list[str] = (), enter_code: bool = False, just_deleted: bool = False, error: str = "",
                      values: dict[str, str] | None = None) -> str:
     """``connected_apps`` is that section, already rendered. ``more_sign_ins`` are the (name, display name) of the providers this account could still add, ``mini_apps`` the
     apps it could still be opened from. ``enter_code`` offers the other side of that: joining an account made on the website."""
@@ -236,9 +237,12 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, connected_app
         f'<label>{say("trips.wants")}<textarea name="requirements" rows="3" placeholder="{say("trips.wants.eg")}">{kept.get("requirements", "")}</textarea></label>'
         f'<div><button class="btn primary">{say("trips.create")}</button></div></form></section>'
     )
-    body = f'<h1>{say("trips.title")}</h1>{listing}<p>{say("trips.connect")}</p>{form}{connected_apps}{_more_sign_ins(say, more_sign_ins, mini_apps)}'
+    done = f'<p class="notice" role="status">{say("delete.trip.done")}</p>' if just_deleted else ""
+    body = f'<h1>{say("trips.title")}</h1>{done}{listing}<p>{say("trips.connect")}</p>{form}{connected_apps}{_more_sign_ins(say, more_sign_ins, mini_apps)}'
     if enter_code:
         body += f'<section class="part"><h2>{say("trips.link.enter")}</h2><p>{say("trips.link.enter.note")}</p></section>'
+    body += (f'<section class="part"><h2>{say("account.title")}</h2><p>{say("account.note")}</p>'
+             f'<p><a href="/account/delete">{say("delete.account.link")}</a></p></section>')
     return document(frame, f'{say("trips.title")} · TripWright', body, current="/")
 
 

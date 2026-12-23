@@ -9,7 +9,7 @@ from typing import Any
 
 from tripwright.backends.common import export_owner, import_owner
 from tripwright.ports.storage import ALL_TABLES
-from tripwright.storage import UNSET, encode
+from tripwright.storage import UNSET, Erased, encode
 
 _LOCK_KEY = 731947250
 
@@ -34,6 +34,7 @@ class PostgresStore:
         self.lock = threading.RLock()
         self._local = threading.local()
         self.generation = 0
+        self._erased: set[str] = set()
         try:
             from psycopg.types.json import Jsonb
             from psycopg_pool import ConnectionPool
@@ -270,6 +271,7 @@ class PostgresStore:
     def put(self, table: str, owner: str, record: dict, *, insert: bool = False):
         self._table(table)
         self._ensure_write()
+        self._still_there(owner)
         statement = f"INSERT INTO {table}(owner,id,payload) VALUES(%s,%s,%s)"
         if not insert:
             if table == "events":
@@ -281,6 +283,7 @@ class PostgresStore:
     def replace(self, owner: str, tables: dict[str, list[dict]]):
         self._ensure_write()
         with self.transaction():
+            self._still_there(owner)
             self.generation += 1
             self._execute("SET LOCAL tripwright.allow_event_replace = 'on'")
             for table, records in tables.items():
@@ -292,6 +295,17 @@ class PostgresStore:
                         (owner, record["id"], self._json(record)),
                     )
             self._execute("SET LOCAL tripwright.allow_event_replace = 'off'")
+
+    def _still_there(self, owner: str) -> None:
+        if owner in self._erased:
+            raise Erased("This trip was deleted")
+
+    def erase(self, owner: str) -> None:
+        """As in SQLite: remove everything of one owner and take nothing more for it. PostgreSQL reuses the space itself."""
+        with self.transaction():
+            if owner not in self._erased:
+                self.replace(owner, {table: [] for table in ALL_TABLES})
+            self._erased.add(owner)
 
     def owners(self, table: str) -> list[str]:
         self._table(table)

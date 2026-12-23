@@ -11,10 +11,13 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from tripwright.storage import Erased
 
 # The trip someone starts by simply talking. It is listed, under the name its plan gives it, once a plan is saved.
 FIRST_TRIP = "first-trip"
@@ -49,6 +52,16 @@ class TripRecord:
         }
 
 
+@dataclass(frozen=True)
+class ErasedTrip:
+    """A deleted trip whose records elsewhere may still have to go."""
+
+    ledger_key: str
+    user_id: str
+    trip_id: str
+    erased_at: str
+
+
 class NameTaken(ValueError):
     """The traveler already has a trip with this ID."""
 
@@ -61,6 +74,9 @@ class CloudTripIndex:
         self._path = str(db_path)
         self._conn = sqlite3.connect(self._path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA secure_delete=ON")
+        self._erased_ledgers: set[str] = set()  # a request that is still running may hold one of these until we restart
+        self._erased_users: set[str] = set()
         if self._path != ":memory:":
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
@@ -87,6 +103,12 @@ class CloudTripIndex:
                 used_at REAL NOT NULL,
                 PRIMARY KEY (user_id, conversation)
             );
+            CREATE TABLE IF NOT EXISTS erased_trips (
+                ledger_key TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                trip_id TEXT NOT NULL,
+                erased_at TEXT NOT NULL
+            );
             """
         )
         if "ledger_key" not in {row["name"] for row in self._conn.execute("PRAGMA table_info(cloud_user_trips)")}:
@@ -94,6 +116,7 @@ class CloudTripIndex:
         # Trips made before ledger keys were stored are kept under this one.
         self._conn.execute("UPDATE cloud_user_trips SET ledger_key = user_id || ':' || trip_id WHERE ledger_key IS NULL")
         self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_user_trips_ledger ON cloud_user_trips(ledger_key)")
+        self._erased_ledgers.update(trip.ledger_key for trip in self.erased())
 
     def close(self) -> None:
         with self._lock:
@@ -119,15 +142,19 @@ class CloudTripIndex:
 
     # --- trips --------------------------------------------------------------------------
 
-    @staticmethod
-    def first_ledger(user_id: str) -> str:
-        """Where a traveler without any trip works until the first message opens one."""
-        return f"{user_id}:{FIRST_TRIP}"
+    def first_ledger(self, user_id: str) -> str:
+        """Where a traveler without any trip works until the first message opens one. Never where a deleted trip was."""
+        ledger, number = f"{user_id}:{FIRST_TRIP}", 2
+        while ledger in self._erased_ledgers:
+            ledger, number = f"{user_id}:{FIRST_TRIP}:{number}", number + 1
+        return ledger
 
     def open(self, user_id: str, trip_id: str, title: str = "") -> TripRecord:
         """Add a trip. Raises NameTaken when the traveler has one of that name; two calls at once cannot both succeed."""
         now = _utc_now()
         with self._lock:
+            if user_id in self._erased_users:
+                raise Erased("This account was deleted")
             ledger = self.first_ledger(user_id)
             if trip_id != FIRST_TRIP or self.by_ledger(ledger) is not None:
                 ledger = f"{user_id}:{trip_id}:{secrets.token_hex(4)}"
@@ -218,10 +245,49 @@ class CloudTripIndex:
         now = time.time()
         with self._lock:
             self._conn.execute(
-                "INSERT OR REPLACE INTO conversation_trips (user_id, conversation, ledger_key, used_at) VALUES (?, ?, ?, ?)",
-                (user_id, self._digest(conversation), record.ledger_key, now),
+                "INSERT OR REPLACE INTO conversation_trips (user_id, conversation, ledger_key, used_at) SELECT ?, ?, ?, ? "
+                "WHERE EXISTS (SELECT 1 FROM cloud_user_trips WHERE ledger_key = ?)",  # it may have been deleted meanwhile
+                (user_id, self._digest(conversation), record.ledger_key, now, record.ledger_key),
             )
             self._conn.execute("DELETE FROM conversation_trips WHERE used_at < ?", (now - CONVERSATION_DAYS * 86400,))
+
+    # --- deleting -----------------------------------------------------------------------
+
+    def erase(self, record: TripRecord) -> None:
+        """The trip is gone for its owner and their apps, and its ledger is on the list of what else has to go."""
+        self._erase("ledger_key = ?", (record.ledger_key,))
+
+    def erase_users(self, user_ids: Sequence[str]) -> None:
+        """The same for every trip of these accounts. They can open no new one."""
+        with self._lock:
+            self._erased_users.update(user_ids)
+            self._erase(f"user_id IN ({', '.join('?' * len(user_ids))})", tuple(user_ids))
+
+    def _erase(self, chosen: str, values: tuple[str, ...]) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(f"INSERT INTO erased_trips SELECT ledger_key, user_id, trip_id, ? FROM cloud_user_trips WHERE {chosen}",
+                                   (_utc_now(), *values))
+                self._conn.execute(f"DELETE FROM cloud_user_trips WHERE {chosen}", values)
+                self._conn.execute(f"DELETE FROM conversation_trips WHERE {chosen} OR ledger_key IN (SELECT ledger_key FROM erased_trips)", values)
+                self._conn.execute("COMMIT")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+            self._erased_ledgers.update(trip.ledger_key for trip in self.erased())
+
+    def erased(self) -> list[ErasedTrip]:
+        with self._lock:
+            return [ErasedTrip(**dict(row)) for row in self._conn.execute(
+                "SELECT ledger_key, user_id, trip_id, erased_at FROM erased_trips ORDER BY erased_at, ledger_key")]
+
+    def forget_erased(self, ledger_key: str) -> None:
+        """Nothing of this trip is left anywhere."""
+        with self._lock:
+            self._conn.execute("DELETE FROM erased_trips WHERE ledger_key = ?", (ledger_key,))
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     # --- joining two accounts -----------------------------------------------------------
 
@@ -249,6 +315,7 @@ class CloudTripIndex:
                     "UPDATE cloud_user_trips SET user_id = ?, is_active = 0 WHERE user_id = ?", (to_user_id, from_user_id)
                 ).rowcount
                 self._conn.execute("UPDATE OR REPLACE conversation_trips SET user_id = ? WHERE user_id = ?", (to_user_id, from_user_id))
+                self._conn.execute("UPDATE erased_trips SET user_id = ? WHERE user_id = ?", (to_user_id, from_user_id))
                 self._conn.execute("COMMIT")
             except BaseException:
                 self._conn.execute("ROLLBACK")
