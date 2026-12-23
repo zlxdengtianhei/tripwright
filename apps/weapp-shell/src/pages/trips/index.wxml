@@ -1,0 +1,17 @@
+<view class="title">{{t.trips_title}}</view>
+<view wx:if="{{state === 'loading'}}" class="note">{{t.loading}}</view>
+<block wx:elif="{{state === 'failed'}}">
+  <view class="alert" role="alert">{{message}}</view>
+  <button class="action" bindtap="retry">{{t.retry}}</button>
+</block>
+<block wx:else>
+  <view wx:if="{{!trips.length}}">{{t.trips_empty}}</view>
+  <navigator wx:for="{{trips}}" wx:key="id" class="item" url="/pages/trip/index?id={{item.id}}">
+    <view class="heading">{{item.title}}</view>
+    <view class="note">{{item.when}}</view>
+  </navigator>
+  <view class="section">
+    <view class="note">{{t.trips_link_why}}</view>
+    <navigator class="action plain" url="/pages/link/index">{{t.trips_link}}</navigator>
+  </view>
+</block>

@@ -32,11 +32,12 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.account.note": (
         "用 GitHub 或 Google 登录时，我们存那个账号的编号和显示名（Google 没给名字时存邮箱）。我们拿不到你的密码，"
         "也不保存 GitHub 或 Google 发来的令牌。从 Telegram 打开时，我们存你的 Telegram 编号和显示名，不存用户名、头像和聊天。"
-        "你发给机器人的话，看完就回，不保存。Cookie 只用来保持登录、完成登录和记住你选的语言。",
+        "你发给机器人的话，看完就回，不保存。从微信小程序打开时，我们只存微信给这个小程序的你的编号，拿不到昵称和手机号。Cookie 只用来保持登录、完成登录和记住你选的语言。",
         "When you sign in with GitHub or Google, we store that account's id and display name (your email address when Google "
         "gives no name). We never see your password and do not keep the tokens GitHub or Google send. When you open the site "
         "from Telegram, we store your Telegram id and display name, not your username, photo or chats. Messages to the bot are "
-        "answered and not kept. Cookies only keep you "
+        "answered and not kept. From the WeChat mini program we store only the id WeChat gives it for you; it tells us no name or "
+        "phone number. Cookies only keep you "
         "signed in, complete a sign-in, and remember your language."),
     "privacy.trips": ("行程", "Your trips"),
     "privacy.trips.note": (
@@ -270,6 +271,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "trips.sign_in.why": ("加上以后，用哪一种登录都能看到同样的行程。", "After that, either way of signing in opens the same trips."),
     "trips.sign_in.add": ("加上 {provider}", "Add {provider}"),
     "trips.link.telegram": ("加上 Telegram", "Add Telegram"),
+    "trips.link.wechat": ("加上微信小程序", "Add the WeChat mini program"),
     "trips.link.enter": ("用过网站？", "Used the website before?"),
     "trips.link.enter.note": (
         '网站上的行程还没有出现在这里。<a href="/auth/link">把网站账号接上</a>，两边就是同一批行程。',
@@ -300,6 +302,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "link.code.telegram.open": (
         '在手机或电脑的 Telegram 里<a href="{url}">打开 @{bot}</a>，点“开始”，再点它回的按钮。要自己填的话，就填这个码。',
         '<a href="{url}">Open @{bot}</a> in Telegram, press Start, then the button it answers with. If it asks for a code, enter this one.'),
+    "link.code.wechat": ("在微信里打开 TripWright 小程序，点“接上网站账号”，填这个码。", "Open the TripWright mini program in WeChat, choose “Connect your website account” and enter this code."),
     "link.code.then": ("填好以后，这一页会问你是不是本人。码 10 分钟内有效，只能用一次。不要发给别人。",
                        "This page then asks you to confirm. The code works once, for 10 minutes. Do not send it to anyone."),
     "link.confirm.title": ("是你本人吗？", "Is this you?"),
@@ -312,6 +315,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "link.way.github": ("GitHub", "GitHub"),
     "link.way.google": ("Google", "Google"),
     "link.way.telegram": ("Telegram", "Telegram"),
+    "link.way.wechat": ("微信", "WeChat"),
     "link.way.other": ("网站", "website"),
     "link.error.invalid_link_code": ("没有这个连接码。请对照网站上显示的再填一次。", "There is no such code. Check it against the one on the website."),
     "link.error.expired_link_code": ("这个连接码过期了。请在网站上重新拿一个。", "This code has expired. Get a new one on the website."),

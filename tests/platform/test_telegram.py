@@ -6,21 +6,12 @@ import sys
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from oauth_fakes import BOT_TOKEN, Browser, FakeTelegram, FakeVendor, free_port, serve, telegram_launch
+from oauth_fakes import BOT_TOKEN, Browser, FakeTelegram, FakeVendor, configure_site, free_port, serve, telegram_launch
 from starlette.testclient import TestClient
 
 from tripwright.platform import telegram_setup
 from tripwright.platform.cloud_server import build_staging_app_from_env
 from tripwright.platform.telegram import TelegramBot
-
-
-def configure(monkeypatch, directory, origin: str) -> None:
-    for name in ("WORKSPACE_TRIP_DIR", "SITE_PASSCODE_FILE", "SITE_PASSCODE", "ENABLE_LOCAL_TEST_AUTH", "DATABASE_URL"):
-        monkeypatch.delenv(f"TRIPWRIGHT_{name}", raising=False)
-    monkeypatch.setenv("TRIPWRIGHT_HOST", "127.0.0.1")
-    monkeypatch.setenv("TRIPWRIGHT_PUBLIC_ORIGIN", origin)
-    monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(directory))
-    monkeypatch.setenv("TRIPWRIGHT_UNIFIED_WORKSPACE", "1")
 
 
 @pytest.fixture(scope="module")
@@ -31,7 +22,7 @@ def running(tmp_path_factory):
         vendor.install(patch, vendor_base)
         telegram.install(patch, telegram_base)
         port = free_port()
-        configure(patch, tmp_path_factory.mktemp("cloud"), f"http://127.0.0.1:{port}")
+        configure_site(patch, tmp_path_factory.mktemp("cloud"), f"http://127.0.0.1:{port}")
         with serve(build_staging_app_from_env(), port) as base:
             yield base, vendor
 
@@ -121,7 +112,7 @@ def test_launch_works_again_within_its_five_minutes_but_not_from_another_site(si
 
 
 def test_the_web_app_opens_before_anyone_is_known_and_only_telegram_may_frame_it(tmp_path, monkeypatch):
-    configure(monkeypatch, tmp_path / "data", "https://trip.example")
+    configure_site(monkeypatch, tmp_path / "data", "https://trip.example")
     monkeypatch.setenv("TRIPWRIGHT_TG_BOT_TOKEN", BOT_TOKEN)
     (tmp_path / "shell").mkdir()
     (tmp_path / "shell/index.html").write_text("<!doctype html>app")

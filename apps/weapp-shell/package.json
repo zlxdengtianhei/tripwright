@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "scripts": {
     "build": "weapp-vite build",
-    "typecheck": "tsc --noEmit --strict --skipLibCheck --target es2022 --lib es2022 --moduleResolution bundler --module esnext --types miniprogram-api-typings src/app.ts src/pages/budget/index.ts src/pages/topics/index.ts src/pages/bridge/index.ts",
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --target es2022 --lib es2022 --moduleResolution bundler --module esnext --types miniprogram-api-typings src/app.ts src/pages/trips/index.ts src/pages/trip/index.ts src/pages/link/index.ts src/pages/bridge/index.ts",
     "dev": "weapp-vite dev",
     "verify": "node scripts/verify-weapp-dist.mjs",
     "test": "pnpm run verify && node scripts/test-pages.mjs"

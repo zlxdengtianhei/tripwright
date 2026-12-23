@@ -40,6 +40,7 @@ from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDe
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter
 from tripwright.platform.oauth_server import build_oauth_server_routes
 from tripwright.platform.telegram import WEB_CLIENT, TelegramBot
+from tripwright.platform.wechat import WeChatMiniProgram
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, RateLimiterPort
 from tripwright.ports.storage import ALL_TABLES, StoragePort
 from tripwright.platform.auth import (
@@ -475,6 +476,7 @@ class CloudHostingConfig:
 
     oauth: OAuthConfig = field(default_factory=OAuthConfig)
     telegram: TelegramBot | None = None
+    wechat: WeChatMiniProgram | None = None
     admin_token: str | None = field(default=None, repr=False)
 
     def resolve_admin_token(self) -> str | None:
@@ -722,7 +724,7 @@ def build_cloud_routes(
             enter_code = linked == {"telegram"}
         else:
             more = [provider for provider in oauth_login.outside_providers() if provider[0] not in linked]
-            mini_apps = [name for name, app in (("telegram", cfg.telegram),) if app is not None and name not in linked]
+            mini_apps = [name for name, app in (("telegram", cfg.telegram), ("wechat", cfg.wechat)) if app is not None and name not in linked]
         return pages.render_dashboard(frame(request, user_name=user.display_name, path="/"), trips, more_sign_ins=more,
                                       mini_apps=mini_apps, enter_code=enter_code, **kept)
 
@@ -1221,7 +1223,7 @@ def build_cloud_routes(
         Route("/api/v1/copy-bridge/{trip_id:str}/pending", limited(bridge_pending)),
         Route("/api/v1/copy-bridge/{trip_id:str}/history", limited(bridge_history)),
         Route("/api/v1/copy-bridge/{trip_id:str}/pending/{import_id:str}/review", limited(bridge_review), methods=["POST"]),
-        *build_mini_app_routes(auth_service, oauth_login, telegram=cfg.telegram, limited=limited,
+        *build_mini_app_routes(auth_service, oauth_login, telegram=cfg.telegram, wechat=cfg.wechat, limited=limited,
                                require_user=_require_workspace_user, frame=frame, show=private_page),
         Route("/api/v1/auth/anonymous", limited(auth_anonymous, 20), methods=["POST"]),
         Route("/api/v1/auth/merge", auth_merge_anonymous, methods=["POST"]),

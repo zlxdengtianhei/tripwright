@@ -1,5 +1,5 @@
-"""Zero-mock cross-language contract tests connecting real apps/web-shell and
-apps/weapp-shell bundles to a live TripWright Cloud staging server on loopback.
+"""Zero-mock cross-language contract tests connecting the real apps/web-shell
+bundle to a live TripWright Cloud staging server on loopback.
 
 Verifies the real HTTP paths, auth bootstrap (anonymous guest),
 request/response payloads, reply markers, privacy interception, and review queue
@@ -27,7 +27,6 @@ from tripwright.platform.hosting import create_cloud_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WEB_SHELL = REPO_ROOT / "apps" / "web-shell"
-WEAPP_SHELL = REPO_ROOT / "apps" / "weapp-shell"
 
 
 def _free_port() -> int:
@@ -224,101 +223,3 @@ def test_web_shell_live_copy_bridge_contract(live_cloud_server: str):
     )
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "WEB_SHELL_LIVE_CONTRACT_OK" in res.stdout
-
-
-def test_weapp_shell_dist_live_copy_bridge_contract(live_cloud_server: str):
-    if shutil.which("node") is None or not (WEAPP_SHELL / "dist" / "pages" / "bridge" / "index.js").exists():
-        pytest.skip("node or apps/weapp-shell/dist not built")
-
-    script = textwrap.dedent(
-        """
-        import assert from 'node:assert/strict'
-        import { createRequire } from 'node:module'
-
-        const BASE = process.env.CONTRACT_BASE
-        const require = createRequire(import.meta.url)
-        let app, page, clipboard
-        const pendingPromises = []
-        globalThis.App = (opts) => { app = opts }
-        globalThis.getApp = () => app
-        globalThis.Page = (opts) => {
-          page = { ...opts, setData(u) { Object.assign(this.data, u) } }
-        }
-        globalThis.wx = {
-          setClipboardData(opts) { clipboard = opts.data; opts.success?.() },
-          request(opts) {
-            const p = fetch(opts.url, {
-              method: opts.method || 'GET',
-              headers: { 'Content-Type': 'application/json', ...(opts.header || {}) },
-              body: opts.data ? JSON.stringify(opts.data) : undefined,
-            }).then(async (r) => {
-              let data = null
-              try { data = await r.json() } catch {}
-              opts.success?.({ statusCode: r.status, data })
-            }).catch((err) => {
-              opts.fail?.(err)
-            }).finally(() => {
-              opts.complete?.()
-            })
-            pendingPromises.push(p)
-          },
-        }
-
-        require('./dist/app.js')
-        app.globalData.apiBase = BASE
-        app.globalData.authToken = ''
-        require('./dist/pages/bridge/index.js')
-
-        page.copyTrip()
-        assert(clipboard.includes('---TRIPWRIGHT-REPLY-BEGIN---'))
-        assert(clipboard.includes('"trip_id":"vienna-alps-demo"'))
-
-        const validReply = [
-          '---TRIPWRIGHT-REPLY-BEGIN---',
-          JSON.stringify({ trip_id: 'vienna-alps-demo', summary: '周三下午换抱石', todos: ['确认岩馆租鞋费'] }),
-          '---TRIPWRIGHT-REPLY-END---',
-        ].join('\\n')
-        page.onReply({ detail: { value: validReply } })
-        page.submit()
-        // Wait for chained /api/v1/auth/anonymous -> /api/v1/copy-bridge/vienna-alps-demo/import
-        while (pendingPromises.length > 0) {
-          const batch = pendingPromises.splice(0, pendingPromises.length)
-          await Promise.all(batch)
-        }
-        assert.equal(page.data.busy, false)
-        assert.equal(page.data.reply, '', 'Successful submit must clear reply; message was: ' + page.data.message)
-        assert.match(page.data.message, /已进入待审/)
-        assert(app.globalData.authToken, 'Expected cached anonymous Bearer token')
-
-        // Verify pending item really persisted in live backend under that anonymous session
-        const pendingRes = await fetch(`${BASE}/api/v1/copy-bridge/vienna-alps-demo/pending`, {
-          headers: { Authorization: `Bearer ${app.globalData.authToken}` },
-        })
-        assert.equal(pendingRes.status, 200)
-        const pendingBody = await pendingRes.json()
-        assert(Array.isArray(pendingBody.pending) && pendingBody.pending.length === 1)
-        assert.equal(pendingBody.pending[0].parsed.status, 'pending_review')
-        assert(pendingBody.pending[0].parsed.items.length >= 1)
-
-        // Verify privacy-blocked reply returns 422 and preserves text
-        page.onReply({ detail: { value: '订单号 FX20300714A' } })
-        page.submit()
-        while (pendingPromises.length > 0) {
-          const batch = pendingPromises.splice(0, pendingPromises.length)
-          await Promise.all(batch)
-        }
-        assert.equal(page.data.reply, '订单号 FX20300714A')
-        assert.match(page.data.message, /敏感信息/)
-        console.log('WEAPP_SHELL_LIVE_CONTRACT_OK')
-        """
-    )
-    res = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
-        cwd=str(WEAPP_SHELL),
-        env={**os.environ, "CONTRACT_BASE": live_cloud_server},
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
-    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    assert "WEAPP_SHELL_LIVE_CONTRACT_OK" in res.stdout

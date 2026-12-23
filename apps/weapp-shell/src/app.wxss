@@ -1,12 +1,15 @@
-page { background: #f5f3ee; color: #1f3a52; font-size: 30rpx; line-height: 1.55; padding: 28rpx 30rpx 64rpx; }
-.kicker { font-size: 24rpx; letter-spacing: 2rpx; color: #995027; }
-.title { font-size: 44rpx; line-height: 1.3; font-weight: 700; margin: 10rpx 0 16rpx; }
-.heading { font-size: 32rpx; font-weight: 600; }
-.note { color: #566776; font-size: 26rpx; }
-.card { padding: 26rpx; margin-top: 24rpx; background: #fff; border: 1rpx solid #ddd7cc; border-radius: 22rpx; }
-.row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }
-.rule { border-top: 1rpx solid #e8e4dc; margin-top: 20rpx; padding-top: 20rpx; }
-.flag { color: #915900; background: #fff1d2; font-size: 24rpx; padding: 3rpx 12rpx; border-radius: 8rpx; }
-button.action { margin-top: 24rpx; width: 100%; background: #1f3a52; color: white; font-size: 30rpx; border-radius: 14rpx; }
-button.action[disabled] { background: #e7e5df; color: #586574; }
+/* The website's design file (src/tripwright/site/themes/atlas/DESIGN.md) in rpx: ink, second ink, line, water, paper. */
+page { background: #f4f5f3; color: #1b2430; font-size: 32rpx; line-height: 1.6; padding: 32rpx 32rpx 80rpx; box-sizing: border-box; }
+.title { font-size: 44rpx; line-height: 1.3; font-weight: 700; margin-bottom: 16rpx; }
+.heading { font-size: 34rpx; font-weight: 600; }
+.strong { font-weight: 600; }
+.note { color: #55606b; font-size: 28rpx; }
+.section { margin-top: 48rpx; padding-top: 32rpx; border-top: 1rpx solid #1b2430; }
+.item { display: block; padding: 24rpx 0; border-bottom: 1rpx solid #c3cdd4; }
+.field { box-sizing: border-box; width: 100%; min-height: 88rpx; padding: 20rpx 24rpx; margin-top: 16rpx; background: #fff; border: 2rpx solid #55606b; border-radius: 8rpx; }
+.notice { margin-top: 24rpx; padding: 20rpx 24rpx; background: #dce7ee; border-radius: 8rpx; }
+.alert { margin-top: 24rpx; padding: 20rpx 24rpx; background: #fff; border: 4rpx solid #a33a2c; border-radius: 8rpx; }
+.action { display: block; box-sizing: border-box; width: 100%; min-height: 88rpx; margin-top: 24rpx; padding: 18rpx 24rpx; background: #1b2430; color: #fff; font-size: 32rpx; font-weight: 600; line-height: 1.6; text-align: center; border-radius: 8rpx; }
+.action.plain { background: #fff; color: #1b2430; border: 2rpx solid #1b2430; }
+.action[disabled] { background: #c3cdd4; color: #55606b; }
 button::after { border: 0; }

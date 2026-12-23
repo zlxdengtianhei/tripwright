@@ -21,6 +21,7 @@ from tripwright.platform.auth import AuthError, TokenClaims, UnifiedAuthService,
 from tripwright.platform.identity_providers import VerifiedExternalAccount
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers, safe_next_path
 from tripwright.platform.telegram import LINK_PATH, WEBHOOK_PATH, TelegramBot
+from tripwright.platform.wechat import WeChatMiniProgram
 
 _WAIT_S = "4"  # how often a page that waits for the other side looks again
 
@@ -44,12 +45,13 @@ def build_mini_app_routes(
     login: OAuthLoginService | None,
     *,
     telegram: TelegramBot | None,
+    wechat: WeChatMiniProgram | None,
     limited: Callable[..., Any],
     require_user: Callable[..., tuple[TokenClaims | None, Response | None]],
     frame: Callable[..., pages.Frame],
     show: Callable[..., Response],
 ) -> list[Route]:
-    """``login`` is None on a site without browser sessions; mini apps then hold a token."""
+    """``login`` is None on a site without browser sessions; Telegram then gets a token, as WeChat always does."""
 
     def admit(account: VerifiedExternalAccount) -> User:
         if login is not None:
@@ -78,6 +80,19 @@ def build_mini_app_routes(
         response = JSONResponse({"user": user.to_dict(), "next": safe_next_path(body.get("next"))}, headers=private_headers())
         login.keep_signed_in(response, user, account.provider, framed=body.get("framed") is True)
         return response
+
+    async def wechat_sign_in(request: Request) -> Response:
+        """The mini program draws its own pages and has no cookies, so it holds a token."""
+        if wechat is None:
+            return JSONResponse({"error": "wechat_auth_not_configured"}, 503)
+        try:
+            code = str((await _json(request)).get("code") or "")
+            if not code:
+                raise AuthError("Missing code", code="provider_rejected", status_code=400)
+            account = await run_in_threadpool(wechat.redeem, code)
+        except AuthError as exc:
+            return _error(exc)
+        return with_token(await run_in_threadpool(admit, account), account.provider)
 
     async def telegram_message(request: Request) -> Response:
         sent = request.headers.get("x-telegram-bot-api-secret-token", "")
@@ -167,6 +182,7 @@ def build_mini_app_routes(
 
     routes = [
         Route("/api/v1/auth/telegram", limited(telegram_sign_in, 30), methods=["POST"]),
+        Route("/api/v1/auth/wechat", limited(wechat_sign_in, 30), methods=["POST"]),
         Route("/api/v1/auth/link-claim", limited(claim_link, 20), methods=["POST"]),
     ]
     if login is not None:

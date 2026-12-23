@@ -14,7 +14,7 @@ from mcp import ClientSession
 from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
-from oauth_fakes import CLIENT_ID, Browser, FakeVendor, free_port, serve
+from oauth_fakes import CLIENT_ID, Browser, FakeVendor, configure_site, free_port, serve
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.testclient import TestClient
 
@@ -38,15 +38,6 @@ APP_DOCUMENT_URL = "https://app.example.com/oauth/client.json"
 VERIFIER = "v" * 64
 
 
-def configure(monkeypatch, directory, origin: str) -> None:
-    for name in ("WORKSPACE_TRIP_DIR", "SITE_PASSCODE_FILE", "SITE_PASSCODE", "ENABLE_LOCAL_TEST_AUTH", "DATABASE_URL"):
-        monkeypatch.delenv(f"TRIPWRIGHT_{name}", raising=False)
-    monkeypatch.setenv("TRIPWRIGHT_HOST", "127.0.0.1")
-    monkeypatch.setenv("TRIPWRIGHT_PUBLIC_ORIGIN", origin)
-    monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(directory))
-    monkeypatch.setenv("TRIPWRIGHT_UNIFIED_WORKSPACE", "1")
-
-
 @pytest.fixture(scope="module")
 def running(tmp_path_factory):
     vendor = FakeVendor()
@@ -55,7 +46,7 @@ def running(tmp_path_factory):
         document = {"client_id": APP_DOCUMENT_URL, "client_name": "Example", "redirect_uris": ["http://127.0.0.1/callback"]}
         patch.setattr(oauth_clients, "fetch_client_document", lambda _url: (document, "max-age=60"))
         port = free_port()
-        configure(patch, tmp_path_factory.mktemp("cloud"), f"http://127.0.0.1:{port}")
+        configure_site(patch, tmp_path_factory.mktemp("cloud"), f"http://127.0.0.1:{port}")
         with serve(build_staging_app_from_env(), port) as base:
             yield base, vendor
 
@@ -412,7 +403,7 @@ def test_linking_stops_when_the_session_changes_on_the_way(site):
 
 
 def test_public_https_site_sets_secure_cookies_even_when_the_tunnel_speaks_http(tmp_path, monkeypatch, running):
-    configure(monkeypatch, tmp_path / "https", "https://trip.example.com")
+    configure_site(monkeypatch, tmp_path / "https", "https://trip.example.com")
     with TestClient(build_staging_app_from_env(), base_url="http://trip.example.com") as client:
         start = client.get("/auth/oauth/github/start", follow_redirects=False)
         location = httpx.URL(start.headers["location"])
@@ -428,7 +419,7 @@ def test_public_https_site_sets_secure_cookies_even_when_the_tunnel_speaks_http(
 
 
 def test_sign_in_options_follow_the_credentials(tmp_path, monkeypatch):
-    configure(monkeypatch, tmp_path / "options", "http://127.0.0.1:18791")
+    configure_site(monkeypatch, tmp_path / "options", "http://127.0.0.1:18791")
     for name in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"):
         monkeypatch.delenv(f"TRIPWRIGHT_{name}", raising=False)
     monkeypatch.setenv("TRIPWRIGHT_GITHUB_CLIENT_ID", CLIENT_ID)

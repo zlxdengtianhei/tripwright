@@ -1,5 +1,0 @@
-.summary { background: #1f3a52; color: white; }
-.total { font-size: 64rpx; font-weight: 700; margin: 6rpx 0 16rpx; }
-.amount { color: #995027; font-weight: 600; }
-slider { margin: 18rpx 12rpx 34rpx; }
-picker { display: block; padding-bottom: 8rpx; }
