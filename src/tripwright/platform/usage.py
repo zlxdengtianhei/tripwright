@@ -27,6 +27,8 @@ class UsageLog:
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.execute("PRAGMA busy_timeout=2000")
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA secure_delete=ON")
+        self._erased: set[str] = set()
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS usage_days (day TEXT NOT NULL, action TEXT NOT NULL, account TEXT NOT NULL, "
             "times INTEGER NOT NULL, PRIMARY KEY (day, action, account)) WITHOUT ROWID"
@@ -47,6 +49,8 @@ class UsageLog:
         """Count one action. Counting never breaks the request it counts."""
         try:
             with self._lock:
+                if account in self._erased:
+                    return
                 self._tidy()
                 self._conn.execute(
                     "INSERT INTO usage_days VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET times = times + 1",
@@ -72,6 +76,13 @@ class UsageLog:
             )
             self._conn.execute("DELETE FROM usage_days WHERE account = ?", (source_account,))
         return 0
+
+    def erase(self, account: str) -> None:
+        """Remove one account's counts. A request of it that is still running is not counted again."""
+        with self._lock:
+            self._erased.add(account)
+            self._conn.execute("DELETE FROM usage_days WHERE account = ?", (account,))
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def people(self, first_day: str, last_day: str, *actions: str) -> int:
         marks = ",".join("?" * len(actions))

@@ -68,3 +68,12 @@ def test_a_broken_counter_does_not_break_the_request(capsys):
     log._conn.close()
     log.note(WEB, "u1")
     assert "not counted" in capsys.readouterr().err
+
+
+def test_a_deleted_account_is_not_counted_any_more():
+    log = UsageLog(clock=Clock())
+    for account in ("usr_a", "usr_b"):
+        log.note(WEB, account)
+    log.erase("usr_a")
+    log.note(WEB, "usr_a")  # a request that was still running
+    assert log.people(log._day(), log._day(), WEB) == log.times(log._day(), WEB) == 1

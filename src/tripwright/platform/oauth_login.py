@@ -302,6 +302,9 @@ class OAuthLoginService:
             name, header = response.raw_headers.pop()
             response.raw_headers.append((name, header + b"; Partitioned"))
 
+    def forget_browser(self, response: Response) -> None:
+        response.delete_cookie(SESSION_COOKIE_NAME, path="/", httponly=True, secure=self.secure_cookies, samesite="lax")
+
     def browser_session(self, request: Request) -> TokenClaims | None:
         claims = self.cookies.verify(request.cookies.get(SESSION_COOKIE_NAME))
         user = self.auth.get_user(claims.user_id) if claims else None
@@ -475,7 +478,7 @@ def build_browser_auth_routes(
             resp: Response = JSONResponse({"ok": True}, status_code=200, headers=private_headers())
         else:
             resp = RedirectResponse("/auth/login", status_code=303, headers=private_headers())
-        resp.delete_cookie(SESSION_COOKIE_NAME, path="/", httponly=True, secure=service.secure_cookies, samesite="lax")
+        service.forget_browser(resp)
         return resp
 
     async def auth_me(request: Request) -> Response:

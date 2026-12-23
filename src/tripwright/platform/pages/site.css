@@ -66,7 +66,11 @@ textarea{resize:vertical}
 .door .code{font-family:var(--time-font);font-size:40px;font-weight:var(--heading-1-weight);letter-spacing:.06em;margin:var(--step-5) 0;user-select:all}
 .consent .choices{grid-template-columns:repeat(2,minmax(0,1fr))}
 
+.door ul{margin:var(--step-4) 0;padding-left:1.2em;overflow-wrap:anywhere}
+
 /* trips */
+.ends{margin-top:var(--step-6);padding-top:var(--step-4);border-top:1px solid var(--line)}
+.ends a{display:inline-flex;align-items:center;min-height:44px}
 .triplist{list-style:none;margin:var(--step-4) 0;padding:0;border-top:1px solid var(--ink)}
 .triplist li{border-bottom:1px solid var(--line)}
 .triplist a{display:block;padding:var(--step-4) 0;text-decoration:none}

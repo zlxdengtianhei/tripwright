@@ -80,7 +80,13 @@ def day_document(version: dict, day: dict) -> dict:
 UNSET = object()  # a `web_evidence` filter that was not given (None asks for records without that field)
 
 
+class Erased(ValueError):
+    """What this request is about was deleted while it ran."""
+
+
 class Store:
+    tables: tuple[str, ...] = TABLES
+
     def __init__(self, path: str | Path = ":memory:", *, read_only: bool = False):
         """`read_only` opens an existing database for reading only (`tripwright status`, s4b): no tables are created
         and any write fails; SQLite may still leave its -wal and -shm files beside it."""
@@ -96,9 +102,11 @@ class Store:
         # Bumped by every write through this object; with SQLite's data_version (other connections' commits) it lets a
         # background loop see "nothing changed" without decoding a table.
         self.generation = 0
+        self._erased: set[str] = set()
         self.connection.execute("PRAGMA busy_timeout=5000")
         if read_only:
             return
+        self.connection.execute("PRAGMA secure_delete=ON")  # deleted text is overwritten, not left in unused pages
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA journal_mode=WAL")
         for table in TABLES:
@@ -263,6 +271,7 @@ class Store:
                 raise ValueError("Events can only be appended")
             statement += " ON CONFLICT(owner,id) DO UPDATE SET payload=excluded.payload"
         with self.lock:
+            self._still_there(owner)
             self.generation += 1
             self.connection.execute(statement, (owner, record["id"], encode(record)))
 
@@ -270,6 +279,7 @@ class Store:
         """Swap whole tables of one owner for a rebuilt generation, in one transaction: a reader sees the old generation
         or the new one, never a mix. Messages stay append-only for every other writer; only this swap may remove them."""
         with self.transaction():
+            self._still_there(owner)
             self.generation += 1
             for table, records in tables.items():
                 self._table(table)
@@ -281,6 +291,20 @@ class Store:
                         "CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END")
                 for record in records:
                     self.connection.execute(f"INSERT INTO {table}(owner,id,payload) VALUES(?,?,?)", (owner, record["id"], encode(record)))
+
+    def _still_there(self, owner: str) -> None:
+        if owner in self._erased:
+            raise Erased("This trip was deleted")
+
+    def erase(self, owner: str) -> None:
+        """Remove everything of one owner. A request or lookup that is still running for it can write nothing back; that
+        lasts as long as this object, and so do they. Doing it again changes nothing."""
+        with self.transaction():
+            if owner not in self._erased:
+                self.replace(owner, {table: [] for table in self.tables})
+            self._erased.add(owner)
+        with self.lock:
+            self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the write-ahead log still holds the text
 
     def owners(self, table: str) -> list[str]:
         self._table(table)

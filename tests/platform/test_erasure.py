@@ -1,0 +1,475 @@
+"""Deleting a trip or an account removes it from every table of every database, and nothing of anybody else.
+
+The tables are read from the database files, not from a list, so one that is added later and forgotten here is found.
+Everything goes in through HTTP. People, trips and codes are made up.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sqlite3
+import threading
+import time
+from html import unescape
+from pathlib import Path
+
+import pytest
+from oauth_fakes import Browser, FakeTelegram, FakeVendor, configure, free_port, serve, telegram_launch
+from test_connected_apps import App
+from test_trip_changes import SWIM, answer, claude  # noqa: F401  (claude is a fixture)
+from test_trip_space import ORIGIN, Traveler, boot, plan_of  # noqa: F401  (boot is a fixture)
+
+from tripwright.platform.cloud_server import build_staging_app_from_env
+
+SAID = "Feed the violet pelican"  # written into the trip that goes, everywhere a trip has text
+OTHERS = "Greet the amber walrus"  # written into what has to stay
+# Tables that never say whose row it is. A new table belongs in the test below or, with a reason, here.
+NOBODYS = {
+    "oauth_clients": "an app's own registration", "oauth_approved_clients": "ids of apps",
+    "revoked_sessions": "random numbers of ended sessions", "oauth_connections": "an app's name under a random number",
+}
+
+
+# --- what the databases hold -----------------------------------------------------------------------------------------
+
+
+def tables(directory: Path) -> dict[tuple[str, str], list[tuple]]:
+    """Every row of every table of every database in the directory."""
+    found = {}
+    for path in sorted(directory.glob("*.sqlite")):
+        with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as db:
+            for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall():
+                found[path.name, name] = db.execute(f'SELECT * FROM "{name}"').fetchall()
+        db.close()
+    return found
+
+
+def holding(directory: Path, *words: str) -> set[str]:
+    """The tables with one of these words in any column, and the files with one anywhere, unused pages included."""
+    in_tables = {table for (_, table), rows in tables(directory).items()
+                 if any(word in str(value) for row in rows for value in row for word in words)}
+    in_files = {path.name.removesuffix("-wal") for path in directory.rglob("*") if path.is_file()
+                and any(word.encode() in path.read_bytes() for word in words)}
+    return in_tables | in_files
+
+
+def rows_of(directory: Path, *words: str) -> dict:
+    return {table: kept for table, rows in tables(directory).items()
+            if (kept := [row for row in rows if any(word in str(value) for value in row for word in words)])}
+
+
+def fill(directory: Path, ledger: str, text: str) -> None:
+    """One record in each engine table the scenario did not reach, as the engine would store it."""
+    with sqlite3.connect(directory / "cloud.sqlite") as db:
+        for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+            columns = [row[1] for row in db.execute(f'PRAGMA table_info("{name}")')]
+            if columns == ["id", "owner", "payload"] and not db.execute(f'SELECT 1 FROM "{name}" WHERE owner = ?', (ledger,)).fetchone():
+                db.execute(f'INSERT INTO "{name}" VALUES (?, ?, ?)', ("X-1", ledger, json.dumps(
+                    {"id": "X-1", "text": text, "state": "done", "status": "done", "job_id": "J-1", "kind": "note", "created_at": ""})))
+    db.close()
+
+
+# --- people ----------------------------------------------------------------------------------------------------------
+
+
+class Person:
+    """Someone with a browser and an AI app, over a real connection."""
+
+    accounts = iter(range(9000, 9999))
+
+    def __init__(self, base: str, vendor: FakeVendor, name: str) -> None:
+        self.base, self.vendor, self.account = base, vendor, next(self.accounts)
+        self.name, self.browser = name, Browser(base)
+        self.sign_in()
+        self.app = App(base).connect(self.browser)
+
+    def sign_in(self) -> None:
+        self.vendor.github_user = {"id": self.account, "login": self.name.lower(), "name": self.name}
+        self.browser.sign_in()
+        self.user_id = self.browser.get("/api/v1/auth/me").json()["user"]["user_id"]
+
+    def call(self, tool: str, arguments: dict | None = None, chat: str = "one") -> dict:
+        response = self.app.http.post(
+            "/mcp", headers={"Authorization": f"Bearer {self.app.access}", "Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                  "params": {"name": tool, "arguments": arguments or {}, "_meta": {"openai/session": chat}}})
+        assert response.status_code == 200, response.text
+        return response.json()["result"]
+
+    def plan(self, trip_id: str, text: str) -> None:
+        """A trip made by talking: a message, a request, a saved plan and one more draft."""
+        def tool(name: str, arguments: dict) -> dict:
+            result = self.call(name, arguments, chat=trip_id)
+            assert not result.get("isError"), result
+            return result["structuredContent"]
+
+        turn = tool("turn", {"trip": trip_id, "text": text, "record": {"items": [
+            {"text": text, "kind": "preference", "strength": "preference", "scope": "trip", "quote": text}]}})
+        plan = plan_of(trip_id, trip_id.title(), text=text)
+        draft = tool("propose", {"ctx_id": turn["ctx_id"], "base_version": turn["base_version"], "plan": plan})
+        tool("commit", {"draft_id": draft["draft_id"], "accept_unverified": True})
+        turn = tool("turn", {"text": f"{text}, please"})
+        tool("propose", {"ctx_id": turn["ctx_id"], "base_version": turn["base_version"], "plan": plan_of(trip_id, trip_id.title(), text=f"{text} twice")})
+        for _ in range(2):  # one reply waits, one is approved
+            reply = self.browser.post(f"/api/v1/copy-bridge/{trip_id}/import", json={"raw_text": f"- {text}"})
+            assert reply.status_code == 201, reply.text
+        assert self.browser.post(f"/api/v1/copy-bridge/{trip_id}/pending/{reply.json()['import_id']}/review",
+                                 json={"decision": "approve"}).status_code == 200
+
+    def trips(self) -> set[str]:
+        return {trip["trip_id"] for trip in self.browser.get("/api/v1/trips").json()["trips"]}
+
+    def delete_trip(self, trip_id: str):
+        return press(self.browser, f"/trips/{trip_id}/delete")
+
+    def delete_account(self, words: str = "delete my account"):
+        return press(self.browser, "/account/delete", words=words)
+
+
+def press(browser, address: str, **typed):
+    """Open the page that asks, and press its button."""
+    page = browser.get(address)
+    assert page.status_code == 200, page.text
+    fields = {unescape(name): unescape(value) for name, value in re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', page.text)}
+    return browser.post(address, data={**fields, **typed})
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch, claude):  # noqa: F811
+    """(address, data directory, outside world, the running app)."""
+    vendor, telegram, directory, port = FakeVendor(), FakeTelegram(), tmp_path / "site", free_port()
+    with serve(vendor.app, free_port()) as at, serve(telegram.app, free_port()) as bot:
+        vendor.install(monkeypatch, at)
+        telegram.install(monkeypatch, bot)
+        configure(monkeypatch, directory, f"http://127.0.0.1:{port}")
+        app = build_staging_app_from_env()
+        with serve(app, port) as base:
+            yield base, directory, vendor, app
+
+
+def ledger_of(site, person: Person, trip_id: str) -> str:
+    return site[3].state.trip_workspace.index.get(person.user_id, trip_id).ledger_key
+
+
+# --- a trip ----------------------------------------------------------------------------------------------------------
+
+
+def test_a_deleted_trip_is_in_no_table_and_no_file_and_the_others_are_untouched(site, claude):  # noqa: F811
+    base, directory, vendor, _ = site
+    nora, omar = Person(base, vendor, "Nora"), Person(base, vendor, "Omar")
+    nora.plan("sea", SAID)
+    nora.plan("hills", OTHERS)
+    omar.plan("sea", OTHERS)
+    claude.script = [answer(SWIM, say=SAID)]
+    assert nora.browser.post("/api/v1/trips/sea/changes", json={"sentence": SAID}).status_code == 200
+    ledger = ledger_of(site, nora, "sea")
+    fill(directory, ledger, SAID)
+    before = holding(directory, SAID, ledger)
+    assert {"events", "versions", "items", "drafts", "canvases", "evidence", "copy_bridge_imports", "cloud_user_trips",
+            "conversation_trips", "cloud.sqlite"} <= before
+    of_omar = omar.browser.get("/api/v1/trips/sea").json()
+    kept = {who: rows_of(directory, *who) for who in ((omar.user_id, ledger_of(site, omar, "sea")), (ledger_of(site, nora, "hills"),))}
+
+    page = nora.browser.get("/trips/sea/delete").text
+    assert "Sea" in page and "cannot be undone" in page and "/trips/sea/delete" in nora.browser.get("/trips/sea").text
+    assert nora.browser.post("/trips/sea/delete", data={}).status_code == 409  # not from the page that asks
+    assert holding(directory, SAID, ledger) == before
+
+    done = nora.delete_trip("sea")
+    assert done.url.path == "/" and "The trip was deleted" in done.text and nora.trips() == {"hills"}
+    assert holding(directory, SAID, ledger) == set()
+    for who, rows in kept.items():
+        after = rows_of(directory, *who)
+        for (file, table), old in rows.items():
+            if table not in ("cloud_user_trips", "usage_days"):  # which trip was used last, and how often the site was
+                assert after[file, table] == old, table
+        assert after.keys() == rows.keys()
+    assert omar.trips() == {"sea"} and omar.browser.get("/api/v1/trips/sea").json() == of_omar
+
+    # The AI app finds what it would find if the trip had never been.
+    assert nora.browser.get("/trips/sea").status_code == nora.browser.get("/api/v1/trips/sea").status_code == 404
+    assert "sea" not in {trip["id"] for trip in nora.call("state", {"view": "trips"}, chat="new")["structuredContent"]["trips"]}
+    anew = nora.call("turn", {"trip": "sea", "text": "To the sea"}, chat="sea")["structuredContent"]
+    assert anew["base_version"] == 0 and SAID not in json.dumps(anew)
+
+
+def test_a_new_trip_of_the_same_name_is_not_the_one_an_old_page_deletes(boot):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.make("sea")
+        old = nora.browser.get("/trips/sea/delete").text
+        press(nora.browser, "/trips/sea/delete")
+        nora.make("sea", requirements=[OTHERS])
+        fields = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', old))
+        again = nora.browser.post("/trips/sea/delete", data=fields)
+        assert again.status_code == 409 and "another trip has taken this name" in unescape(again.text)
+        assert OTHERS in nora.requests_of("sea")
+
+
+def test_the_first_trip_can_be_deleted_and_started_again_also_after_a_restart(boot, tmp_path):  # noqa: F811
+    for round_ in range(2):
+        with boot() as client:
+            nora = Traveler(client, "nora")
+            for text in (SAID, OTHERS):
+                nora.save(nora.call("turn", {"text": text}), plan_of("sea", "Sea", text=text))
+                if text == SAID:
+                    assert press(nora.browser, "/trips/sea/delete").status_code == 200
+                    assert holding(tmp_path / "site", SAID) == set(), round_
+            assert nora.trips().keys() == {"sea"} and OTHERS in json.dumps(nora.call("state", {"view": "plan"}))
+            press(nora.browser, "/trips/sea/delete")
+
+
+# --- an account ------------------------------------------------------------------------------------------------------
+
+
+def test_a_deleted_account_is_in_no_table_and_no_file_with_everything_joined_into_it(site, claude):  # noqa: F811
+    base, directory, vendor, app = site
+    nora, omar = Person(base, vendor, "Violetta"), Person(base, vendor, "Omar")
+    omar.plan("sea", OTHERS)
+    number, phone = 77123456, Browser(base)
+    phone.post("/api/v1/auth/telegram", json={"init_data": telegram_launch(number, "Violetta Phone")})
+    joined = phone.get("/api/v1/auth/me").json()["user"]["user_id"]
+    assert phone.post("/trips/new", data={"title": "Lake", "start": "2030-05-01", "end": "2030-05-02", "requirements": SAID}).status_code == 200
+    from_phone = App(base, "Phone App").connect(phone)
+    nora.plan("sea", SAID)
+    # Nora typed in a code of Omar's that he never confirmed, joined her two accounts, and has one more code waiting.
+    omars = "".join(re.search(r'class="code">(\w{4}) (\w{4})<', omar.browser.post("/auth/link/new", data={"to": "telegram"}).text).groups())
+    phone.post("/auth/link", data={"code": omars, "act": "claim"})
+    code = "".join(re.search(r'class="code">(\w{4}) (\w{4})<', nora.browser.post("/auth/link/new", data={"to": "telegram"}).text).groups())
+    phone.post("/auth/link", data={"code": code, "act": "claim"})
+    nora.browser.post("/auth/link", data={"code": code, "act": "confirm"})
+    nora.browser.post("/auth/link/new", data={"to": "wechat"})
+    assert len(nora.trips()) == 2 and "sea" in nora.trips()
+    claude.script = [answer(SWIM, say=SAID)]
+    assert nora.browser.post("/api/v1/trips/sea/changes", json={"sentence": SAID}).status_code == 200
+    waiting = nora.app.approved_by(nora.browser)  # allowed, and not yet collected by the app
+    own_token = app.state.cloud_auth.issue_access_token(nora.user_id, provider="telegram")
+    ledger = ledger_of(site, nora, "sea")
+    fill(directory, ledger, SAID)
+    fill(directory, f"{nora.user_id}:first-trip", SAID)  # a lookup before the first message
+
+    traces = (SAID, nora.user_id, joined, str(nora.account), str(number), "Violetta")
+    before = holding(directory, *traces)
+    assert {path.name for path in directory.glob("*.sqlite")} == before & {path.name for path in directory.iterdir()}
+    unreached = {table for _, table in tables(directory)} - before - NOBODYS.keys() - {"auth_erased_users", "erased_trips"}
+    assert not unreached, f"no row of the account in {unreached}: fill it here, or say in NOBODYS why it names nobody"
+    kept = rows_of(directory, omar.user_id, OTHERS)
+
+    page = nora.browser.get("/account/delete").text
+    assert all(name in page for name in ("Sea", "Lake", "GitHub", "Telegram", "Chat App", "Phone App", "cannot be undone"))
+    assert "/account/delete" in nora.browser.get("/").text
+    assert nora.delete_account("yes").status_code == 409 and len(nora.trips()) == 2
+
+    done = nora.delete_account(" Delete my  account")
+    assert done.url.path == "/account/deleted" and "Your account was deleted" in done.text
+    assert holding(directory, *traces) == set()
+    after = rows_of(directory, omar.user_id, OTHERS)
+    code_of_omar = after["identities.sqlite", "auth_link_codes"][0]
+    assert code_of_omar[:5] == kept["identities.sqlite", "auth_link_codes"][0][:5] and code_of_omar[5:] == (None, None)
+    for key in ("identities.sqlite", "auth_link_codes"), ("usage.sqlite", "usage_days"):
+        after.pop(key), kept.pop(key)
+    assert after == kept
+
+    # Neither browser, no app and no token opens anything any more.
+    assert nora.browser.get("/api/v1/auth/me").status_code == phone.get("/api/v1/auth/me").status_code == 401
+    assert nora.app.reads() == from_phone.reads() == nora.app.reads(own_token) == 401
+    assert nora.app.refreshed().status_code == from_phone.refreshed().status_code == nora.app.redeem(waiting).status_code == 400
+    assert omar.app.reads() == 200 and omar.app.refreshed().status_code == 200
+
+    # The same people are strangers now, and to each other.
+    gone = nora.user_id
+    nora.sign_in()
+    phone.post("/api/v1/auth/telegram", json={"init_data": telegram_launch(number, "Violetta Phone")})
+    assert len({gone, joined, nora.user_id, phone.get("/api/v1/auth/me").json()["user"]["user_id"]}) == 4
+    assert nora.trips() == set() == {trip["trip_id"] for trip in phone.get("/api/v1/trips").json()["trips"]}
+
+
+# --- only one's own --------------------------------------------------------------------------------------------------
+
+
+def test_nobody_else_can_delete(site):
+    base, _, vendor, _ = site
+    nora, omar = Person(base, vendor, "Nora"), Person(base, vendor, "Omar")
+    nora.plan("sea", SAID)
+    trip = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', nora.browser.get("/trips/sea/delete").text))
+    account = {"account": nora.user_id, "words": "delete my account"}
+    html = {"Accept": "text/html"}
+
+    assert omar.browser.get("/trips/sea/delete").status_code == omar.browser.post("/trips/sea/delete", data=trip).status_code == 404
+    assert omar.browser.post("/account/delete", data=account).status_code == 409  # a page of hers, his session
+    stranger = Browser(base)
+    for address, fields in (("/trips/sea/delete", trip), ("/account/delete", account)):
+        assert stranger.post(address, data=fields).url.path == "/auth/login"
+        for origin in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Origin": base, "Sec-Fetch-Site": "cross-site"}):
+            assert nora.browser.post(address, data=fields, headers={**html, **origin}).status_code == 403
+        silent = nora.browser.build_request("POST", address, data=fields)
+        silent.headers["Origin"] = ""
+        assert nora.browser.send(silent).status_code == 403
+        for browser in (nora.app.http, nora.browser):  # an app with its token, also with her cookies beside it
+            refused = browser.post(address, data=fields, headers={"Authorization": f"Bearer {nora.app.access}"})
+            assert refused.status_code == 403 and refused.json()["error"] == "account_session_required"
+        nora.browser.get(address)  # a link that is merely opened
+    assert "delete" not in json.dumps([tool["name"] for tool in nora.app.http.post(
+        "/mcp", headers={"Authorization": f"Bearer {nora.app.access}", "Accept": "application/json, text/event-stream"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).json()["result"]["tools"]])
+    assert nora.trips() == {"sea"} and nora.app.reads() == 200
+
+
+# --- what is still running -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("what", ["trip", "account"])
+def test_work_under_way_writes_nothing_back(boot, tmp_path, claude, what):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.save(nora.call("turn", {"text": SAID}), plan_of("sea", "Sea", text=SAID))
+        workspace, auth = client.app.state.trip_workspace, client.app.state.cloud_auth
+        record = workspace.index.get(nora.user_id, "sea")
+        at_work, go_on = threading.Event(), threading.Event()
+
+        def lookup(owner: str, payload: dict) -> dict:
+            at_work.set()
+            assert go_on.wait(20)
+            workspace.store.put("evidence", owner, {"id": "E-late", "text": SAID})
+            return {"text": SAID}
+
+        def model() -> dict:
+            press(nora.browser, "/trips/sea/delete") if what == "trip" else press(nora.browser, "/account/delete", words="delete my account")
+            return answer(SWIM, say=SAID)
+
+        workspace.service.jobs.handlers["slow"] = lookup
+        workspace.service.jobs.enqueue(record.ledger_key, "slow", {"text": SAID}, 1, "k")
+        assert at_work.wait(20)
+        claude.script = [model]
+        asked = nora.browser.post("/api/v1/trips/sea/changes", json={"sentence": SAID})  # deleted while the model answers
+        assert asked.status_code == 404, asked.text
+        go_on.set()
+        deadline = time.monotonic() + 20
+        while workspace.service.jobs.active and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.5)
+
+        workspace.index.settle(nora.user_id, "late", record)  # a tool call that had already found its trip
+        with pytest.raises(ValueError, match="deleted"):
+            workspace.service.turn(record.ledger_key, SAID)
+        words = [SAID, record.ledger_key]
+        if what == "account":
+            words.append(nora.user_id)
+            with pytest.raises(ValueError, match="deleted"):
+                workspace.index.open(nora.user_id, "late")
+            assert auth.get_user(nora.user_id) is None
+        assert holding(tmp_path / "site", *words) == set()
+
+
+# --- the power goes out ----------------------------------------------------------------------------------------------
+
+
+class PowerCut(sqlite3.OperationalError):
+    pass
+
+
+class Power:
+    """Counts the statements that write, and fails from the chosen one on, as if the machine had stopped there."""
+
+    def __init__(self) -> None:
+        self.left: int | None = None
+        self.used = 0
+
+    def spend(self, sql: str) -> None:
+        if self.left is not None and sql.split(None, 1)[0].upper() not in ("SELECT",):
+            if self.used >= self.left:
+                raise PowerCut("no power")
+            self.used += 1
+
+
+def powered(power: Power, opened: list) -> object:
+    class Cursor(sqlite3.Cursor):
+        def execute(self, sql, *args):
+            power.spend(sql)
+            return super().execute(sql, *args)
+
+        def executemany(self, sql, *args):
+            power.spend(sql)
+            return super().executemany(sql, *args)
+
+    class Connection(sqlite3.Connection):
+        def cursor(self, factory=Cursor):
+            return super().cursor(factory)
+
+        def execute(self, sql, *args):
+            return self.cursor().execute(sql, *args)
+
+        def executemany(self, sql, *args):
+            return self.cursor().executemany(sql, *args)
+
+        def commit(self):
+            power.spend("COMMIT")
+            super().commit()
+
+    real = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        opened.append(real(*args, **{**kwargs, "factory": Connection}))
+        return opened[-1]
+
+    return connect
+
+
+@pytest.mark.parametrize("what", ["trip", "account"])
+def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monkeypatch, what):  # noqa: F811
+    ready = tmp_path / "site"
+    with boot() as client:
+        nora, omar = Traveler(client, "violetta"), Traveler(client, "omar")
+        for who, text in ((nora, SAID), (omar, OTHERS)):
+            who.save(who.call("turn", {"text": text}), plan_of("sea", "Sea", text=text))
+            who.make("hills", requirements=[text])
+            assert who.browser.post("/api/v1/copy-bridge/sea/import", json={"raw_text": f"- {text}"}).status_code == 201
+        ledger = client.app.state.trip_workspace.index.get(nora.user_id, "sea").ledger_key
+        cookies = dict(nora.browser.cookies)
+    untouched = tables(ready)
+    of_omar = rows_of(ready, omar.user_id, OTHERS)
+    words = [ledger] if what == "trip" else [SAID, nora.user_id, "violetta", "Violetta"]
+    address, typed = ("/trips/sea/delete", {}) if what == "trip" else ("/account/delete", {"words": "delete my account"})
+    step, outcomes = 0, []
+    while True:
+        directory = tmp_path / f"{what}-{step}"
+        shutil.copytree(ready, directory)
+        monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(directory))
+        power, opened = Power(), []
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", powered(power, opened))
+            client = boot()
+            client.__enter__()
+            client.app.state.trip_workspace.service.jobs.stop()  # its own writes would move the count
+            client.cookies.update(cookies)
+            page = client.get(address, headers={"Origin": ORIGIN})
+            fields = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', page.text))
+            power.left = step
+            try:
+                client.post(address, data={**fields, **typed}, headers={"Origin": ORIGIN}, follow_redirects=False)
+            except PowerCut:
+                pass
+            complete = power.used < step
+            for connection in opened:
+                sqlite3.Connection.close(connection)
+        with boot() as client:  # the machine is back
+            client.cookies.update(cookies)
+            account = client.get("/api/v1/auth/me").status_code
+            left = {trip["trip_id"] for trip in client.get("/api/v1/trips").json()["trips"]} if account == 200 else set()
+        now, still = tables(directory), holding(directory, *words)
+        if still:
+            assert account == 200 and left == {"sea", "hills"}, (step, still)
+            assert {key: rows for key, rows in now.items() if key[1] != "usage_days"} == {
+                key: rows for key, rows in untouched.items() if key[1] != "usage_days"}, step
+        else:
+            assert (account, left) == ((200, {"hills"}) if what == "trip" else (401, set())), step
+        assert rows_of(directory, omar.user_id, OTHERS) == of_omar, step
+        assert not now["trips_index.sqlite", "erased_trips"] and not now["identities.sqlite", "auth_erased_users"]
+        outcomes.append(bool(still))
+        shutil.rmtree(directory)
+        if complete:
+            break
+        step += 1
+    print(what, "statements:", step, "of which left everything:", sum(outcomes))
+    assert outcomes[0] and not outcomes[-1] and outcomes == sorted(outcomes, reverse=True)

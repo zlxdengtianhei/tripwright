@@ -18,7 +18,9 @@ from tripwright.platform.model_router import (
     ModelResponse,
     ModelRouter,
     ProviderError,
+    RedisSpendBackend,
     SpendLedger,
+    SqliteSpendBackend,
 )
 
 
@@ -420,3 +422,38 @@ def test_r2_byok_ssrf_encoded_ips_cgnat_and_extra_headers_redaction():
     assert "***redacted***" in str(exc_info.value)
 
 
+
+
+class FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def incrbyfloat(self, key, amount):
+        self.values[key] = float(self.values.get(key, 0)) + amount
+        return self.values[key]
+
+    def scan_iter(self, match):
+        return (key for key in list(self.values) if key.startswith(match.removesuffix("*")))
+
+    def delete(self, key):
+        del self.values[key]
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite", "redis"])
+def test_what_a_deleted_account_used_is_forgotten_and_its_last_answer_is_not_written_down(tmp_path, kind):
+    backend = {"memory": MemorySpendBackend, "sqlite": lambda: SqliteSpendBackend(tmp_path / "spend.sqlite"),
+               "redis": lambda: RedisSpendBackend(FakeRedis())}[kind]()
+    ledger = SpendLedger(backend, user_daily_asks=1)
+    for user in ("usr_a", "usr_ab"):
+        ledger.take_ask(user)
+        ledger.check_and_reserve(user, 0.5)
+    ledger.erase("usr_a")
+    ledger.settle("usr_a", 0.5, 0.2)
+    ledger.give_back_ask("usr_a")
+    day = ledger.keys("usr_a")[0].rsplit(":", 1)[1]
+    assert [backend.get(f"user:usr_a:{what}:{day}") for what in ("cost", "asks")] == [0, 0]
+    assert [backend.get(f"user:usr_ab:{what}:{day}") for what in ("cost", "asks")] == [0.5, 1]
+    assert backend.get(f"site:cost:{day}") == pytest.approx(0.7)
