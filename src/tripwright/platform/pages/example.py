@@ -15,7 +15,7 @@ _DAYS = [
         ("a3", "18:30", "estimated", ("小橡树餐馆，素食可点", "Little Oak restaurant, with vegetarian dishes"), None),
     ]),
     ("2027-02-11", ("抱石，下午休息", "Bouldering, then a free afternoon"), [
-        ("b1", "10:00", "estimated", ("河湾抱石馆，租鞋", "Riverbend bouldering gym; rent shoes there"), ("周四 9:00 开门，已在官网核过", "Opens at 9:00 on Thursdays, checked on its website")),
+        ("b1", "10:00", "estimated", ("河湾抱石馆，租鞋", "Riverbend bouldering gym; rent shoes there"), ("你说过这里周四 9:00 开门", "You said it opens at 9:00 on Thursdays")),
         ("b2", "13:00", "estimated", ("回住处，下午不排", "Back to the room; nothing planned this afternoon"), None),
         ("b3", "19:30", "fixed", ("玻璃厅音乐会", "Concert at the Glass Hall"), ("已订票，提前 20 分钟到", "Ticket booked; be there 20 minutes early")),
     ]),

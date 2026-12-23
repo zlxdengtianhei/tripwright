@@ -198,7 +198,8 @@ def test_public_pages_and_passcode(client):
     for marker in ("Stuhleck", "Semmering", "市区抱石", "localStorage", "data-reset-all", "未核估算"):
         assert marker in budget.text
     assert "eval(" not in budget.text
-    for page in (landing, budget):
+    assert "<script>" not in landing.text
+    for page in (client.get("/connect"), budget):
         scripts = re.findall(r"<script>(.*?)</script>", page.text, re.S)
         assert scripts
         for script in scripts:

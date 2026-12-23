@@ -33,6 +33,7 @@ from tripwright.genui.compiler import CanvasGuardError, CompiledPage, compile_pa
 from tripwright.genui.directives import parse_markdown_directives
 from tripwright.guidance import GuidanceRouter, TopicTracker
 from tripwright.platform import pages
+from tripwright.platform.body_limit import BodyLimitMiddleware
 from tripwright.platform.db_monitor import DatabaseMonitor
 from tripwright.platform.erasure import Erasure
 from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
@@ -655,6 +656,9 @@ def build_cloud_routes(
     limiter = rate_limiter or InMemoryRateLimiter()
     quota = Quota(limiter)
     mcp_url = auth_service.oauth_config.normalized_resource
+    # a model answers sentences on the page of a trip
+    asks_model = (trip_workspace is not None and model_router is not None
+                  and any(p.configured() for p in model_router.providers.values()))
 
     def limited(endpoint, limit=60):
         @wraps(endpoint)
@@ -747,7 +751,7 @@ def build_cloud_routes(
             usage.note_visit(request.query_params.get("ref"))
         demos = [("/t/" + page.slug, page.title) for page in published()]
         demos += [("/t/" + page.slug, page.title) for page in catalog.values() if _needs_passcode(page, link_registry)]
-        return public_page(pages.render_home(frame(request), mcp_url=mcp_url, demos=demos))
+        return public_page(pages.render_home(frame(request), one_sentence=asks_model, demos=demos))
 
     def about(request: Request, render: Callable[..., str], **values) -> HTMLResponse:
         """A page about the site. Once it carries a person's name it is theirs: not stored, not listed."""
@@ -755,6 +759,8 @@ def build_cloud_routes(
         return (private_page if name else public_page)(render(frame(request, user_name=name), **values))
 
     async def example(request):
+        if usage is not None and request.query_params.get("ref"):  # a post may link straight here
+            usage.note_visit(request.query_params["ref"])
         return about(request, pages.render_example)
 
     async def connect(request):
@@ -1230,7 +1236,6 @@ def build_cloud_routes(
         Route("/api/v1/auth/magic/start", limited(magic_start, 5), methods=["POST"]),
         Route("/api/v1/auth/magic/verify", limited(magic_verify, 10), methods=["POST"]),
         Route("/api/v1/canvases", limited(canvases)),
-        Route("/api/v1/canvases/compile", limited(compile_preview, 15), methods=["POST"]),
         Route("/api/v1/canvases/{slug:str}", limited(canvas_detail)),
         Route("/api/v1/guidance/inspect", limited(inspect_guidance)),
         Route("/api/v1/copy-bridge/{trip_id:str}/export", limited(bridge_export), methods=["GET", "POST"]),
@@ -1245,6 +1250,7 @@ def build_cloud_routes(
     if not require_login:  # the demonstration: guests get a token without signing in
         routes += [
             Route("/api/v1/chat/preview", limited(chat_preview, 10), methods=["POST"]),
+            Route("/api/v1/canvases/compile", limited(compile_preview, 15), methods=["POST"]),
             Route("/api/v1/auth/anonymous", limited(auth_anonymous, 20), methods=["POST"]),
             Route("/api/v1/auth/merge", limited(auth_merge_anonymous, 20), methods=["POST"]),
         ]
@@ -1259,7 +1265,6 @@ def build_cloud_routes(
         from tripwright.platform.trip_changes import TripChanges
         from tripwright.platform.trip_workspace import WorkspaceError
 
-        asks_model = model_router is not None and any(p.configured() for p in model_router.providers.values())
         changes = TripChanges(trip_workspace, model_router) if asks_model else None
         if erasure is not None and changes is not None:
             erasure.on_trip_gone.append(changes.drop)
@@ -1633,8 +1638,8 @@ def create_cloud_app(
         view = pages.Frame(negotiate(request), can_sign_in=oauth_login is not None)
         return private_page(pages.render_error(view, 500), 500)
 
-    app = Starlette(routes=routes, lifespan=lifespan, exception_handlers={404: not_found, 500: broken},
-                    middleware=[Middleware(LanguageMiddleware)])
+    app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(BodyLimitMiddleware), Middleware(LanguageMiddleware)],
+                    exception_handlers={404: not_found, 500: broken})
     app.state.storage_port = storage_port
     app.state.rate_limiter = limiter
     app.state.canvas_catalog = catalog

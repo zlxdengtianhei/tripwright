@@ -187,6 +187,8 @@ TURN_DESCRIPTION = (
     "source.event='this'; request_id optional.")
 
 request_user: ContextVar[str | None] = ContextVar("tripwright_user", default=None)
+# Set by an app in front of this server when a call cannot be carried out as sent: what the model should do instead.
+call_refused: ContextVar[str | None] = ContextVar("tripwright_refused", default=None)
 log = logging.getLogger("tripwright.tools")
 
 
@@ -335,6 +337,8 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
     server = MCPServer("tripwright", title="TripWright", version=version("tripwright"), instructions=server_instructions(), lifespan=lifespan)
 
     def identity() -> str:
+        if (reason := call_refused.get()) is not None:
+            raise ToolError(reason)
         owner = request_user.get() or local_user
         if not owner:
             raise ValueError("Authenticated identity required")

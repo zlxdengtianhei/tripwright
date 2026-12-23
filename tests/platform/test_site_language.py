@@ -115,11 +115,13 @@ def test_search_engines_may_list_only_the_pages_about_the_site(app):
 def test_visits_sign_ins_and_site_use_are_counted(app, tmp_path):
     with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN}) as client:
         client.get("/?ref=share")
+        client.get("/example?ref=v2ex")  # a post may link straight to the example
+        client.get("/example")
         sign_in(client)
         client.get("/")
         counted = sqlite3.connect(tmp_path / "usage.sqlite").execute("SELECT action, account, times FROM usage_days").fetchall()
         user = client.get("/api/v1/auth/me", headers={"Accept": "application/json"}).json()["user"]["user_id"]
-    assert sorted(counted) == [("sign_in", user, 1), ("visit", "", 1), ("visit:share", "", 1), ("web", user, 1)]
+    assert sorted(counted) == [("sign_in", user, 1), ("visit", "", 2), ("visit:share", "", 1), ("visit:v2ex", "", 1), ("web", user, 1)]
 
 
 def test_programs_still_get_json_errors(app):
