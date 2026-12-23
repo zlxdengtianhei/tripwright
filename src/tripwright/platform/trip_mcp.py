@@ -28,6 +28,7 @@ from tripwright.platform.auth import TokenClaims
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers
 from tripwright.platform.trip_engine import TravelerTrips
 from tripwright.platform.trip_index import FIRST_TRIP, TRIP_ID, NameTaken, TripRecord
+from tripwright.platform.usage import AI_APP, UsageLog
 
 READ_ONLY_TOOLS = ("state", "explain")
 SESSION_HEADER = "mcp-session-id"
@@ -108,7 +109,7 @@ class TripOfCall:
         return record
 
 
-def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService) -> ASGIApp:
+def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, *, usage: UsageLog | None = None) -> ASGIApp:
     transport = create_server(service, local_user=None, manage_jobs=False).streamable_http_app(
         stateless_http=True,
         json_response=True,
@@ -157,6 +158,8 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService) 
             if tool not in READ_ONLY_TOOLS and "trip:write" not in claims.scopes:
                 _, err = oauth_login.authenticate_bearer(request, required_scopes=("trip:read", "trip:write"))
                 return await err(scope, receive, send)
+            if usage is not None:
+                usage.note(AI_APP, claims.user_id)
             ledger, opened = await run_in_threadpool(
                 trip_of_call, claims.user_id, tool, arguments, conversations(claims, request, meta), pinned)
             token = request_user.set(ledger)

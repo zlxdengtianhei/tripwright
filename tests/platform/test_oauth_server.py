@@ -371,7 +371,6 @@ def test_code_is_useless_to_another_app_and_app_token_cannot_change_the_account(
     assert httpx.get(f"{base}/api/v1/trips", headers=bearer).status_code == 200
     for path, body in (("link-code", {}), ("link-claim", {"code": "ABCD2345"}), ("merge", {"anon_user_id": "anon_x"})):
         assert httpx.post(f"{base}/api/v1/auth/{path}", headers=bearer, json=body).status_code == 403
-    assert httpx.post(f"{base}/api/v1/auth/mcp-token", headers=bearer).status_code == 401
 
 
 def test_second_sign_in_can_be_added_but_never_taken_from_another_account(site):

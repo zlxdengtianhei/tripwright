@@ -4,7 +4,7 @@
 
 **English.** TripWright uses Transitous for transport, Open-Meteo for weather, and Nominatim for geocoding. Transport results are timetable-based unless a leg is explicitly marked as live. Coverage and validity checks are partial, not worldwide guarantees. Where Transitous has no data or no real time for a region, a deployment can run its own MOTIS with that region's GTFS and GTFS-RT ([transit-sources.md](transit-sources.md)); Wiener Linien and VAO adapters are not implemented. Provider terms apply independently of the project's MIT license. For fares the service has no price source of its own: `query(kind="links")` builds prefilled search links without any network call (Skyscanner and Google Flights; Omio and FlixBus for trains and buses between the European cities in `render/ground_cities.yaml`; Booking.com, Airbnb, Hostelworld and Vio for stays), and a price the app found is recorded with the time it was found and counts as current for 12 hours. Official fare connectors (Kiwi.com, trivago, lastminute.com, Skiplagged and others) are added to the AI app, not to the service, which never calls them; which ones to add depends on the app ([fare connectors](#比价连接器按运行环境推荐)). What each kind of app can do, and what a deployment of the service cannot do, is in [What each app can do](#各运行环境能做什么).
 
-MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源；未设置时是虚构数据。命令行 `tripwright query` 默认选择 `live`。所有结果都应保留来源与是否虚构的说明。
+自己运行的 MCP 服务只有设置 `TRIPWRIGHT_PROVIDERS=live` 才使用这些真实来源；未设置时是虚构数据。多人网站反过来：不设置就用真实来源，`synthetic` 只供演示。命令行 `tripwright query` 默认选择 `live`。所有结果都应保留来源与是否虚构的说明。
 
 ## Transitous：交通时刻表
 

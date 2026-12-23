@@ -19,6 +19,7 @@ from test_oauth_server import configure, connect_ai_app
 
 from tripwright.platform.cloud_server import build_staging_app_from_env
 from tripwright.platform.typed_requests import strength
+from tripwright.platform.usage import AI_APP, UsageLog
 from tripwright.providers.base import Place, Sourced
 
 ORIGIN = "http://127.0.0.1:18791"
@@ -306,6 +307,13 @@ def test_lookups_use_real_sources_unless_the_operator_asks_for_the_demo(boot, mo
     monkeypatch.delenv("TRIPWRIGHT_PROVIDERS")
     with boot() as site:
         assert site.app.state.trip_workspace.service.query_router.mode == "live"
+
+
+def test_people_who_only_talk_to_an_ai_app_are_counted_too(site, tmp_path):
+    for name in ("nora", "omar"):
+        Traveler(site, name).call("state", {"view": "trips"})
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert UsageLog(tmp_path / "site" / "usage.sqlite").people(today, today, AI_APP) == 2
 
 
 # --- one person, two sign-ins ----------------------------------------------------------------------------------------

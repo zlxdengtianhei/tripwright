@@ -13,10 +13,10 @@ from tripwright.platform.pages.access import (
 )
 from tripwright.platform.pages.layout import Frame
 from tripwright.platform.pages.trips import render_dashboard, render_example, render_private_overview, render_trip
-from tripwright.platform.pages.visitor import render_connect, render_home
+from tripwright.platform.pages.visitor import render_connect, render_home, render_privacy
 
 __all__ = [
     "Frame",
     "render_connect", "render_consent", "render_dashboard", "render_error", "render_example", "render_home",
-    "render_login", "render_private_overview", "render_share_passcode", "render_site_passcode", "render_trip",
+    "render_login", "render_privacy", "render_private_overview", "render_share_passcode", "render_site_passcode", "render_trip",
 ]

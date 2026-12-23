@@ -39,6 +39,7 @@ from tripwright.platform.identity_providers import (
     pkce_challenge,
 )
 from tripwright.platform.locale import LANGUAGES, negotiate
+from tripwright.platform.usage import SIGN_IN, UsageLog
 
 SESSION_COOKIE_NAME = "tw_session"
 BROWSER_COOKIE_NAME = "tw_signin"
@@ -208,8 +209,10 @@ class OAuthLoginService:
         enable_local_test_auth: bool = False,
         clock: Callable[[], float] | None = None,
         revocation_store: Any | None = None,
+        usage: UsageLog | None = None,
     ) -> None:
         self.auth = auth
+        self._usage = usage
         self.origin = origin.rstrip("/")
         # The public address decides, not request headers: behind a tunnel the app itself only sees http.
         self.secure_cookies = self.origin.startswith("https://")
@@ -287,6 +290,8 @@ class OAuthLoginService:
         cookie, _ = self.cookies.issue(
             user_id=user.user_id, provider=account.provider, scopes=self.auth.oauth_config.scopes_supported,
         )
+        if self._usage is not None:
+            self._usage.note(SIGN_IN, user.user_id)
         return cookie
 
     def browser_session(self, request: Request) -> TokenClaims | None:
@@ -477,32 +482,10 @@ def build_browser_auth_routes(service: OAuthLoginService, *, limited: Callable[.
             headers=private_headers(),
         )
 
-    async def issue_mcp_token(request: Request) -> Response:
-        claims = service.browser_session(request)
-        if claims is None:
-            return JSONResponse({"error": "login_required"}, status_code=401, headers=private_headers())
-        token = service.auth.issue_access_token(
-            claims.user_id,
-            provider=claims.provider,
-            scopes=claims.scopes,
-        )
-        return JSONResponse(
-            {
-                "access_token": token,
-                "token_type": "Bearer",
-                "expires_in": service.auth.token_ttl_s,
-                "resource": service.auth.oauth_config.normalized_resource,
-                "scopes": list(claims.scopes),
-            },
-            status_code=200,
-            headers=private_headers(),
-        )
-
     return [
         Route("/auth/login", login_page, methods=["GET"]),
         Route("/auth/oauth/{provider:str}/start", limited(oauth_start), methods=["GET", "POST"]),
         Route("/auth/oauth/{provider:str}/callback", limited(oauth_callback), methods=["GET"]),
         Route("/auth/logout", logout, methods=["POST"]),
         Route("/api/v1/auth/me", auth_me, methods=["GET"]),
-        Route("/api/v1/auth/mcp-token", issue_mcp_token, methods=["POST"]),
     ]

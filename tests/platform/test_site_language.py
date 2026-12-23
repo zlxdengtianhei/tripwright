@@ -1,7 +1,9 @@
 """Every server-rendered page speaks the visitor's language, and one switch holds on all of them."""
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 
 import pytest
 from starlette.testclient import TestClient
@@ -51,7 +53,7 @@ def sign_in(client: TestClient) -> None:
 
 @pytest.mark.parametrize("accept,lang", BROWSERS)
 def test_every_page_follows_the_browser_and_one_switch_holds(app, accept, lang):
-    visitor_pages = {"/": 200, "/example": 200, "/connect": 200, "/auth/login": 200, "/no-such-page": 404}
+    visitor_pages = {"/": 200, "/example": 200, "/connect": 200, "/privacy": 200, "/auth/login": 200, "/no-such-page": 404}
     with TestClient(app, base_url=ORIGIN, headers={**HTML, "Accept-Language": accept}) as client:
         for path, status in visitor_pages.items():
             response = client.get(path)
@@ -96,6 +98,28 @@ def test_switch_never_links_to_another_host(app):
     with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
         page = client.get("//evil.example/x").text
     assert not re.search(r'href="(//|https?://)evil', page)
+
+
+def test_search_engines_may_list_only_the_pages_about_the_site(app):
+    with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
+        for path in ("/", "/example", "/connect", "/privacy"):
+            assert "x-robots-tag" not in client.get(path).headers, path
+        assert "noindex" in client.get("/auth/login").headers["x-robots-tag"]
+        sign_in(client)
+        trip = client.post("/trips/new", data={"title": "Vienna", "start": "2027-02-10", "end": "2027-02-12"})
+        views = re.findall(r'href="(/t/[^"]+)"', trip.text)
+        for path in ("/", "/example", "/connect", "/privacy", trip.url.path, *views, "/no-such-page"):
+            assert "noindex" in client.get(path).headers["x-robots-tag"], path
+
+
+def test_visits_sign_ins_and_site_use_are_counted(app, tmp_path):
+    with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
+        client.get("/?ref=share")
+        sign_in(client)
+        client.get("/")
+        counted = sqlite3.connect(tmp_path / "usage.sqlite").execute("SELECT action, account, times FROM usage_days").fetchall()
+        user = client.get("/api/v1/auth/me", headers={"Accept": "application/json"}).json()["user"]["user_id"]
+    assert sorted(counted) == [("sign_in", user, 1), ("visit", "", 1), ("visit:share", "", 1), ("web", user, 1)]
 
 
 def test_programs_still_get_json_errors(app):
@@ -148,3 +172,34 @@ def test_change_a_trip_on_its_page(app):
         block = re.search(r'<select name="remove_block".*?<option value="([^"]+)"', page, re.S).group(1)
         page = client.post(edit, data={"remove_block": block}).text
         assert 'class="stops"' not in page and "Dinner needs vegetarian options" in page
+
+
+@pytest.mark.parametrize("accept,lang", BROWSERS[:2])
+def test_a_trip_holds_only_what_the_traveler_wrote(app, accept, lang):
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Accept-Language": accept}) as client:
+        sign_in(client)
+        trip = client.post("/trips/new", data={"title": "Vienna", "start": "2027-02-10", "end": "2027-02-11",
+                                               "requirements": "No early starts\n\nOne free afternoon"}).url.path
+        detail = client.get(f"/api/v1{trip}").json()
+        plan = detail["plan"]
+        assert [day["title"] for day in plan["days"]] == ["2027-02-10", "2027-02-11"]
+        assert not [block for day in plan["days"] for option in day["plans"] for track in option["tracks"] for block in track["blocks"]]
+        assert bool(HAN.search(json.dumps(plan, ensure_ascii=False))) == (lang == "zh")
+        for want in ("No early starts", "One free afternoon"):
+            assert want in client.get(trip).text
+
+
+@pytest.mark.parametrize("accept,lang", BROWSERS[:2])
+def test_an_edit_keeps_the_words_and_claims_no_ai(app, accept, lang):
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Accept-Language": accept}) as client:
+        sign_in(client)
+        trip = client.post("/trips/new", data={"title": "Vienna", "start": "2027-02-10", "end": "2027-02-11"}).url.path
+        client.post(f"{trip}/ai-edit", data={"day_date": "2027-02-11", "block_start": "10:00", "add_block_text": "Climb, then ski page"})
+        detail = client.get(f"/api/v1{trip}").json()
+        blocks = [block for day in detail["plan"]["days"] for option in day["plans"] for track in option["tracks"] for block in track["blocks"]]
+        assert [(block["start"], block["text"]) for block in blocks] == [("10:00", "Climb, then ski page")]
+        assert not re.search(r"\bAI\b", json.dumps(detail["plan"], ensure_ascii=False))
+        views = re.findall(r'href="(/t/[^"]+)"', client.get(trip).text)
+        assert len(views) == 2  # No page was made up from a word in the sentence.
+        for view in views:
+            assert "AI 调整" not in client.get(view).text and "AI 建议" not in client.get(view).text

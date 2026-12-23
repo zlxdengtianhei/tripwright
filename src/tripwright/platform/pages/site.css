@@ -51,9 +51,9 @@ pre.line{margin:var(--step-2) 0;padding:var(--step-3);background:var(--paper);bo
 
 /* forms */
 .fields{display:grid;gap:var(--step-4);margin:0}
-.fields .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--step-4)}
-.fields label{display:grid;gap:var(--step-1);font-size:var(--body-size);font-weight:var(--heading-3-weight)}
-input,select,textarea{width:100%;min-height:44px;padding:var(--step-2) var(--step-3);border:1px solid var(--ink-2);border-radius:var(--r-panel);background:var(--paper);color:var(--ink);font-family:var(--body-day-font);font-size:var(--body-day-size)}
+.fields .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:var(--step-4)}
+.fields label{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--step-1);font-size:var(--body-size);font-weight:var(--heading-3-weight)}
+input,select,textarea{width:100%;min-width:0;min-height:44px;padding:var(--step-2) var(--step-3);border:1px solid var(--ink-2);border-radius:var(--r-panel);background:var(--paper);color:var(--ink);font-family:var(--body-day-font);font-size:var(--body-day-size)}
 textarea{resize:vertical}
 ::placeholder{color:var(--ink-2);opacity:1}
 .alert{margin:var(--step-4) 0;padding:var(--step-3) var(--step-4);background:var(--paper);border:2px solid var(--struck);border-radius:var(--r-panel)}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { LangContext, detectLang, pickBi, saveLang, type Lang } from './i18n'
 import { getInitialSlug } from './hostAdapter'
 import { loadCanvas, loadCanvases } from './api'
@@ -130,20 +130,30 @@ function Loading({ t }: { t: (zh: string, en: string) => string }) {
   return <p className="muted">{t('正在打开…', 'Loading…')}</p>
 }
 
-function CanvasView({ ir, tripId }: { ir: Canvas; tripId: string }) {
+export function CanvasView({ ir, tripId }: { ir: Canvas; tripId: string }) {
   const elements = ir.elements as Record<string, { type: string; props: Canvas; children?: string[] }>
   const root = elements?.[String(ir.root ?? 'root')]
   const blocks = (root?.children ?? []).map(id => elements[id]).filter(Boolean)
   const props = (type: string) => blocks.find(block => block.type === type)?.props
   const ledger = (ir.state as { _ledger?: { evidence?: Record<string, EvidenceEntry> } })?._ledger
   const evidence = ledger?.evidence ?? {}
-  if (props('TripCostWorkbench') || props('BudgetWorkbench')) return <BudgetView ir={ir} tripId={tripId} />
+  const views: Record<string, React.ReactNode> = {}
+  const budget = ['TripCostWorkbench', 'BudgetWorkbench'].find(props)
+  if (budget) views[budget] = <BudgetView ir={ir} tripId={tripId} />
   const spots = props('SpotCardGrid')
-  if (spots) return <BoulderingView cards={irCardsToGymCards(spots)} evidence={evidence}
+  if (spots) views.SpotCardGrid = <BoulderingView cards={irCardsToGymCards(spots)} evidence={evidence}
     title={ir.title} summary={ir.summary} />
   const graph = props('EvidenceGraphView')?.graph
-  if (graph) return <EvidenceGraphView graph={graph as React.ComponentProps<typeof EvidenceGraphView>['graph']} />
-  return <TopicDocView ir={ir} blocks={blocks as TopicBlock[]} />
+  if (graph) views.EvidenceGraphView = <EvidenceGraphView graph={graph as React.ComponentProps<typeof EvidenceGraphView>['graph']} />
+  // A page may hold more than its main view: whatever is not drawn above still has to be read.
+  const rest = blocks.filter(({ type }) => !(type in views)) as TopicBlock[]
+  const drawn = Object.entries(views)
+  return (
+    <>
+      {drawn.map(([type, view]) => <Fragment key={type}>{view}</Fragment>)}
+      {rest.length || !drawn.length ? <TopicDocView ir={ir} blocks={rest} heading={!drawn.length} /> : null}
+    </>
+  )
 }
 
 type IrCard = {

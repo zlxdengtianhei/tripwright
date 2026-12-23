@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from html import escape
 
-from tripwright.platform.pages.layout import SETUP_URL, Frame, copy_line, document
+from tripwright.platform.pages.layout import ISSUES_URL, SETUP_URL, Frame, copy_line, document
 from tripwright.platform.pages.trips import example_excerpt
 
 _CLAUDE_HELP = "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp"
@@ -63,3 +63,13 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
         + f'<p class="muted small">{say("connect.source", claude=_CLAUDE_HELP, openai=_OPENAI_HELP)}</p>'
     )
     return document(frame, f'{say("connect.title")} · TripWright', body, current="/connect")
+
+
+def render_privacy(frame: Frame) -> str:
+    say = frame.say
+    parts = "".join(
+        f'<section class="part"><h2>{say(f"privacy.{part}")}</h2><p>{say(f"privacy.{part}.note", url=ISSUES_URL)}</p></section>'
+        for part in ("account", "trips", "ai", "chat", "lookup", "count", "backup", "delete")
+    )
+    return document(frame, f'{say("privacy.title")} · TripWright',
+                    f'<h1>{say("privacy.title")}</h1><p class="lede">{say("privacy.lede")}</p>{parts}', current="/privacy")

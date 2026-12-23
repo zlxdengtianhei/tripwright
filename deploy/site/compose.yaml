@@ -11,6 +11,9 @@ services:
     init: true
     env_file:
       - ${SITE_HOME:?set SITE_HOME}/site.env
+    environment:
+      # Requests arrive from the tunnel container. Trust it to name the visitor, so each visitor has their own rate limit.
+      FORWARDED_ALLOW_IPS: 172.16.0.0/12,192.168.0.0/16
     ports:
       - "127.0.0.1:${SITE_PORT:-18800}:8080"
     volumes:
@@ -33,7 +36,7 @@ services:
       options: {max-size: "10m", max-file: "3"}
 
   tunnel:
-    image: cloudflare/cloudflared:2026.12.0
+    image: cloudflare/cloudflared:2026.12.2
     container_name: tripwright-site-tunnel
     profiles: [tunnel]
     restart: unless-stopped

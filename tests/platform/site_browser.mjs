@@ -91,12 +91,20 @@ async function speaks(lang, where) {
   assert.equal(/[\u3400-\u9fff]/.test(visible), lang === 'zh', `${where}: ${visible.slice(0, 400)}`)
   assert.equal(/[\u3400-\u9fff]/.test(await read('document.title')), lang === 'zh', where + ' title')
 }
+const ESCAPED = `[...document.querySelectorAll('main form')].flatMap(form => {
+  const box = form.getBoundingClientRect()
+  const fields = [...form.querySelectorAll('input:not([type=hidden]),select,textarea,button')].map(field => [field, field.getBoundingClientRect()])
+    .filter(([, area]) => area.width)
+  return fields.filter(([field, area]) => area.right > box.right + 1 || fields.some(([other, next]) => other !== field
+    && area.left < next.left && area.right > next.left + 1 && area.top < next.bottom - 1 && next.top < area.bottom - 1)).map(([field]) => field.name)
+})`
 async function look(name) {
   for (const w of [1920, 1440, 390]) {
     await width(w)
     await sleep(80)
     const size = await read('({ content: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })')
     assert(size.content <= w, `${name} is ${size.content}px wide in a ${w}px window`)
+    assert.deepEqual(await read(ESCAPED), [], `${name} at ${w}px: a field leaves its form or covers its neighbor`)
     if (!shots) continue
     await width(w, size.height)
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' })
@@ -109,7 +117,7 @@ try {
   await width(1440)
   for (const [tag, lang] of [['zh-CN,zh;q=0.9,en;q=0.8', 'zh'], ['en-US,en;q=0.9', 'en'], ['sv-SE,sv;q=0.9', 'en']]) {
     await browserLanguage(tag)
-    for (const [path, name] of [['/', 'home'], ['/example', 'example'], ['/connect', 'connect'], ['/auth/login', 'login'], ['/no-such-page', 'missing']]) {
+    for (const [path, name] of [['/', 'home'], ['/example', 'example'], ['/connect', 'connect'], ['/privacy', 'privacy'], ['/auth/login', 'login'], ['/no-such-page', 'missing']]) {
       await open(path)
       await speaks(lang, `${tag} ${path}`)
       if (!tag.startsWith('sv')) await look(`${name}-${lang}`)
@@ -148,6 +156,9 @@ try {
   assert.match(await read('document.querySelector(".stops").innerText'), /19:30\s+Go to a concert/)
   const trip = await read('location.pathname')
   const views = await read('[...document.querySelectorAll(".views a")].map(a => a.getAttribute("href"))')
+  await read(`document.querySelectorAll('.aside details').forEach(part => { part.open = true })`)
+  await look('trip-open-en')
+  await read(`document.querySelectorAll('.aside details').forEach(part => { part.open = false })`)
   await look('trip-en')
 
   // One switch holds on every page, after a reload, and in the web app; a switch in the app holds on the site.
