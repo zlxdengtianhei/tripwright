@@ -63,7 +63,9 @@ CREDENTIAL = (
 _DOOR = (r"(?:门禁码|门禁密码|门锁密码|开门密码|密码锁|钥匙盒|door\s*code|key\s*(?:box|safe)\s*code|lock\s*box\s*code|keybox|"
          r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)")
 DOOR = (
-    re.compile(_DOOR + r"\s*(?:[:：#]?\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)\s*(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,})", re.I),
+    # after "is", letters alone count only in capitals: "is BLUE" is a code, "is sent by email" is not
+    re.compile(_DOOR + r"\s*(?:[:：#]?\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)\s*"
+                       r"(?:(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,}|(?-i:[A-Z]{3,}\b)))", re.I),
 )
 CARD = re.compile(r"(?<![\d+.,/-])(?:\d{4}[ -]){3}\d{1,7}(?![\d.,])|(?<![\d+.,/-])\d{13,19}(?![\d.,])")
 IDENTITY = (

@@ -76,7 +76,7 @@ def fill(directory: Path, ledger: str, text: str) -> None:
 class Person:
     """Someone with a browser and an AI app, over a real connection."""
 
-    accounts = iter(range(9000, 9999))
+    accounts = iter(range(900_000_001, 900_001_000))  # long: a short number turns up by chance in a hash or a time
 
     def __init__(self, base: str, vendor: FakeVendor, name: str) -> None:
         self.base, self.vendor, self.account = base, vendor, next(self.accounts)

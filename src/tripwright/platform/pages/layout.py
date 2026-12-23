@@ -82,8 +82,8 @@ def _current(yes: bool, value: str = "page") -> str:
 
 def _navigation(frame: Frame, current: str) -> str:
     first = ("/", "nav.trips") if frame.user_name else ("/example", "nav.example")
-    links = "".join(f'<a href="{href}"{_current(href == current)}>{frame.say(key)}</a>'
-                    for href, key in (first, ("/connect", "nav.connect")))
+    opens = [first] if frame.can_sign_in and not frame.user_name else [first, ("/connect", "nav.connect")]
+    links = "".join(f'<a href="{href}"{_current(href == current)}>{frame.say(key)}</a>' for href, key in opens)
     return f'<nav class="site-nav" aria-label="{frame.say("nav.label")}">{links}</nav>'
 
 

@@ -122,6 +122,11 @@ TEXT: dict[str, tuple[str, str]] = {
         "talking in Claude or ChatGPT. It brings back the requests that apply and checks each plan against them "
         "before the plan is saved.",
     ),
+    "home.lede.sentence": (
+        "TripWright 替你保管一趟行程：提过的要求、定下的安排、还没核的事。想改就写一句话，它先给你看改前改后，"
+        "你点“采用”才存。",
+        "TripWright keeps a trip for you: what you asked for, what is settled and what is still to check. To change it, write one "
+        "sentence. You see before and after, and nothing is saved until you accept."),
     "home.start": ("登录，建一趟行程", "Sign in and start a trip"),
     "home.example": ("看示例行程", "See the example trip"),
     "home.day": ("示例行程里的一天", "One day of the example trip"),
@@ -158,21 +163,23 @@ TEXT: dict[str, tuple[str, str]] = {
         "The source and the time of the check are given. If nothing was found, it says so.",
     ),
     "home.how": ("怎样开始", "How to start"),
-    "home.how.1": ("登录，建一趟行程", "Sign in and create a trip"),
-    "home.how.1.note": (
-        "写下去哪里、哪几天，再写几条要求。想让 AI 应用来建，就先做第 2 步。",
-        "Say where, which days, and a few things that matter to you. To have an AI app create it, do step 2 first.",
-    ),
-    "home.how.2": ("把网址加进你的 AI 应用", "Add the address to your AI app"),
-    "home.how.2.note": (
-        'Claude、ChatGPT 等能添加 MCP 服务器的应用都可以。<a href="/connect">看各家步骤</a>',
-        'This works in Claude, ChatGPT and other apps that accept an MCP server. <a href="/connect">See the steps for each app</a>',
-    ),
-    "home.how.3": ("照常说话", "Talk as usual"),
-    "home.how.3.note": (
-        "例如：“周四下午想休息，晚饭要有素食。”改动存下以后，打开网站就能看到。",
-        "For example: “Keep Thursday afternoon free, and dinner needs vegetarian options.” Once a change is saved, you can see it on this site.",
-    ),
+    "home.how.create": ("登录，建一趟行程", "Sign in and create a trip"),
+    "home.how.create.note": (
+        "写下去哪里、哪几天，再写几条要求。",
+        "Say where, which days, and a few things that matter to you."),
+    "home.how.sentence": ("想改，写一句话", "To change it, write one sentence"),
+    "home.how.sentence.note": (
+        "例如：“周四下午想休息，晚饭要有素食。”先给你看改前改后，点“采用”才存；存了也能撤回。",
+        "For example: “Keep Thursday afternoon free, and dinner needs vegetarian options.” You see before and after, and nothing "
+        "is saved until you choose Accept. You can take it back afterwards."),
+    "home.how.hand": ("在行程页上改", "Change it on its page"),
+    "home.how.hand.note": (
+        "加一条安排、去掉一条、记一条要求，每次都存成新的一版。",
+        "Add or remove a stop, or note a request. Each change is saved as a new version."),
+    "home.how.app": ("也可以在 AI 应用里接着聊", "Or carry on in your AI app"),
+    "home.how.app.note": (
+        "Claude、ChatGPT 这类应用能接上同一趟行程。登录以后，页面上有各家的步骤。",
+        "Claude, ChatGPT and similar apps can work on the same trip. The steps for each app are on the site once you sign in."),
     "home.self": ("也可以放在自己的机器上", "Or run it on your own machine"),
     "home.self.note": (
         'TripWright 是开源软件，可以自己部署一份，行程就存在你自己那里。<a href="{url}">看部署说明</a>',

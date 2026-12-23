@@ -130,8 +130,33 @@ def test_looking_at_another_trip_in_the_browser_does_not_move_the_conversation(s
     for page in (f"/trips/{other}", f"/app/?trip={other}", f"/api/v1/canvases?trip={other}"):
         assert nora.browser.get(page).status_code == 200
         assert current(nora, chat=chat) == before, page
-    said = nora.call("turn", {"text": "The first morning stays free"}, chat=chat)
-    assert said["current_summary"]["trip"] == before
+    morning = {"text": "The first morning stays free"}
+    if chat is None:  # an app that names no conversation says which trip it means
+        assert "Nothing was recorded" in nora.refused("turn", morning)
+        morning["trip"] = before
+    assert nora.call("turn", morning, chat=chat)["current_summary"]["trip"] == before
+
+
+def test_two_chats_of_an_app_that_names_no_chat_do_not_write_in_each_others_trip(site):
+    """Claude on protocol 2026-07-28 sends no session ID: a message that names no trip could be about either."""
+    nora = Traveler(site, "nora")
+    nora.make("lake"), nora.make("city")
+    before = {name: set(nora.requests_of(name)) for name in ("lake", "city")}
+    said = {"text": "No museums on this trip please", "record": {"items": [lasting("No museums on this trip please", long_term=False)]}}
+    nora.call("turn", {"text": "Plan the lake", "trip": "lake"})
+    nora.call("turn", {"text": "Plan the city", "trip": "city"})
+    refusal = nora.refused("turn", said)  # the first chat goes on, without naming its trip
+    assert "Nothing was recorded" in refusal and "lake (Lake)" in refusal and "city (City)" in refusal
+    assert {name: set(nora.requests_of(name)) for name in ("lake", "city")} == before
+    turn = nora.call("turn", {**said, "trip": "lake"})
+    assert turn["current_summary"]["trip"] == "lake"
+    assert said["text"] in nora.requests_of("lake") and said["text"] not in nora.requests_of("city")
+
+
+def test_an_account_with_one_trip_is_never_asked_which(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    assert nora.call("turn", {"text": "What is planned?"})["current_summary"]["trip"] == "lake"
 
 
 def test_writing_on_the_website_does_not_move_a_conversation_either(site):
@@ -241,8 +266,8 @@ def test_a_lasting_preference_comes_along_and_waits_for_an_answer(site):
     waiting = {entry["text"]: entry for entry in second["memory"]["pending"]}
     assert waiting[text]["from_trip"] == "sea" and "One museum is enough" not in waiting
     assert "p1" in {entry["id"] for entry in waiting.values()}  # and the people of that trip
-    third = nora.call("turn", {"text": "Yes, still", "record": {"carry": [{"id": waiting[text]["id"], "status": "confirmed",
-                                                                             "source": {"event": "this", "basis": "user_explicit"}}]}})
+    third = nora.call("turn", {"text": "Yes, still", "trip": "island", "record": {"carry": [{"id": waiting[text]["id"], "status": "confirmed",
+        "source": {"event": "this", "basis": "user_explicit"}}]}})
     assert text not in {entry["text"] for entry in (third.get("memory") or {}).get("pending", [])}
 
 

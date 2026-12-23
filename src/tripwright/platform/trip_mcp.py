@@ -8,12 +8,16 @@ MCP keeps no conversation for a server, so the trip is taken from what the call 
    back the session ID they got at ``initialize``;
 4. the trip the same AI app was last on, then the one last worked on anywhere.
 
+An app that names no conversation (Claude, protocol 2026-07-28) may have several open at once, so a new message that says
+no trip is not recorded by rule 4 when the person has more than one: the app is asked which trip it means.
+
 What a browser has open is never one of them.
 """
 from __future__ import annotations
 
 import json
 import secrets
+from collections import Counter
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -23,8 +27,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
-from tripwright.adapters.mcp import create_server, request_user
+from tripwright.adapters.mcp import call_refused, create_server, request_user
 from tripwright.platform.auth import TokenClaims
+from tripwright.platform.body_limit import MAX_BODY
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers
 from tripwright.platform.quota import APP_CALLS, TOKEN_CALLS, Quota, caller_address
 from tripwright.platform.trip_engine import TravelerTrips
@@ -32,7 +37,7 @@ from tripwright.platform.trip_index import FIRST_TRIP, TRIP_ID, NameTaken, TripR
 from tripwright.platform.usage import AI_APP, UsageLog
 
 READ_ONLY_TOOLS = ("state", "explain")
-MAX_BODY = 1024 * 1024
+MAX_LISTENING = 8  # requests one person may hold open; the SDK counts them for the whole site and stops at 1,024
 SESSION_HEADER = "mcp-session-id"
 # Which stored records an argument's ID may name.
 HANDED_OUT = {"ctx_id": ("contexts",), "draft_id": ("drafts",), "job_id": ("jobs", "contexts")}
@@ -49,16 +54,6 @@ def _read(body: bytes) -> tuple[str, dict[str, Any]]:
     return str(rpc.get("method")), _object(rpc.get("params"))
 
 
-async def _body(request: Request) -> bytes | None:
-    """The request's body, or None once it is larger than the transport takes: this app reads it first."""
-    body = bytearray()
-    async for part in request.stream():
-        body += part
-        if len(body) > MAX_BODY:
-            return None
-    return bytes(body)
-
-
 def _object(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -68,6 +63,17 @@ def conversations(claims: TokenClaims, request: Request, meta: dict[str, Any]) -
     app = claims.client_id or "own"
     named = meta.get("openai/session") or request.headers.get(SESSION_HEADER)
     return [f"{app} {named}", app] if named else [app]
+
+
+class WhichTrip(Exception):
+    """The message belongs to one of several trips, and nothing in the call says which."""
+
+    def __init__(self, trips: list[TripRecord]) -> None:
+        names = "; ".join(f"{trip.trip_id} ({trip.title[:60]})" if trip.title else trip.trip_id for trip in trips[:20])
+        super().__init__(
+            f"Nothing was recorded: this account has {len(trips)} trips, and this app does not say which conversation a message "
+            f"comes from. Send the same turn again with trip set to the one this conversation is about: {names}. For a new "
+            "trip use new_trip. If the conversation does not show which trip is meant, ask the user.")
 
 
 class TripOfCall:
@@ -89,6 +95,10 @@ class TripOfCall:
                 return self._settle(user_id, known_by, record), opened
         if named is not None:
             return named.ledger_key, None
+        if tool == "turn" and len(known_by) == 1 and not (arguments.get("trip") or arguments.get("new_trip")):
+            # The app names no conversation (Claude, protocol 2026-07-28), so its last trip may be another chat's.
+            if len(trips := self.index.list_for(user_id)) > 1:
+                raise WhichTrip(trips)
         for conversation in known_by:
             if (record := self.index.on_trip(user_id, conversation)) is not None:
                 break
@@ -117,7 +127,7 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
         max_request_body_size=MAX_BODY,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
-    trip_of_call = TripOfCall(service)
+    trip_of_call, listening = TripOfCall(service), Counter()
 
     class TripMCP:
         router = transport.router
@@ -143,9 +153,7 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
                                        status_code=404, headers=private_headers())
                 return await refused(scope, receive, send)
 
-            body, sent = await _body(request), False
-            if body is None:
-                return await JSONResponse({"error": "request_too_large"}, 413, headers=private_headers())(scope, receive, send)
+            body, sent = await request.body(), False
             method, params = _read(body)
 
             async def replay_receive():
@@ -160,6 +168,16 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
                     message = {**message, "headers": [*message["headers"], (SESSION_HEADER.encode(), secrets.token_hex(16).encode())]}
                 await send(message)
 
+            if method == "subscriptions/listen":
+                if listening[claims.user_id] >= MAX_LISTENING:
+                    return await JSONResponse({"error": "too_many_listeners"}, 429, headers=private_headers())(scope, receive, send)
+                listening[claims.user_id] += 1
+                try:
+                    return await transport(scope, replay_receive, send)
+                finally:
+                    listening[claims.user_id] -= 1
+                    if not listening[claims.user_id]:
+                        del listening[claims.user_id]
             if method != "tools/call":
                 return await transport(scope, replay_receive, send_with_session)
             tool, arguments, meta = str(params.get("name")), _object(params.get("arguments")), _object(params.get("_meta"))
@@ -168,8 +186,15 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
                 return await err(scope, receive, send)
             if usage is not None:
                 usage.note(AI_APP, claims.user_id)
-            ledger, opened = await run_in_threadpool(
-                trip_of_call, claims.user_id, tool, arguments, conversations(claims, request, meta), pinned)
+            try:
+                ledger, opened = await run_in_threadpool(
+                    trip_of_call, claims.user_id, tool, arguments, conversations(claims, request, meta), pinned)
+            except WhichTrip as unclear:
+                refusal = call_refused.set(str(unclear))
+                try:
+                    return await transport(scope, replay_receive, send)
+                finally:
+                    call_refused.reset(refusal)
             token = request_user.set(ledger)
             try:
                 await transport(scope, replay_receive, send)

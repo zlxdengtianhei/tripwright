@@ -18,6 +18,5 @@
         {"type": "named", "name": "--stdio"}
       ]
     }
-  ],
-  "remotes": [{"type": "streamable-http", "url": "https://trip.guiming.net/mcp"}]
+  ]
 }
