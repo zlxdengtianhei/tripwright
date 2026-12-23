@@ -1,57 +1,37 @@
-"""Multi-tenant cloud workspace bridging official cloud web/API/MCP directly onto the core 7-tool Tripwright engine.
+"""A signed-in traveler's trips as the website and its API use them: make one, read it, change it, show its pages.
 
-Zero edits to core hot zones (query.py, service.py, storage.py, adapters/mcp.py):
-- Each (user_id, trip_id) pair runs inside an isolated Tripwright(store, repository=None) tenant key
-  `{user_id}:{trip_id}` backed by the shared StoragePort (SQLite/PostgreSQL).
-- Ownership is enforced at a single choke point (`_require_trip`) backed by persistent `cloud_user_trips`.
-- Cloud `/mcp` mounts the real 7-tool `tripwright.adapters.mcp.create_server` with `request_user` ContextVar
-  bound to the authenticated caller's owned tenant key, unifying self-hosted and official cloud backends.
+Every trip belongs to one account (``_require_trip`` is the only way in) and lives in the same engine an AI app reaches
+through ``trip_mcp``, so both see the same versions and the same history. ``trip_index`` knows who owns which trip,
+``trip_engine`` runs the engine for many travelers.
 """
 from __future__ import annotations
 
 import copy
-import json
 import re
 import secrets
-import sqlite3
 import threading
-import time
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from datetime import date, timedelta
+from functools import wraps
 from typing import Any
-from urllib.parse import parse_qs
 
-from mcp.server.transport_security import TransportSecuritySettings
-from starlette.requests import Request
-from starlette.responses import JSONResponse
-from starlette.types import ASGIApp
-
-from tripwright.adapters.mcp import create_server, request_user
-from tripwright.genui.bridge import handle_commit, handle_propose, handle_state, handle_turn
+from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
 from tripwright.genui.compiler import CompiledPage, compile_pagedoc
 from tripwright.genui.evidence_graph import build_evidence_graph
 from tripwright.genui.guard import GuardResult, PriceLedger, find_bare_price_literal
-from tripwright.platform.oauth_login import OAuthLoginService, private_headers
+from tripwright.platform.adopted_replies import adopt_reply
+from tripwright.platform.copy_bridge import CopyBridge
+from tripwright.platform.copy_bridge_store import PendingImportRecord
 from tripwright.platform.pages.text import day_label
+from tripwright.platform.place_time import time_zone_of
+from tripwright.platform.trip_engine import TravelerTrips
+from tripwright.platform.trip_index import TRIP_ID, CloudTripIndex, NameTaken, TripRecord
+from tripwright.platform.typed_requests import recorded
 from tripwright.ports.storage import StoragePort
-from tripwright.service import Tripwright
+from tripwright.query import QueryRouter
 from tripwright.site.islands import render_canvas_pages
 from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
 
-_TRIP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-# Someone may connect an AI app before making a trip on the website. Their work goes here and is listed once saved.
-_FIRST_TRIP_ID = "first-trip"
-_NO_TRIP_YET = (
-    "There is no saved trip yet, so there is nothing to read. Ask the user where and when they want to go, then save it: "
-    "turn with their words, propose with base_version=0 and a plan shaped like state(view='blank'), then commit. "
-    "It then also shows on the website."
-)
-
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def _safe_slug(text: str, fallback: str = "trip") -> str:
@@ -66,6 +46,8 @@ _WORDS = {
     "traveler": ("我", "Me"),
     "plan": ("主方案", "Main plan"),
     "created": ("新建行程：{title}（{start} 至 {end}）", "New trip: {title} ({start} to {end})"),
+    "keep": ("这一趟也照用：{what}", "This holds on this trip too: {what}"),
+    "leave": ("这一趟先不用：{what}", "Not on this trip: {what}"),
     "removed": ("去掉这条安排：{what}", "Remove this from the plan: {what}"),
     "schedule": ("每日行程", "Day by day"),
     "schedule.summary": ("和当前这一版行程一致。", "Matches the current version of the trip."),
@@ -110,153 +92,21 @@ class WorkspaceError(ValueError):
         self.status_code = status_code
 
 
-@dataclass(frozen=True)
-class TripRecord:
-    user_id: str
-    trip_id: str
-    title: str
-    created_at: str
-    updated_at: str
-    is_active: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "trip_id": self.trip_id,
-            "owner_user_id": self.user_id,
-            "title": self.title,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "is_active": self.is_active,
-        }
-
-
-class CloudTripIndex:
-    """Persistent SQLite index mapping authenticated user_ids to their private trip_ids."""
-
-    def __init__(self, db_path: str | Path = ":memory:") -> None:
-        self._lock = threading.RLock()
-        self._path = str(db_path)
-        self._conn = sqlite3.connect(self._path, check_same_thread=False, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
-        if self._path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA busy_timeout=5000")
-        self._conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS cloud_user_trips (
-                user_id TEXT NOT NULL,
-                trip_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                is_active INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (user_id, trip_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_cloud_user_trips_user ON cloud_user_trips(user_id, updated_at DESC);
-            CREATE TABLE IF NOT EXISTS revoked_sessions (
-                jti TEXT PRIMARY KEY,
-                expires_at REAL NOT NULL
-            );
-            """
-        )
-
-    def revoke_session(self, jti: str, expires_at: float) -> None:
-        with self._lock:
-            self._conn.execute(
-                "INSERT OR REPLACE INTO revoked_sessions (jti, expires_at) VALUES (?, ?)",
-                (jti, float(expires_at)),
-            )
-            self._conn.execute("DELETE FROM revoked_sessions WHERE expires_at <= ?", (time.time(),))
-
-    def is_session_revoked(self, jti: str, now_ts: float) -> bool:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT expires_at FROM revoked_sessions WHERE jti = ?",
-                (jti,),
-            ).fetchone()
-            return bool(row and float(row["expires_at"]) > now_ts)
-
-    def close(self) -> None:
-        with self._lock:
-            self._conn.close()
-
-    def register(self, user_id: str, trip_id: str, title: str, *, set_active: bool = True) -> TripRecord:
-        now = _utc_now()
-        with self._lock:
-            if set_active:
-                self._conn.execute("UPDATE cloud_user_trips SET is_active = 0 WHERE user_id = ?", (user_id,))
-            self._conn.execute(
-                """
-                INSERT INTO cloud_user_trips (user_id, trip_id, title, created_at, updated_at, is_active)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(user_id, trip_id) DO UPDATE SET
-                    title = excluded.title,
-                    updated_at = excluded.updated_at,
-                    is_active = CASE WHEN excluded.is_active = 1 THEN 1 ELSE cloud_user_trips.is_active END
-                """,
-                (user_id, trip_id, title, now, now, 1 if set_active else 0),
-            )
-            return self.get(user_id, trip_id)  # type: ignore[return-value]
-
-    def touch(self, user_id: str, trip_id: str, *, title: str | None = None) -> None:
-        now = _utc_now()
-        with self._lock:
-            if title is not None:
-                self._conn.execute(
-                    "UPDATE cloud_user_trips SET title = ?, updated_at = ? WHERE user_id = ? AND trip_id = ?",
-                    (title, now, user_id, trip_id),
-                )
-            else:
-                self._conn.execute(
-                    "UPDATE cloud_user_trips SET updated_at = ? WHERE user_id = ? AND trip_id = ?",
-                    (now, user_id, trip_id),
-                )
-
-    def set_active(self, user_id: str, trip_id: str) -> None:
-        with self._lock:
-            self._conn.execute("UPDATE cloud_user_trips SET is_active = 0 WHERE user_id = ?", (user_id,))
-            self._conn.execute(
-                "UPDATE cloud_user_trips SET is_active = 1, updated_at = ? WHERE user_id = ? AND trip_id = ?",
-                (_utc_now(), user_id, trip_id),
-            )
-
-    def get(self, user_id: str, trip_id: str) -> TripRecord | None:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT user_id, trip_id, title, created_at, updated_at, is_active "
-                "FROM cloud_user_trips WHERE user_id = ? AND trip_id = ?",
-                (user_id, trip_id),
-            ).fetchone()
-            return self._row(row) if row else None
-
-    def active_for(self, user_id: str) -> TripRecord | None:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT user_id, trip_id, title, created_at, updated_at, is_active "
-                "FROM cloud_user_trips WHERE user_id = ? ORDER BY is_active DESC, updated_at DESC LIMIT 1",
-                (user_id,),
-            ).fetchone()
-            return self._row(row) if row else None
-
-    def list_for(self, user_id: str) -> list[TripRecord]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT user_id, trip_id, title, created_at, updated_at, is_active "
-                "FROM cloud_user_trips WHERE user_id = ? ORDER BY is_active DESC, updated_at DESC",
-                (user_id,),
-            ).fetchall()
-            return [self._row(r) for r in rows]
-
-    @staticmethod
-    def _row(row: sqlite3.Row) -> TripRecord:
-        return TripRecord(
-            user_id=row["user_id"],
-            trip_id=row["trip_id"],
-            title=row["title"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-            is_active=bool(row["is_active"]),
-        )
+def _readable_refusals(action):
+    """What the engine refuses reaches the page as a refusal with a reason, never as a broken page."""
+    @wraps(action)
+    def guarded(*args, **kwargs):
+        try:
+            return action(*args, **kwargs)
+        except WorkspaceError:
+            raise
+        except ValueError as error:
+            if "chain:" in str(error):  # the engine's name for lines of one day that do not fit after each other
+                raise WorkspaceError("Something is already planned at that time. Nothing was changed.", code="time_taken",
+                                     status_code=422) from error
+            raise WorkspaceError(f"This does not fit what is already settled in the trip, so nothing was changed. {error}",
+                                 code="refused", status_code=422) from error
+    return guarded
 
 
 def _date_range(start_str: str, end_str: str) -> list[str]:
@@ -282,6 +132,7 @@ def _build_initial_plan(
     traveler_name: str,
     initial_note: str,
     lang: str,
+    timezone: str,
 ) -> dict[str, Any]:
     """An empty plan. A day must have a title and an area: until the traveler gives one, they repeat the date and the
     trip's name, which read the same in every language."""
@@ -305,7 +156,7 @@ def _build_initial_plan(
         "title": title,
         "start": start,
         "end": end,
-        "timezone": "Europe/Stockholm",
+        "timezone": timezone,
         "areas": clean_areas,
         "people": [{"id": "p1", "name": traveler_name.strip() or _word("traveler", lang)}],
         "default_pace": "relaxed",
@@ -431,40 +282,21 @@ def _topic_canvas(plan: dict[str, Any], title: str, body: str) -> dict[str, Any]
     }
 
 
-def _recorded(wants: list[str], turn: dict[str, Any]) -> dict[str, Any] | None:
-    """The traveler's requests as ledger items, each quoting the message it came from."""
-    event_id = (turn.get("receipt") or {}).get("event_id")
-    if not wants or not event_id:
-        return None
-    return {"items": [
-        {
-            "kind": "preference",
-            "key": f"pref_{secrets.token_hex(3)}",
-            "text": want,
-            "quote": want,
-            "subject": ["*"],
-            "strength": "prefer",
-            "source": {"event": event_id, "basis": "user_explicit"},
-        }
-        for want in wants
-    ]}
-
-
 class CloudTripWorkspace:
     """Owner-isolated cloud workspace backed directly by the core 7-tool Tripwright engine."""
 
-    def __init__(self, store: StoragePort, index: CloudTripIndex) -> None:
+    def __init__(self, store: StoragePort, index: CloudTripIndex, *, query_router: QueryRouter | None = None) -> None:
         self.store = store
         self.index = index
-        self.service = Tripwright(store, repository=None)
+        self.service = TravelerTrips(store, index, query_router=query_router)
         self._lock = threading.RLock()
 
-    @staticmethod
-    def _tenant_key(user_id: str, trip_id: str) -> str:
-        return f"{user_id}:{trip_id}"
+    def _tenant_key(self, user_id: str, trip_id: str) -> str:
+        """The ledger key of a trip this account owns."""
+        return self._require_trip(user_id, trip_id).ledger_key
 
     def _require_trip(self, user_id: str, trip_id: str) -> TripRecord:
-        if not _TRIP_ID_RE.fullmatch(trip_id or ""):
+        if not TRIP_ID.fullmatch(trip_id or ""):
             raise WorkspaceError("Invalid trip_id", code="invalid_trip_id", status_code=400)
         rec = self.index.get(user_id, trip_id)
         if rec is None:
@@ -474,12 +306,12 @@ class CloudTripWorkspace:
     def _resolve_active_trip(self, user_id: str, trip_id: str | None = None) -> TripRecord | None:
         if trip_id:
             return self._require_trip(user_id, trip_id)
-        return self.index.active_for(user_id)
+        return next(iter(self.service.listed(user_id)), None)
 
     def list_trips(self, user_id: str) -> list[dict[str, Any]]:
         out = []
-        for rec in self.index.list_for(user_id):
-            owner = self._tenant_key(user_id, rec.trip_id)
+        for rec in self.service.listed(user_id):
+            owner = rec.ledger_key
             cur = self.service.versions.current(owner)
             plan = cur.get("plan") or {}
             out.append(
@@ -495,6 +327,7 @@ class CloudTripWorkspace:
             )
         return out
 
+    @_readable_refusals
     def create_trip(
         self,
         user_id: str,
@@ -515,15 +348,12 @@ class CloudTripWorkspace:
         wants = [text.strip()[:300] for text in requirements or [] if text.strip()][:20]
         if scan_text("\n".join([clean_title, initial_note or "", *wants, *(areas or [])]), Policy(blocks=PUBLIC_BLOCKS)):
             raise WorkspaceError("Input blocked by privacy policy", code="privacy_blocked", status_code=422)
-        if trip_id:
-            tid = trip_id.strip().lower()
-            if not _TRIP_ID_RE.fullmatch(tid):
-                raise WorkspaceError("trip_id must match [a-z0-9._-]{1,48}", code="invalid_trip_id", status_code=400)
-            if self.index.get(user_id, tid) is not None:
-                raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409)
-        else:
-            tid = _safe_slug(clean_title, fallback="trip")
-
+        tid = trip_id.strip().lower() if trip_id else _safe_slug(clean_title, fallback="trip")
+        if not TRIP_ID.fullmatch(tid):
+            raise WorkspaceError("trip_id must match [a-z0-9._-]{1,48}", code="invalid_trip_id", status_code=400)
+        _date_range(start, end)
+        if self.index.get(user_id, tid) is not None:
+            raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409)
         plan = _build_initial_plan(
             trip_id=tid,
             title=clean_title,
@@ -533,10 +363,14 @@ class CloudTripWorkspace:
             traveler_name=traveler_name,
             initial_note=initial_note or "",
             lang=lang,
+            timezone=time_zone_of(self.service, [area for area in areas or [] if area.strip()]),
         )
-        schedule_canvas = _schedule_canvas_doc(tid, plan)
-        owner = self._tenant_key(user_id, tid)
-        with self._lock:
+        try:
+            record = self.index.open(user_id, tid, clean_title)
+        except NameTaken:
+            raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409) from None
+        owner = record.ledger_key
+        try:
             t = handle_turn(self.service, owner, "\n".join([_word("created", lang, title=clean_title, start=start, end=end), *wants]))
             p = handle_propose(
                 self.service,
@@ -544,21 +378,18 @@ class CloudTripWorkspace:
                 ctx_id=t["ctx_id"],
                 base_version=t.get("base_version", 0),
                 plan=plan,
-                changes=_recorded(wants, t),
-                canvases=[schedule_canvas],
+                changes=recorded(wants, t),
+                canvases=[_schedule_canvas_doc(tid, plan)],
             )
             if not p.get("draft_id") or p.get("refusals"):
-                raise WorkspaceError(
-                    f"Trip creation refused: {p.get('refusals')}",
-                    code="proposal_refused",
-                    status_code=422,
-                )
-            c = handle_commit(self.service, owner, p["draft_id"], accept_unverified=True)
-            if c.get("refusals"):
-                raise WorkspaceError(f"Trip commit refused: {c.get('refusals')}", code="commit_refused", status_code=422)
-            self.index.register(user_id, tid, clean_title, set_active=True)
+                raise WorkspaceError(f"Trip creation refused: {p.get('refusals')}", code="proposal_refused", status_code=422)
+            handle_commit(self.service, owner, p["draft_id"], accept_unverified=True)
+        except BaseException:
+            self.index.forget(record)
+            raise
         return self.get_trip_detail(user_id, tid)
 
+    @_readable_refusals
     def ai_edit_trip(
         self,
         user_id: str,
@@ -613,7 +444,7 @@ class CloudTripWorkspace:
                 ctx_id=t["ctx_id"],
                 base_version=t.get("base_version", prev_ver),
                 days=[day] if day is not None else None,
-                changes=_recorded([want] if want else [], t),
+                changes=recorded([want] if want else [], t),
                 canvases=canvases,
             )
             if not p.get("draft_id") or p.get("refusals"):
@@ -630,6 +461,43 @@ class CloudTripWorkspace:
             "draft_id": p["draft_id"],
         }
         return detail
+
+    def join_accounts(self, from_user_id: str, to_user_id: str, bridge: CopyBridge) -> int:
+        """Move everything one account has to the other. A trip whose ID the other account already uses gets the next free
+        one; nothing is overwritten. The trips move last, so an interrupted join is finished by joining again."""
+        for old, new in self.index.names_in(from_user_id, to_user_id).items():
+            pages = {_page_slug(old, page): _page_slug(new, page) for page in ("schedule", "evidence", "ai-topic")}
+            record = self._require_trip(from_user_id, old)
+            self.service.rename_stored(record, new, pages)
+            bridge.rename_trip(from_user_id, old, new)
+            self.index.rename(record, new)
+        replies = bridge.reassign_owner(from_user_id, to_user_id)
+        return replies + self.index.move(from_user_id, to_user_id)
+
+    @_readable_refusals
+    def adopt_reply(self, user_id: str, reply: PendingImportRecord, *, lang: str = "zh") -> dict[str, Any]:
+        """Save an approved reply from another AI into the trip it was asked about."""
+        with self._lock:
+            return adopt_reply(self.service, self._tenant_key(user_id, reply.trip_id), reply, lang=lang)
+
+    @_readable_refusals
+    def answer_carried(self, user_id: str, trip_id: str, item_id: str, *, keep: bool, lang: str = "zh") -> None:
+        """Whether a request brought from an earlier trip holds on this one too."""
+        owner = self._tenant_key(user_id, trip_id)
+        item = next((item for item in self._requests_in_force(owner) if item["id"] == item_id and "carried" in item), None)
+        if item is None:
+            raise WorkspaceError("Unknown request", code="invalid_request", status_code=400)
+        answer = {"id": item_id, "status": "confirmed" if keep else "not_used", "source": {"event": "this", "basis": "user_explicit"}}
+        said = _word("keep" if keep else "leave", lang, what=item["text"])
+        handle_turn(self.service, owner, said, scenario="requirements", record={"carry": [answer]})
+
+    def _requests_in_force(self, owner: str) -> list[dict[str, Any]]:
+        """The trip's requests. One brought from an earlier trip carries the traveler's answer to "does it still hold":
+        ``pending`` until there is one; what they said not to use here is left out."""
+        answers = {entry["id"]: entry["status"] for entry in self.store.all("carry", owner)}
+        return [{**item, **({"carried": answers[item["id"]]} if item["id"] in answers else {})}
+                for item in self.store.all("items", owner)
+                if item.get("status") == "active" and answers.get(item["id"]) != "not_used"]
 
     def _active_canvas_records(self, user_id: str, trip_id: str) -> list[dict[str, Any]]:
         owner = self._tenant_key(user_id, trip_id)
@@ -711,7 +579,7 @@ class CloudTripWorkspace:
         owner = self._tenant_key(user_id, rec.trip_id)
         cur = self.service.versions.current(owner)
         plan = cur.get("plan") or {}
-        items = [i for i in self.store.all("items", owner) if i.get("status") == "active"]
+        items = self._requests_in_force(owner)
         canvases = self._canvas_records_with_live_schedule(user_id, rec.trip_id)
         return {
             "trip_id": rec.trip_id,
@@ -850,103 +718,10 @@ class CloudTripWorkspace:
         owner = self._tenant_key(user_id, rec.trip_id)
         cur = self.service.versions.current(owner)
         plan = cur.get("plan") or {}
-        items = [i.get("text", "") for i in self.store.all("items", owner) if i.get("status") == "active" and i.get("text")]
+        items = [i["text"] for i in self._requests_in_force(owner) if i.get("text")]
         return {
             "trip_id": rec.trip_id,
             "title": plan.get("title") or rec.title,
             "dates": f"{plan.get('start', '')} – {plan.get('end', '')}",
             "constraints": items[:15],
         }
-
-    def create_unified_mcp_app(self, oauth_login: OAuthLoginService) -> ASGIApp:
-        """Mount the real 7-tool Tripwright MCP server with per-request owner+trip isolation."""
-        server = create_server(self.service, local_user=None, manage_jobs=False)
-        transport = server.streamable_http_app(
-            stateless_http=True,
-            json_response=True,
-            max_request_body_size=1024 * 1024,
-            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-        )
-        workspace = self
-
-        async def say_when_no_trip_yet(ctx, call_next):
-            """Reading the trip before there is one answers with what to do next, not an error or a bare null."""
-            result = await call_next(ctx)
-            params = ctx.params if ctx.method == "tools/call" and isinstance(ctx.params, dict) else {}
-            asked = params.get("arguments") or {}
-            reads_trip = (params.get("name") == "explain" and not asked.get("record_id")) or (
-                params.get("name") == "state" and asked.get("view", "current") in ("current", "plan", "day", "trips", "history"))
-            if not reads_trip or workspace.service.versions.current(request_user.get()).get("plan"):
-                return result
-            found = {} if result.get("isError") else result.get("structuredContent") or {}
-            answer = {"next_step": _NO_TRIP_YET, **found}
-            text = json.dumps(answer, ensure_ascii=False)
-            return {**result, "isError": False, "content": [{"type": "text", "text": text}], "structuredContent": answer}
-
-        # The SDK's own hook for wrapping calls; create_server does not take it as an argument.
-        server._lowlevel_server.middleware.append(say_when_no_trip_yet)
-
-        class UnifiedProtectedMCP:
-            router = transport.router
-
-            async def __call__(self, scope, receive, send):
-                if scope["type"] != "http":
-                    return await transport(scope, receive, send)
-                request = Request(scope, receive)
-                claims, err = oauth_login.authenticate_bearer(request, required_scopes=("trip:read",))
-                if err is not None:
-                    return await err(scope, receive, send)
-
-                raw_body = await request.body()
-                if scope.get("method") == "POST" and raw_body:
-                    try:
-                        rpc = json.loads(raw_body.decode("utf-8"))
-                    except Exception:
-                        rpc = None
-                    if isinstance(rpc, dict) and rpc.get("method") == "tools/call":
-                        tool_name = (rpc.get("params") or {}).get("name")
-                        if tool_name not in ("state", "explain") and "trip:write" not in claims.scopes:
-                            _, err = oauth_login.authenticate_bearer(request, required_scopes=("trip:read", "trip:write"))
-                            return await err(scope, receive, send)
-
-                sent = False
-
-                async def replay_receive():
-                    nonlocal sent
-                    if not sent:
-                        sent = True
-                        return {"type": "http.request", "body": raw_body, "more_body": False}
-                    return {"type": "http.request", "body": b"", "more_body": False}
-
-                qs = parse_qs(scope.get("query_string", b"").decode("utf-8", "replace"))
-                requested_trip = (
-                    (qs.get("trip") or [""])[0].strip()
-                    or request.headers.get("x-tripwright-trip-id", "").strip()
-                )
-                if requested_trip:
-                    rec = workspace.index.get(claims.user_id, requested_trip)
-                    if rec is None:
-                        resp = JSONResponse(
-                            {"error": "trip_not_found", "detail": "Requested trip is not owned by this account"},
-                            status_code=404,
-                            headers=private_headers(),
-                        )
-                        return await resp(scope, receive, send)
-                    trip_id = rec.trip_id
-                else:
-                    active = workspace.index.active_for(claims.user_id)
-                    trip_id = active.trip_id if active else _FIRST_TRIP_ID
-
-                tenant = workspace._tenant_key(claims.user_id, trip_id)
-                token = request_user.set(tenant)
-                try:
-                    await transport(scope, replay_receive, send)
-                finally:
-                    request_user.reset(token)
-                    plan = workspace.service.versions.current(tenant).get("plan") or {}
-                    if plan and workspace.index.get(claims.user_id, trip_id) is None:
-                        workspace.index.register(claims.user_id, trip_id, plan.get("title") or trip_id)
-                    elif plan:
-                        workspace.index.touch(claims.user_id, trip_id, title=plan.get("title"))
-
-        return UnifiedProtectedMCP()

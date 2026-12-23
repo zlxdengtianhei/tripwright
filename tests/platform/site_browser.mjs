@@ -178,8 +178,22 @@ try {
   await read(`document.querySelector('.bridge-box button').click()`)
   await settle('document.querySelector(".prompt-preview")')
   assert.match(await read('document.querySelector(".prompt-preview").innerText'), /Never leave before 9:30/)
+  await read(`{
+    const box = document.querySelectorAll('textarea')[1]
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, '---TRIPWRIGHT-REPLY-BEGIN---' + JSON.stringify({
+      summary: 'Two ideas', requirements: ['Bring warm shoes'], schedule_suggestions: [{ day: '2027-02-11', change: 'Move the walk to the morning' }],
+    }) + '---TRIPWRIGHT-REPLY-END---')
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+  }`)
+  await read(`document.querySelectorAll('.bridge-box')[1].querySelector('button').click()`)
+  await settle('document.querySelector(".pending-list .btn")')
+  await click('.pending-list .btn')
+  await settle('document.querySelector(".note.positive")?.innerText.includes("Saved to the trip")')
+  assert.match(await read('document.querySelector(".note.positive").innerText'), /1 of them would change the schedule/)
+  await look('app-adopted-en')
   await open(trip)
   await speaks('en', 'back on the trip page')
+  assert.match(await read('document.querySelector(".aside .wants").innerText'), /Bring warm shoes/)
   const canvas = views.find(path => path.startsWith('/t/'))
   await open(canvas)
   await speaks('en', canvas)
@@ -187,6 +201,16 @@ try {
   await click('[data-lang-button=zh]')
   await open('/')
   await isChinese('after a switch on a trip view')
+
+  // A second trip asks whether what was said for good on the first one still holds.
+  await read(`document.querySelector('[name=title]').value = '海边两天'; document.querySelector('[name=start]').value = '2027-05-01'
+    document.querySelector('[name=end]').value = '2027-05-02'`)
+  await leave(() => click('[data-create-trip-form] button'), 'document.querySelector(".ask")')
+  await look('trip-carried-zh')
+  const asked = await read('document.querySelectorAll(".ask").length')
+  await leave(() => click('.ask [value=no]'), 'document.querySelector(".wants")')
+  assert.equal(await read('document.querySelectorAll(".ask").length'), asked - 1)
+  await open('/')
 
   // Signing out ends at a page in the same language; the app then asks to sign in and comes back.
   await leave(() => click('.account button'))

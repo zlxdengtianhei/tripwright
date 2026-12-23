@@ -756,6 +756,16 @@ class Tripwright:
         trip = self.current_trip(owner)
         return layout.trip_folder(trip) if trip and self.repository is not None else None
 
+    def many_trips(self) -> bool:
+        """Whether this service holds several trips side by side. Alone, only a trip repository does; a host that keeps
+        each trip under its own owner (platform/trip_engine.py) says so here and overrides the methods around it."""
+        return self.repository is not None
+
+    def earlier_trips(self, owner: str) -> dict | None:
+        """What the first message of a trip takes over from the traveler's other trips, as `memory.switch` returns it. None
+        here: with a repository it comes with the switch that opens the trip."""
+        return None
+
     def _trips(self, owner: str) -> list[dict]:
         """Compact summary of every trip in this repository, with the active trip overlaid from in-memory state."""
         if self.repository is None:
@@ -901,7 +911,7 @@ class Tripwright:
                 prior = None
         adopted_fares: list[str] = []
         with self.store.lock, self._commit_pending_fares(owner) as drop_pending, self.store.transaction():
-            opened = memory.switch(self, owner, switch_to) if switch_to and prior is None else None
+            opened = (memory.switch(self, owner, switch_to) if switch_to else self.earlier_trips(owner)) if prior is None else None
             active_plan = self.versions.current(owner)["plan"]
             if switch_to is not None:
                 speaker, subject, record, record_input, refused_record = resolve_people_and_record(active_plan)
@@ -920,7 +930,7 @@ class Tripwright:
             event_id = receipt["event_id"]
             recorded = dict(changed=[], not_recorded=[], warnings=[], needs_replan=False)
             if prior is None:
-                imported = memory.import_entries(self, owner, opened, switch_to, event_id) if opened else []
+                imported = memory.import_entries(self, owner, opened, switch_to or self.current_trip(owner), event_id) if opened else []
                 imports = dict(items=[self.store.get("items", owner, entry) for entry in imported if self._has("items", owner, entry)],
                                carry=[self.store.get("carry", owner, entry) for entry in imported]) if opened else None
                 changes = None
@@ -1219,7 +1229,7 @@ class Tripwright:
                 _add_turn_hint(response, PLAN_VENUES[lang_key], lang_key, bound=hint_bound)
             if ask_fares:
                 response = with_fares(response, language, bound=next_bound, plan=plan)
-        if self.repository is not None:
+        if self.many_trips():
             if adopted_fares:
                 response["adopted_fares"] = adopted_fares
             listed_trips = self._trips(owner)
@@ -1843,7 +1853,7 @@ class Tripwright:
         if kind == "latest_departure":
             self._keep_frame(owner, arguments, plan, zone)
         defer_mismatch = None
-        if kind == "web_evidence" and arguments.get("type") == "fare" and self.repository is not None:
+        if kind == "web_evidence" and arguments.get("type") == "fare" and self.many_trips():
             fare_dates = trips.fare_dates(arguments.get("claim"), date=arguments.get("date"))
             defer_mismatch = trips.date_mismatch(
                 self._trips(owner), self.current_trip(owner), fare_dates,
@@ -2124,7 +2134,7 @@ class Tripwright:
 
     def _preflight_repo_destination(self, owner: str, arguments: dict, *, first_trip: str | None = None) -> None:
         """Check the destination before a split requirements commit can select a trip or change its ledger."""
-        if self.repository is None:
+        if not self.many_trips():
             return
         self.bound(owner)
         patch = plan_patch(arguments)
@@ -2156,7 +2166,7 @@ class Tripwright:
             raise ValueError(
                 f"plan.id must be the current trip {trip!r}; switch with turn(trip={wanted!r}) or open a new trip with turn(new_trip=...)"
             )
-        if not trip and (self.repository.root / folder).exists():
+        if not trip and self.repository is not None and (self.repository.root / folder).exists():
             raise ValueError(f"Trip {wanted!r} already exists; select it with turn(trip={wanted!r})")
 
     def _requirements_first(self, owner: str, arguments: dict) -> tuple[dict, dict | None]:
@@ -2900,7 +2910,7 @@ class Tripwright:
     def _state(self, owner: str, view: str, date: str | None, draft_id: str | None) -> dict:
         current = self.versions.current(owner)
         if view in ("current", "plan"):
-            if self.repository is not None:
+            if self.many_trips():
                 return dict(current, trips=self._trips(owner))
             return current
         if view == "trips":

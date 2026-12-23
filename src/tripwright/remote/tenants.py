@@ -6,6 +6,7 @@ import os
 import shlex
 from pathlib import Path
 
+from tripwright.ports.storage import StoragePort
 from tripwright.remote.config import RemoteConfig
 from tripwright.repo.git import Git
 from tripwright.repo.workspace import Repository
@@ -50,6 +51,20 @@ def provider_mode() -> str:
     return os.environ.get("TRIPWRIGHT_PROVIDERS") or "live"
 
 
+def served_router(store: StoragePort, data_dir: Path, *, mode: str | None = None):
+    """The lookups a served copy answers with, the same for a personal server and the hosted site."""
+    from tripwright.query import QueryRouter
+
+    mode = mode or provider_mode()
+    if mode != "live":
+        return QueryRouter(store, mode=mode)
+    from tripwright.providers.sources import transit
+
+    # The 720-a-day counter lives on the data volume: the root file system may be read-only, and /tmp forgets it.
+    usage = os.environ.get("TRIPWRIGHT_TRANSITOUS_USAGE") or data_dir / "transitous-routing.log"
+    return QueryRouter(store, mode="live", transit=transit(usage_file=usage))
+
+
 class PersonalRepository:
     """Open only data_dir/tenants/personal/mirror; existing deployments keep their files and checkout."""
 
@@ -65,15 +80,7 @@ class PersonalRepository:
         return self.opened["personal"][1] if self.opened else None
 
     def router(self, store: Store):
-        from tripwright.query import QueryRouter
-
-        if self.providers != "live":
-            return QueryRouter(store, mode=self.providers)
-        from tripwright.providers.sources import transit
-
-        # The 720-a-day counter lives on the data volume: the root file system may be read-only, and /tmp forgets it.
-        usage = os.environ.get("TRIPWRIGHT_TRANSITOUS_USAGE") or self.config.data_dir / "transitous-routing.log"
-        return QueryRouter(store, mode="live", transit=transit(usage_file=usage))
+        return served_router(store, self.config.data_dir, mode=self.providers)
 
     def open(self):
         if self.service is not None:
