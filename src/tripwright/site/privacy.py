@@ -40,7 +40,8 @@ PUBLIC_BLOCKS = ("credential", "door code", "bank card", "identity document", "b
 OWN_TRIP_BLOCKS = ("credential", "bank card", "identity document")
 # What stays here when a trip goes to a model: also the same five things in looser words (LOOSE below). On a page those
 # patterns would stop a share for a description ("password: at the desk"); a model loses little by not seeing a line.
-MODEL_BLOCKS = (*PUBLIC_BLOCKS, "secret in loose words")
+# The door code has its own pattern there: a page stops at "door code" and any word, a model may read "ask for the door code".
+MODEL_BLOCKS = (*(block for block in PUBLIC_BLOCKS if block != "door code"), "secret in loose words")
 # The older, stricter scan (`share.yaml` redact: true, and the private site build): every category above, plus emails,
 # phone numbers, flight numbers and any long number that looks like an order.
 REDACTED_BLOCKS = ("email", "order-like identifier", "flight number", "phone number", "credential", "door code", "bank card", "identity document")
@@ -59,10 +60,10 @@ CREDENTIAL = (
                r"\s*[:=：]\s*(?=[A-Za-z0-9_\-+/=.]*\d)[A-Za-z0-9_\-+/=.]{6,}", re.I),
 )
 # the code that opens the door of the stay, whose address the page shows
+_DOOR = (r"(?:门禁码|门禁密码|门锁密码|开门密码|密码锁|钥匙盒|door\s*code|key\s*(?:box|safe)\s*code|lock\s*box\s*code|keybox|"
+         r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)")
 DOOR = (
-    re.compile(r"(?:门禁码|门禁密码|门锁密码|开门密码|密码锁|钥匙盒|door\s*code|key\s*(?:box|safe)\s*code|lock\s*box\s*code|keybox|"
-               r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)"
-               r"\s*(?:[:：#]\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)?\s*(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,})", re.I),
+    re.compile(_DOOR + r"\s*(?:[:：#]?\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)\s*(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,})", re.I),
 )
 CARD = re.compile(r"(?<![\d+.,/-])(?:\d{4}[ -]){3}\d{1,7}(?![\d.,])|(?<![\d+.,/-])\d{13,19}(?![\d.,])")
 IDENTITY = (
@@ -89,6 +90,7 @@ _NOT_A_DATE = r"(?!\d{4}-\d\d|\d{1,2}[:.]\d\d\b(?!\.?\d)|\d{1,2}[./]\d{1,2}[./]\
 _NOT_AN_AMOUNT = (r"(?!\d*\s*(?:年|元|円|日元|欧|米|公里|点|分|人|步|路|号|站|楼|层|起|"
                   r"(?i:yen|jpy|eur|usd|sek|chf|gbp|kr|km|m|min|minutes?|people|steps)\b|[€$£¥%]))")
 LOOSE = (
+    re.compile(_DOOR + r"\s*(?:[:：#]\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)?\s*(?:(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,}|(?-i:[A-Z]{3,}\b)))", re.I),
     re.compile(_PASSWORD + rf"[^。.;；!?！？]{{0,30}}?(?:[:=：]|{_IS})\s*\S{{3,}}", re.I),
     # without a colon, a value shows itself by a digit or a sign ("WiFi 密码 abcdef12，退房 11 点") …
     re.compile(_PASSWORD + r"[\s\"'“”「(（]*" + _NOT_A_DATE + r"(?=[^\s,;，；。]*[\d@!#$%^&*])[^\s,;，；。]{4,}", re.I),

@@ -621,7 +621,7 @@ def test_no_text_of_a_trip_leaves_without_the_same_check(site, claude, monkeypat
     "Booking confirmation: 4123.456.789", "确认号是 X7Y8Z9", "PNR ABCDEF", "ticket no. 220-1234567890",
     "Amex 3782 822463 10005", "4242.4242.4242.4242", "护照是 E12345678", "passport is C01X00T47",
     "Booking confirmation: AB3DEF", "确认号是 K9MNPQ", "Booking confirmation: x7y8z9", "WiFi 密码 abcdef12，退房11点",
-    "Buchungsnummer ist 4123.456.789", "Passeport : 12AB34567", "Portkod 4711", "wifi password sunshine", "door code: BLUE",
+    "Buchungsnummer ist 4123.456.789", "Passeport : 12AB34567", "Portkod 4711", "wifi password sunshine", "door code: BLUE", "door code BLUE", "门禁码 ABCD",
 ])
 def test_the_ways_people_write_a_secret_that_were_met_so_far_are_known(text):
     """What was once missed stays known. The list proves nothing about new ways: that is why the page says what is sent."""
