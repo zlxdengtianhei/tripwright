@@ -72,6 +72,11 @@ textarea{resize:vertical}
 .triplist a{display:block;padding:var(--step-4) 0;text-decoration:none}
 .triplist b{font-size:var(--heading-3-size);text-decoration:underline;text-underline-offset:3px}
 .triplist span{display:block;color:var(--ink-2);font-size:var(--body-size)}
+.applist{list-style:none;margin:var(--step-4) 0 0;padding:0;border-top:1px solid var(--ink)}
+.applist li{display:flex;align-items:center;justify-content:space-between;gap:var(--step-4);padding:var(--step-3) 0;border-bottom:1px solid var(--line)}
+.applist span{min-width:0;overflow-wrap:anywhere}
+.applist small{display:block;color:var(--ink-2);font-size:var(--body-size)}
+.applist form{flex:none;margin:0}
 .panel{background:var(--paper);border:1px solid var(--line);border-radius:var(--r-panel);padding:var(--step-5);max-width:720px;margin:var(--step-5) 0}
 .split{display:grid;gap:var(--step-6);margin-bottom:var(--step-6)}
 .day-block{padding:var(--step-4) 0;border-top:1px solid var(--line);scroll-margin-top:var(--step-4)}
