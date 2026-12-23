@@ -727,7 +727,10 @@ def build_cloud_routes(
         else:
             more = [provider for provider in oauth_login.outside_providers() if provider[0] not in linked]
             mini_apps = [name for name, app in (("telegram", cfg.telegram), ("wechat", cfg.wechat)) if app is not None and name not in linked]
-        return pages.render_dashboard(frame(request, user_name=user.display_name, path="/"), trips, more_sign_ins=more,
+        view = frame(request, user_name=user.display_name, path="/")
+        apps = pages.render_connected_apps(view, auth_service.connected_apps(user.user_id),
+                                           just_ended=request.query_params.get("disconnected") == "1")
+        return pages.render_dashboard(view, trips, connected_apps=apps, more_sign_ins=more,
                                       mini_apps=mini_apps, enter_code=enter_code, **kept)
 
     async def root(request):

@@ -52,8 +52,9 @@ yet saying so.
 - `unconfirmed: true` comes from an earlier trip, and they have not said yet whether it holds here. Follow it; when it is in \
 the way, say that they can answer that on this page.
 - `prefer` and `optional` may be given up for what the sentence asks; say why.
-- If the sentence itself states a wish that should hold for later plans ("every day", "from now on", "记住"), copy those \
-words exactly into `new_requests`.
+- If the sentence itself states a wish that should hold for later plans ("every day", "from now on", "记住"), copy that \
+part of the sentence exactly into `new_requests`. It is stored alone, so take enough of the sentence that it says the whole wish: \
+from "dinner under 40 euros, remember this budget" copy all of it, not "remember this budget".
 
 When the sentence is vague
 - If one reading is clearly the likely one, do that and say in `say` what you assumed.

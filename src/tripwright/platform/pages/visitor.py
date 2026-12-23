@@ -55,7 +55,7 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
     )
     says = "".join(f"<li>{say(f'connect.say.{n}')}</li>" for n in range(4))
     body = (
-        f'<h1>{say("connect.title")}</h1><p class="lede">{say("connect.lede")}</p>{copy_line(say, mcp_url)}<p>{say("connect.once")}</p>'
+        f'<h1>{say("connect.title")}</h1><p class="lede">{say("connect.lede")}</p>{copy_line(say, mcp_url)}<p>{say("connect.once")}</p><p>{say("connect.end")}</p>'
         + app("claude", f'<ol class="steps">{steps("claude")}</ol>')
         + app("chatgpt", f'<ol class="steps">{steps("chatgpt")}</ol>')
         + app("code", code)

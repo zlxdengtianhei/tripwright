@@ -47,17 +47,20 @@ TEXT: dict[str, tuple[str, str]] = {
         "keeps the earlier version. Only your account and the AI apps you approved can read them."),
     "privacy.ai": ("AI 应用", "AI apps"),
     "privacy.ai.note": (
-        "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。",
-        "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms."),
+        "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。我们记下它的名字、网址和连上的时间。"
+        "不想让它再读，就在“我的行程”页的“已连接的 AI 应用”里点“断开”，马上生效；它已经读到的内容，要在那个应用里删。",
+        "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms. We store its name, "
+        "its web address and when it connected. To stop it, open “My trips” and choose “Disconnect” under “Connected AI apps”; "
+        "this takes effect at once. What the app has already read must be deleted in that app."),
     "privacy.model": ("在本站用一句话改行程", "Changing a trip in one sentence here"),
     "privacy.model.note": (
         "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的安排和备注、存下的地点、"
-        "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、价格、联系方式和别的行程不发；"
+        "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
         "哪段文字像是有密码、卡号、证件号或订单号，那一段不发。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
         "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 怎样处理，由它的商业条款决定。",
         "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
         "and time zone, the stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
-        "before; with more than one traveler, also their names. We do not send your account, prices, contacts or other trips. A text "
+        "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. A text "
         "that looks like it holds a password, a card, an ID or an order number is left out. When the model needs weather or a "
         "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
         "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
@@ -170,6 +173,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "connect.once": (
         "第一次使用时，应用会打开这个网站请你登录，你点“允许”就连上了。不需要复制密钥。",
         "The first time, the app opens this site and asks you to sign in. Choose “Allow” and it is connected. There is no key to copy.",
+    ),
+    "connect.end": (
+        "以后不想让它再用，在“我的行程”页点“断开”就行。",
+        "To stop an app later, choose “Disconnect” on the “My trips” page.",
     ),
     "connect.claude": ("Claude（网页、桌面版）", "Claude (web and desktop)"),
     "connect.claude.1": ('打开 <a href="https://claude.ai/customize/connectors">连接器页面</a>，点 Add，再点 Add custom connector。',
@@ -292,6 +299,18 @@ TEXT: dict[str, tuple[str, str]] = {
         '想让 AI 帮你排？<a href="/connect">把 TripWright 加进 Claude 或 ChatGPT</a>，在那里说就行。',
         'Want an AI to do the planning? <a href="/connect">Add TripWright to Claude or ChatGPT</a> and tell it there.',
     ),
+    # Connected AI apps
+    "apps.title": ("已连接的 AI 应用", "Connected AI apps"),
+    "apps.note": (
+        "它们能看和改你的行程。名字是应用自己报的，认不准就看下面的网址。退出登录不会断开它们，要在这里断开。",
+        "They can read and change your trips. Each app chooses its own name, so check the address under it. Signing out does not "
+        "disconnect them; do that here.",
+    ),
+    "apps.on_device": ("在电脑上运行的程序", "A program on a computer"),
+    "apps.since": ("{day}连上", "Connected {day}"),
+    "apps.end": ("断开", "Disconnect"),
+    "apps.end.which": ("断开 {app}", "Disconnect {app}"),
+    "apps.ended": ("已断开。它现在读不到、也改不了你的行程。", "Disconnected. It can no longer read or change your trips."),
     "trips.sign_in": ("再加一种登录方式", "Add another way to sign in"),
     "trips.sign_in.why": ("加上以后，用哪一种登录都能看到同样的行程。", "After that, either way of signing in opens the same trips."),
     "trips.sign_in.add": ("加上 {provider}", "Add {provider}"),

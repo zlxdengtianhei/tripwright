@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tripwright.platform.oauth_grants import OAuthGrantStore, RefreshGrant, RegisteredOAuthClient, hash_secret
+from tripwright.platform.oauth_grants import Connection, OAuthGrantStore, RefreshGrant, RegisteredOAuthClient, hash_secret
 
 Provider = Literal["oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local"]
 SUPPORTED_PROVIDERS: frozenset[str] = frozenset({
@@ -119,6 +119,18 @@ class TokenClaims:
     expires_at: int
     jti: str
     client_id: str = ""  # the AI app holding the token; empty for our own sign-in
+    connection: str = ""  # the approval it came from; empty in tokens issued before this was recorded
+
+
+@dataclass(frozen=True)
+class ConnectedApp:
+    """An AI app that can use a person's trips now."""
+
+    client_id: str
+    name: str  # what the app calls itself
+    proven_host: str  # the site that published its description, or empty
+    return_hosts: tuple[str, ...]  # where approvals were sent
+    connected_at: float
 
 
 @dataclass(frozen=True)
@@ -165,6 +177,8 @@ class IdentityStore(Protocol):
     def get_link_code(self, code: str) -> LinkCodeRecord | None: ...
     def consume_link_code(self, code: str, *, now_ts: float, provider: str, external_id: str) -> LinkCodeRecord: ...
     def get_merged_target(self, source_user_id: str) -> str | None: ...
+
+    def list_merged_sources(self, target_user_id: str) -> list[str]: ...
     def record_merge(self, source_user_id: str, target_user_id: str, merged_at: str) -> bool: ...
 
 
@@ -248,6 +262,10 @@ class MemoryIdentityStore:
     def get_merged_target(self, source_user_id: str) -> str | None:
         with self._lock:
             return self._merges.get(source_user_id)
+
+    def list_merged_sources(self, target_user_id: str) -> list[str]:
+        with self._lock:
+            return [source for source, target in self._merges.items() if target == target_user_id]
 
     def record_merge(self, source_user_id: str, target_user_id: str, merged_at: str) -> bool:
         del merged_at
@@ -461,6 +479,12 @@ class SQLiteIdentityStore:
             ).fetchone()
             return str(row["target_user_id"]) if row else None
 
+    def list_merged_sources(self, target_user_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT source_user_id FROM auth_merged_users WHERE target_user_id = ?", (target_user_id,)).fetchall()
+            return [str(row["source_user_id"]) for row in rows]
+
     def record_merge(self, source_user_id: str, target_user_id: str, merged_at: str) -> bool:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -582,6 +606,8 @@ def build_authorization_server_metadata(
         "issuer": base,
         "authorization_endpoint": f"{base}/oauth/authorize",
         "token_endpoint": f"{base}/oauth/token",
+        "revocation_endpoint": f"{base}/oauth/revoke",
+        "revocation_endpoint_auth_methods_supported": ["none", "client_secret_post"],
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
@@ -692,6 +718,10 @@ def validate_redirect_uri(redirect_uri: str) -> str:
     raise AuthError("OAuth redirect_uri must use https or loopback http", code="invalid_redirect_uri", status_code=400)
 
 
+def clean_client_name(name: str) -> str:
+    return "".join(ch for ch in name if ch.isprintable()).strip()[:120]
+
+
 @dataclass
 class _PendingAuthCode:
     code: str
@@ -703,6 +733,7 @@ class _PendingAuthCode:
     resource: str
     scopes: tuple[str, ...]
     expires_at: float
+    app_name: str
     consumed: bool = False
 
 
@@ -768,6 +799,13 @@ class UnifiedAuthService:
                 return current
             current = target
         return current
+
+    def _every_user_id(self, user_id: str) -> list[str]:
+        """This person's id and those of the accounts joined into it. What an app was given keeps the id of that day."""
+        found = [self._resolve_canonical_user_id(user_id)]
+        for known in found:
+            found += [source for source in self.store.list_merged_sources(known) if source not in found]
+        return found
 
     def get_user(self, user_id: str) -> User | None:
         canonical_id = self._resolve_canonical_user_id(user_id)
@@ -1073,10 +1111,9 @@ class UnifiedAuthService:
         if token_endpoint_auth_method not in ("none", "client_secret_post"):
             raise AuthError("Unsupported token_endpoint_auth_method", code="invalid_client_metadata", status_code=400)
         secret = f"tws_{secrets.token_urlsafe(32)}" if token_endpoint_auth_method == "client_secret_post" else None
-        name = "".join(ch for ch in client_name if ch.isprintable()).strip()[:120]
         client = RegisteredOAuthClient(
             client_id=f"twc_{secrets.token_hex(12)}",
-            client_name=name or "MCP Client",
+            client_name=clean_client_name(client_name) or "MCP Client",
             redirect_uris=validated_uris,
             grant_types=resolved_grants,
             response_types=("code",),
@@ -1097,16 +1134,21 @@ class UnifiedAuthService:
                 raise AuthError("Invalid or missing client_secret", code="invalid_client", status_code=401)
 
     def _issue_token_pair(
-        self, *, user_id: str, client_id: str, resource: str, scopes: tuple[str, ...], family_id: str, now: float
+        self, *, user_id: str, client_id: str, resource: str, scopes: tuple[str, ...], now: float,
+        family_id: str = "", app_name: str = "", return_host: str = "",
     ) -> dict[str, Any]:
+        """Continue the connection ``family_id``, or open a new one."""
+        grant = RefreshGrant(user_id=user_id, client_id=client_id, resource=resource, scopes=scopes,
+                             family_id=family_id or secrets.token_hex(12), expires_at=now + self.refresh_token_ttl_s)
         access_token = self.issue_access_token(
             user_id, provider="oauth_mcp", resource=resource, scopes=scopes, now_ts=int(now), client_id=client_id,
+            connection=grant.family_id,
         )
         refresh_token = f"twr_{secrets.token_urlsafe(32)}"
-        self._grants.save_refresh_token(refresh_token, RefreshGrant(
-            user_id=user_id, client_id=client_id, resource=resource, scopes=scopes, family_id=family_id,
-            expires_at=now + self.refresh_token_ttl_s,
-        ), now=now)
+        if not family_id:
+            self._grants.open_connection(refresh_token, grant, app_name=app_name, return_host=return_host, now=now)
+        elif not self._grants.extend_connection(refresh_token, grant):
+            raise AuthError("The app was disconnected", code="invalid_grant", status_code=400)
         return {
             "access_token": access_token,
             "refresh_token": refresh_token,
@@ -1144,6 +1186,56 @@ class UnifiedAuthService:
             family_id=grant.family_id, now=now,
         )
 
+    # --- The apps a person connected -----------------------------------------------------
+
+    def connected_apps(self, user_id: str) -> list[ConnectedApp]:
+        """Newest first. An app approved twice is listed once, since it is disconnected as one."""
+        found = self._grants.list_connections(self._every_user_id(user_id), now=self._clock(), refresh_ttl_s=self.refresh_token_ttl_s)
+        by_app: dict[str, list[Connection]] = {}
+        for connection in sorted(found, key=lambda connection: connection.connected_at):
+            by_app.setdefault(connection.client_id, []).append(connection)
+        apps = []
+        for client_id, connections in by_app.items():
+            registered = self.get_registered_client(client_id)
+            hosts = [connection.return_host for connection in connections if connection.return_host]
+            if registered and len(hosts) < len(connections):  # not recorded at the time: name every place it could be
+                hosts += [urlparse(uri).hostname or "" for uri in registered.redirect_uris]
+            proven = "" if registered else urlparse(client_id).hostname or ""
+            names = [connection.app_name for connection in connections if connection.app_name]
+            apps.append(ConnectedApp(
+                client_id=client_id, name=names[-1] if names else registered.client_name if registered else proven or client_id,
+                proven_host=proven, return_hosts=tuple(dict.fromkeys(hosts)), connected_at=connections[0].connected_at,
+            ))
+        return apps[::-1]
+
+    def disconnect_app(self, user_id: str, client_id: str) -> bool:
+        """The app loses every token it holds for this person at once. False when it was not connected."""
+        everyone = self._every_user_id(user_id)
+        with self._auth_codes_lock:  # a code approved a moment ago must not open the connection again
+            self._auth_codes = {code: entry for code, entry in self._auth_codes.items()
+                                if entry.client_id != client_id or entry.user_id not in everyone}
+            return self._grants.end_app(everyone, client_id)
+
+    def revoke_token(self, token: str, *, client_id: str = "", client_secret: str | None = None) -> None:
+        """RFC 7009: an app gives up its connection by either token. An unknown or expired token needs no work."""
+        held = self._grants.family_of(token)
+        if held is None:
+            try:
+                claims = self.verify_access_token(token)
+            except AuthError:
+                return
+            if not claims.client_id:
+                raise AuthError("Only tokens given to an app can be revoked here", code="unsupported_token_type", status_code=400)
+            held = claims.connection, claims.client_id
+        family_id, owner = held
+        if client_id and client_id != owner:
+            raise AuthError("Token belongs to another client", code="invalid_grant", status_code=400)
+        self._verify_client_secret(owner, client_secret)
+        if family_id:
+            self._grants.end_connection(family_id)
+        else:
+            self._grants.end_app(self._every_user_id(claims.user_id), owner)
+
     # --- OAuth 2.1 PKCE S256 Authorization Code + HS256 JWT tokens -----------------------
 
     def create_authorization_code(
@@ -1158,6 +1250,7 @@ class UnifiedAuthService:
         scopes: Sequence[str] = _DEFAULT_SCOPES,
         ttl_s: int = 300,
         now_ts: float | None = None,
+        app_name: str = "",
     ) -> str:
         """Issue a single-use OAuth 2.1 authorization code bound to PKCE S256 and a specific resource URI."""
         canonical_id = self._resolve_canonical_user_id(user_id)
@@ -1194,6 +1287,7 @@ class UnifiedAuthService:
             resource=validated_resource,
             scopes=resolved_scopes,
             expires_at=now + ttl_s,
+            app_name=app_name,
         )
         with self._auth_codes_lock:
             self._auth_codes = {k: v for k, v in self._auth_codes.items() if v.expires_at >= now}
@@ -1228,11 +1322,10 @@ class UnifiedAuthService:
             verify_pkce_s256(code_verifier, entry.code_challenge, method=entry.code_challenge_method)
             validated_resource = validate_resource_indicator(resource, entry.resource, status_code=400)
             entry.consumed = True
-
-        return self._issue_token_pair(
-            user_id=entry.user_id, client_id=entry.client_id, resource=validated_resource, scopes=entry.scopes,
-            family_id=secrets.token_hex(12), now=now,
-        )
+            return self._issue_token_pair(
+                user_id=entry.user_id, client_id=entry.client_id, resource=validated_resource, scopes=entry.scopes, now=now,
+                app_name=entry.app_name, return_host=urlparse(entry.redirect_uri).hostname or "",
+            )
 
     def issue_access_token(
         self,
@@ -1244,6 +1337,7 @@ class UnifiedAuthService:
         ttl_s: int | None = None,
         now_ts: int | None = None,
         client_id: str = "",
+        connection: str = "",
     ) -> str:
         """Issue an HS256 JWT bound to issuer and RFC 8707 resource audience."""
         canonical_id = self._resolve_canonical_user_id(user_id)
@@ -1266,6 +1360,7 @@ class UnifiedAuthService:
             "exp": now + lifetime,
             "jti": secrets.token_hex(12),
             **({"client_id": client_id} if client_id else {}),
+            **({"connection": connection} if connection else {}),
         }
         signing_input = (
             f"{_b64url_encode(json.dumps(header, separators=(',', ':')).encode('utf-8'))}."
@@ -1334,6 +1429,12 @@ class UnifiedAuthService:
         canonical_user_id = self._resolve_canonical_user_id(sub)
         if sub.startswith("anon_") and sub != canonical_user_id:
             raise AuthError("Guest session has ended", code="invalid_token", status_code=401)
+        client_id, connection = str(payload.get("client_id") or ""), str(payload.get("connection") or "")
+        if client_id and not (
+            self._grants.is_connected(connection) if connection
+            else self._grants.is_connected_since_before_naming(self._every_user_id(canonical_user_id), client_id)
+        ):
+            raise AuthError("The app was disconnected", code="invalid_token", status_code=401)
         return TokenClaims(
             user_id=canonical_user_id,
             issuer=iss,
@@ -1343,7 +1444,8 @@ class UnifiedAuthService:
             issued_at=iat,
             expires_at=exp,
             jti=str(payload.get("jti") or ""),
-            client_id=str(payload.get("client_id") or ""),
+            client_id=client_id,
+            connection=connection,
         )
 
 

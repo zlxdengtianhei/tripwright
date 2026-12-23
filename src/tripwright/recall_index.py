@@ -243,9 +243,9 @@ class Index:
         if table:
             return f"{base}/{layout.record_path(table, {'id': record_id})}"
         if found in ("web", "lookup"):
+            looked_up = {"id": record_id, "date": entry.get("date"), "fetched_at": entry.get("fetched_at")}
             try:
-                return f"{base}/{layout.evidence_path({'id': record_id, 'date': entry.get('date'),
-                                                     'fetched_at': entry.get('fetched_at')})}"
+                return f"{base}/{layout.evidence_path(looked_up)}"
             except (TypeError, ValueError):
                 return ""
         if found == "said":

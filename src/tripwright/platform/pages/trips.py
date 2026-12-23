@@ -209,10 +209,10 @@ def _in_language(title: Any, lang: str) -> str:
     return str(title.get(lang) or "") if isinstance(title, dict) else str(title or "")
 
 
-def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins: list[tuple[str, str]] = (),
+def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, connected_apps: str = "", more_sign_ins: list[tuple[str, str]] = (),
                      mini_apps: list[str] = (), enter_code: bool = False, error: str = "",
                      values: dict[str, str] | None = None) -> str:
-    """``more_sign_ins`` are the (name, display name) of the providers this account could still add, ``mini_apps`` the
+    """``connected_apps`` is that section, already rendered. ``more_sign_ins`` are the (name, display name) of the providers this account could still add, ``mini_apps`` the
     apps it could still be opened from. ``enter_code`` offers the other side of that: joining an account made on the website."""
     say, kept = frame.say, {name: escape(value) for name, value in (values or {}).items()}
     rows = "".join(
@@ -235,7 +235,7 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins
         f'<label>{say("trips.wants")}<textarea name="requirements" rows="3" placeholder="{say("trips.wants.eg")}">{kept.get("requirements", "")}</textarea></label>'
         f'<div><button class="btn primary">{say("trips.create")}</button></div></form></section>'
     )
-    body = f'<h1>{say("trips.title")}</h1>{listing}<p>{say("trips.connect")}</p>{form}{_more_sign_ins(say, more_sign_ins, mini_apps)}'
+    body = f'<h1>{say("trips.title")}</h1>{listing}<p>{say("trips.connect")}</p>{form}{connected_apps}{_more_sign_ins(say, more_sign_ins, mini_apps)}'
     if enter_code:
         body += f'<section class="part"><h2>{say("trips.link.enter")}</h2><p>{say("trips.link.enter.note")}</p></section>'
     return document(frame, f'{say("trips.title")} · TripWright', body, current="/")
