@@ -62,7 +62,7 @@ CREDENTIAL = (
 DOOR = (
     re.compile(r"(?:门禁码|门禁密码|门锁密码|开门密码|密码锁|钥匙盒|door\s*code|key\s*(?:box|safe)\s*code|lock\s*box\s*code|keybox|"
                r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)"
-               r"\s*(?:[:：#]?\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)\s*(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,})", re.I),
+               r"\s*(?:[:：#]\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)?\s*(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,})", re.I),
 )
 CARD = re.compile(r"(?<![\d+.,/-])(?:\d{4}[ -]){3}\d{1,7}(?![\d.,])|(?<![\d+.,/-])\d{13,19}(?![\d.,])")
 IDENTITY = (
@@ -80,22 +80,29 @@ BOOKING = (
 )
 
 # The words people really write: "Check-in 门禁 4711#", "the wifi password is letmein", "Booking confirmation: 4123.456.789".
+# No list of these is ever complete, so the site says beside the box that a trip is sent, and the privacy page that this check
+# misses some. Do not promise more on the strength of a longer list.
 _PASSWORD = (r"(?:pass\s?(?:word|wd|code|phrase|key)|pass?wort|kennwort|mot\s*de\s*passe|contrase[ñn]a|wachtwoord|l[öo]senord|"
              r"(?:wi-?fi|login)\s*(?:key|code)|api[ _-]?key|(?:access|auth)[ _-]?token|密码|密碼|口令|暗号|密钥|令牌)")
+_IS = r"\b(?:is|are|was|ist|est|es|är)\b|是|为"
 _NOT_A_DATE = r"(?!\d{4}-\d\d|\d{1,2}[:.]\d\d\b(?!\.?\d)|\d{1,2}[./]\d{1,2}[./]\d{2,4}\b)"
-_NOT_AN_AMOUNT = r"(?!\d*\s*(?:年|元|円|日元|欧|米|公里|点|分|人|步|(?i:yen|jpy|eur|usd|sek|chf|gbp|kr|km|m|min|minutes?|people|steps)\b|[€$£¥%]))"
+_NOT_AN_AMOUNT = (r"(?!\d*\s*(?:年|元|円|日元|欧|米|公里|点|分|人|步|路|号|站|楼|层|起|"
+                  r"(?i:yen|jpy|eur|usd|sek|chf|gbp|kr|km|m|min|minutes?|people|steps)\b|[€$£¥%]))")
 LOOSE = (
-    re.compile(_PASSWORD + r"[^。.;；!?！？]{0,30}?(?:[:=：]|\b(?:is|are|was|ist|est|es|är)\b|是|为)\s*\S{3,}", re.I),
-    # the value alone at the end of a line, not "ask for the wifi password tomorrow"
-    re.compile(_PASSWORD + r"[\s\"'“”「(（]*(?!(?:today|tonight|tomorrow|there|first|again|please|later|early|now|then|too)\b)"
-               r"[A-Za-z0-9_\-+/=.!@#$%^&*]{3,}[\s\"'“”」)）.!。！]*$", re.I),
+    re.compile(_PASSWORD + rf"[^。.;；!?！？]{{0,30}}?(?:[:=：]|{_IS})\s*\S{{3,}}", re.I),
+    # without a colon, a value shows itself by a digit or a sign ("WiFi 密码 abcdef12，退房 11 点") …
+    re.compile(_PASSWORD + r"[\s\"'“”「(（]*" + _NOT_A_DATE + r"(?=[^\s,;，；。]*[\d@!#$%^&*])[^\s,;，；。]{4,}", re.I),
+    # … or by filling the line ("Wifi password sunshine")
+    re.compile(r"^\s*(?:[\w-]+\s+){0,2}" + _PASSWORD + r"\s*[A-Za-z0-9_\-+/=.]{3,}\s*$", re.I),
     re.compile(r"(?i:门禁|门锁|开门|大门|房门|单元门|钥匙盒|密码锁|智能锁|保险箱|验证码|安全码|(?<!postal )(?<!post )(?<!zip )(?<!area )\bcode\b|\bpin\b|\bcv[vc]2?\b|"
-               r"lock\s?box|key\s?(?:box|safe)|keypad|combination)[^\d。;；!?！？]{0,15}" + _NOT_AN_AMOUNT + _NOT_A_DATE + r"\d{3,}"),
+               r"lock\s?box|key\s?(?:box|safe)|keypad|combination|digicode|t[üu]rcode|portkod|d[öo]rrkod)[^\d。;；!?！？]{0,15}" + _NOT_AN_AMOUNT + _NOT_A_DATE + r"\d{3,}"),
     re.compile(r"(?:(?:订单|预订|预定|确认|订座|取票|出票|车票|机票|票|凭证)(?:号码?|编号|单号|代码|码)|"
-               r"(?i:\b(?:booking|confirmation|reservation|order|ticket|e-?ticket|voucher|locator|pnr|reference|ref)\b))[^\d。;；!?！？]{0,20}?(?:[:：#\s]|是|为)"
-               + _NOT_A_DATE + _NOT_AN_AMOUNT + r"(?:(?=(?:[A-Z0-9-]*\d){2})[A-Z0-9][A-Z0-9.-]{4,}|[A-Z]{6}\b)"),
-    re.compile(r"(?i:护照|身份证|证件|通行证|台胞证|驾照|驾驶证|passport|\bid\s*(?:card|number)|identity\s*card|driv\w*\s*licen[cs]e|personnummer|reisepass|ausweis)"
-               r"[^\d。;；!?！？]{0,20}?" + _NOT_A_DATE + r"(?:[A-Za-z]{0,2}(?:\d[ -]?){6,}|\b(?=(?:[A-Z0-9]*\d){4})[A-Z0-9]{7,})"),
+               r"(?i:\b(?:booking|confirmation|reservation|r[ée]servation|order|ticket|e-?ticket|voucher|locator|pnr|reference|ref|"
+               r"buchungsnummer|buchungscode|bestellnummer|reservierungsnummer|bokningsnummer|bokningskod|ordernummer)\b))"
+               rf"[^\d。;；!?！？]{{0,20}}?(?:[:：#\s]|{_IS})\s*" + _NOT_A_DATE + _NOT_AN_AMOUNT
+               + r"(?:(?=(?:[A-Z0-9-]*\d){2})[A-Z0-9][A-Z0-9.-]{4,}|[A-Z]{6}\b|(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{6}\b)"),
+    re.compile(r"(?i:护照|身份证|证件|通行证|台胞证|驾照|驾驶证|passe?port|\bid\s*(?:card|number)|identity\s*card|driv\w*\s*licen[cs]e|personnummer|reisepass|ausweis|"
+               r"carte\s*d['’]identit[ée])[^\d。;；!?！？]{0,20}?" + _NOT_A_DATE + r"(?:[A-Za-z]{0,2}(?:\d[ -]?){6,}|\b(?=(?:[A-Za-z0-9]*\d){4})[A-Za-z0-9]{7,})"),
 )
 LOOSE_CARD = re.compile(r"(?<![\d+])(?:\d{4}([ .-]?)\d{6}\1\d{4,5}|\d{4}([ .-])\d{4}\2\d{4}\2\d{1,7})(?!\d)")
 

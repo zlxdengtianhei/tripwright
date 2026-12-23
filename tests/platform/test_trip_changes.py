@@ -620,8 +620,11 @@ def test_no_text_of_a_trip_leaves_without_the_same_check(site, claude, monkeypat
     "Check-in 门禁 4711#", "entry code 4711", "PIN 4711", "Lockbox by the door: 4711", "开门 *4711#",
     "Booking confirmation: 4123.456.789", "确认号是 X7Y8Z9", "PNR ABCDEF", "ticket no. 220-1234567890",
     "Amex 3782 822463 10005", "4242.4242.4242.4242", "护照是 E12345678", "passport is C01X00T47",
+    "Booking confirmation: AB3DEF", "确认号是 K9MNPQ", "Booking confirmation: x7y8z9", "WiFi 密码 abcdef12，退房11点",
+    "Buchungsnummer ist 4123.456.789", "Passeport : 12AB34567", "Portkod 4711", "wifi password sunshine", "door code: BLUE",
 ])
-def test_the_ways_people_write_a_secret_are_known(text):
+def test_the_ways_people_write_a_secret_that_were_met_so_far_are_known(text):
+    """What was once missed stays known. The list proves nothing about new ways: that is why the page says what is sent."""
     assert outgoing({"note": text}) == {"note": HIDDEN}
 
 
@@ -629,9 +632,21 @@ def test_the_ways_people_write_a_secret_are_known(text):
     "Breakfast 09:00", "Tickets from 2027-02-11", "Entry 2500 yen", "票价 1200 元", "Flight SK1429 to Vienna", "Order the fish, it takes 45 minutes",
     "Ask for the wifi password tomorrow", "Passport control can take 60 minutes", "Reservation at 19:30 on 2027-02-11", "护照 2027 年到期",
     "Postal code 10115 Berlin", "两个人不超过 500 欧元，记住这个预算", "取票要提前 15 分钟", "Buy the ticket online by 2027-02-01",
+    "Ask for the door code when we arrive", "Ask the host for the keybox instructions before arrival", "在南大门坐 108 路公交去博物馆",
+    "在东大门 200 号出口见面", "Ask for the wifi password downstairs", "Dinner reservation for four at eight",
 ])
 def test_everyday_lines_are_not_taken_for_secrets(text):
     assert outgoing({"note": text}) == {"note": text}
+
+
+@pytest.mark.parametrize("lang, told", [("en", "this sentence and this trip are sent to Anthropic’s model"), ("zh", "这句话和这趟行程会发给 Anthropic 的模型")])
+def test_the_page_says_where_a_sentence_goes_before_it_is_sent(site, claude, lang, told):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    page = nora.browser.get("/trips/sea", headers={**HTML, "Accept-Language": lang}).text
+    assert page.index('name="sentence"') < page.index(told) < page.index('<div class="ask-go">')
+    link = re.search(r'href="(/privacy#(\w+))"', page[page.index(told):])
+    assert f'id="{link[2]}"' in nora.browser.get("/privacy").text
 
 
 def test_a_door_code_in_the_sentence_is_not_sent_and_the_form_that_takes_it_is_named(site, claude):

@@ -13,6 +13,8 @@ All three calls are `POST /api/v1/trips/{trip_id}/changes` with a JSON object. T
 
 `trip` is the object `GET /api/v1/trips/{trip_id}` returns. `undo` says whether the current version is a change accepted here and nothing came after it.
 
+**Before the first sentence, tell the traveler where it goes:** the sentence and the trip, notes included, are sent to Anthropic's model. The site leaves out text that resembles a password, a door code, or a booking, card or ID number, but it does not catch everything. The website says this above the button (`ask.sends`).
+
 ## The draft
 
 ```json

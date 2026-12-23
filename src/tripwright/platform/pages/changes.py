@@ -44,6 +44,7 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
     ask = (
         f'{action} data-wait="{say("ask.wait")}"><label>{say(label)}<textarea name="sentence" rows="2" maxlength="600" '
         f'placeholder="{say("ask.eg")}" required>{escape(sentence)}</textarea></label>'
+        f'<p class="muted small">{say("ask.sends")}</p>'
         f'<div class="ask-go"><button class="btn{"" if draft and draft["outcome"] == "change" else " primary"}">{say("ask.go")}</button>'
         f'<span class="muted small" role="status">{say("ask.note")}</span></div></form>'
     )

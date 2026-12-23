@@ -68,7 +68,7 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
 def render_privacy(frame: Frame) -> str:
     say = frame.say
     parts = "".join(
-        f'<section class="part"><h2>{say(f"privacy.{part}")}</h2><p>{say(f"privacy.{part}.note", url=ISSUES_URL)}</p></section>'
+        f'<section class="part" id="{part}"><h2>{say(f"privacy.{part}")}</h2><p>{say(f"privacy.{part}.note", url=ISSUES_URL)}</p></section>'
         for part in ("account", "trips", "model", "ai", "chat", "lookup", "count", "backup", "delete")
     )
     return document(frame, f'{say("privacy.title")} · TripWright',

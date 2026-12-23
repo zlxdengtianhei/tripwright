@@ -57,14 +57,16 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.model.note": (
         "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的地区、安排和备注、存下的地点、"
         "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
-        "这些里面（包括地点和人的名字）哪一段像是有密码、卡号、证件号、门禁码或订单号，那一段不发；你写的那句话里有这些，就整句不发。这是按写法认的，可能漏掉少见的写法，所以真正的密码和证件号别写进行程。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
+        "程序会找像密码、卡号、证件号、门禁码和订单号的文字：行程里的，那一段不发；你那句话里的，整句不发。它认不全，常见的写法也可能漏掉。"
+        "所以请当作你写进行程的文字都会发给 Anthropic，密码、卡号和证件号不要写进来。不想发，就不用这一栏，行程照样可以自己动手改。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
         "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 怎样处理，由它的商业条款决定。",
         "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
         "and time zone, the area, stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
-        "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. A text "
-        "in any of these, names of places and people included, that looks like it holds a password, a card, an ID, a door code or a booking number is left out; a sentence of "
-        "yours that holds one is not sent at all. This goes by the usual ways of writing them and can miss one, so keep real passwords and "
-        "ID numbers out of a trip. When the model needs weather or a "
+        "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. The site "
+        "looks for text that resembles a password, a card, ID or booking number, or a door code. In the trip, that piece is left out; in your "
+        "sentence, the whole sentence is not sent. It does not catch everything, and can miss common ways of writing them. So assume that "
+        "whatever you write in a trip is sent to Anthropic, and keep passwords, card numbers and ID numbers out of it. If you do not want this, "
+        "leave this box unused; you can still edit the trip yourself. When the model needs weather or a "
         "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
         "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
         "that within days. Anthropic handles what it receives under its commercial terms."),
@@ -460,6 +462,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.title": ("用一句话改", "Change it in one sentence"),
     "ask.what": ("想怎么改", "What should change"),
     "ask.eg": ("例如：第二天下雨，换成室内的；午饭早一点", "For example: it rains on day two, make it indoors; lunch a bit earlier"),
+    "ask.sends": (
+        "点“看看怎么改”，这句话和这趟行程会发给 Anthropic 的模型。密码、卡号和证件号别写在这里，也别写进行程。<a href=\"/privacy#model\">发什么、不发什么</a>",
+        "When you choose “Show me the change”, this sentence and this trip are sent to Anthropic’s model. Keep passwords, card numbers and ID "
+        "numbers out of both. <a href=\"/privacy#model\">What is sent and what is not</a>"),
     "ask.go": ("看看怎么改", "Show me the change"),
     "ask.wait": ("正在读行程、想怎么改，通常 5 到 20 秒", "Reading the trip and working out the change, usually 5 to 20 seconds"),
     "ask.note": ("先给你看改前改后，你点“采用”才会存。", "You see before and after first. It is saved only when you choose “Accept”."),
@@ -507,10 +513,12 @@ TEXT: dict[str, tuple[str, str]] = {
     "change.error.too_fast": ("太快了，请过一分钟再试。行程没有变。", "Too fast. Please try again in a minute. The trip is unchanged."),
     "change.error.model_unavailable": ("模型这会儿没有给出能用的回答，行程没有变。请稍后再试。", "The model did not give a usable answer just now; the trip is unchanged. Please try again later."),
     "change.error.kept_from_model": (
-        "没有发出去，行程没有变：这句话里像是有密码、门禁码、订单号、卡号或证件号。这里的句子要发给外面的模型，所以不收它们；用“自己动手改”写进行程就可以，"
-        "那里不经过模型。",
-        "Not sent; the trip is unchanged. This sentence looks like it holds a password, a door code, or a booking, card or ID number. Sentences here go "
-        "to an outside model, so these are not taken. Add them under “Edit it yourself” instead: no model reads that."),
+        "没有发出去，行程没有变：这句话里像是有密码、门禁码、订单号、卡号或证件号，而这里的句子会发给 Anthropic 的模型。去掉那一段再说一遍；要是认错了，换个说法。"
+        "门禁码和订单号可以用“自己动手改”记进行程，以后在这里提问时，程序会尽量不发它们，但可能漏掉。密码、卡号和证件号请不要写进行程。",
+        "Not sent; the trip is unchanged. This sentence looks like it holds a password, a door code, or a booking, card or ID number, and sentences "
+        "here go to Anthropic’s model. Remove that part and try again, or reword it if this is a mistake. You can add door codes and booking "
+        "numbers under “Edit it yourself”; when you ask here later, the site tries to leave them out but can miss some. Please keep passwords, "
+        "card numbers and ID numbers out of the trip."),
     "change.error.too_long": ("这趟行程太长，这里的模型读不下。行程没有变。", "This trip is too long for the model here. The trip is unchanged."),
     "change.error.trip_moved": ("行程在这之后又改过，所以没有存。看一眼现在的样子，再说一遍。", "The trip was changed after this, so nothing was saved. Look at it as it is now and say it again."),
     "change.error.draft_gone": ("这份改动已经不在了，行程没有变。请再说一遍。", "This change is no longer here; the trip is unchanged. Please say it again."),
