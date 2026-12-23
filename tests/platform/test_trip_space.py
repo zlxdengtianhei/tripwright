@@ -49,7 +49,7 @@ class Traveler:
     """One account: its browser, and its AI app."""
 
     def __init__(self, site: TestClient, name: str) -> None:
-        self.browser = TestClient(site.app, base_url=ORIGIN)
+        self.browser = TestClient(site.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
         started = self.browser.post("/auth/oauth/dev_local/start", data={"account_id": name, "display_name": name.title(), "next": "/"},
                                     follow_redirects=False)
         self.browser.get(started.headers["location"], follow_redirects=False)

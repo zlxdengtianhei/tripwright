@@ -54,7 +54,7 @@ def sign_in(client: TestClient) -> None:
 @pytest.mark.parametrize("accept,lang", BROWSERS)
 def test_every_page_follows_the_browser_and_one_switch_holds(app, accept, lang):
     visitor_pages = {"/": 200, "/example": 200, "/connect": 200, "/privacy": 200, "/auth/login": 200, "/no-such-page": 404}
-    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Accept-Language": accept}) as client:
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN, "Accept-Language": accept}) as client:
         for path, status in visitor_pages.items():
             response = client.get(path)
             assert response.status_code == status, path
@@ -95,13 +95,13 @@ def test_site_passcode_page_keeps_the_choice(accept, lang):
 
 
 def test_switch_never_links_to_another_host(app):
-    with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN}) as client:
         page = client.get("//evil.example/x").text
     assert not re.search(r'href="(//|https?://)evil', page)
 
 
 def test_search_engines_may_list_only_the_pages_about_the_site(app):
-    with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN}) as client:
         for path in ("/", "/example", "/connect", "/privacy"):
             assert "x-robots-tag" not in client.get(path).headers, path
         assert "noindex" in client.get("/auth/login").headers["x-robots-tag"]
@@ -113,7 +113,7 @@ def test_search_engines_may_list_only_the_pages_about_the_site(app):
 
 
 def test_visits_sign_ins_and_site_use_are_counted(app, tmp_path):
-    with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN}) as client:
         client.get("/?ref=share")
         sign_in(client)
         client.get("/")
@@ -152,7 +152,7 @@ def test_every_sentence_exists_in_both_languages():
 
 
 def test_change_a_trip_on_its_page(app):
-    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Accept-Language": "en"}) as client:
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN, "Accept-Language": "en"}) as client:
         sign_in(client)
         refused = client.post("/trips/new", data={"title": "Vienna & more", "start": "2027-02-12", "end": "2027-02-10"})
         assert refused.status_code == 400
@@ -176,7 +176,7 @@ def test_change_a_trip_on_its_page(app):
 
 @pytest.mark.parametrize("accept,lang", BROWSERS[:2])
 def test_a_trip_holds_only_what_the_traveler_wrote(app, accept, lang):
-    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Accept-Language": accept}) as client:
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN, "Accept-Language": accept}) as client:
         sign_in(client)
         trip = client.post("/trips/new", data={"title": "Vienna", "start": "2027-02-10", "end": "2027-02-11",
                                                "requirements": "No early starts\n\nOne free afternoon"}).url.path
@@ -191,7 +191,7 @@ def test_a_trip_holds_only_what_the_traveler_wrote(app, accept, lang):
 
 @pytest.mark.parametrize("accept,lang", BROWSERS[:2])
 def test_an_edit_keeps_the_words_and_claims_no_ai(app, accept, lang):
-    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Accept-Language": accept}) as client:
+    with TestClient(app, base_url=ORIGIN, headers={**HTML, "Origin": ORIGIN, "Accept-Language": accept}) as client:
         sign_in(client)
         trip = client.post("/trips/new", data={"title": "Vienna", "start": "2027-02-10", "end": "2027-02-11"}).url.path
         client.post(f"{trip}/ai-edit", data={"day_date": "2027-02-11", "block_start": "10:00", "add_block_text": "Climb, then ski page"})

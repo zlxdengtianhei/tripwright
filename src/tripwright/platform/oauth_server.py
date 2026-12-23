@@ -22,6 +22,7 @@ from tripwright.platform.locale import negotiate
 from tripwright.platform.oauth_clients import AppClient, ClientDirectory
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers
 from tripwright.platform.pages import render_consent
+from tripwright.platform.quota import TOKEN_CALLS
 
 _NO_STORE = {"Cache-Control": "no-store"}
 _MAX_BODY_BYTES = 16 * 1024
@@ -255,7 +256,7 @@ def build_oauth_server_routes(
         Route("/oauth/register", limited(oauth_register, 20), methods=["POST"]),
         Route("/oauth/authorize", limited(authorize), methods=["GET"]),
         Route("/oauth/authorize", limited(decide), methods=["POST"]),
-        Route("/oauth/token", oauth_token, methods=["POST"]),
-        Route("/oauth/revoke", oauth_revoke, methods=["POST"]),
+        Route("/oauth/token", limited(oauth_token, TOKEN_CALLS), methods=["POST"]),
+        Route("/oauth/revoke", limited(oauth_revoke, TOKEN_CALLS), methods=["POST"]),
         Route("/auth/apps/disconnect", limited(disconnect), methods=["POST"]),
     ]

@@ -62,6 +62,13 @@ def hash_secret(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+# ChatGPT registers when the connection is added, and the person may sign in days later.
+UNUSED_CLIENT_TTL_S = 30 * 86400
+# A registration is at most 16 KB, so these take at most 80 MB.
+MAX_UNUSED_CLIENTS = 5000
+_NEVER_APPROVED = "client_id NOT IN (SELECT client_id FROM oauth_approved_clients)"
+
+
 def _marks(values: Sequence[str]) -> str:
     return ", ".join("?" * len(values))
 
@@ -99,6 +106,8 @@ class OAuthGrantStore:
                 return_host TEXT NOT NULL,
                 connected_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS oauth_approved_clients (client_id TEXT PRIMARY KEY);
+            INSERT OR IGNORE INTO oauth_approved_clients SELECT DISTINCT client_id FROM oauth_refresh_tokens;
             """
         )
 
@@ -107,11 +116,24 @@ class OAuthGrantStore:
             self._conn.close()
 
     def save_client(self, client: RegisteredOAuthClient) -> None:
+        """Anyone may register, so registrations that nobody has approved are dropped: the old ones, then the oldest."""
         with self._lock:
+            self._conn.execute(
+                f"DELETE FROM oauth_clients WHERE {_NEVER_APPROVED} AND json_extract(metadata, '$.client_id_issued_at') < ?",
+                (client.created_at - UNUSED_CLIENT_TTL_S,))
+            self._conn.execute(
+                f"DELETE FROM oauth_clients WHERE rowid IN (SELECT rowid FROM oauth_clients WHERE {_NEVER_APPROVED} "
+                "ORDER BY rowid DESC LIMIT -1 OFFSET ?)", (MAX_UNUSED_CLIENTS - 1,))
             self._conn.execute(
                 "INSERT INTO oauth_clients (client_id, metadata, client_secret_hash) VALUES (?, ?, ?)",
                 (client.client_id, json.dumps(client.to_dict()), client.client_secret_hash),
             )
+
+    def keep_client(self, client_id: str) -> None:
+        """A person approved this app: it may come back with this registration at any time."""
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO oauth_approved_clients SELECT client_id FROM oauth_clients WHERE client_id = ?", (client_id,))
 
     def get_client(self, client_id: str) -> RegisteredOAuthClient | None:
         with self._lock:

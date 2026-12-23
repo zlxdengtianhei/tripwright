@@ -45,6 +45,12 @@ A person sees the apps they connected under **My trips → Connected AI apps**. 
 
 Connections are part of `identities.sqlite`. Restoring an older copy brings back apps that were disconnected after it was made, so tell people to check the list, or empty the table `oauth_refresh_tokens` so that every app has to ask again.
 
+## Limits
+
+One account's AI apps may send 300 messages a minute together; `/oauth/token` and `/oauth/revoke` take 600 a minute from one address. Both numbers and their reasons are in `platform/quota.py`. A call over the limit gets 429 with `Retry-After`. App registrations that nobody approved are dropped after 30 days, and only the newest 5,000 are kept.
+
+Addresses are those the proxy reports, so set `FORWARDED_ALLOW_IPS` to the proxy's own address; otherwise all visitors count as one.
+
 ## When SQLite stops being enough
 
 Accounts and app connections are in `identities.sqlite`, the list of trips and signed-out sessions in `trips_index.sqlite`. One process on one disk is what they are for. A sign-in in progress and a code waiting to be exchanged are kept in memory: a restart in those minutes means pressing the button again. Move these to PostgreSQL before any of the following:

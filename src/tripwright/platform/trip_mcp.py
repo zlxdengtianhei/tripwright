@@ -26,6 +26,7 @@ from starlette.types import ASGIApp
 from tripwright.adapters.mcp import create_server, request_user
 from tripwright.platform.auth import TokenClaims
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers
+from tripwright.platform.quota import APP_CALLS, TOKEN_CALLS, Quota, caller_address
 from tripwright.platform.trip_engine import TravelerTrips
 from tripwright.platform.trip_index import FIRST_TRIP, TRIP_ID, NameTaken, TripRecord
 from tripwright.platform.usage import AI_APP, UsageLog
@@ -109,7 +110,7 @@ class TripOfCall:
         return record.ledger_key
 
 
-def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, *, usage: UsageLog | None = None) -> ASGIApp:
+def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, *, quota: Quota, usage: UsageLog | None = None) -> ASGIApp:
     transport = create_server(service, local_user=None, manage_jobs=False).streamable_http_app(
         stateless_http=True,
         json_response=True,
@@ -126,6 +127,10 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
                 return await transport(scope, receive, send)
             request = Request(scope, receive)
             claims, err = oauth_login.authenticate_bearer(request, required_scopes=("trip:read",))
+            if claims is None:
+                err = await quota("mcp-refused", caller_address(request), TOKEN_CALLS) or err
+            else:
+                err = await quota("mcp", claims.user_id, APP_CALLS)
             if err is not None:
                 return await err(scope, receive, send)
             if scope["method"] != "POST":  # no stream to listen to and no session to end; the protocol lets a server say so

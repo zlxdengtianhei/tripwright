@@ -1031,10 +1031,8 @@ class UnifiedAuthService:
 
         if not allow_non_anonymous:
             source_identities = self.store.list_identities(source_user_id)
-            is_anonymous = source_user_id.startswith("anon_") or all(
-                ident.provider == "anonymous" for ident in source_identities
-            )
-            if not is_anonymous:
+            # The id says how the account began, not what it is now: a real account may have been joined into a guest's.
+            if not source_identities or any(ident.provider != "anonymous" for ident in source_identities):
                 raise AuthError(
                     "merge_anonymous only accepts anonymous source accounts",
                     code="source_not_anonymous",
@@ -1275,6 +1273,7 @@ class UnifiedAuthService:
                 status_code=400,
             )
 
+        self._grants.keep_client(client_id.strip())
         now = self._clock() if now_ts is None else float(now_ts)
         code = secrets.token_urlsafe(24)
         entry = _PendingAuthCode(
