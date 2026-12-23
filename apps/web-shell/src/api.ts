@@ -5,7 +5,7 @@
  *   GET  /api/v1/canvases                                  -> canvas list
  *   GET  /api/v1/canvases/{slug}                           -> single canvas IR
  *   POST /api/v1/auth/anonymous                            -> anonymous guest token
- *   POST /api/v1/auth/telegram                             -> Telegram initData token
+ *   POST /api/v1/auth/telegram                             -> site session for a Telegram launch
  *   POST /api/v1/copy-bridge/{trip_id}/export              -> privacy-scanned prompt
  *   POST /api/v1/copy-bridge/{trip_id}/import              -> parse & queue reply
  *   GET  /api/v1/copy-bridge/{trip_id}/pending             -> pending review items
@@ -15,7 +15,7 @@
  * HTTP errors and malformed successes stay live failures. Privacy blocks never
  * produce copyable text or a pending draft. Only guest sessions use tab storage.
  */
-import { demoCanvases, demoCanvasBySlug, bridgeTripContext, bi } from './fixtures'
+import { demoCanvases, demoCanvasBySlug, bridgeTripContext, tripMeta, bi } from './fixtures'
 
 const BASE: string = (import.meta.env.VITE_API_BASE as string | undefined) ?? ''
 const guestKey = 'tripwright.guest.v1:' + BASE
@@ -45,19 +45,18 @@ function restoreGuest(): Session | null {
 
 let session = restoreGuest()
 let inFlightSession: Promise<LoginResult> | null = null
-let telegramInit: string | null = null
 
 function setSession(value: Session | null) {
   session = value
   try {
-    if (value && !telegramInit) window.sessionStorage.setItem(guestKey, JSON.stringify(value))
+    if (value) window.sessionStorage.setItem(guestKey, JSON.stringify(value))
     else window.sessionStorage.removeItem(guestKey)
   } catch { /* Continue with an in-memory session. */ }
 }
 
 export function resetSessionForTest() {
   inFlightSession = null
-  telegramInit = null
+  cookieAccount = false
   setSession(null)
 }
 
@@ -68,7 +67,7 @@ async function requestJson<T>(path: string, init?: RequestInit, auth?: Session |
   try {
     const headers = new Headers(init?.headers)
     if (auth) headers.set('Authorization', 'Bearer ' + auth.token)
-    const res = await fetch(BASE + path, { ...init, headers, signal: controller.signal })
+    const res = await fetch(BASE + path, { ...init, credentials: 'same-origin', headers, signal: controller.signal })
     status = res.status
     if (status === 401 && auth && session === auth) setSession(null)
     const text = await res.text()
@@ -84,9 +83,9 @@ async function requestJson<T>(path: string, init?: RequestInit, auth?: Session |
 function ensureSession(): Promise<LoginResult> {
   if (session) return Promise.resolve(session)
   if (inFlightSession) return inFlightSession
-  const login = requestJson<Payload>(telegramInit ? '/api/v1/auth/telegram' : '/api/v1/auth/anonymous', {
+  const login = requestJson<Payload>('/api/v1/auth/anonymous', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(telegramInit ? { init_data: telegramInit } : { display_name: 'Web Guest' }),
+    body: JSON.stringify({ display_name: 'Web Guest' }),
   }).then((res): LoginResult => {
     const token = res.data?.access_token
     const user = res.data?.user as Payload | undefined
@@ -101,14 +100,13 @@ function ensureSession(): Promise<LoginResult> {
   return login
 }
 
-export async function authTelegram(initData: string) {
-  if (telegramInit !== initData) {
-    telegramInit = initData
-    inFlightSession = null
-    setSession(null)
-  }
-  const auth = await ensureSession()
-  return 'token' in auth ? auth.userId || null : null
+/** Open a site session for whoever Telegram says is here. The answer is where to go; the session is a cookie. */
+export async function signInWithTelegram(launch: string, next: string, framed: boolean): Promise<string> {
+  const res = await requestJson<Payload>('/api/v1/auth/telegram', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ init_data: launch, next, framed }),
+  })
+  if (!res.ok || typeof res.data?.next !== 'string') throw new Error(String(res.data?.error ?? 'offline'))
+  return res.data.next
 }
 
 async function canvasSession() {
@@ -116,17 +114,48 @@ async function canvasSession() {
   return session
 }
 
-export async function loadCanvases(): Promise<ApiResult<typeof demoCanvases>> {
-  const res = await requestJson<typeof demoCanvases | { canvases?: typeof demoCanvases }>('/api/v1/canvases', undefined, await canvasSession())
-  const list = Array.isArray(res.data) ? res.data : res.data?.canvases
+type TripMeta = Pick<typeof tripMeta, 'trip_id' | 'title' | 'dates'> & { start?: string; end?: string }
+type Catalog = ApiResult<typeof demoCanvases> & {
+  tripMeta?: TripMeta
+  /** Signed in by the site's own cookie: requests carry it, and no guest account is opened. */
+  signedIn?: boolean
+  /** Signed in, but the account has no trip yet. */
+  noTrips?: boolean
+  /** The site answered and has no such trip for this person, or could not read it. The example must not stand in for it. */
+  failed?: boolean
+  /** This trip exists and nothing is planned in it yet. */
+  unplanned?: boolean
+  /** The whole site waits behind a passcode. */
+  locked?: boolean
+}
+type CatalogReply = { canvases?: typeof demoCanvases; trip_meta?: TripMeta; signed_in?: boolean; error?: string }
+
+let cookieAccount = false
+
+/** The trip in this page's own address. Opening it changes nothing on the server, so every request names it. */
+function ofThisTrip(path: string): string {
+  const trip = new URLSearchParams(window.location.search).get('trip')
+  return trip ? `${path}?trip=${encodeURIComponent(trip)}` : path
+}
+
+export async function loadCanvases(): Promise<Catalog> {
+  const res = await requestJson<typeof demoCanvases | CatalogReply>(ofThisTrip('/api/v1/canvases'), undefined, await canvasSession())
+  const reply = Array.isArray(res.data) ? { canvases: res.data } as CatalogReply : res.data
+  const list = reply?.canvases
+  cookieAccount = res.ok && reply?.signed_in === true
   if (res.ok && Array.isArray(list) && list.length > 0) {
-    return { data: list, source: 'live', status: res.status }
+    return { data: list, source: 'live', status: res.status, tripMeta: reply?.trip_meta, signedIn: cookieAccount }
   }
-  return { data: demoCanvases, source: 'demo', status: res.status }
+  return {
+    data: demoCanvases, source: 'demo', status: res.status,
+    noTrips: cookieAccount && !reply?.trip_meta, unplanned: cookieAccount && !!reply?.trip_meta, tripMeta: reply?.trip_meta,
+    failed: res.status !== 401 && ((res.status ?? 0) >= 500 || (!res.ok && !!reply?.error)),
+    locked: reply?.error === 'site_passcode_required',
+  }
 }
 
 export async function loadCanvas(slug: string): Promise<ApiResult<Record<string, unknown> | null>> {
-  const res = await requestJson<Record<string, unknown>>(`/api/v1/canvases/${encodeURIComponent(slug)}`, undefined, await canvasSession())
+  const res = await requestJson<Record<string, unknown>>(ofThisTrip(`/api/v1/canvases/${encodeURIComponent(slug)}`), undefined, await canvasSession())
   if (res.ok && res.data && typeof res.data === 'object') {
     const inner = res.data.render_ir
     const ir = inner && typeof inner === 'object' ? (inner as Record<string, unknown>) : res.data
@@ -162,6 +191,14 @@ export interface BridgePending {
   items: BridgeItem[]
   status: 'pending_review' | 'blocked_privacy'
   warnings: string[]
+}
+
+/** What approving a reply did to the trip. Without it the site is a read-only preview and nothing changed. */
+export interface BridgeApplied {
+  version: number | null
+  saved: number
+  /** Suggestions that move the itinerary: kept as requests, not carried out. */
+  left_to_plan: { summary: string; day: string | null }[]
 }
 
 const REPLY_BEGIN = '---TRIPWRIGHT-REPLY-BEGIN---'
@@ -231,10 +268,10 @@ function normalizePendingItem(raw: Record<string, unknown>): BridgePending | nul
   return { id: id || 'blocked', createdAt, summary, items, status, warnings }
 }
 
-async function bridgeRequest(path: string, body?: Payload): Promise<HttpResult<Payload>> {
-  const auth = await ensureSession()
-  if (!('token' in auth)) return auth
-  const tid = encodeURIComponent(bridgeTripContext.trip_id)
+async function bridgeRequest(path: string, body?: Payload, tripId?: string): Promise<HttpResult<Payload>> {
+  const auth = cookieAccount ? null : await ensureSession()
+  if (auth && !('token' in auth)) return auth
+  const tid = encodeURIComponent(tripId ?? tripMeta.trip_id)
   return requestJson<Payload>(`/api/v1/copy-bridge/${tid}/${path}`, body ? {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   } : undefined, auth)
@@ -254,11 +291,12 @@ function failure<T>(res: HttpResult<Payload>, data: T): ApiResult<T> {
   }
 }
 
-export async function bridgePack(question: string): Promise<ApiResult<BridgePack>> {
-  const res = await bridgeRequest('export', { question, lang: 'zh' })
+export async function bridgePack(question: string, tripId?: string, lang: 'zh' | 'en' = 'zh'): Promise<ApiResult<BridgePack>> {
+  const res = await bridgeRequest('export', { question, lang }, tripId)
   const replyMarkers: [string, string] = [REPLY_BEGIN, REPLY_END]
   const empty = { promptText: '', charCount: 0, replyMarkers }
   if (res.status === null) {
+    if (tripId && tripId !== tripMeta.trip_id) return failure(res, empty)
     const { findings } = localPrivacyScan(question)
     return failure<BridgePack>(res, findings.length
       ? { ...empty, blocked: true, warnings: findings }
@@ -347,8 +385,8 @@ export function parseLocalReply(rawText: string): { items: BridgeItem[]; summary
 
 let localPendingSeq = 1
 
-export async function bridgeIngest(rawText: string): Promise<ApiResult<BridgePending | null>> {
-  const res = await bridgeRequest('import', { raw_text: rawText })
+export async function bridgeIngest(rawText: string, tripId?: string): Promise<ApiResult<BridgePending | null>> {
+  const res = await bridgeRequest('import', { raw_text: rawText }, tripId)
   const findings = res.status === null ? localPrivacyScan(rawText).findings : []
   if (privacyBlocked(res) || findings.length) {
     return failure<BridgePending>(res, {
@@ -360,6 +398,7 @@ export async function bridgeIngest(rawText: string): Promise<ApiResult<BridgePen
     const mapped = res.ok && res.data && normalizePendingItem(res.data)
     return mapped ? { data: mapped, source: 'live', status: res.status } : failure(res, null)
   }
+  if (tripId && tripId !== tripMeta.trip_id) return failure(res, null)
   const parsed = parseLocalReply(rawText)
   return failure<BridgePending>(res, {
     id: `local-${localPendingSeq++}`,
@@ -369,8 +408,8 @@ export async function bridgeIngest(rawText: string): Promise<ApiResult<BridgePen
   })
 }
 
-export async function bridgePending(): Promise<ApiResult<BridgePending[]>> {
-  const res = await bridgeRequest('pending')
+export async function bridgePending(tripId?: string): Promise<ApiResult<BridgePending[]>> {
+  const res = await bridgeRequest('pending', undefined, tripId)
   const list = Array.isArray(res.data) ? res.data : res.data?.pending
   if (!res.ok || privacyBlocked(res) || !Array.isArray(list)) return failure(res, [])
   const mapped = list
@@ -380,12 +419,12 @@ export async function bridgePending(): Promise<ApiResult<BridgePending[]>> {
   return { data: mapped, source: 'live', status: res.status }
 }
 
-export async function bridgeReview(id: string, action: 'accept' | 'reject'): Promise<ApiResult<{ reviewed: string; action: string } | null>> {
+export async function bridgeReview(id: string, action: 'accept' | 'reject', tripId?: string): Promise<ApiResult<{ reviewed: string; action: string; applied: BridgeApplied | null } | null>> {
   const res = await bridgeRequest(`pending/${encodeURIComponent(id)}/review`, {
     decision: action === 'accept' ? 'approve' : 'reject',
-  })
+  }, tripId)
   if (!res.ok || privacyBlocked(res) || (res.data?.import_id ?? res.data?.reviewed) !== id) return failure(res, null)
-  return { data: { reviewed: id, action }, source: 'live', status: res.status }
+  return { data: { reviewed: id, action, applied: (res.data?.applied as BridgeApplied | null | undefined) ?? null }, source: 'live', status: res.status }
 }
 
 export const apiSourceLabels = bi('实时云端 API', 'Live cloud API')

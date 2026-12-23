@@ -1,124 +1,26 @@
-"""Thin MCP-adapter bridge for propose(canvases), commit/sync subpages, restore_version, and state(view='canvases').
+"""Thin MCP-adapter bridge for propose(canvases), commit/sync subpages, and state(view='canvases').
 
-Keeps adapters/mcp.py <= 25 diff lines and avoids touching hot-zone files
-(service.py / storage.py) while automatically using Store('canvases') once available.
+A proposal's pages are compiled and staged here; saving and undoing them is part of the version (versions.commit).
 """
 from __future__ import annotations
 
-import json
 import threading
 from typing import Any
 
-from tripwright import storage
+from tripwright import canvases as trip_pages, storage
 from tripwright.genui.compiler import CanvasGuardError, CompiledPage, compile_pagedoc
 from tripwright.genui.guard import PriceLedger
 from tripwright.genui.schema import PageDoc
 from tripwright.guidance import GuidancePack, GuidanceRouter, TopicTracker, load_pack
-from tripwright.ports.storage import ALL_TABLES, StoragePort
 
 _FAILURE_LOCK = threading.Lock()
 _CONSECUTIVE_FAILURES: dict[tuple[str, str, str], int] = {}
 
 
-def _is_canvases_storage_port(store: Any) -> bool:
-    """Return True if store natively handles the 'canvases' table via StoragePort (SQLiteStore / PostgresStore)."""
-    if "canvases" in getattr(storage, "TABLES", ()):
-        return True
-    if isinstance(store, StoragePort):
-        return True
-    if hasattr(store, "all") and hasattr(store, "put") and getattr(store, "backend_name", None) in ("sqlite", "postgres"):
-        return True
-    if "canvases" in getattr(store, "tables", ()):
-        return True
-    return False
-
-
-def _ensure_canvases_table(store: Any) -> bool:
-    """Return True if store natively supports 'canvases' table, else ensure legacy SQLite sidecar table."""
-    if _is_canvases_storage_port(store):
-        return True
-    conn = getattr(store, "connection", None)
-    lock = getattr(store, "lock", None)
-    if conn is None:
-        raise RuntimeError(f"Store {type(store).__name__} does not support canvases persistence")
-    ddl = (
-        "CREATE TABLE IF NOT EXISTS canvases ("
-        "owner TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, "
-        "PRIMARY KEY (owner, id))"
-    )
-    if lock is not None:
-        with lock:
-            conn.execute(ddl)
-            conn.commit()
-    else:
-        conn.execute(ddl)
-        conn.commit()
-    return False
-
-
-def _load_canvases(store: Any, owner: str) -> list[dict[str, Any]]:
-    """Strictly read-only canvas loader (never runs DDL so readOnlyHint=True tools mutate zero bytes)."""
-    if _is_canvases_storage_port(store):
-        return list(store.all("canvases", owner))
-    conn = getattr(store, "connection", None)
-    lock = getattr(store, "lock", None)
-    if conn is None:
-        return []
-    exists_sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canvases'"
-    query = "SELECT payload FROM canvases WHERE owner = ? ORDER BY rowid ASC"
-    if lock is not None:
-        with lock:
-            if not conn.execute(exists_sql).fetchone():
-                return []
-            rows = conn.execute(query, (owner,)).fetchall()
-    else:
-        if not conn.execute(exists_sql).fetchone():
-            return []
-        rows = conn.execute(query, (owner,)).fetchall()
-    return [json.loads(row[0]) for row in rows]
-
-
-def _save_canvas(store: Any, owner: str, record: dict[str, Any]) -> None:
-    if _ensure_canvases_table(store):
-        store.put("canvases", owner, record)
-        return
-    conn = getattr(store, "connection", None)
-    lock = getattr(store, "lock", None)
-    if conn is None:
-        raise RuntimeError(f"Store {type(store).__name__} does not support canvases persistence")
-    payload = storage.encode(record)
-    sql = "INSERT OR REPLACE INTO canvases (owner, id, payload) VALUES (?, ?, ?)"
-    if lock is not None:
-        with lock:
-            conn.execute(sql, (owner, record["id"], payload))
-            conn.commit()
-    else:
-        conn.execute(sql, (owner, record["id"], payload))
-        conn.commit()
-
-
-def _record_kind(rec: dict[str, Any]) -> str:
-    kind = rec.get("record_kind")
-    if isinstance(kind, str):
-        return kind
-    rid = str(rec.get("id") or "")
-    if rid.startswith("__tw_topic__:"):
-        return "topic_tracker"
-    if rid.startswith("cvdraft:"):
-        return "draft"
-    if rid.startswith("cvhist:"):
-        return "history"
-    return "live"
-
-
-def _live_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [r for r in records if _record_kind(r) == "live"]
-
-
-def _trip_snapshot_from_service(service: Any, owner: str) -> tuple[str, dict[str, Any]]:
+def _trip_snapshot_from_service(service: Any, owner: str, proposed: dict | None = None) -> tuple[str, dict[str, Any]]:
     current = service.versions.current(owner)
     plan = current.get("plan") or {}
-    trip_id = service.current_trip(owner) or plan.get("id") or "trip"
+    trip_id = service.current_trip(owner) or plan.get("id") or (proposed or {}).get("id") or "trip"
     snapshot = {
         "trip_id": trip_id,
         "plan": plan,
@@ -152,7 +54,7 @@ def _subpage_entries(
     receipts = _published_subpages(store, owner, trip_id)
     prefix = (base_url.rstrip("/") + "/") if base_url else ""
     out: list[dict[str, Any]] = []
-    for rec in _live_records(records):
+    for rec in trip_pages.live(records):
         if rec.get("status") != "active":
             continue
         if trip_id and rec.get("trip_id") not in (None, trip_id):
@@ -193,6 +95,11 @@ def _topic_tracker(service: Any, pack: GuidancePack) -> TopicTracker:
 
 
 def handle_turn(service: Any, owner: str, text: str, request_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+    """The turn as a host gets it: first what the first message needs, the rest under `second_part.job_id`."""
+    return service.hold_second_part(owner, _turn_with_cue(service, owner, text, request_id, **kwargs))
+
+
+def _turn_with_cue(service: Any, owner: str, text: str, request_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
     """Only add a page cue to an eligible user turn. Native guidance remains owned by the service."""
     result = service.turn(owner, text, request_id, **kwargs)
     if not kwargs.get("from_user", True) or kwargs.get("scenario") == "system" or not isinstance(result, dict):
@@ -211,7 +118,7 @@ def handle_turn(service: Any, owner: str, text: str, request_id: str | None = No
     turn_no = max(1, len(service.store.all("events", owner)))
     trip_id, snapshot = _trip_snapshot_from_service(service, owner)
     fare_count = len(PriceLedger.from_trip_snapshot(snapshot).fares)
-    records = _load_canvases(service.store, owner)
+    records = service.store.all(trip_pages.TABLE, owner)
     subpages = _subpage_entries(service.store, owner, records, trip_id=trip_id)
     pack = load_pack(allow_missing=True)
     cue = _topic_tracker(service, pack).observe(
@@ -237,28 +144,19 @@ def handle_turn(service: Any, owner: str, text: str, request_id: str | None = No
 
 
 def handle_propose(service: Any, owner: str, *, canvases: list[dict[str, Any]] | None = None, **kwargs: Any) -> dict[str, Any]:
-    """Handle propose(..., canvases=[...]) and restore_version canvas rollback linkage."""
-    restore_version = kwargs.get("restore_version")
+    """Handle propose(..., canvases=[...]); an undo (restore_version) also changes which topics have a page."""
     if canvases is None:
+        before = service.store.all(trip_pages.TABLE, owner) if kwargs.get("restore_version") is not None else None
         result = service.propose(owner, **kwargs)
-        if restore_version is not None and isinstance(restore_version, int):
-            new_ver = None
-            if isinstance(result, dict):
-                v = result.get("version") or result.get("number")
-                if isinstance(v, int):
-                    new_ver = v
-            if new_ver is None:
-                cur = service.versions.current(owner)
-                if isinstance(cur, dict) and isinstance(cur.get("number"), int):
-                    new_ver = cur["number"]
-            _mark_superseded_after_version(service.store, owner, restore_version, new_version=new_ver,
-                                           current_trip=service.current_trip(owner))
+        if before is not None:
+            changed = _changed_pages(before, service.store.all(trip_pages.TABLE, owner))
+            _sync_page_topics(service.store, owner, before, changed, load_pack(allow_missing=True))
         return result
 
     if not isinstance(canvases, list):
         raise ValueError("canvases must be a list of PageDoc objects")
 
-    trip_id, snapshot = _trip_snapshot_from_service(service, owner)
+    trip_id, snapshot = _trip_snapshot_from_service(service, owner, kwargs.get("plan"))  # the first plan names the trip
     ledger = PriceLedger.from_trip_snapshot(snapshot)
     ctx_id = str(kwargs.get("ctx_id") or "")
 
@@ -372,7 +270,7 @@ def handle_propose(service: Any, owner: str, *, canvases: list[dict[str, Any]] |
                 "updated_at": storage.now(),
             }
         record["topic_key"] = doc.topic_key
-        _save_canvas(service.store, owner, record)
+        service.store.put(trip_pages.TABLE, owner, record)
         receipts.append({
             "slug": record["slug"],
             "kind": record["kind"],
@@ -386,9 +284,14 @@ def handle_propose(service: Any, owner: str, *, canvases: list[dict[str, Any]] |
     return dict(result, canvases=receipts)
 
 
+def _changed_pages(before: list[dict], after: list[dict]) -> list[dict]:
+    known = {row["id"]: row for row in trip_pages.live(before)}
+    return [row for row in trip_pages.live(after) if row != known.get(row["id"])]
+
+
 def _sync_page_topics(store: Any, owner: str, before: list[dict], changed: list[dict], pack: GuidancePack) -> None:
     """Refresh only affected topics. Another slug may still be active for the same topic."""
-    live = {r["id"]: r for r in _live_records(before)}
+    live = {r["id"]: r for r in trip_pages.live(before)}
     affected = set()
     for rec in changed:
         previous = live.get(rec["id"])
@@ -403,97 +306,6 @@ def _sync_page_topics(store: Any, owner: str, before: list[dict], changed: list[
         for trip_id, key in affected:
             mark = tracker.mark_page_created if (trip_id, key) in active else tracker.mark_page_removed
             mark(owner, trip_id, key)
-
-
-def _mark_superseded_after_version(
-    store: Any,
-    owner: str,
-    restore_version: int,
-    *,
-    new_version: int | None = None,
-    current_trip: str | None = None,
-) -> list[str]:
-    """Restore each live canvas slug to its exact state at or before restore_version,
-    and snapshot that restored state at new_version so future restores back to new_version stay exact."""
-    records = _load_canvases(store, owner)
-    best_hist: dict[tuple[str, str], dict[str, Any]] = {}
-    all_keys: set[tuple[str, str]] = set()
-    live_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-
-    for rec in records:
-        rkind = _record_kind(rec)
-        if rkind not in ("live", "history"):
-            continue
-        key = (str(rec.get("trip_id") or "trip"), str(rec.get("slug") or ""))
-        if not key[1] or (current_trip and key[0] != current_trip):
-            continue
-        if rkind == "live":
-            live_by_key[key] = rec
-            all_keys.add(key)
-        elif rkind == "history":
-            all_keys.add(key)
-            ver = rec.get("version_id")
-            if isinstance(ver, int) and ver <= restore_version:
-                prev = best_hist.get(key)
-                if prev is None or int(prev.get("version_id") or 0) <= ver:
-                    best_hist[key] = rec
-
-    touched: list[dict] = []
-    now_iso = storage.now()
-    for key in sorted(all_keys):
-        trip_id, slug = key
-        snap = best_hist.get(key)
-        live = live_by_key.get(key)
-        live_id = f"cv:{trip_id}:{slug}"
-        if snap is not None:
-            restored = dict(snap)
-            restored["id"] = live_id
-            restored["record_kind"] = "live"
-            restored["restored_from_version"] = snap.get("version_id")
-            restored["updated_at"] = now_iso
-            restored.pop("superseded_at_restore", None)
-            _save_canvas(store, owner, restored)
-            if isinstance(new_version, int):
-                hist_rec = dict(
-                    restored,
-                    id=f"cvhist:{trip_id}:{new_version}:{slug}",
-                    record_kind="history",
-                    version_id=new_version,
-                )
-                _save_canvas(store, owner, hist_rec)
-            touched.append(restored)
-        elif live is not None:
-            ver = live.get("version_id")
-            if live.get("status") == "active" and isinstance(ver, int) and ver > restore_version:
-                updated = dict(
-                    live,
-                    id=live_id,
-                    record_kind="live",
-                    status="superseded_by_undo",
-                    superseded_at_restore=restore_version,
-                    updated_at=now_iso,
-                )
-                _save_canvas(store, owner, updated)
-                if isinstance(new_version, int):
-                    hist_rec = dict(
-                        updated,
-                        id=f"cvhist:{trip_id}:{new_version}:{slug}",
-                        record_kind="history",
-                        version_id=new_version,
-                    )
-                    _save_canvas(store, owner, hist_rec)
-                touched.append(updated)
-            elif isinstance(new_version, int) and live.get("status") in ("deleted", "superseded_by_undo"):
-                hist_rec = dict(
-                    live,
-                    id=f"cvhist:{trip_id}:{new_version}:{slug}",
-                    record_kind="history",
-                    version_id=new_version,
-                )
-                _save_canvas(store, owner, hist_rec)
-    if touched:
-        _sync_page_topics(store, owner, records, touched, load_pack(allow_missing=True))
-    return [rec["slug"] for rec in touched]
 
 
 def _publication_guidance(service: Any, owner: str, draft_id: str, result: dict, activated: list[dict],
@@ -538,49 +350,13 @@ def handle_commit(
     accept_unverified: bool = False,
     ask_first: bool = False,
 ) -> dict[str, Any]:
-    """Commit draft and promote staged canvases to live + immutable version history."""
+    """Commit the draft with its pages and say which pages changed and whether they are public yet."""
+    records = service.store.all(trip_pages.TABLE, owner)
     result = service.commit(owner, draft_id, idempotency_key, accept_unverified=accept_unverified, ask_first=ask_first)
-    version_num = (
-        result.get("number")
-        if isinstance(result, dict) and isinstance(result.get("number"), int)
-        else (result.get("version") if isinstance(result, dict) and isinstance(result.get("version"), int) else service.versions.current(owner).get("number"))
-    )
-    records = _load_canvases(service.store, owner)
-    existing_live = {r["id"]: r for r in _live_records(records)}
-    activated: list[dict] = []
-    deleted: list[dict] = []
-    now_iso = storage.now()
-    for rec in records:
-        if _record_kind(rec) == "draft" and rec.get("draft_id") == draft_id and rec.get("status") in ("staged", "staged_delete"):
-            new_status = "deleted" if rec["status"] == "staged_delete" else "active"
-            trip_id = str(rec.get("trip_id") or "trip")
-            slug = str(rec["slug"])
-            live_id = f"cv:{trip_id}:{slug}"
-            live_rec = dict(
-                rec,
-                id=live_id,
-                record_kind="live",
-                status=new_status,
-                version_id=version_num,
-                updated_at=now_iso,
-            )
-            if new_status == "active" and rec.get("topic_key") is None:
-                prev_live = existing_live.get(live_id)
-                if prev_live is not None and prev_live.get("status") == "active" and prev_live.get("topic_key"):
-                    live_rec["topic_key"] = prev_live["topic_key"]
-            hist_rec = dict(
-                live_rec,
-                id=f"cvhist:{trip_id}:{version_num}:{slug}",
-                record_kind="history",
-            )
-            done_draft = dict(rec, status="committed", version_id=version_num, updated_at=now_iso)
-            _save_canvas(service.store, owner, live_rec)
-            _save_canvas(service.store, owner, hist_rec)
-            _save_canvas(service.store, owner, done_draft)
-            (activated if new_status == "active" else deleted).append(live_rec)
-
-    refreshed = _load_canvases(service.store, owner)
-    if activated or deleted or any(r.get("status") == "active" for r in _live_records(refreshed)):
+    refreshed = service.store.all(trip_pages.TABLE, owner)
+    changed = _changed_pages(records, refreshed)
+    activated = [row for row in changed if row.get("status") == "active"]
+    if changed or any(r.get("status") == "active" for r in trip_pages.live(refreshed)):
         current = service.versions.current(owner)
         trip_id = service.current_trip(owner) or (current.get("plan") or {}).get("id")
         base_url = (result.get("page") or {}).get("public_url") if isinstance(result, dict) else None
@@ -589,9 +365,9 @@ def handle_commit(
             page = dict(result.get("page") or {})
             page["subpages"] = subpages
             result = dict(result, page=page)
-    if activated or deleted:
+    if changed:
         pack = load_pack(allow_missing=True)
-        _sync_page_topics(service.store, owner, records, activated + deleted, pack)
+        _sync_page_topics(service.store, owner, records, changed, pack)
         if activated and isinstance(result, dict):
             result = _publication_guidance(service, owner, draft_id, result, activated, pack)
     return result
@@ -610,12 +386,12 @@ def handle_state(
         service.bound(owner)
         current = service.versions.current(owner)
         trip_id = service.current_trip(owner) or (current.get("plan") or {}).get("id")
-        records = _load_canvases(service.store, owner)
+        records = service.store.all(trip_pages.TABLE, owner)
         selected: list[dict[str, Any]] = []
         for rec in records:
             if trip_id and rec.get("trip_id") not in (None, trip_id):
                 continue
-            rkind = _record_kind(rec)
+            rkind = trip_pages.kind_of(rec)
             if rkind == "live" and rec.get("status") != "deleted":
                 selected.append(rec)
             elif draft_id is not None and rkind == "draft" and rec.get("draft_id") == draft_id and rec.get("status") in ("staged", "staged_delete"):
@@ -653,8 +429,8 @@ def handle_state(
 
     result = service.state(owner, view, date, draft_id, role)
     if view == "sync" and isinstance(result, dict):
-        records = _load_canvases(service.store, owner)
-        if any(r.get("status") == "active" for r in _live_records(records)):
+        records = service.store.all(trip_pages.TABLE, owner)
+        if any(r.get("status") == "active" for r in trip_pages.live(records)):
             current = service.versions.current(owner)
             trip_id = service.current_trip(owner) or (current.get("plan") or {}).get("id")
             base_url = (result.get("page") or {}).get("public_url")

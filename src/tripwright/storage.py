@@ -16,7 +16,7 @@ import yaml
 TABLES = (
     "events", "items", "facts", "decisions", "pending_checks", "undecided",
     "journal", "versions", "evidence", "jobs", "inbox", "profiles", "contexts", "drafts",
-    "carry", "outbox", "notices", "repo", "share",
+    "carry", "outbox", "notices", "repo", "share", "canvases",
 )
 
 
@@ -77,10 +77,16 @@ def day_document(version: dict, day: dict) -> dict:
     return dict(day, verification=dict(version=version["number"], checked_at=version.get("checks", {}).get("checked_at"), checks=checks))
 
 
-_UNSET = object()
+UNSET = object()  # a `web_evidence` filter that was not given (None asks for records without that field)
+
+
+class Erased(ValueError):
+    """What this request is about was deleted while it ran."""
 
 
 class Store:
+    tables: tuple[str, ...] = TABLES
+
     def __init__(self, path: str | Path = ":memory:", *, read_only: bool = False):
         """`read_only` opens an existing database for reading only (`tripwright status`, s4b): no tables are created
         and any write fails; SQLite may still leave its -wal and -shm files beside it."""
@@ -96,9 +102,11 @@ class Store:
         # Bumped by every write through this object; with SQLite's data_version (other connections' commits) it lets a
         # background loop see "nothing changed" without decoding a table.
         self.generation = 0
+        self._erased: set[str] = set()
         self.connection.execute("PRAGMA busy_timeout=5000")
         if read_only:
             return
+        self.connection.execute("PRAGMA secure_delete=ON")  # deleted text is overwritten, not left in unused pages
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA journal_mode=WAL")
         for table in TABLES:
@@ -111,6 +119,7 @@ class Store:
             )
         # Open writes are found by state without reading the whole outbox (it keeps every write ever made).
         self.connection.execute("CREATE INDEX IF NOT EXISTS outbox_state ON outbox(owner, json_extract(payload, '$.state'))")
+        self.connection.execute("CREATE INDEX IF NOT EXISTS versions_number ON versions(owner, json_extract(payload, '$.number'))")
         self.connection.execute("""
             CREATE INDEX IF NOT EXISTS evidence_web_lookup ON evidence(
                 owner, json_extract(payload, '$.kind'), json_extract(payload, '$.type'),
@@ -182,7 +191,7 @@ class Store:
                 f"SELECT payload FROM {table} WHERE owner=? AND json_extract(payload, '$.{field}') IN ({marks}) ORDER BY rowid",
                 (owner, *values))]
 
-    def web_evidence(self, owner: str, *, web_type: str | None = None, date=_UNSET, place_id=_UNSET,
+    def web_evidence(self, owner: str, *, web_type: str | None = None, date=UNSET, place_id=UNSET,
                      bound_types: tuple[str, ...] | None = None) -> list[dict]:
         """Web rows in insertion order. An explicit None matches a missing/null date or place.
         Plan checks request only bound rows of the types they can use."""
@@ -197,7 +206,7 @@ class Store:
                                "json_extract(payload, '$.binding') IS NOT NULL"])
             params.extend(bound_types)
         for key, value in (("date", date), ("place_id", place_id)):
-            if value is _UNSET:
+            if value is UNSET:
                 continue
             field = f"json_extract(payload, '$.{key}')"
             if value is None:
@@ -227,6 +236,18 @@ class Store:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
+    def highest(self, table: str, owner: str, field: str) -> dict | None:
+        """The owner's record with the largest number in `field`, decoding only that row. A trip is read many times in one
+        save, and each version holds a whole plan."""
+        self._table(table)
+        if not field.isidentifier():
+            raise ValueError("Unknown storage field")
+        with self.lock:
+            row = self.connection.execute(
+                f"SELECT payload FROM {table} WHERE owner=? ORDER BY json_extract(payload, '$.{field}') DESC LIMIT 1", (owner,)
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
     def changes(self) -> tuple[int, int]:
         """A value that differs whenever this object or another connection has written since it was last read."""
         with self.lock:
@@ -250,6 +271,7 @@ class Store:
                 raise ValueError("Events can only be appended")
             statement += " ON CONFLICT(owner,id) DO UPDATE SET payload=excluded.payload"
         with self.lock:
+            self._still_there(owner)
             self.generation += 1
             self.connection.execute(statement, (owner, record["id"], encode(record)))
 
@@ -257,6 +279,7 @@ class Store:
         """Swap whole tables of one owner for a rebuilt generation, in one transaction: a reader sees the old generation
         or the new one, never a mix. Messages stay append-only for every other writer; only this swap may remove them."""
         with self.transaction():
+            self._still_there(owner)
             self.generation += 1
             for table, records in tables.items():
                 self._table(table)
@@ -268,6 +291,20 @@ class Store:
                         "CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END")
                 for record in records:
                     self.connection.execute(f"INSERT INTO {table}(owner,id,payload) VALUES(?,?,?)", (owner, record["id"], encode(record)))
+
+    def _still_there(self, owner: str) -> None:
+        if owner in self._erased:
+            raise Erased("This trip was deleted")
+
+    def erase(self, owner: str) -> None:
+        """Remove everything of one owner. A request or lookup that is still running for it can write nothing back; that
+        lasts as long as this object, and so do they. Doing it again changes nothing."""
+        with self.transaction():
+            if owner not in self._erased:
+                self.replace(owner, {table: [] for table in self.tables})
+            self._erased.add(owner)
+        with self.lock:
+            self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the write-ahead log still holds the text
 
     def owners(self, table: str) -> list[str]:
         self._table(table)
@@ -320,7 +357,11 @@ class Store:
             raise ValueError("Unsupported export format")
         snapshot = {}
         for table in TABLES:
-            snapshot[table] = [json.loads(line) for line in (source / "ledger" / f"{table}.jsonl").read_text().splitlines() if line]
+            path = source / "ledger" / f"{table}.jsonl"
+            if table == "canvases" and not path.exists():  # an export made before pages were part of it
+                snapshot[table] = []
+                continue
+            snapshot[table] = [json.loads(line) for line in path.read_text().splitlines() if line]
         current = max(snapshot["versions"], key=lambda version: version["number"], default={})
         if current and current.get("plan") is not None:
             visible = {key: value for key, value in metadata.items() if key not in ("version", "export_format")}

@@ -8,6 +8,7 @@ from tripwright.platform.model_router import (
     BYOK_GUIDANCE,
     CLAUDE_HAIKU_MODEL,
     CLAUDE_SONNET_MODEL,
+    DEFAULT_MODEL_PRICING,
     HAIKU_MAX_INPUT_TOKENS,
     VERTEX_FAST_MODEL,
     BudgetExceededError,
@@ -17,7 +18,9 @@ from tripwright.platform.model_router import (
     ModelResponse,
     ModelRouter,
     ProviderError,
+    RedisSpendBackend,
     SpendLedger,
+    SqliteSpendBackend,
 )
 
 
@@ -308,7 +311,8 @@ def test_claude_credit_exhaustion_400_402_fallback_and_cache_token_billing_and_v
     resp = run(router.complete("fast", messages(), system_prefix="sys"))
     assert resp.cache_creation_input_tokens == 50_000
     assert resp.cache_read_input_tokens == 10_000
-    assert resp.cost_usd > 0.05
+    price_in, price_out = DEFAULT_MODEL_PRICING[CLAUDE_HAIKU_MODEL]
+    assert resp.cost_usd == pytest.approx((20 * price_in + 50_000 * price_in * 1.25 + 10_000 * price_in * 0.1 + 10 * price_out) / 1e6)
 
 
 def test_byok_empty_key_private_url_vertex_header_and_traceback_redaction(monkeypatch, caplog):
@@ -418,3 +422,39 @@ def test_r2_byok_ssrf_encoded_ips_cgnat_and_extra_headers_redaction():
     assert "***redacted***" in str(exc_info.value)
 
 
+
+
+class FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def incrbyfloat(self, key, amount):
+        self.values[key] = float(self.values.get(key, 0)) + amount
+        return self.values[key]
+
+    def scan_iter(self, match):
+        return (key for key in list(self.values) if key.startswith(match.removesuffix("*")))
+
+    def delete(self, key):
+        del self.values[key]
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite", "redis"])
+def test_what_a_deleted_account_used_is_forgotten_and_its_last_answer_is_not_written_down(tmp_path, kind):
+    backend = {"memory": MemorySpendBackend, "sqlite": lambda: SqliteSpendBackend(tmp_path / "spend.sqlite"),
+               "redis": lambda: RedisSpendBackend(FakeRedis())}[kind]()
+    ledger = SpendLedger(backend, user_daily_asks=1)
+    with ledger.one_ask("usr_ab"):
+        ledger.check_and_reserve("usr_ab", 0.5)
+    with pytest.raises(ConnectionError), ledger.one_ask("usr_a"):
+        ledger.check_and_reserve("usr_a", 0.5)
+        ledger.erase("usr_a")
+        ledger.settle("usr_a", 0.5, 0.2)
+        raise ConnectionError
+    day = ledger.keys("usr_a")[0].rsplit(":", 1)[1]
+    assert [backend.get(f"user:usr_a:{what}:{day}") for what in ("cost", "asks")] == [0, 0]
+    assert [backend.get(f"user:usr_ab:{what}:{day}") for what in ("cost", "asks")] == [0.5, 1]
+    assert backend.get(f"site:cost:{day}") == pytest.approx(0.7)

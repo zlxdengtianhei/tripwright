@@ -177,7 +177,8 @@ def export_prompt_bundle(
     areas_raw = trip_summary.get("areas") or trip_summary.get("destinations") or []
     areas = ", ".join(str(a).strip() for a in areas_raw if str(a).strip()) if isinstance(areas_raw, list) else str(areas_raw).strip()
     travelers = trip_summary.get("travelers") or trip_summary.get("party") or ""
-    constraints = _format_list(trip_summary.get("constraints") or trip_summary.get("requirements") or [])
+    constraints = _format_list(trip_summary.get("constraints") or trip_summary.get("requirements") or [],
+                               max_items=15 if trip_summary.get("preview") else 12)
     days = _format_list(trip_summary.get("days") or [])
     open_items = _format_list(trip_summary.get("open_questions") or trip_summary.get("unverified") or [])
     question = user_question.strip()
@@ -541,6 +542,15 @@ class CopyBridge:
         self, user_id: str, trip_id: str | None = None, *, status: Literal["approved", "rejected"] | None = None,
     ) -> list[ReviewedImportRecord]:
         return self._store.list_history(user_id, trip_id, status=status)
+
+    def pending(self, user_id: str, trip_id: str, import_id: str) -> PendingImportRecord | None:
+        return next((record for record in self.list_pending(user_id, trip_id) if record.import_id == import_id), None)
+
+    def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int:
+        return self._store.rename_trip(user_id, trip_id, new_trip_id)
+
+    def erase(self, user_id: str, trip_id: str | None = None, **limits: str) -> None:
+        self._store.erase(user_id, trip_id, **limits)
 
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int:
         """Move both pending and reviewed imports and report their combined count."""

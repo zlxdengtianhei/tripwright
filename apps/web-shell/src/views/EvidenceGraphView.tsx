@@ -16,7 +16,7 @@ interface GraphNode {
 interface GraphEdge {
   source: string
   target: string
-  relation: 'satisfies' | 'backed_by' | 'unverified_gap'
+  relation: 'satisfies' | 'backed_by' | 'unverified_gap' | 'related'
 }
 
 interface GraphData {
@@ -91,8 +91,8 @@ export function EvidenceGraphView({ graph }: { graph: GraphData }) {
         ? { cls: 'verified', text: t('已核', 'Verified') }
         : { cls: 'stale', text: t('待复核', 'Stale') }
     }
-    if (n.kind === 'pending') return { cls: 'gap', text: t('待核缺口', 'Open gap') }
-    return { cls: 'rec', text: t('行程项', 'Plan') }
+    if (n.kind === 'pending') return { cls: 'gap', text: t('还没核', 'Not checked') }
+    return { cls: 'rec', text: t('安排', 'Plan') }
   }
 
   const renderNode = (n: GraphNode) => {
@@ -109,7 +109,6 @@ export function EvidenceGraphView({ graph }: { graph: GraphData }) {
           <strong>{n.label}</strong>
           <span className={`badge ${badge.cls}`}>{badge.text}</span>
         </span>
-        <span className="muted small num">{n.subtype ?? n.kind} · {n.id}</span>
         {n.kind === 'requirement' && n.quote ? <span className="muted small">“{n.quote}”</span> : null}
         {n.kind === 'pending' && n.consequence ? <span className="muted small">{n.consequence}</span> : null}
         {n.kind === 'evidence' && n.url ? <span className="muted small">{n.url}</span> : null}
@@ -144,12 +143,12 @@ export function EvidenceGraphView({ graph }: { graph: GraphData }) {
             <details key={req.id} className="outline-branch" open>
               <summary>
                 <span>
-                  {req.label} <span className="muted small num">· {req.id}</span>
+                  {req.label}
                 </span>
                 <span className={`badge ${badge.cls}`}>{badge.text}</span>
               </summary>
               <ul className="outline-list">
-                {plans.length === 0 ? <li className="muted small">{t('尚无绑定行程项', 'No linked plan items yet')}</li> : null}
+                {plans.length === 0 ? <li className="muted small">{t('还没排进行程', 'Not in the plan yet')}</li> : null}
                 {plans.map((pl) => (
                   <li key={pl.id}>
                     <span><strong>{pl.label}</strong></span>
@@ -168,14 +167,14 @@ export function EvidenceGraphView({ graph }: { graph: GraphData }) {
         {pendings.length > 0 ? (
           <details className="outline-branch" open>
             <summary>
-              <span>{t(`全部待核缺口汇总 (${pendings.length})`, `All Open Verification Gaps (${pendings.length})`)}</span>
+              <span>{t(`还没核的事（${pendings.length}）`, `Still to check (${pendings.length})`)}</span>
               <span className="badge gap">{t('待核', 'Open')}</span>
             </summary>
             <ul className="outline-list">
               {pendings.map((p) => (
                 <li key={p.id}>
                   <span>{p.label}</span>
-                  <span className="badge gap">{t('待核缺口', 'Open gap')}</span>
+                  <span className="badge gap">{t('还没核', 'Not checked')}</span>
                 </li>
               ))}
             </ul>
@@ -188,34 +187,30 @@ export function EvidenceGraphView({ graph }: { graph: GraphData }) {
   return (
     <section className="view">
       <header className="hero">
-        <p className="kicker num">GRAPH · evidence-graph</p>
-        <h1>{t('需求与证据知识图谱', 'Requirements & Evidence Graph')}</h1>
+        <h1>{t('要求与出处', 'Requests and sources')}</h1>
         <p className="lede">
-          {t(
-            '直观查看每条个人要求是否已落实、每笔价格的官方出处与未核缺口；点击任意需求卡片高亮关联链。AI 中间比价草稿与原始提示词默认隐藏。',
-            'Trace how each requirement maps to scheduled items, official sources and open gaps; click a requirement to highlight its chain. AI comparison drafts stay hidden.',
-          )}
+          {t('点一条要求，看它用在哪些安排里。只是主题相近的不算已满足。',
+            'Choose a request to see where the plan meets it. A shared topic alone does not count as met.')}
         </p>
       </header>
 
       <div className="section-head">
-        <h2>{t('需求满足 · 证据出处 · 未核缺口', 'Requirements · Evidence · Open Gaps')}</h2>
-        <span className="badge verified">{t('已隐藏 AI 中间比价草稿', 'AI scratch hidden')}</span>
+        <h2>{t('逐条对照', 'Line by line')}</h2>
       </div>
 
       <div className="kpi-grid">
-        <div className="kpi"><strong className="num">{summary.satisfied_requirements}/{summary.total_requirements}</strong><span>{t('需求已满足', 'Requirements met')}</span></div>
-        <div className="kpi"><strong className="num">{ratioPct}</strong><span>{t('行程已核比例', 'Verified ratio')}</span></div>
-        <div className="kpi"><strong className="num">{summary.verified_evidence}</strong><span>{t('已核官方出处', 'Verified sources')}</span></div>
-        <div className="kpi"><strong className="num">{summary.open_gaps}</strong><span>{t('待核缺口', 'Open gaps')}</span></div>
+        <div className="kpi"><strong className="num">{summary.satisfied_requirements}/{summary.total_requirements}</strong><span>{t('要求已满足', 'Requests met')}</span></div>
+        <div className="kpi"><strong className="num">{ratioPct}</strong><span>{t('安排已核的比例', 'Plan checked')}</span></div>
+        <div className="kpi"><strong className="num">{summary.verified_evidence}</strong><span>{t('查过的出处', 'Sources checked')}</span></div>
+        <div className="kpi"><strong className="num">{summary.open_gaps}</strong><span>{t('还没核的事', 'Still to check')}</span></div>
       </div>
 
       <div className="filters" role="group" aria-label={t('视图切换', 'View mode')}>
         <button type="button" className={mode === 'swimlane' ? 'btn subtle pressed' : 'btn subtle'} aria-pressed={mode === 'swimlane'} onClick={() => setMode('swimlane')}>
-          {t('模式甲：三列溯源泳道', 'Mode A: swimlane trace')}
+          {t('分栏看', 'Columns')}
         </button>
         <button type="button" className={mode === 'outline' ? 'btn subtle pressed' : 'btn subtle'} aria-pressed={mode === 'outline'} onClick={() => setMode('outline')}>
-          {t('模式乙：折叠大纲树', 'Mode B: outline tree')}
+          {t('逐条看', 'List')}
         </button>
         {focus ? (
           <button type="button" className="btn subtle" onClick={() => setFocus(null)}>
@@ -226,10 +221,10 @@ export function EvidenceGraphView({ graph }: { graph: GraphData }) {
 
       {mode === 'swimlane' ? (
         <div className="graph-cols">
-          {column('requirement', '需求记录与决定', 'Requirements & Decisions')}
-          {column('plan_item', '行程安排条目', 'Plan Items')}
-          {column('evidence', '已核证据出处', 'Verified Evidence')}
-          {column('pending', '未核缺口', 'Unverified Gaps')}
+          {column('requirement', '要求与决定', 'Requests and decisions')}
+          {column('plan_item', '安排', 'Plan')}
+          {column('evidence', '查过的出处', 'Sources checked')}
+          {column('pending', '还没核的事', 'Still to check')}
         </div>
       ) : (
         outlineTree()

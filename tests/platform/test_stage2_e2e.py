@@ -140,8 +140,10 @@ options:
     auth = UnifiedAuthService(SQLiteIdentityStore(tmp_path / "auth.sqlite"))
     u_chat = auth.authenticate_identity("oauth_mcp", "sub_demo_001", display_name="Demo Traveler")
     code = auth.issue_link_code(u_chat.user_id)
-    claimed_user, _merge = auth.claim_link_code(code.code, provider="wechat", external_id="wx_openid_demo_001")
-    assert claimed_user.user_id == u_chat.user_id
+    u_wechat = auth.authenticate_identity("wechat", "wx_openid_demo_001")
+    auth.claim_link_code(code.code, user_id=u_wechat.user_id, provider="wechat")
+    auth.confirm_link(code.code, user_id=u_chat.user_id)
+    assert auth.authenticate_identity("wechat", "wx_openid_demo_001").user_id == u_chat.user_id
 
     registry = ShortLinkRegistry()
     hosted = registry.register(trip_id="vienna-demo", owner_user_id=u_chat.user_id, html_content=html, prefix="vienna-climb", visibility="public")

@@ -273,14 +273,18 @@ def compile_pagedoc(
     consecutive_failures: int = 0,
     privacy_policy: Policy | None = None,
     trip_id: str = "trip",
+    from_records: bool = False,
 ) -> CompiledPage:
-    """Validate and compile a PageDoc v1 into three-plane render IR, MCP Apps, and MiniApp payloads."""
+    """Validate and compile a PageDoc v1 into three-plane render IR, MCP Apps, and MiniApp payloads.
+
+    ``from_records``: the service drew this page from the trip's own records, for the traveler alone. Its amounts are what
+    the traveler said, not an AI's claims, so the guard for AI-written pages does not apply."""
     page_doc = doc if isinstance(doc, PageDoc) else PageDoc.model_validate(doc)
     resolved_ledger = PriceLedger.from_dict(ledger)
     if not resolved_ledger.fares and not resolved_ledger.evidence and trip_snapshot:
         resolved_ledger = PriceLedger.from_trip_snapshot(trip_snapshot)
 
-    guard = SpecLedgerGuard().check(
+    guard = GuardResult(ok=True) if from_records else SpecLedgerGuard().check(
         page_doc,
         resolved_ledger,
         consecutive_failures=consecutive_failures,

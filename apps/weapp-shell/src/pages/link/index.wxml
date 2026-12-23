@@ -1,0 +1,16 @@
+<view class="title">{{t.link_title}}</view>
+<block wx:if="{{step === 'enter'}}">
+  <view>{{t.link_how}}</view>
+  <input class="field" aria-label="{{t.link_code}}" placeholder="{{t.link_code}}" maxlength="12" value="{{code}}" bindinput="onCode" />
+  <view wx:if="{{message}}" class="alert" role="alert">{{message}}</view>
+  <button class="action" disabled="{{busy || !code}}" loading="{{busy}}" bindtap="look">{{t.link_go}}</button>
+</block>
+<block wx:elif="{{step === 'offer'}}">
+  <view>{{about}}</view>
+  <view class="notice">{{t.link_care}}</view>
+  <button class="action" disabled="{{busy}}" loading="{{busy}}" bindtap="agree">{{t.link_agree}}</button>
+</block>
+<block wx:else>
+  <view>{{about}}</view>
+  <button class="action" bindtap="done">{{t.link_done}}</button>
+</block>

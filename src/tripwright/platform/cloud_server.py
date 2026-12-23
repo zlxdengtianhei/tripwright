@@ -19,12 +19,24 @@ from tripwright.platform.auth import OAuthConfig, SQLiteIdentityStore, UnifiedAu
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import open_copy_bridge_store
 from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
+from tripwright.platform.https_only import HttpsOnlyMiddleware
 from tripwright.platform.magic_delivery import StagingInboxDelivery
-from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter
+from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter, SpendLedger, SqliteSpendBackend
+from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider, OAuthProvider, is_loopback_origin
+from tripwright.platform.oauth_grants import OAuthGrantStore
+from tripwright.platform.oauth_login import OAuthLoginService
+from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
+from tripwright.platform.telegram import TelegramBot
+from tripwright.platform.trip_index import CloudTripIndex
+from tripwright.platform.trip_workspace import CloudTripWorkspace
+from tripwright.platform.usage import UsageLog
 from tripwright.platform.valkey_limiter import create_rate_limiter
+from tripwright.platform.wechat import WeChatMiniProgram
+from tripwright.platform.workspace_preview import load_workspace_preview
 from tripwright.ports.storage import open_store
 from tripwright.remote.config import RemoteConfig
+from tripwright.remote.tenants import served_router
 
 
 def read_secret_env(name: str) -> str | None:
@@ -64,25 +76,67 @@ def _persistent_secret(directory: Path, name: str) -> str:
     return token
 
 
+def _pair(id_name: str, secret_name: str) -> tuple[str, str] | None:
+    """The id and secret of one registered app, or None when neither is set."""
+    app_id, secret = read_secret_env(id_name), read_secret_env(secret_name)
+    if bool(app_id) != bool(secret):
+        raise ValueError(f"Set both {id_name} and {secret_name}(_FILE), or neither")
+    return (app_id, secret) if app_id and secret else None
+
+
+def read_identity_providers() -> list[OAuthProvider]:
+    """Offer only the sign-ins this server has credentials for."""
+    offered = (("TRIPWRIGHT_GITHUB", GitHubProvider), ("TRIPWRIGHT_GOOGLE", GoogleProvider))
+    pairs = [(provider, _pair(prefix + "_CLIENT_ID", prefix + "_CLIENT_SECRET")) for prefix, provider in offered]
+    return [provider(*pair) for provider, pair in pairs if pair]
+
+
 def _port():
     return int(os.getenv("TRIPWRIGHT_PORT") or os.getenv("PORT") or "18787")
 
 
 def build_staging_app_from_env():
+    workspace = os.getenv("TRIPWRIGHT_WORKSPACE_TRIP_DIR")
+    gate_file = os.getenv("TRIPWRIGHT_SITE_PASSCODE_FILE")
+    passcode = read_site_passcode(Path(gate_file)) if gate_file else os.getenv("TRIPWRIGHT_SITE_PASSCODE")
+    local = (os.getenv("TRIPWRIGHT_ALLOW_UNPROTECTED_LOCAL") == "1"
+             and os.getenv("TRIPWRIGHT_HOST") in ("127.0.0.1", "::1"))
+    if workspace and not (passcode or "").strip() and not local:
+        raise ValueError("TRIPWRIGHT_SITE_PASSCODE_FILE is required when serving a workspace trip")
     directory = Path(os.getenv("TRIPWRIGHT_DATA_DIR", "~/.tripwright-cloud")).expanduser().resolve()
+    if workspace and directory.is_relative_to(Path(workspace).resolve()):
+        raise ValueError("Workspace and cloud storage must be separate")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    unified_workspace = os.getenv("TRIPWRIGHT_UNIFIED_WORKSPACE") == "1"
+    enable_local_test_auth = os.getenv("TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH") == "1"
+    host_bind = os.getenv("TRIPWRIGHT_HOST", "127.0.0.1")
     origin = os.getenv("TRIPWRIGHT_PUBLIC_ORIGIN") or f"http://127.0.0.1:{_port()}"
     origin = RemoteConfig(public_url=origin, data_dir=directory).public_url
+    if enable_local_test_auth and (host_bind not in ("127.0.0.1", "::1", "localhost") or not is_loopback_origin(origin)):
+        raise ValueError("TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH is only permitted on loopback host and origin")
+    bot_token = read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN")
+    wechat_app = _pair("TRIPWRIGHT_WECHAT_APP_ID", "TRIPWRIGHT_WECHAT_APP_SECRET")
     cfg = CloudHostingConfig(oauth=OAuthConfig(issuer=origin, resource_url=origin + "/mcp"),
                              admin_token=_persistent_secret(directory, "admin_token"),
-                             telegram_bot_token=read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN"))
+                             telegram=TelegramBot(bot_token) if bot_token else None,
+                             wechat=WeChatMiniProgram(*wechat_app) if wechat_app else None,
+                             contact_email=(os.getenv("TRIPWRIGHT_CONTACT_EMAIL") or "").strip() or None)
     db = read_secret_env("TRIPWRIGHT_DATABASE_URL")
     if db and not db.startswith(("postgres://", "postgresql://")):
         raise ValueError("Expected a PostgreSQL database URL")
+    if db and unified_workspace:
+        raise ValueError(
+            "TRIPWRIGHT_DATABASE_URL cannot be used with TRIPWRIGHT_UNIFIED_WORKSPACE=1 yet: accounts and the list of who "
+            "owns which trip are files in TRIPWRIGHT_DATA_DIR, so a new instance would show people an empty account while "
+            "their trips are still in the database. Unset TRIPWRIGHT_DATABASE_URL and put TRIPWRIGHT_DATA_DIR on a "
+            "persistent disk: trips, accounts and ownership are then kept and backed up together (deploy/ACCOUNTS.md).")
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
-    models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}) if key else None
-    seed = os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
+    models = None
+    daily_usd = float(os.getenv("TRIPWRIGHT_MODEL_DAILY_USD") or 2)
+    daily_asks = int(os.getenv("TRIPWRIGHT_MODEL_DAILY_ASKS") or 15)
+    providers = read_identity_providers()
+    seed = not workspace and not unified_workspace and os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
     expose = seed and os.getenv("TRIPWRIGHT_EXPOSE_TOKEN_IN_STAGING") == "1"
     shell = os.getenv("TRIPWRIGHT_WEB_SHELL_DIST")
     registry = ShortLinkRegistry()
@@ -97,17 +151,57 @@ def build_staging_app_from_env():
             # Keep account mappings and merged guest revocations across JWT key reuse.
             identities = SQLiteIdentityStore(directory / "identities.sqlite")
             initializing.callback(identities.close)
+            grants = OAuthGrantStore(directory / "identities.sqlite")
+            initializing.callback(grants.close)
+            signing_secret = _persistent_secret(directory, "signing_secret")
             auth = UnifiedAuthService(
-                identities, oauth_config=cfg.oauth, token_secret=_persistent_secret(directory, "signing_secret"),
+                identities, oauth_config=cfg.oauth, token_secret=signing_secret, grants=grants,
             )
             limiter = create_rate_limiter(valkey or "")
             if hasattr(limiter, "close"):
                 initializing.callback(limiter.close)
             catalog = seed_staging(store, registry, bridge) if seed else {}
+            if key:
+                spend = SqliteSpendBackend(directory / "spend.sqlite")
+                initializing.callback(spend.close)
+                models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}, ledger=SpendLedger(
+                    spend, site_daily_limit_usd=daily_usd, user_daily_asks=daily_asks))
         except Exception:
             raise RuntimeError("Cloud storage initialization failed") from None
 
+        preview = None
+        if workspace:
+            try:
+                preview = load_workspace_preview(Path(workspace), store, registry, bridge)
+            except Exception:
+                # YAML and model validation errors may include verbatim private input.
+                raise ValueError("Workspace preview failed validation") from None
+            catalog = preview.catalog
+
+        trip_ws = None
+        oauth_login = None
+        usage = None
+        if unified_workspace:
+            trip_index = CloudTripIndex(directory / "trips_index.sqlite")
+            initializing.callback(trip_index.close)
+            trip_ws = CloudTripWorkspace(store, trip_index, query_router=served_router(store, directory))
+            usage = UsageLog(directory / "usage.sqlite")
+            initializing.callback(usage.close)
+            oauth_login = OAuthLoginService(
+                auth,
+                origin=origin,
+                signing_secret=signing_secret,
+                providers=providers,
+                enable_local_test_auth=enable_local_test_auth,
+                revocation_store=trip_index,
+                usage=usage,
+            )
+
         def summary(user_id, trip_id):
+            if trip_ws is not None:
+                return trip_ws.trip_summary_for(user_id, trip_id)
+            if preview and trip_id == preview.trip_id:
+                return preview.summary
             if seed and trip_id == TRIP_ID:
                 snapshot = store.get("versions", OWNER, TRIP_ID)
                 return dict(trip_id=trip_id, title=snapshot["title"],
@@ -120,7 +214,22 @@ def build_staging_app_from_env():
             guidance_router=GuidanceRouter(load_pack()), model_router=models, trip_summary_provider=summary,
             web_shell_dist=Path(shell) if shell else None, canvas_catalog=catalog, passcode_form=True,
             require_anonymous_proof=True,
+            landing_html=preview.landing_html if preview else None,
+            trip_meta=preview.trip_meta if preview else None,
+            oauth_login=oauth_login,
+            trip_workspace=trip_ws,
+            require_login=bool(trip_ws is not None),
+            usage=usage,
         )
+        https = origin.lower().startswith("https://")
+        if passcode is None:
+            outer = app
+            if https:
+                app.add_middleware(HttpsOnlyMiddleware, public_origin=origin)
+        else:
+            outer = SitePasscodeGateMiddleware(app, passcode=passcode, signing_secret=signing_secret)
+            if https:  # outside the gate, so the passcode is not typed into a plain page
+                outer = HttpsOnlyMiddleware(outer, public_origin=origin)
         resources = initializing.pop_all()
 
     @asynccontextmanager
@@ -143,14 +252,15 @@ def build_staging_app_from_env():
     cloud_lifespan = app.router.lifespan_context
     app.router.lifespan_context = lifespan
     app.routes.extend([Route("/healthz", health), Route("/readyz", ready)])
-    return app
+    return outer
 
 
 def main():
     # Driver connection diagnostics may include DSNs. Only expose sanitized readiness.
     logging.getLogger("psycopg.pool").disabled = True
     uvicorn.run(build_staging_app_from_env(), host=os.getenv("TRIPWRIGHT_HOST", "127.0.0.1"),
-                port=_port(), access_log=False)
+                port=_port(), access_log=False,
+                timeout_graceful_shutdown=5)  # an AI app may hold a listening request open for hours
 
 
 if __name__ == "__main__":

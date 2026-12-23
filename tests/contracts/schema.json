@@ -79,6 +79,7 @@
                   "properties": {"section": {"enum": ["principle", "hard", "preference", "rule", "goal"]},
                                  "strength": {"enum": ["must", "forbid", "prefer", "optional"]},
                                  "basis": {"enum": ["user_explicit", "direction_set", "recommended_default", "agent_inference"]},
+                                 "exception_of": {"type": "array", "items": {"$ref": "#/$defs/record_id"}, "minItems": 1},
                                  "source_event": {"$ref": "#/$defs/event_id"}}}},
         {"if": {"properties": {"type": {"const": "fact"}}},
          "then": {"required": ["key", "value", "text", "subject", "scope", "true_from", "basis", "source_event", "speaker", "status"]}},
@@ -131,7 +132,7 @@
           "type": "object", "additionalProperties": false, "required": ["id", "reason"],
           "properties": {"id": {"type": "string"},
                          "reason": {"enum": ["out_of_scope:people", "out_of_scope:time", "out_of_scope:date", "out_of_scope:place",
-                                             "out_of_scope:channel", "over_budget"]}}}},
+                                             "out_of_scope:channel", "over_budget", "covered_by_exception"]}}}},
         "details": {"type": "array", "items": {
           "type": "object", "additionalProperties": false, "required": ["path", "ids"],
           "properties": {"path": {"type": "string", "minLength": 1}, "ids": {"type": "array", "items": {"type": "string"}}}}},

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.zlxdengtianhei/tripwright",
+  "title": "Tripwright",
+  "description": "Trip planning that remembers your requirements, checks transport facts and records every change.",
+  "repository": {"url": "https://github.com/zlxdengtianhei/tripwright", "source": "github"},
+  "websiteUrl": "https://trip.guiming.net",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "tripwright",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": {"type": "stdio"},
+      "packageArguments": [
+        {"type": "positional", "value": "serve"},
+        {"type": "named", "name": "--stdio"}
+      ]
+    }
+  ],
+  "remotes": [{"type": "streamable-http", "url": "https://trip.guiming.net/mcp"}]
+}

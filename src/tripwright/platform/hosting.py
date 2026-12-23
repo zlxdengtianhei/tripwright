@@ -5,25 +5,25 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import html as _html
 import json
 import os
 import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
+from urllib.parse import urlencode, parse_qsl
 
 import yaml
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute, Mount, Route
@@ -32,24 +32,32 @@ from starlette.types import ASGIApp
 from tripwright.genui.compiler import CanvasGuardError, CompiledPage, compile_pagedoc
 from tripwright.genui.directives import parse_markdown_directives
 from tripwright.guidance import GuidanceRouter, TopicTracker
+from tripwright.platform import pages
 from tripwright.platform.db_monitor import DatabaseMonitor
+from tripwright.platform.erasure import Erasure
+from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
+from tripwright.platform.mini_apps import build_mini_app_routes
 from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDelivery
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter
+from tripwright.platform.oauth_server import build_oauth_server_routes
+from tripwright.platform.quota import Quota, caller_address
+from tripwright.platform.telegram import WEB_CLIENT, TelegramBot
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, RateLimiterPort
+from tripwright.platform.wechat import WeChatMiniProgram
 from tripwright.ports.storage import ALL_TABLES, StoragePort
 from tripwright.platform.auth import (
     AuthError,
     OAuthConfig,
     TokenClaims,
     UnifiedAuthService,
-    _validate_redirect_uri,
     build_oauth_metadata_routes,
     extract_bearer_token,
+    refuse_app_token,
     unauthorized_response,
-    validate_resource_indicator,
-    verify_telegram_init_data,
 )
 from tripwright.platform.copy_bridge import BridgePrivacyBlockedError, CopyBridge
+from tripwright.platform.usage import WEB, UsageLog
+from tripwright.site.islands import with_language
 from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, PrivacyError, scan_text
 
 Visibility = Literal["public", "unlisted", "passcode"]
@@ -464,28 +472,24 @@ TripSummaryProvider = Callable[[str, str], dict[str, Any] | None]
 OpsHealthProvider = Callable[[], dict[str, Any]]
 
 
-WeChatCodeVerifier = Callable[[str], str]
-
-
 @dataclass(frozen=True)
 class CloudHostingConfig:
     """Configuration for official cloud routes mounted alongside self-hosted Starlette routes."""
 
     oauth: OAuthConfig = field(default_factory=OAuthConfig)
-    telegram_bot_token: str | None = field(default=None, repr=False)
-    telegram_max_age_s: int = 300
+    telegram: TelegramBot | None = None
+    wechat: WeChatMiniProgram | None = None
     admin_token: str | None = field(default=None, repr=False)
-    wechat_code_verifier: WeChatCodeVerifier | None = None
+    contact_email: str | None = None
+
+    def __post_init__(self):
+        if self.contact_email and not re.fullmatch(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", self.contact_email, re.ASCII):
+            raise ValueError("The contact address is not an email address")
 
     def resolve_admin_token(self) -> str | None:
         if self.admin_token is not None:
             return self.admin_token or None
         return os.environ.get("TRIPWRIGHT_ADMIN_TOKEN") or None
-
-    def resolve_telegram_bot_token(self) -> str | None:
-        if self.telegram_bot_token is not None:
-            return self.telegram_bot_token or None
-        return os.environ.get("TRIPWRIGHT_TELEGRAM_BOT_TOKEN") or None
 
 
 _SENSITIVE = re.compile(r"twm_|(?:postgres(?:ql)?|rediss?)://|\b\d{6,}:[\w-]{25,}", re.I)
@@ -535,7 +539,14 @@ def _authenticate_request(
     auth: UnifiedAuthService,
     *,
     required_scopes: tuple[str, ...] = (),
+    oauth_login: Any | None = None,
 ) -> tuple[TokenClaims | None, Response | None]:
+    if oauth_login is not None:
+        claims, err = oauth_login.authenticate_request(request, required_scopes=required_scopes)
+        if err is not None:
+            return None, err
+        if claims is not None:
+            return claims, None
     token = extract_bearer_token(request)
     metadata_url = auth.oauth_config.resource_metadata_url
     scope_str = " ".join(auth.oauth_config.scopes_supported)
@@ -577,11 +588,28 @@ def _hosted_page_headers(visibility: Visibility, html_content: str = "") -> dict
     }
 
 
-def _ensure_merge_hooks(auth: UnifiedAuthService, registry: ShortLinkRegistry, bridge: CopyBridge) -> None:
+def public_page(content: str) -> HTMLResponse:
+    """A page about TripWright itself: the only kind search engines may list. A shared trip is public but not listed."""
+    headers = _hosted_page_headers("public", content)
+    del headers["X-Robots-Tag"]
+    return HTMLResponse(content, headers=headers)
+
+
+def private_page(content: str, status_code: int = 200) -> HTMLResponse:
+    headers = _hosted_page_headers("passcode", content)
+    # Telegram's web client shows the mini app, which is these same pages, in a frame. Nobody else may.
+    headers["Content-Security-Policy"] = headers["Content-Security-Policy"].replace("frame-ancestors 'none'", f"frame-ancestors {WEB_CLIENT}")
+    # same-origin, not no-referrer: a form post from a no-referrer page carries "Origin: null" and would be refused.
+    return HTMLResponse(content, status_code, headers={**headers, "Referrer-Policy": "same-origin"})
+
+
+def _ensure_merge_hooks(auth: UnifiedAuthService, registry: ShortLinkRegistry, bridge: CopyBridge, trip_workspace: Any | None) -> None:
     existing = getattr(auth, "_merge_hooks", [])
     if registry.reassign_owner not in existing:
         auth.register_merge_hook(registry.reassign_owner)
-    if bridge.reassign_owner not in existing:
+    if trip_workspace is not None:
+        auth.register_merge_hook(lambda source, target: trip_workspace.join_accounts(source, target, bridge))
+    elif bridge.reassign_owner not in existing:
         auth.register_merge_hook(bridge.reassign_owner)
 
 
@@ -605,44 +633,139 @@ def build_cloud_routes(
     canvas_catalog: dict[str, CompiledPage] | None = None,
     passcode_form: bool = False,
     require_anonymous_proof: bool = True,
+    landing_html: Mapping[str, str] | None = None,
+    trip_meta: dict[str, Any] | None = None,
+    oauth_login: Any | None = None,
+    trip_workspace: Any | None = None,
+    require_login: bool = False,
+    usage: UsageLog | None = None,
+    erasure: Erasure | None = None,
 ) -> list[Route]:
     """Build the cloud web and API routes. The app factory adds the managed MCP transport."""
     cfg = config or CloudHostingConfig()
     auth_service = auth or UnifiedAuthService(oauth_config=cfg.oauth)
     link_registry = registry or ShortLinkRegistry()
     copy_bridge = bridge or CopyBridge()
-    _ensure_merge_hooks(auth_service, link_registry, copy_bridge)
+    _ensure_merge_hooks(auth_service, link_registry, copy_bridge, trip_workspace)
+    if usage is not None:
+        auth_service.register_merge_hook(usage.reassign)
 
     catalog = canvas_catalog if canvas_catalog is not None else {}
     monitor = db_monitor or (DatabaseMonitor(storage_port) if storage_port is not None else None)
     limiter = rate_limiter or InMemoryRateLimiter()
+    quota = Quota(limiter)
+    mcp_url = auth_service.oauth_config.normalized_resource
 
     def limited(endpoint, limit=60):
         @wraps(endpoint)
         async def handler(request):
-            ip = request.client.host if request.client else "unknown"
-            blocked = await quota(endpoint.__name__, ip, limit)
+            blocked = await quota(endpoint.__name__, caller_address(request), limit)
             if blocked is not None:
-                return blocked
+                return readable(request, blocked)
             return await endpoint(request)
         return handler
 
-    async def quota(route, identity, limit):
-        try:
-            result = await run_in_threadpool(limiter.check_and_consume, f"{route}:{identity}",
-                                             limit=limit, window_seconds=60)
-        except Exception:
-            return JSONResponse({"error": "quota_unavailable"}, 503)
-        if not result.allowed:
-            return JSONResponse({"error": "rate_limited"}, 429,
-                                headers={"Retry-After": str(result.reset_after_seconds)})
+    def readable(request: Request, response: Response) -> Response:
+        """The same refusal as a page when a person's browser asked for one; programs keep the JSON."""
+        if "text/html" not in request.headers.get("accept", ""):
+            return response
+        return private_page(pages.render_error(frame(request, path="/"), response.status_code), response.status_code)
+
+    def frame(request: Request, *, user_name: str | None = None, path: str | None = None) -> pages.Frame:
+        return pages.Frame(lang=negotiate(request), switch=switch_links(request, path=path), user_name=user_name,
+                           can_sign_in=oauth_login is not None)
+
+    def signed_in_name(request: Request) -> str | None:
+        """Who is reading a page that anyone may read."""
+        if oauth_login is None:
+            return None
+        claims, _ = oauth_login.authenticate_request(request)
+        user = auth_service.store.get_user(claims.user_id) if claims else None
+        return user.display_name if user else None
+
+    def _login_redirect(request: Request) -> Response:
+        next_target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(f"/auth/login?{urlencode({'next': next_target})}", status_code=303,
+                                headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"})
+
+    def _require_workspace_user(request: Request, *, required_scopes: tuple[str, ...] = (), html_redirect: bool = False):
+        if oauth_login is not None and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            csrf_err = oauth_login.check_same_origin(request)
+            if csrf_err is not None:
+                return None, csrf_err
+        claims, err = _authenticate_request(request, auth_service, required_scopes=required_scopes, oauth_login=oauth_login)
+        if err is not None:
+            if html_redirect and err.status_code == 401:
+                return None, _login_redirect(request)
+            err.headers["Cache-Control"] = "private, no-store"
+            err.headers["X-Robots-Tag"] = "noindex, nofollow"
+            err.headers["Referrer-Policy"] = "no-referrer"
+            return None, err
+        assert claims is not None
+        if require_login and claims.provider == "anonymous":
+            if html_redirect:
+                return None, _login_redirect(request)
+            return None, JSONResponse(
+                {"error": "login_required", "detail": "Signed-in account required"},
+                status_code=401,
+                headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"},
+            )
+        if usage is not None:
+            usage.note(WEB, claims.user_id)
+        return claims, None
+
+    def dashboard(request: Request, user, trips, **kept) -> str:
+        """Offer what this account cannot be opened with yet. Inside Telegram that is the website account: Google refuses
+        to sign people in there."""
+        linked = {identity.provider for identity in auth_service.list_identities(user.user_id)}
+        session = oauth_login.browser_session(request)
+        more, mini_apps, enter_code = [], [], False
+        if session is not None and session.provider == "telegram":
+            enter_code = linked == {"telegram"}
+        else:
+            more = [provider for provider in oauth_login.outside_providers() if provider[0] not in linked]
+            mini_apps = [name for name, app in (("telegram", cfg.telegram), ("wechat", cfg.wechat)) if app is not None and name not in linked]
+        view = frame(request, user_name=user.display_name, path="/")
+        apps = pages.render_connected_apps(view, auth_service.connected_apps(user.user_id),
+                                           just_ended=request.query_params.get("disconnected") == "1")
+        return pages.render_dashboard(view, trips, connected_apps=apps, more_sign_ins=more,
+                                      mini_apps=mini_apps, enter_code=enter_code,
+                                      just_deleted=request.query_params.get("deleted") == "1", **kept)
 
     async def root(request):
-        if scan_text(_LANDING, _default_hosting_policy()):
-            return PlainTextResponse("Unavailable", 503)
-        return HTMLResponse(_LANDING, headers=_hosted_page_headers("public", _LANDING))
+        if require_login and trip_workspace is not None:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            user = auth_service.store.get_user(claims.user_id) if claims else None
+            if user is not None:
+                trips = await run_in_threadpool(trip_workspace.list_trips, claims.user_id)
+                return private_page(dashboard(request, user, trips))
+            if err is not None and err.status_code != 401:
+                return readable(request, err)
+        if landing_html is not None:
+            return private_page(landing_html[negotiate(request)])
+        if usage is not None:
+            usage.note_visit(request.query_params.get("ref"))
+        demos = [("/t/" + page.slug, page.title) for page in published()]
+        demos += [("/t/" + page.slug, page.title) for page in catalog.values() if _needs_passcode(page, link_registry)]
+        return public_page(pages.render_home(frame(request), mcp_url=mcp_url, demos=demos))
+
+    def about(request: Request, render: Callable[..., str], **values) -> HTMLResponse:
+        """A page about the site. Once it carries a person's name it is theirs: not stored, not listed."""
+        name = signed_in_name(request)
+        return (private_page if name else public_page)(render(frame(request, user_name=name), **values))
+
+    async def example(request):
+        return about(request, pages.render_example)
+
+    async def connect(request):
+        return about(request, pages.render_connect, mcp_url=mcp_url)
+
+    async def privacy(request):
+        return about(request, pages.render_privacy, contact_email=cfg.contact_email)
 
     async def shell(request):
+        """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to
+        open first, because Telegram puts who is asking after the ``#``, which never reaches the server."""
         base = web_shell_dist.resolve()
         path = (base / request.path_params.get("path", "")).resolve()
         if not path.is_relative_to(base):
@@ -651,7 +774,11 @@ def build_cloud_routes(
             path = (base / "index.html").resolve()
         if not path.is_relative_to(base):
             return PlainTextResponse("Not found", 404)
-        return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if require_login:
+            headers.update({"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow",
+                            "Content-Security-Policy": f"frame-ancestors {WEB_CLIENT}"})
+        return FileResponse(path, headers=headers)
 
     async def magic_start(request):
         if magic_delivery is None:
@@ -700,9 +827,47 @@ def build_cloud_routes(
         return [page for page in catalog.values() if _public_page(page, link_registry)]
 
     async def canvases(request):
-        return JSONResponse({"canvases": [_canvas(page) for page in published()]})
+        if trip_workspace is not None:
+            from tripwright.platform.oauth_login import private_headers
+            from tripwright.platform.trip_workspace import WorkspaceError
+
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            try:
+                data = await run_in_threadpool(
+                    trip_workspace.list_canvases_api, claims.user_id, request.query_params.get("trip") or None
+                )
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers=private_headers())
+            return JSONResponse({**data, "signed_in": True}, headers=private_headers())
+        result = {"canvases": [_canvas(page) for page in published()]}
+        if trip_meta is not None:
+            result["trip_meta"] = trip_meta
+        return JSONResponse(result)
 
     async def canvas_detail(request):
+        if trip_workspace is not None:
+            from tripwright.platform.oauth_login import private_headers
+            from tripwright.platform.trip_workspace import WorkspaceError
+
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            try:
+                data = await run_in_threadpool(
+                    trip_workspace.get_canvas_api,
+                    claims.user_id,
+                    request.path_params["slug"],
+                    request.query_params.get("trip") or None,
+                )
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers=private_headers())
+            if data is None:
+                return JSONResponse({"error": "not_found"}, status_code=404, headers=private_headers())
+            return JSONResponse(data, headers=private_headers())
         page = catalog.get(request.path_params["slug"])
         if not page or not _public_page(page, link_registry):
             return JSONResponse({"error": "not_found"}, 404)
@@ -799,6 +964,27 @@ def build_cloud_routes(
 
     async def serve_short_link(request: Request) -> Response:
         slug = request.path_params["slug"]
+        if trip_workspace is not None and require_login:
+            from tripwright.platform.trip_workspace import WorkspaceError
+
+            wants_json = "application/json" in request.headers.get("accept", "") and "text/html" not in request.headers.get("accept", "")
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",), html_redirect=not wants_json)
+            if err is not None:
+                return err
+            try:
+                rendered_html = await run_in_threadpool(
+                    trip_workspace.render_canvas_html,
+                    claims.user_id,
+                    slug,
+                    request.query_params.get("trip") or None,
+                )
+            except WorkspaceError as exc:
+                return readable(request, JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                                      headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"}))
+            if rendered_html is None:
+                return readable(request, JSONResponse({"error": "not_found"}, status_code=404,
+                                                      headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"}))
+            return private_page(with_language(rendered_html, negotiate(request)))
         passcode = request.headers.get("x-tripwright-passcode") or request.query_params.get("passcode")
         if request.method == "POST":
             form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
@@ -807,191 +993,14 @@ def build_cloud_routes(
             page = await run_in_threadpool(link_registry.resolve, slug, passcode=passcode)
         except HostingError as exc:
             if passcode_form and exc.code == "passcode_required" and request.method == "GET":
-                return HTMLResponse(_PASSCODE_FORM, headers=_hosted_page_headers("passcode"))
-            return JSONResponse(
+                return private_page(pages.render_share_passcode(frame(request)))
+            return readable(request, JSONResponse(
                 {"error": exc.code, "detail": str(exc)},
                 status_code=exc.status_code,
                 headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"},
-            )
-        return HTMLResponse(
-            page.html_content,
-            status_code=200,
-            headers=_hosted_page_headers(page.visibility, page.html_content),
-        )
-
-    async def auth_telegram(request: Request) -> Response:
-        bot_token = cfg.resolve_telegram_bot_token()
-        if not bot_token:
-            return JSONResponse({"error": "telegram_auth_not_configured"}, status_code=503)
-        try:
-            body = await _read_json_object(request)
-            init_data = str(body.get("init_data") or "")
-            anon_user_id = str(body["anon_user_id"]) if body.get("anon_user_id") else None
-            anon_session_token = str(body["anon_session_token"]) if body.get("anon_session_token") else None
-            user, verified = auth_service.authenticate_telegram(
-                init_data,
-                bot_token,
-                max_age_s=cfg.telegram_max_age_s,
-                anon_user_id=anon_user_id,
-                anon_session_token=anon_session_token,
-                require_proof=require_anonymous_proof,
-            )
-            access_token = auth_service.issue_access_token(
-                user.user_id,
-                provider="telegram",
-                scopes=auth_service.oauth_config.scopes_supported,
-            )
-        except AuthError as exc:
-            return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
-        return JSONResponse(
-            {
-                "user": user.to_dict(),
-                "access_token": access_token,
-                "token_type": "Bearer",
-                "expires_in": auth_service.token_ttl_s,
-                "merge_result": verified.get("merge_result"),
-            },
-            status_code=200,
-            headers={"Cache-Control": "no-store"},
-        )
-
-    async def auth_issue_link_code(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",))
-        if error_response is not None:
-            return error_response
-        assert claims is not None
-        try:
-            record = auth_service.issue_link_code(claims.user_id, issuer_scopes=claims.scopes)
-        except AuthError as exc:
-            return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
-        return JSONResponse(
-            {
-                "code": record.code,
-                "user_id": record.user_id,
-                "expires_at": int(record.expires_at),
-                "ttl_s": int(record.expires_at - record.created_at),
-            },
-            status_code=201,
-            headers={"Cache-Control": "no-store"},
-        )
-
-    async def auth_claim_link_code(request: Request) -> Response:
-        try:
-            body = await _read_json_object(request)
-            code = str(body.get("code") or "")
-            requested_provider = str(body.get("provider") or "").strip()
-            bearer = extract_bearer_token(request)
-
-            provider = ""
-            external_id = ""
-            caller_scopes: tuple[str, ...] | None = None
-
-            if bearer:
-                secondary_claims = auth_service.verify_access_token(
-                    bearer,
-                    expected_resource=auth_service.oauth_config.normalized_resource,
-                    required_scopes=("trip:write",),
-                )
-                caller_scopes = secondary_claims.scopes
-                identities = auth_service.list_identities(secondary_claims.user_id)
-                if requested_provider:
-                    matched = [ident for ident in identities if ident.provider == requested_provider]
-                    if not matched:
-                        raise AuthError(
-                            "Authenticated caller does not hold the requested provider identity",
-                            code="identity_proof_required",
-                            status_code=401,
-                        )
-                    provider, external_id = matched[0].provider, matched[0].external_id
-                else:
-                    if not identities:
-                        raise AuthError("No identity attached to caller token", code="invalid_identity", status_code=400)
-                    provider, external_id = identities[0].provider, identities[0].external_id
-            elif requested_provider == "telegram":
-                bot_token = cfg.resolve_telegram_bot_token()
-                if not bot_token:
-                    return JSONResponse({"error": "telegram_auth_not_configured"}, status_code=503)
-                if not body.get("init_data"):
-                    raise AuthError(
-                        "Telegram link claim requires signed init_data",
-                        code="invalid_init_data",
-                        status_code=401,
-                    )
-                verified = verify_telegram_init_data(
-                    str(body["init_data"]),
-                    bot_token,
-                    max_age_s=cfg.telegram_max_age_s,
-                    now_ts=int(auth_service.now()),
-                )
-                external_id = str(verified.get("telegram_user_id") or "")
-                if not external_id:
-                    raise AuthError("Telegram init_data missing user.id", code="invalid_init_data", status_code=401)
-                provider = "telegram"
-            elif requested_provider == "wechat":
-                js_code = str(body.get("js_code") or "").strip()
-                if not js_code:
-                    raise AuthError(
-                        "WeChat link claim requires verified js_code or an authenticated Bearer token",
-                        code="identity_proof_required",
-                        status_code=401,
-                    )
-                if cfg.wechat_code_verifier is None:
-                    return JSONResponse({"error": "wechat_auth_not_configured"}, status_code=503)
-                verified_openid = str(cfg.wechat_code_verifier(js_code) or "").strip()
-                if not verified_openid:
-                    raise AuthError("Invalid WeChat js_code", code="invalid_wechat_code", status_code=401)
-                provider = "wechat"
-                external_id = verified_openid
-            elif requested_provider == "web_magic":
-                magic_token = str(body.get("magic_token") or "").strip()
-                if not magic_token:
-                    raise AuthError(
-                        "web_magic link claim requires a verified magic_token or Bearer token",
-                        code="identity_proof_required",
-                        status_code=401,
-                    )
-                provider = "web_magic"
-                external_id = auth_service.consume_magic_token(magic_token)
-            else:
-                raise AuthError(
-                    "Link claim requires cryptographic ownership proof (Bearer token, signed Telegram init_data, verified WeChat js_code, or magic_token)",
-                    code="identity_proof_required",
-                    status_code=401,
-                )
-
-            normalized_code = re.sub(r"[\s-]+", "", code or "").upper()
-            link_preview = auth_service.store.get_link_code(normalized_code) if normalized_code else None
-            issuer_scope_cap = (
-                link_preview.issuer_scopes
-                if link_preview is not None
-                else auth_service.oauth_config.scopes_supported
-            )
-            granted_scopes = (
-                auth_service.intersect_scopes(issuer_scope_cap, caller_scopes)
-                if caller_scopes is not None
-                else auth_service.intersect_scopes(issuer_scope_cap)
-            )
-            user, merge_result = auth_service.claim_link_code(code, provider=provider, external_id=external_id)
-            access_token = auth_service.issue_access_token(
-                user.user_id,
-                provider=provider,
-                scopes=granted_scopes,
-            )
-        except AuthError as exc:
-            return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
-
-        return JSONResponse(
-            {
-                "user": user.to_dict(),
-                "access_token": access_token,
-                "token_type": "Bearer",
-                "expires_in": auth_service.token_ttl_s,
-                "identities": [ident.to_dict() for ident in auth_service.list_identities(user.user_id)],
-                "merge_result": merge_result.to_dict() if merge_result else None,
-            },
-            status_code=200,
-            headers={"Cache-Control": "no-store"},
-        )
+            ))
+        content = with_language(page.html_content, negotiate(request))
+        return HTMLResponse(content, status_code=200, headers=_hosted_page_headers(page.visibility, content))
 
     async def auth_anonymous(request: Request) -> Response:
         try:
@@ -1021,6 +1030,7 @@ def build_cloud_routes(
             return error_response
         assert claims is not None
         try:
+            refuse_app_token(claims)
             body = await _read_json_object(request)
             anon_user_id = str(body.get("anon_user_id") or "").strip()
             if not anon_user_id:
@@ -1036,377 +1046,14 @@ def build_cloud_routes(
             return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
         return JSONResponse(result.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
 
-    async def oauth_register(request: Request) -> Response:
-        try:
-            body = await _read_json_object(request)
-            redirect_uris = body.get("redirect_uris")
-            if not isinstance(redirect_uris, list):
-                raise AuthError("redirect_uris must be a JSON array", code="invalid_client_metadata", status_code=400)
-            client = auth_service.register_client(
-                client_name=str(body.get("client_name") or "MCP Client"),
-                redirect_uris=[str(u) for u in redirect_uris],
-                grant_types=tuple(body["grant_types"]) if isinstance(body.get("grant_types"), list) else ("authorization_code", "refresh_token"),
-                response_types=tuple(body["response_types"]) if isinstance(body.get("response_types"), list) else ("code",),
-                token_endpoint_auth_method=str(body.get("token_endpoint_auth_method") or "none"),
-            )
-        except AuthError as exc:
-            return JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-        return JSONResponse(client.to_dict(), status_code=201, headers={"Cache-Control": "no-store"})
-
-    def _render_oauth_consent_html(
-        *,
-        client_name: str,
-        client_id: str,
-        redirect_uri: str,
-        code_challenge: str,
-        code_challenge_method: str,
-        resource: str,
-        state: str,
-        scopes: tuple[str, ...],
-        error_msg: str = "",
-    ) -> str:
-        e = _html.escape
-        scope_items = "".join(f"<li><code>{e(sc)}</code></li>" for sc in scopes)
-        err_html = f'<p role="alert" style="color:#b42318;background:#fef3f2;padding:10px 12px;border-radius:8px;border:1px solid #fecdca">{e(error_msg)}</p>' if error_msg else ""
-        return (
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            "<title>Sign in &amp; Authorize · TripWright Cloud</title>"
-            "<style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8f9fa;color:#111827;margin:0;padding:24px}"
-            ".card{max-width:460px;margin:40px auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:28px;box-shadow:0 4px 20px rgba(0,0,0,.04)}"
-            "h1{font-size:20px;margin:0 0 8px}p{font-size:14px;color:#4b5563;line-height:1.5}"
-            "ul{padding-left:18px;font-size:14px;margin:10px 0 18px}label{display:block;font-size:13px;font-weight:600;margin:12px 0 6px}"
-            "input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px}"
-            ".actions{display:flex;gap:10px;margin-top:20px}button{flex:1;padding:10px 14px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid #d1d5db;background:#fff}"
-            "button.primary{background:#0f766e;color:#fff;border-color:#0f766e}</style></head><body><main class='card'>"
-            f"<h1>Authorize {e(client_name)}</h1>"
-            f"<p>Client <code>{e(client_id)}</code> is requesting access to <code>{e(resource)}</code> with these scopes:</p>"
-            f"<ul>{scope_items}</ul>{err_html}"
-            "<form method='post' action='/oauth/authorize'>"
-            f"<input type='hidden' name='response_type' value='code'>"
-            f"<input type='hidden' name='client_id' value='{e(client_id)}'>"
-            f"<input type='hidden' name='redirect_uri' value='{e(redirect_uri)}'>"
-            f"<input type='hidden' name='code_challenge' value='{e(code_challenge)}'>"
-            f"<input type='hidden' name='code_challenge_method' value='{e(code_challenge_method)}'>"
-            f"<input type='hidden' name='resource' value='{e(resource)}'>"
-            f"<input type='hidden' name='state' value='{e(state)}'>"
-            f"<input type='hidden' name='scope' value='{e(' '.join(scopes))}'>"
-            "<label for='magic_token'>One-time sign-in token (web_magic)</label>"
-            "<input id='magic_token' name='magic_token' type='password' autocomplete='one-time-code'>"
-            "<label for='session_token'>Or existing TripWright session Bearer token</label>"
-            "<input id='session_token' name='session_token' type='password' autocomplete='off' placeholder='Optional if using magic token'>"
-            "<div class='actions'>"
-            "<button type='submit' name='action' value='approve' class='primary'>Sign in &amp; Approve</button>"
-            "<button type='submit' name='action' value='deny'>Deny</button>"
-            "</div></form></main></body></html>"
-        )
-
-    def _validate_oauth_client_and_redirect(client_id: str, redirect_uri: str) -> tuple[str, Response | None]:
-        if not client_id:
-            return "", JSONResponse(
-                {"error": "invalid_client", "error_description": "Missing client_id"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-        reg_client = auth_service.get_registered_client(client_id)
-        if reg_client is not None:
-            if redirect_uri not in reg_client.redirect_uris:
-                return "", JSONResponse(
-                    {"error": "invalid_redirect_uri", "error_description": "redirect_uri is not registered for this client"},
-                    status_code=400,
-                    headers={"Cache-Control": "no-store"},
-                )
-            return reg_client.client_name, None
-        # Allow MCP Client ID Metadata Documents (https:// URL client_id) only with validated same-host or loopback redirect.
-        parsed_cid = urlparse(client_id)
-        if parsed_cid.scheme.lower() != "https" or not parsed_cid.hostname or not parsed_cid.path or parsed_cid.path == "/":
-            return "", JSONResponse(
-                {"error": "invalid_client", "error_description": "Client is not registered and client_id is not a valid HTTPS metadata document URL"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-        try:
-            _validate_redirect_uri(redirect_uri)
-        except AuthError as exc:
-            return "", JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-        parsed_redir = urlparse(redirect_uri)
-        redir_host = (parsed_redir.hostname or "").lower()
-        is_loopback = parsed_redir.scheme.lower() == "http" and redir_host in ("127.0.0.1", "localhost", "::1")
-        is_same_host = parsed_redir.scheme.lower() == "https" and redir_host == parsed_cid.hostname.lower()
-        if not (is_loopback or is_same_host):
-            return "", JSONResponse(
-                {"error": "invalid_redirect_uri", "error_description": "redirect_uri host must match HTTPS client_id metadata host or loopback"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-        return parsed_cid.hostname, None
-
-    async def oauth_authorize(request: Request) -> Response:
-        if request.method == "POST":
-            content_type = request.headers.get("content-type", "")
-            if "application/json" in content_type:
-                try:
-                    params = await _read_json_object(request)
-                except AuthError as exc:
-                    return JSONResponse({"error": exc.code, "error_description": str(exc)}, status_code=exc.status_code)
-            else:
-                form = await request.form()
-                params = {key: str(val) for key, val in form.items()}
-        else:
-            params = dict(request.query_params)
-
-        response_type = str(params.get("response_type") or "")
-        client_id = str(params.get("client_id") or "").strip()
-        redirect_uri = str(params.get("redirect_uri") or "").strip()
-        code_challenge = str(params.get("code_challenge") or "").strip()
-        code_challenge_method = str(params.get("code_challenge_method") or "")
-        resource = str(params.get("resource") or "").strip()
-        state = str(params.get("state") or "")
-        scope_str = str(params.get("scope") or "").strip()
-        scopes = tuple(dict.fromkeys(s for s in scope_str.split() if s)) or auth_service.oauth_config.scopes_supported
-
-        if response_type != "code":
-            return JSONResponse(
-                {"error": "unsupported_response_type", "error_description": "Only response_type=code is supported"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-
-        client_display_name, client_err = _validate_oauth_client_and_redirect(client_id, redirect_uri)
-        if client_err is not None:
-            return client_err
-
-        unsupported_scopes = [s for s in scopes if s not in auth_service.oauth_config.scopes_supported]
-        if unsupported_scopes:
-            return JSONResponse(
-                {
-                    "error": "invalid_scope",
-                    "error_description": f"Unsupported scope(s): {', '.join(unsupported_scopes)}",
-                },
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-
-        if code_challenge_method != "S256" or not code_challenge:
-            return JSONResponse(
-                {"error": "invalid_pkce_method" if code_challenge_method != "S256" else "invalid_pkce", "error_description": "PKCE S256 code_challenge is required"},
-                status_code=400,
-                headers={"Cache-Control": "no-store"},
-            )
-        try:
-            validated_resource = validate_resource_indicator(
-                resource, auth_service.oauth_config.normalized_resource, status_code=400
-            )
-        except AuthError as exc:
-            return JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-
-        accept = request.headers.get("accept", "")
-        wants_json = "application/json" in accept and "text/html" not in accept
-        bearer = extract_bearer_token(request)
-        user_id: str | None = None
-
-        if request.method == "POST" and str(params.get("action") or "").strip().lower() == "deny":
-            parsed_redir = urlparse(redirect_uri)
-            q_items = list(parse_qsl(parsed_redir.query, keep_blank_values=True))
-            q_items.append(("error", "access_denied"))
-            q_items.append(("iss", auth_service.oauth_config.normalized_issuer))
-            if state:
-                q_items.append(("state", state))
-            deny_loc = urlunparse(parsed_redir._replace(query=urlencode(q_items)))
-            if wants_json:
-                return JSONResponse(
-                    {"error": "access_denied", "iss": auth_service.oauth_config.normalized_issuer, "state": state, "redirect_uri": deny_loc},
-                    status_code=403,
-                    headers={"Cache-Control": "no-store"},
-                )
-            return RedirectResponse(deny_loc, status_code=302, headers={"Cache-Control": "no-store"})
-
-        if bearer:
-            claims, err_resp = _authenticate_request(request, auth_service)
-            if err_resp is not None:
-                return err_resp
-            assert claims is not None
-            try:
-                scopes = auth_service.derive_scopes(claims.scopes, scopes)
-            except AuthError as exc:
-                return JSONResponse(
-                    {"error": exc.code, "error_description": str(exc)},
-                    status_code=exc.status_code,
-                    headers={"Cache-Control": "no-store"},
-                )
-            user_id = claims.user_id
-        elif request.method == "GET":
-            if wants_json:
-                return unauthorized_response(
-                    auth_service.oauth_config.resource_metadata_url,
-                    detail="Missing Bearer access token; open this URL in a browser to sign in and approve",
-                    code="missing_token",
-                    scope=" ".join(auth_service.oauth_config.scopes_supported),
-                    error="invalid_token",
-                )
-            html_doc = _render_oauth_consent_html(
-                client_name=client_display_name,
-                client_id=client_id,
-                redirect_uri=redirect_uri,
-                code_challenge=code_challenge,
-                code_challenge_method=code_challenge_method,
-                resource=validated_resource,
-                state=state,
-                scopes=scopes,
-            )
-            return HTMLResponse(
-                html_doc,
-                status_code=200,
-                headers={
-                    **_hosted_page_headers("passcode", html_doc),
-                    "X-Frame-Options": "DENY",
-                },
-            )
-        else:
-            session_token = str(params.get("session_token") or "").strip()
-            magic_token = str(params.get("magic_token") or "").strip()
-            try:
-                if session_token:
-                    claims = auth_service.verify_access_token(
-                        session_token,
-                        expected_resource=auth_service.oauth_config.normalized_resource,
-                    )
-                    scopes = auth_service.derive_scopes(claims.scopes, scopes)
-                    user_id = claims.user_id
-                elif magic_token:
-                    ext = auth_service.consume_magic_token(magic_token)
-                    user = auth_service.authenticate_identity("web_magic", ext)
-                    user_id = user.user_id
-                else:
-                    raise AuthError(
-                        "Sign-in required: provide a valid magic_token, session_token, or Bearer token",
-                        code="login_required",
-                        status_code=401,
-                    )
-            except AuthError as exc:
-                if not wants_json and "text/html" in accept:
-                    err_doc = _render_oauth_consent_html(
-                        client_name=client_display_name,
-                        client_id=client_id,
-                        redirect_uri=redirect_uri,
-                        code_challenge=code_challenge,
-                        code_challenge_method=code_challenge_method,
-                        resource=validated_resource,
-                        state=state,
-                        scopes=scopes,
-                        error_msg=str(exc),
-                    )
-                    return HTMLResponse(
-                        err_doc,
-                        status_code=exc.status_code,
-                        headers={**_hosted_page_headers("passcode", err_doc), "X-Frame-Options": "DENY"},
-                    )
-                return JSONResponse(
-                    {"error": exc.code, "error_description": str(exc)},
-                    status_code=exc.status_code,
-                    headers={"Cache-Control": "no-store"},
-                )
-
-        assert user_id is not None
-        try:
-            code = auth_service.create_authorization_code(
-                user_id=user_id,
-                client_id=client_id,
-                redirect_uri=redirect_uri,
-                code_challenge=code_challenge,
-                code_challenge_method=code_challenge_method,
-                resource=validated_resource,
-                scopes=scopes,
-            )
-        except AuthError as exc:
-            return JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-
-        parsed_redir = urlparse(redirect_uri)
-        q_items = list(parse_qsl(parsed_redir.query, keep_blank_values=True))
-        q_items.append(("code", code))
-        q_items.append(("iss", auth_service.oauth_config.normalized_issuer))
-        if state:
-            q_items.append(("state", state))
-        location = urlunparse(parsed_redir._replace(query=urlencode(q_items)))
-
-        if wants_json:
-            return JSONResponse(
-                {
-                    "code": code,
-                    "iss": auth_service.oauth_config.normalized_issuer,
-                    "state": state,
-                    "redirect_uri": location,
-                },
-                status_code=200,
-                headers={"Cache-Control": "no-store"},
-            )
-        return RedirectResponse(location, status_code=302, headers={"Cache-Control": "no-store"})
-
-    async def oauth_token(request: Request) -> Response:
-        content_type = request.headers.get("content-type", "")
-        if "application/json" in content_type:
-            try:
-                params = await _read_json_object(request)
-            except AuthError as exc:
-                return JSONResponse({"error": exc.code, "error_description": str(exc)}, status_code=exc.status_code)
-        else:
-            form = await request.form()
-            params = {key: str(val) for key, val in form.items()}
-
-        grant_type = str(params.get("grant_type") or "")
-        client_secret = str(params.get("client_secret") or "") or None
-        try:
-            if grant_type == "authorization_code":
-                token_payload = auth_service.exchange_authorization_code(
-                    code=str(params.get("code") or ""),
-                    client_id=str(params.get("client_id") or ""),
-                    redirect_uri=str(params.get("redirect_uri") or ""),
-                    code_verifier=str(params.get("code_verifier") or ""),
-                    resource=str(params.get("resource") or ""),
-                    client_secret=client_secret,
-                )
-            elif grant_type == "refresh_token":
-                token_payload = auth_service.exchange_refresh_token(
-                    refresh_token=str(params.get("refresh_token") or ""),
-                    client_id=str(params.get("client_id") or ""),
-                    client_secret=client_secret,
-                    resource=str(params.get("resource") or "") or None,
-                )
-            else:
-                return JSONResponse(
-                    {
-                        "error": "unsupported_grant_type",
-                        "error_description": "Supported grant types are authorization_code and refresh_token",
-                    },
-                    status_code=400,
-                    headers={"Cache-Control": "no-store"},
-                )
-        except AuthError as exc:
-            return JSONResponse(
-                {"error": exc.code, "error_description": str(exc)},
-                status_code=exc.status_code,
-                headers={"Cache-Control": "no-store"},
-            )
-        return JSONResponse(token_payload, status_code=200, headers={"Cache-Control": "no-store"})
+    def _bridge_user(request: Request, scope: str) -> tuple[TokenClaims | None, Response | None]:
+        """The browser session counts here, so a request that writes must come from this site."""
+        if oauth_login is not None and request.method == "POST" and (refused := oauth_login.check_same_origin(request)) is not None:
+            return None, refused
+        return _authenticate_request(request, auth_service, required_scopes=(scope,), oauth_login=oauth_login)
 
     async def bridge_export(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",))
+        claims, error_response = _bridge_user(request, "trip:read")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1445,7 +1092,7 @@ def build_cloud_routes(
         return JSONResponse(bundle.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
 
     async def bridge_import(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",))
+        claims, error_response = _bridge_user(request, "trip:write")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1478,7 +1125,7 @@ def build_cloud_routes(
         )
 
     async def bridge_pending(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",))
+        claims, error_response = _bridge_user(request, "trip:read")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1488,7 +1135,7 @@ def build_cloud_routes(
         return JSONResponse({"trip_id": trip_id, "pending": items}, status_code=200, headers={"Cache-Control": "no-store"})
 
     async def bridge_history(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",))
+        claims, error_response = _bridge_user(request, "trip:read")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1503,7 +1150,7 @@ def build_cloud_routes(
         )
 
     async def bridge_review(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",))
+        claims, error_response = _bridge_user(request, "trip:write")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1516,10 +1163,21 @@ def build_cloud_routes(
         decision = str(body.get("decision") or "").strip().lower()
         if decision not in ("approve", "reject"):
             return JSONResponse({"error": "invalid_decision", "detail": "decision must be 'approve' or 'reject'"}, status_code=400)
+        applied = None  # a read-only preview has no trip to change
+        if decision == "approve" and trip_workspace is not None:
+            from tripwright.platform.trip_workspace import WorkspaceError
+
+            reply = await run_in_threadpool(copy_bridge.pending, claims.user_id, trip_id, import_id)
+            if reply is None:
+                return JSONResponse({"error": "import_not_found"}, status_code=404)
+            try:
+                applied = await run_in_threadpool(trip_workspace.adopt_reply, claims.user_id, reply, lang=negotiate(request))
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, exc.status_code, headers={"Cache-Control": "no-store"})
         reviewed = await run_in_threadpool(copy_bridge.review_pending, claims.user_id, trip_id, import_id, decision)
         if reviewed is None:
             return JSONResponse({"error": "import_not_found"}, status_code=404)
-        return JSONResponse(reviewed, status_code=200, headers={"Cache-Control": "no-store"})
+        return JSONResponse({**reviewed, "applied": applied}, status_code=200, headers={"Cache-Control": "no-store"})
 
     async def admin_health(request: Request) -> Response:
         expected_token = cfg.resolve_admin_token()
@@ -1544,7 +1202,7 @@ def build_cloud_routes(
                 "pending_bridge_imports": await run_in_threadpool(copy_bridge.count_pending),
             },
         }
-        blocked = await quota("health", request.client.host if request.client else "unknown", 60)
+        blocked = await quota("health", caller_address(request), 60)
         if blocked is not None:
             return blocked
         try:
@@ -1562,10 +1220,11 @@ def build_cloud_routes(
 
     routes: list[Route] = [
         *build_oauth_metadata_routes(auth_service.oauth_config),
-        Route("/oauth/register", oauth_register, methods=["POST"]),
-        Route("/oauth/authorize", oauth_authorize, methods=["GET", "POST"]),
-        Route("/oauth/token", oauth_token, methods=["POST"]),
+        *build_oauth_server_routes(auth_service, oauth_login, limited=limited),
         Route("/", limited(root)),
+        Route("/example", limited(example)),
+        Route("/connect", limited(connect)),
+        Route("/privacy", limited(privacy)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),
         Route("/t/{slug:str}", serve_short_link, methods=["GET", "POST"] if passcode_form else ["GET"]),
         Route("/api/v1/auth/magic/start", limited(magic_start, 5), methods=["POST"]),
@@ -1574,25 +1233,300 @@ def build_cloud_routes(
         Route("/api/v1/canvases/compile", limited(compile_preview, 15), methods=["POST"]),
         Route("/api/v1/canvases/{slug:str}", limited(canvas_detail)),
         Route("/api/v1/guidance/inspect", limited(inspect_guidance)),
-        Route("/api/v1/chat/preview", limited(chat_preview, 10), methods=["POST"]),
         Route("/api/v1/copy-bridge/{trip_id:str}/export", limited(bridge_export), methods=["GET", "POST"]),
         Route("/api/v1/copy-bridge/{trip_id:str}/import", limited(bridge_import), methods=["POST"]),
         Route("/api/v1/copy-bridge/{trip_id:str}/pending", limited(bridge_pending)),
         Route("/api/v1/copy-bridge/{trip_id:str}/history", limited(bridge_history)),
         Route("/api/v1/copy-bridge/{trip_id:str}/pending/{import_id:str}/review", limited(bridge_review), methods=["POST"]),
-        Route("/api/v1/auth/telegram", auth_telegram, methods=["POST"]),
-        Route("/api/v1/auth/link-code", auth_issue_link_code, methods=["POST"]),
-        Route("/api/v1/auth/link-claim", auth_claim_link_code, methods=["POST"]),
-        Route("/api/v1/auth/anonymous", limited(auth_anonymous, 20), methods=["POST"]),
-        Route("/api/v1/auth/merge", auth_merge_anonymous, methods=["POST"]),
-        Route("/api/v1/trips/{trip_id:str}/bridge/export", bridge_export, methods=["GET"]),
-        Route("/api/v1/trips/{trip_id:str}/bridge/import", bridge_import, methods=["POST"]),
-        Route("/api/v1/trips/{trip_id:str}/bridge/pending", bridge_pending, methods=["GET"]),
-        Route("/api/v1/trips/{trip_id:str}/bridge/pending/{import_id:str}/review", bridge_review, methods=["POST"]),
+        *build_mini_app_routes(auth_service, oauth_login, telegram=cfg.telegram, wechat=cfg.wechat, limited=limited,
+                               require_user=_require_workspace_user, frame=frame, show=private_page),
         Route("/admin/health", admin_health, methods=["GET"]),
     ]
+    if not require_login:  # the demonstration: guests get a token without signing in
+        routes += [
+            Route("/api/v1/chat/preview", limited(chat_preview, 10), methods=["POST"]),
+            Route("/api/v1/auth/anonymous", limited(auth_anonymous, 20), methods=["POST"]),
+            Route("/api/v1/auth/merge", limited(auth_merge_anonymous, 20), methods=["POST"]),
+        ]
     if web_shell_dist and (web_shell_dist / "index.html").is_file():
         routes += [Route("/app", limited(shell)), Route("/app/{path:path}", limited(shell))]
+    if oauth_login is not None:
+        from tripwright.platform.oauth_login import build_browser_auth_routes
+
+        routes += build_browser_auth_routes(oauth_login, limited=limited, show=private_page)
+    if trip_workspace is not None:
+        from tripwright.platform.oauth_login import private_headers
+        from tripwright.platform.trip_changes import TripChanges
+        from tripwright.platform.trip_workspace import WorkspaceError
+
+        asks_model = model_router is not None and any(p.configured() for p in model_router.providers.values())
+        changes = TripChanges(trip_workspace, model_router) if asks_model else None
+        if erasure is not None and changes is not None:
+            erasure.on_trip_gone.append(changes.drop)
+
+        async def api_list_trips(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            trips = await run_in_threadpool(trip_workspace.list_trips, claims.user_id)
+            return JSONResponse({"trips": trips}, headers=private_headers())
+
+        def not_saved(request: Request, exc: AuthError | WorkspaceError) -> Response:
+            """What an app shows when a change was refused: the page's own sentence, and the facts in it."""
+            facts = getattr(exc, "facts", {})
+            detail = pages.refusal(exc.code, facts, negotiate(request)) if exc.status_code == 422 else str(exc)
+            return JSONResponse({"error": exc.code, "detail": detail, **facts}, status_code=exc.status_code, headers=private_headers())
+
+        async def api_create_trip(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",))
+            if err is not None:
+                return err
+            try:
+                body = await _read_json_object(request)
+                areas_raw = body.get("areas")
+                areas = (
+                    [str(a).strip() for a in areas_raw if str(a).strip()]
+                    if isinstance(areas_raw, list)
+                    else [s.strip() for s in str(areas_raw or "").split(",") if s.strip()]
+                )
+                detail = await run_in_threadpool(
+                    trip_workspace.create_trip,
+                    claims.user_id,
+                    title=str(body.get("title") or ""),
+                    trip_id=str(body["trip_id"]) if body.get("trip_id") else None,
+                    start=str(body.get("start") or "2027-02-08"),
+                    end=str(body.get("end") or "2027-02-10"),
+                    areas=areas or None,
+                    traveler_name=str(body.get("traveler_name") or ""),
+                    initial_note=str(body.get("initial_note") or ""),
+                    requirements=[str(line) for line in body["requirements"]] if isinstance(body.get("requirements"), list) else None,
+                    lang=negotiate(request),
+                )
+            except (AuthError, WorkspaceError) as exc:
+                return not_saved(request, exc)
+            return JSONResponse(detail, status_code=201, headers=private_headers())
+
+        async def api_get_trip(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            try:
+                detail = await run_in_threadpool(trip_workspace.get_trip_detail, claims.user_id, request.path_params["trip_id"])
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code,
+                                    headers=private_headers())
+            return JSONResponse(detail, headers=private_headers())
+
+        async def api_ai_edit_trip(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",))
+            if err is not None:
+                return err
+            try:
+                body = await _read_json_object(request)
+                detail = await run_in_threadpool(
+                    trip_workspace.ai_edit_trip,
+                    claims.user_id,
+                    request.path_params["trip_id"],
+                    day_date=str(body["day_date"]) if body.get("day_date") else None,
+                    add_block_text=str(body["add_block_text"]) if body.get("add_block_text") else None,
+                    block_start=str(body["block_start"]) if body.get("block_start") else None,
+                    add_requirement=str(body["add_requirement"]) if body.get("add_requirement") else None,
+                    remove_block=str(body["remove_block"]) if body.get("remove_block") else None,
+                    lang=negotiate(request),
+                )
+            except (AuthError, WorkspaceError) as exc:
+                return not_saved(request, exc)
+            return JSONResponse(detail, status_code=200, headers=private_headers())
+
+        async def api_change(request: Request) -> Response:
+            """A sentence becomes a draft; a decision on a draft, or taking the last accepted one back, answers with the trip."""
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",))
+            if err is not None:
+                return err
+            tid, lang = request.path_params["trip_id"], negotiate(request)
+            try:
+                if changes is None:
+                    raise WorkspaceError("This site has no model", code="model_unavailable", status_code=503)
+                body = await _read_json_object(request)
+                if "sentence" in body:
+                    return JSONResponse({"draft": await changes.draft(claims.user_id, tid, str(body["sentence"]), lang=lang)},
+                                        headers=private_headers())
+                detail = await run_in_threadpool(decide_change, claims.user_id, tid, body, lang)
+            except (AuthError, WorkspaceError) as exc:
+                return JSONResponse({"error": exc.code, "detail": pages.change_error(lang, exc.code) or str(exc)},
+                                    status_code=exc.status_code, headers=private_headers())
+            return JSONResponse({"trip": detail, "undo": await run_in_threadpool(changes.undoable, claims.user_id, tid) is not None},
+                                headers=private_headers())
+
+        def decide_change(user_id: str, tid: str, fields: Mapping[str, Any], lang: str) -> dict[str, Any]:
+            decision, draft_id = str(fields.get("decision") or ""), str(fields.get("draft") or "")
+            if decision == "adopt":
+                return changes.adopt(user_id, tid, draft_id)
+            if decision == "discard":
+                return changes.discard(user_id, tid, draft_id)
+            if decision == "undo" and str(fields.get("version") or "").isdecimal():
+                return changes.undo(user_id, tid, int(fields["version"]), lang=lang)
+            raise WorkspaceError("decision must be adopt, discard or undo", code="invalid_decision", status_code=400)
+
+        def web_page(action):
+            """A page of a signed-in traveler: find who asks, hand over, and answer a missing trip with a page."""
+            scope = "trip:read" if action is web_trip_detail else "trip:write"
+
+            @wraps(action)
+            async def handler(request: Request) -> Response:
+                claims, err = _require_workspace_user(request, required_scopes=(scope,), html_redirect=True)
+                if err is not None:
+                    return err if err.status_code < 400 else readable(request, err)
+                user = auth_service.store.get_user(claims.user_id)
+                if user is None:
+                    return _login_redirect(request)
+                try:
+                    return await action(request, user)
+                except WorkspaceError as exc:
+                    return private_page(pages.render_error(frame(request, user_name=user.display_name, path="/"), exc.status_code),
+                                        exc.status_code)
+            return handler
+
+        async def web_create_trip(request: Request, user) -> Response:
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            lang = negotiate(request)
+            try:
+                detail = await run_in_threadpool(
+                    trip_workspace.create_trip,
+                    user.user_id,
+                    title=fields.get("title", ""),
+                    start=fields.get("start", ""),
+                    end=fields.get("end", ""),
+                    areas=[area.strip() for area in re.split("[,，、]", fields.get("areas", "")) if area.strip()],
+                    traveler_name=user.display_name,
+                    requirements=[line.strip() for line in fields.get("requirements", "").splitlines() if line.strip()],
+                    lang=lang,
+                )
+            except WorkspaceError as exc:
+                trips = await run_in_threadpool(trip_workspace.list_trips, user.user_id)
+                return private_page(dashboard(request, user, trips, error=exc.code, values=fields), exc.status_code)
+            return RedirectResponse(f"/trips/{detail['trip_id']}", status_code=303, headers=private_headers())
+
+        async def web_trip_detail(request: Request, user) -> Response:
+            tid = request.path_params["trip_id"]
+            return await trip_page(request, user, tid)
+
+        async def trip_page(request: Request, user, tid: str, *, error: str = "", facts: dict[str, Any] | None = None,
+                            values: dict[str, str] | None = None, status: int = 200) -> Response:
+            detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
+            asked = None
+            if changes is not None:
+                asked = pages.Asked(draft=changes.waiting(user.user_id, tid),
+                                    undo=await run_in_threadpool(changes.undoable, user.user_id, tid) is not None)
+            view = frame(request, user_name=user.display_name, path=f"/trips/{tid}")
+            return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked), status)
+
+        async def web_change(request: Request, user) -> Response:
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            tid, lang = request.path_params["trip_id"], negotiate(request)
+            if changes is None:
+                raise WorkspaceError("This site has no model", code="model_unavailable", status_code=404)
+            waiting = changes.waiting(user.user_id, tid) if "decision" in fields else None
+            try:
+                if "decision" in fields:
+                    await run_in_threadpool(decide_change, user.user_id, tid, fields, lang)
+                else:
+                    await changes.draft(user.user_id, tid, fields.get("sentence", ""), lang=lang)
+            except WorkspaceError as exc:
+                if exc.status_code == 404:
+                    raise
+                if waiting is not None:
+                    fields["sentence"] = waiting["sentence"]
+                return await trip_page(request, user, tid, error=exc.code, values=fields, status=exc.status_code)
+            return RedirectResponse(f"/trips/{tid}#change", status_code=303, headers=private_headers())
+
+        async def web_answer_carried(request: Request, user) -> Response:
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            tid = request.path_params["trip_id"]
+            await run_in_threadpool(trip_workspace.answer_carried, user.user_id, tid, fields.get("item", ""),
+                                    keep=fields.get("keep") == "yes", lang=negotiate(request))
+            return RedirectResponse(f"/trips/{tid}", status_code=303, headers=private_headers())
+
+        async def web_edit_trip(request: Request, user) -> Response:
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            tid = request.path_params["trip_id"]
+            names = ("day_date", "add_block_text", "block_start", "add_requirement", "remove_block")
+            try:
+                await run_in_threadpool(trip_workspace.ai_edit_trip, user.user_id, tid,
+                                        **{name: fields.get(name) or None for name in names}, lang=negotiate(request))
+            except WorkspaceError as exc:
+                if exc.status_code == 404:
+                    raise
+                return await trip_page(request, user, tid, error=exc.code, facts=exc.facts, values=fields, status=exc.status_code)
+            return RedirectResponse(f"/trips/{tid}", status_code=303, headers=private_headers())
+
+        def own_page(action):
+            """A page only the person at the website may use. A token does not count: an AI app may change trips, not delete."""
+
+            @wraps(action)
+            async def handler(request: Request) -> Response:
+                if extract_bearer_token(request) is not None:
+                    return JSONResponse({"error": "account_session_required", "detail": "Sign in on the website to delete"}, 403,
+                                        headers=private_headers())
+                refused = oauth_login.check_same_origin(request)
+                if refused is not None:
+                    return readable(request, refused)
+                session = oauth_login.browser_session(request)
+                user = auth_service.store.get_user(session.user_id) if session else None
+                if user is None:
+                    return _login_redirect(request)
+                view = frame(request, user_name=user.display_name)
+                fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace"))) if request.method == "POST" else None
+                try:
+                    return await run_in_threadpool(action, view, user, fields, request)
+                except WorkspaceError as exc:
+                    return private_page(pages.render_error(view, exc.status_code), exc.status_code)
+            return handler
+
+        def web_delete_trip(view: pages.Frame, user, fields: dict[str, str] | None, request: Request) -> Response:
+            record = trip_workspace.require_trip(user.user_id, request.path_params["trip_id"])
+            meant = fields is None or fields.get("which") == record.created_at
+            if fields is None or not meant:
+                detail = trip_workspace.get_trip_detail(user.user_id, record.trip_id)
+                return private_page(pages.render_delete_trip(view, detail, which=record.created_at, changed=not meant), 200 if meant else 409)
+            erasure.trip(record)
+            return RedirectResponse("/?deleted=1", status_code=303, headers=private_headers())
+
+        def web_delete_account(view: pages.Frame, user, fields: dict[str, str] | None, _request: Request) -> Response:
+            problem = ""
+            if fields is not None:
+                problem = "changed" if fields.get("account") != user.user_id else "" if pages.is_confirmed(fields.get("words", "")) else "words"
+            if fields is None or problem:
+                return private_page(pages.render_delete_account(
+                    view, account=user.user_id, trips=[trip["title"] for trip in trip_workspace.list_trips(user.user_id)],
+                    ways=[identity.provider for identity in auth_service.list_identities(user.user_id)],
+                    apps=[app.name for app in auth_service.connected_apps(user.user_id)], problem=problem), 409 if problem else 200)
+            erasure.account(user.user_id)
+            done = RedirectResponse("/account/deleted", status_code=303, headers=private_headers())
+            oauth_login.forget_browser(done)
+            return done
+
+        async def account_deleted(request: Request) -> Response:
+            return private_page(pages.render_account_deleted(frame(request)))
+
+        if erasure is not None:
+            routes += [
+                Route("/trips/{trip_id:str}/delete", limited(own_page(web_delete_trip)), methods=["GET", "POST"]),
+                Route("/account/delete", limited(own_page(web_delete_account), 20), methods=["GET", "POST"]),
+                Route("/account/deleted", limited(account_deleted), methods=["GET"]),
+            ]
+        routes += [
+            Route("/api/v1/trips", limited(api_list_trips), methods=["GET"]),
+            Route("/api/v1/trips", limited(api_create_trip, 30), methods=["POST"]),
+            Route("/api/v1/trips/{trip_id:str}", limited(api_get_trip), methods=["GET"]),
+            Route("/api/v1/trips/{trip_id:str}/ai-edit", limited(api_ai_edit_trip, 30), methods=["POST"]),
+            Route("/trips/new", limited(web_page(web_create_trip), 30), methods=["POST"]),
+            Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail)), methods=["GET"]),
+            Route("/api/v1/trips/{trip_id:str}/changes", limited(api_change, 20), methods=["POST"]),
+            Route("/trips/{trip_id:str}/changes", limited(web_page(web_change), 20), methods=["POST"]),
+            Route("/trips/{trip_id:str}/ai-edit", limited(web_page(web_edit_trip), 30), methods=["POST"]),
+            Route("/trips/{trip_id:str}/carried", limited(web_page(web_answer_carried)), methods=["POST"]),
+        ]
     return routes
 
 
@@ -1617,7 +1551,16 @@ def create_cloud_app(
     passcode_form: bool = False,
     require_anonymous_proof: bool = True,
     legacy_remote_app: ASGIApp | None = None,
-) -> Starlette:
+    landing_html: Mapping[str, str] | None = None,
+    trip_meta: dict[str, Any] | None = None,
+    site_passcode_file: Path | None = None,
+    site_passcode: str | None = None,
+    site_gate_secret: str | None = None,
+    oauth_login: Any | None = None,
+    trip_workspace: Any | None = None,
+    require_login: bool = False,
+    usage: UsageLog | None = None,
+) -> ASGIApp:
     """Create a standalone Starlette app serving official cloud routes (optionally delegating fallback to legacy remote)."""
     cfg = config or CloudHostingConfig()
     auth_service = auth or UnifiedAuthService(oauth_config=cfg.oauth)
@@ -1625,6 +1568,8 @@ def create_cloud_app(
     copy_bridge = bridge or CopyBridge()
     catalog = canvas_catalog if canvas_catalog is not None else {}
     limiter = rate_limiter or InMemoryRateLimiter()
+    erasure = Erasure(auth_service, trip_workspace, copy_bridge, usage=usage,
+                      spend=model_router.ledger if model_router is not None else None) if trip_workspace is not None and oauth_login is not None else None
     routes: list[BaseRoute] = list(
         build_cloud_routes(
             cfg,
@@ -1637,32 +1582,59 @@ def create_cloud_app(
             storage_port=storage_port, db_monitor=db_monitor, guidance_router=guidance_router,
             model_router=model_router, rate_limiter=limiter, daily_cap_usd=daily_cap_usd,
             web_shell_dist=web_shell_dist, canvas_catalog=catalog, passcode_form=passcode_form,
-            require_anonymous_proof=require_anonymous_proof,
+            require_anonymous_proof=require_anonymous_proof, landing_html=landing_html, trip_meta=trip_meta,
+            oauth_login=oauth_login, trip_workspace=trip_workspace, require_login=require_login, usage=usage,
+            erasure=erasure,
         )
     )
-    mcp = _canvas_mcp(catalog, link_registry)
+    if trip_workspace is not None and oauth_login is not None:
+        from tripwright.platform.trip_mcp import create_trip_mcp_app
 
-    class ProtectedMCP:
-        async def __call__(self, scope, receive, send):
-            _, error = _authenticate_request(Request(scope), auth_service, required_scopes=("trip:read",))
-            if error is not None:
-                return await error(scope, receive, send)
-            await mcp(scope, receive, send)
+        endpoint = mcp = create_trip_mcp_app(trip_workspace.service, oauth_login, quota=Quota(limiter), usage=usage)
+    else:
+        mcp = _canvas_mcp(catalog, link_registry)
 
-    routes.append(Route("/mcp", ProtectedMCP()))
+        class ProtectedMCP:
+            async def __call__(self, scope, receive, send):
+                _, error = _authenticate_request(Request(scope), auth_service, required_scopes=("trip:read",))
+                if error is not None:
+                    return await error(scope, receive, send)
+                await mcp(scope, receive, send)
+
+        endpoint = ProtectedMCP()
+    # People paste the address with or without the last slash; some clients do not follow a redirect on POST.
+    routes += [Route("/mcp", endpoint), Route("/mcp/", endpoint)]
     if legacy_remote_app is not None:
         routes.append(Mount("/", app=legacy_remote_app))
 
     @asynccontextmanager
     async def lifespan(_app):
+        if erasure is not None:  # before anybody is answered: a deletion the last run did not complete
+            await run_in_threadpool(erasure.finish)
         async with AsyncExitStack() as stack:
             legacy = getattr(getattr(legacy_remote_app, "router", None), "lifespan_context", None)
             if callable(legacy):
                 await stack.enter_async_context(legacy(legacy_remote_app))
             await stack.enter_async_context(mcp.router.lifespan_context(mcp))
+            if trip_workspace is not None:  # opening hours and fares are checked after the answer, by this worker
+                trip_workspace.service.jobs.start()
+                stack.push_async_callback(run_in_threadpool, trip_workspace.service.jobs.stop)
             yield
 
-    app = Starlette(routes=routes, lifespan=lifespan)
+    async def not_found(request, _exc):
+        if "text/html" not in request.headers.get("accept", ""):
+            return PlainTextResponse("Not Found", 404)
+        view = pages.Frame(negotiate(request), switch_links(request, path="/"), can_sign_in=oauth_login is not None)
+        return private_page(pages.render_error(view, 404), 404)
+
+    async def broken(request, _exc):
+        if "text/html" not in request.headers.get("accept", ""):
+            return PlainTextResponse("Internal Server Error", 500)
+        view = pages.Frame(negotiate(request), can_sign_in=oauth_login is not None)
+        return private_page(pages.render_error(view, 500), 500)
+
+    app = Starlette(routes=routes, lifespan=lifespan, exception_handlers={404: not_found, 500: broken},
+                    middleware=[Middleware(LanguageMiddleware)])
     app.state.storage_port = storage_port
     app.state.rate_limiter = limiter
     app.state.canvas_catalog = catalog
@@ -1671,41 +1643,13 @@ def create_cloud_app(
     app.state.cloud_auth = auth_service
     app.state.short_links = link_registry
     app.state.copy_bridge = copy_bridge
+    app.state.trip_workspace = trip_workspace
+    if site_passcode_file is not None or site_passcode is not None:
+        from tripwright.platform.site_gate import SitePasscodeGateMiddleware
+
+        return SitePasscodeGateMiddleware(app, passcode_file=site_passcode_file,
+                                          passcode=site_passcode, signing_secret=site_gate_secret)
     return app
-
-
-_LANDING = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>冬日五日行 · TripWright Cloud</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f6f7f1;color:#123836;font:17px/1.65 system-ui,sans-serif}
-main{width:min(90%,960px);margin:auto;padding:5vh 0}header,footer{display:flex;align-items:center;
-justify-content:space-between;gap:12px;flex-wrap:wrap}a{color:inherit;text-underline-offset:.25em}
-section{margin:2em 0 1em;padding:clamp(22px,6vw,68px);background:#114b47;color:white;border-radius:20px}
-h1{font-size:clamp(30px,5vw,56px);line-height:1.2;letter-spacing:-.03em;margin:.4em 0}
-small{color:#b4edcf;letter-spacing:.08em}p{max-width:32em}section a{display:inline-block;
-background:#f7d58d;color:#143735;padding:.7em 1.2em;border-radius:10px;font-weight:bold}
-nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:16px}
-nav a{background:white;border:1px solid #d6e0d9;border-radius:16px;padding:24px;text-decoration:none}
-strong{font-size:1.2em;display:block;margin-bottom:.6em;text-decoration:underline}
-a:hover,a:focus-visible{outline:3px solid #ce8533;outline-offset:3px}footer{margin-top:2em;font-size:.9em}
-</style></head><body><main><header><b>TripWright Cloud</b><a href="/app/">打开行程应用 ↗</a></header>
-<section><small>虚构行程　2027 年 2 月 8–12 日</small>
-<h1>维也纳抱石<br>与阿尔卑斯双雪场</h1>
-<p>跟 Lina 和 Jonas 去滑雪。试着把一天的雪道换成市区岩壁，看看两个人能省下多少门票和雪具租金。</p>
-<a href="/t/vienna-alps-demo">调整每日行程与预算 →</a></section>
-<nav aria-label="行程专题">
-<a href="/t/vienna-bouldering"><strong>选一家抱石馆</strong>比较三家场馆的难度、交通与租鞋费用。</a>
-<a href="/t/evidence-graph"><strong>追溯票价依据</strong>查看旅伴的需求、每天的安排和待核项目。</a>
-<a href="/t/passcode-demo"><strong>打开旅伴集合卡</strong>用演示口令 <code>alps2027</code> 体验受保护的分享页。</a>
-</nav><footer>所有旅伴、场馆与报价均为虚构。<a href="/api/v1/canvases">公开画布 JSON</a></footer>
-</main></body></html>"""
-
-_PASSCODE_FORM = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>旅伴集合卡</title>
-<main style="margin:12vh auto;max-width:26em;padding:2em;font:18px system-ui;color:#114b47">
-<h1>旅伴集合卡</h1><form method="post"><label>输入分享口令
-<input type="password" name="passcode" required autocomplete="off"></label>
-<button>查看行程</button></form></main></html>"""
 
 
 def _public_page(page: CompiledPage, registry: ShortLinkRegistry) -> bool:
@@ -1719,6 +1663,11 @@ def _public_page(page: CompiledPage, registry: ShortLinkRegistry) -> bool:
     except HostingError:
         return False
     return True
+
+
+def _needs_passcode(page: CompiledPage, registry: ShortLinkRegistry) -> bool:
+    link = registry.get(page.slug)
+    return link is not None and link.visibility == "passcode"
 
 
 def _canvas(page: CompiledPage, *, detail=False) -> dict:

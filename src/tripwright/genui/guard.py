@@ -88,6 +88,7 @@ def verified_ratio(value: Any) -> float | None:
 
 
 _STRUCTURAL_SKIP_KEYS: frozenset[str] = frozenset({
+    "slug",  # an address, often with a random end such as "-cad1a9"
     "schema_version",
     "kind",
     "type",

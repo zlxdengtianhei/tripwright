@@ -59,8 +59,11 @@ def card() -> str:
     (lambda: "s" + "k-" + "a" * 40, "credential"),
     (lambda: "gh" + "p_" + "b" * 36, "credential"),
     (lambda: "Wi-Fi 密码：" + "abc12345", "credential"),
-    (lambda: "门禁码 4821#", "credential"),
-    (lambda: "door code: 1234", "credential"),
+    (lambda: "门禁码 4821#", "door code"),
+    (lambda: "door code: 1234", "door code"),
+    (lambda: "Our door code is 4829", "door code"),
+    (lambda: "Door code BLUE", "door code"),  # letters only; the looser reading for a model must not reach this page
+    (lambda: "门禁码 ABCD", "door code"),
     (lambda: "付款卡 " + card(), "bank card"),
     (lambda: "卡号 " + card().replace(" ", ""), "bank card"),
     (lambda: "护照号 E12345678", "identity document"),

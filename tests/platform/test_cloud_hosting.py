@@ -25,7 +25,6 @@ from tripwright.platform.auth import (
     UnifiedAuthService,
     compute_pkce_s256,
     verify_pkce_s256,
-    verify_telegram_init_data,
 )
 from tripwright.platform.copy_bridge import (
     REPLY_BEGIN_MARKER,
@@ -35,6 +34,7 @@ from tripwright.platform.copy_bridge import (
     export_prompt_bundle,
     parse_pasted_reply,
 )
+from tripwright.platform.telegram import TelegramBot
 from tripwright.platform.hosting import (
     CloudHostingConfig,
     HostingError,
@@ -121,16 +121,10 @@ def build_stack(
     def trip_provider(user_id: str, trip_id: str):
         return trips.get((user_id, trip_id))
 
-    wechat_codes = {
-        "wx-valid-js-code-01": "wx_openid_fiktiv_01",
-    }
-
     config = CloudHostingConfig(
         oauth=oauth_cfg,
-        telegram_bot_token=BOT_TOKEN,
-        telegram_max_age_s=300,
+        telegram=TelegramBot(BOT_TOKEN),
         admin_token=admin_token,
-        wechat_code_verifier=lambda code: wechat_codes.get(code, ""),
     )
     app = create_cloud_app(
         config,
@@ -170,7 +164,7 @@ def test_oauth_well_known_metadata_and_401_www_authenticate():
     assert as_data["authorization_response_iss_parameter_supported"] is True
     assert as_data["registration_endpoint"] == f"{ISSUER}/oauth/register"
 
-    unauth = client.post("/api/v1/auth/link-code")
+    unauth = client.post("/api/v1/auth/link-claim")
     assert unauth.status_code == 401
     www_auth = unauth.headers.get("www-authenticate", "")
     assert www_auth.startswith(
@@ -225,7 +219,7 @@ def test_oauth_pkce_s256_and_resource_binding_enforced():
         },
     )
     assert bad_pkce.status_code == 400
-    assert bad_pkce.json()["error"] == "invalid_pkce"
+    assert bad_pkce.json()["error"] == "invalid_grant"
 
     # Resource mismatch at token endpoint rejected.
     bad_res = client.post(
@@ -240,7 +234,7 @@ def test_oauth_pkce_s256_and_resource_binding_enforced():
         },
     )
     assert bad_res.status_code == 400
-    assert bad_res.json()["error"] == "resource_mismatch"
+    assert bad_res.json()["error"] == "invalid_target"
 
     # Correct PKCE S256 + matching resource succeeds.
     ok = client.post(
@@ -275,7 +269,7 @@ def test_oauth_pkce_s256_and_resource_binding_enforced():
 
     # Issued token works on protected endpoint.
     export_ok = client.get(
-        "/api/v1/trips/2030-07-vienna-climb/bridge/export",
+        "/api/v1/copy-bridge/2030-07-vienna-climb/export",
         headers={"Authorization": f"Bearer {access_token}"},
     )
     assert export_ok.status_code == 200
@@ -287,7 +281,7 @@ def test_oauth_pkce_s256_and_resource_binding_enforced():
         resource="https://foreign-mcp.fiktiv.example/mcp",
     )
     rejected = client.get(
-        "/api/v1/trips/2030-07-vienna-climb/bridge/export",
+        "/api/v1/copy-bridge/2030-07-vienna-climb/export",
         headers={"Authorization": f"Bearer {wrong_aud_token}"},
     )
     assert rejected.status_code == 401
@@ -341,13 +335,14 @@ def test_telegram_init_data_valid_tampered_and_expired():
             "user": {"id": 88001234, "first_name": "Kasimir"},
         }
     )
+    bot = TelegramBot(BOT_TOKEN)
     with pytest.raises(AuthError) as future_exc:
-        verify_telegram_init_data(future_init_data, BOT_TOKEN, now_ts=int(clock.now))
+        bot.verify_launch(future_init_data, now=clock.now)
     assert future_exc.value.code == "expired_init_data"
 
     # Duplicate query key parameter pollution rejected.
     with pytest.raises(AuthError) as dup_exc:
-        verify_telegram_init_data(valid_init_data + "&auth_date=1900000499", BOT_TOKEN, now_ts=int(clock.now))
+        bot.verify_launch(valid_init_data + "&auth_date=1900000499", now=clock.now)
     assert dup_exc.value.code == "invalid_init_data"
 
 
@@ -362,56 +357,55 @@ def test_account_linking_single_use_and_merge_on_auth(store_kind: str, tmp_path)
         app, auth, registry, bridge, _trips, _clk = build_stack(store=store, clock=clock)
         client = TestClient(app)
 
-        # Step 1: ChatGPT OAuth user gets an account and issues a one-time 8-char link code.
-        oauth_user = auth.authenticate_identity("oauth_mcp", "chatgpt-user-fiktiv-42", display_name="Fiona Example")
-        oauth_token = auth.issue_access_token(oauth_user.user_id, provider="oauth_mcp", scopes=("trip:read", "trip:write"))
+        # A website account shows a code. Each other account is signed in on its own and enters one.
+        oauth_user = auth.authenticate_identity("github", "fiktiv-42", display_name="Fiona Example")
+        oauth_token = auth.issue_access_token(oauth_user.user_id, provider="github", scopes=("trip:read", "trip:write"))
+        wechat_user = auth.authenticate_identity("wechat", "wx_openid_fiktiv_01")
+        launch = sign_telegram_init_data({"auth_date": int(clock.now) - 5, "user": {"id": 77112233, "first_name": "Fiona"}})
+        telegram_token = client.post("/api/v1/auth/telegram", json={"init_data": launch}).json()["access_token"]
+        telegram_id = auth.verify_access_token(telegram_token).user_id
 
-        code_resp = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {oauth_token}"})
-        assert code_resp.status_code == 201
-        code = code_resp.json()["code"]
+        def claim(token: str, code: str, **more):
+            return client.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {token}"}, json={"code": code, **more})
+
+        code = auth.issue_link_code(oauth_user.user_id).code
         assert len(code) == 8 and code.isupper() and code.isalnum()
+        wechat_token = auth.issue_access_token(wechat_user.user_id, provider="wechat", scopes=("trip:read", "trip:write"))
+        assert claim(wechat_token, code).json() == {"account": "Fiona Example", "waiting": False}
+        assert claim(wechat_token, f"{code[:4]}-{code[4:].lower()}", agree=True).json()["waiting"] is True
 
-        # Step 2: WeChat mini-app claims the code with verified js_code -> resolves to the EXACT SAME user_id.
-        wx_claim = client.post(
-            "/api/v1/auth/link-claim",
-            json={"code": code, "provider": "wechat", "js_code": "wx-valid-js-code-01"},
-        )
-        assert wx_claim.status_code == 200
-        assert wx_claim.json()["user"]["user_id"] == oauth_user.user_id
-        providers = {ident["provider"] for ident in wx_claim.json()["identities"]}
-        assert {"oauth_mcp", "wechat"} <= providers
+        # Entering a code joins nothing until its owner agrees, and only its owner can.
+        assert auth.get_user(wechat_user.user_id).user_id == wechat_user.user_id
+        for stranger in (wechat_user.user_id, telegram_id):
+            with pytest.raises(AuthError) as not_yours:
+                auth.confirm_link(code, user_id=stranger)
+            assert not_yours.value.code == "invalid_link_code"
+        assert auth.confirm_link(code, user_id=oauth_user.user_id).merged is True
+        assert auth.get_user(wechat_user.user_id).user_id == oauth_user.user_id
+        assert auth.confirm_link(code, user_id=oauth_user.user_id).merged is False  # pressing the button twice
 
-        # Step 3: Re-using the consumed link code from Telegram MUST fail with 409.
-        tg_init = sign_telegram_init_data(
-            {"auth_date": int(clock.now) - 5, "user": {"id": 77112233, "first_name": "Fiona"}}
-        )
-        reuse_resp = client.post(
-            "/api/v1/auth/link-claim",
-            json={"code": code, "provider": "telegram", "init_data": tg_init},
-        )
-        assert reuse_resp.status_code == 409
-        assert reuse_resp.json()["error"] == "link_code_consumed"
+        # One code, one use; a new one joins the third account.
+        reused = claim(telegram_token, code, agree=True)
+        assert (reused.status_code, reused.json()["error"]) == (409, "link_code_consumed")
+        code2 = auth.issue_link_code(oauth_user.user_id).code
+        with pytest.raises(AuthError) as nobody:
+            auth.confirm_link(code2, user_id=oauth_user.user_id)
+        assert nobody.value.code == "link_not_claimed"
+        assert claim(telegram_token, code2, agree=True).status_code == 200
+        auth.confirm_link(code2, user_id=oauth_user.user_id)
+        assert {i.provider for i in auth.list_identities(oauth_user.user_id)} == {"github", "wechat", "telegram"}
+        assert claim(telegram_token, auth.issue_link_code(oauth_user.user_id).code, agree=True).json()["error"] == "link_same_account"
 
-        # Step 4: Fresh code claimed by Telegram with valid signed init_data unifies all 3 channels.
-        code2 = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {oauth_token}"}).json()["code"]
-        tg_claim = client.post(
-            "/api/v1/auth/link-claim",
-            json={"code": code2, "provider": "telegram", "init_data": tg_init},
-        )
-        assert tg_claim.status_code == 200
-        assert tg_claim.json()["user"]["user_id"] == oauth_user.user_id
-        assert {"oauth_mcp", "wechat", "telegram"} <= {i["provider"] for i in tg_claim.json()["identities"]}
-
-        # Step 5: Expired link code fails with 410 (using verified magic_token ownership proof).
-        code3 = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {oauth_token}"}).json()["code"]
-        magic_tok = auth.issue_magic_token("magic-fiktiv-99", ttl_s=1200)
+        # A code that waited too long can be neither entered nor agreed to.
+        late = auth.authenticate_identity("wechat", "wx_openid_fiktiv_02")
+        code3, code4 = (auth.issue_link_code(oauth_user.user_id).code for _ in range(2))
+        auth.claim_link_code(code4, user_id=late.user_id, provider="wechat")
         clock.advance(601)
-        expired_claim = client.post(
-            "/api/v1/auth/link-claim",
-            json={"code": code3, "provider": "web_magic", "magic_token": magic_tok},
-        )
-        assert expired_claim.status_code == 410
-        assert expired_claim.json()["error"] == "expired_link_code"
+        for attempt in (lambda: auth.claim_link_code(code3, user_id=late.user_id, provider="wechat"),
+                        lambda: auth.confirm_link(code4, user_id=oauth_user.user_id)):
+            with pytest.raises(AuthError) as expired:
+                attempt()
+            assert (expired.value.code, expired.value.status_code) == ("expired_link_code", 410)
 
         # Step 6: Merge-on-Auth migrates anonymous guest's hosted short link & pending bridge draft idempotently.
         anon = auth.create_anonymous_user("anon-cookie-fiktiv-001")
@@ -626,7 +620,7 @@ def test_copy_bridge_full_cycle_structured_fallback_sanitization_and_privacy():
 
     # Export works and embeds copy-friendly markers.
     exp = client.get(
-        f"/api/v1/trips/{trip_id}/bridge/export",
+        f"/api/v1/copy-bridge/{trip_id}/export",
         params={"question": "请推荐维也纳两家周日开门的抱石馆并对比交通", "lang": "zh"},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -639,7 +633,7 @@ def test_copy_bridge_full_cycle_structured_fallback_sanitization_and_privacy():
 
     # Cross-user access rejected with 404.
     assert client.get(
-        f"/api/v1/trips/{trip_id}/bridge/export",
+        f"/api/v1/copy-bridge/{trip_id}/export",
         headers={"Authorization": f"Bearer {other_token}"},
     ).status_code == 404
 
@@ -668,7 +662,7 @@ def test_copy_bridge_full_cycle_structured_fallback_sanitization_and_privacy():
 {REPLY_END_MARKER}
 """
     imp1 = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {token}"},
         json={"raw_text": structured_reply},
     )
@@ -692,7 +686,7 @@ schedule_suggestions:
 ```
 {REPLY_END_MARKER}"""
     imp2 = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {token}"},
         json={"raw_text": yaml_reply},
     )
@@ -705,7 +699,7 @@ schedule_suggestions:
     # Import 3: Plain natural language (no markers) -> graceful fallback to raw_note_requirement.
     natural_reply = "我查了一下，周日下午抱石馆人偏多，建议早上 10 点去，顺便在附近喝手冲咖啡。"
     imp3 = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {token}"},
         json={"raw_text": natural_reply},
     )
@@ -725,7 +719,7 @@ schedule_suggestions:
         f"{REPLY_END_MARKER}"
     )
     imp4 = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {token}"},
         json={"raw_text": xss_reply},
     )
@@ -740,7 +734,7 @@ schedule_suggestions:
     # Import 5: Pasted sensitive data (fake bank card / passport / API key / booking ref) blocked with 422.
     for sensitive in (FAKE_LUHN_CARD, FAKE_PASSPORT, FAKE_API_KEY, FAKE_BOOKING_REF):
         blocked = client.post(
-            f"/api/v1/trips/{trip_id}/bridge/import",
+            f"/api/v1/copy-bridge/{trip_id}/import",
             headers={"Authorization": f"Bearer {token}"},
             json={"raw_text": f"AI 回复顺带贴了：{sensitive}，请帮忙记下。"},
         )
@@ -754,7 +748,7 @@ schedule_suggestions:
 
     # Pending queue only contains the 4 safe imports (never the 4 blocked ones).
     pending = client.get(
-        f"/api/v1/trips/{trip_id}/bridge/pending",
+        f"/api/v1/copy-bridge/{trip_id}/pending",
         headers={"Authorization": f"Bearer {token}"},
     )
     assert pending.status_code == 200
@@ -804,7 +798,7 @@ def test_access_token_defaults_to_read_only():
     user = auth.authenticate_identity("oauth_mcp", "reader-example")
     token = auth.issue_access_token(user_id=user.user_id)
     assert auth.verify_access_token(token).scopes == ("trip:read",)
-    result = TestClient(app).post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {token}"})
+    result = TestClient(app).post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {token}"})
     assert result.status_code == 403
     assert result.json()["error"] == "insufficient_scope"
 
@@ -847,15 +841,15 @@ def test_token_forgery_expiry_scope_and_unsigned_telegram_claim_rejected():
         json.dumps({"iss": ISSUER, "sub": user.user_id, "aud": RESOURCE, "iat": int(clock.now), "exp": int(clock.now) + 999}).encode()
     ).rstrip(b"=").decode()
     forged = f"{none_hdr}.{none_pay}."
-    forged_resp = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {forged}"})
+    forged_resp = client.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {forged}"})
     assert forged_resp.status_code == 401
     assert "resource_metadata=" in forged_resp.headers["www-authenticate"]
 
     # Read-only scoped token can export but is blocked (403) from writing bridge imports.
     ro_token = auth.issue_access_token(user.user_id, scopes=("trip:read",))
-    assert client.get(f"/api/v1/trips/{trip_id}/bridge/export", headers={"Authorization": f"Bearer {ro_token}"}).status_code == 200
+    assert client.get(f"/api/v1/copy-bridge/{trip_id}/export", headers={"Authorization": f"Bearer {ro_token}"}).status_code == 200
     ro_write = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {ro_token}"},
         json={"raw_text": "新增偏好"},
     )
@@ -865,49 +859,27 @@ def test_token_forgery_expiry_scope_and_unsigned_telegram_claim_rejected():
     # Expired token rejected with 401 + WWW-Authenticate.
     short_token = auth.issue_access_token(user.user_id, ttl_s=10)
     clock.advance(11)
-    exp_resp = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {short_token}"})
+    exp_resp = client.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {short_token}"})
     assert exp_resp.status_code == 401
     assert exp_resp.json()["error"] == "expired_token"
 
-    # Telegram link claim without signed init_data rejected when bot token is configured.
-    fresh_token = auth.issue_access_token(user.user_id, scopes=("trip:read", "trip:write"))
-    link_code = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {fresh_token}"}).json()["code"]
-    spoof_tg = client.post(
-        "/api/v1/auth/link-claim",
-        json={"code": link_code, "provider": "telegram", "external_id": "99887766"},
-    )
+    # Entering a code needs a sign-in of one's own: naming an account is not enough.
+    link_code = auth.issue_link_code(user.user_id).code
+    spoof_tg = client.post("/api/v1/auth/link-claim", json={"code": link_code, "provider": "telegram", "external_id": "99887766"})
     assert spoof_tg.status_code == 401
-    assert spoof_tg.json()["error"] == "invalid_init_data"
+    # Launch data that Telegram did not sign opens nothing either.
+    forged_launch = sign_telegram_init_data({"auth_date": int(clock.now), "user": {"id": 66554433}}, bot_token="999:another-bot")
+    assert client.post("/api/v1/auth/telegram", json={"init_data": forged_launch}).json()["error"] == "invalid_signature"
 
-    # Telegram login with anon_user_id automatically performs Merge-on-Auth and migrates hosted links.
-    anon = auth.create_anonymous_user("anon-tg-merge-fiktiv")
-    registry.register(
-        trip_id=trip_id,
-        owner_user_id=anon.user_id,
-        html_content="<html><body>Anon TG Plan</body></html>",
-        slug="anon-tg-plan-7k2m",
-    )
-    tg_init = sign_telegram_init_data(
-        {"auth_date": int(clock.now) - 5, "user": {"id": 66554433, "first_name": "Lukas"}}
-    )
-    tg_login = client.post(
-        "/api/v1/auth/telegram",
-        json={"init_data": tg_init, "anon_user_id": anon.user_id, "anon_session_token": auth.issue_anonymous_proof(anon.user_id)},
-    )
-    assert tg_login.status_code == 200
-    tg_uid = tg_login.json()["user"]["user_id"]
-    assert tg_login.json()["merge_result"]["merged"] is True
-    assert registry.get("anon-tg-plan-7k2m").owner_user_id == tg_uid
-
-    # Existing Telegram user claiming ChatGPT's link code merges their hosted link into ChatGPT user_id.
-    claim_ok = client.post(
-        "/api/v1/auth/link-claim",
-        json={"code": link_code, "provider": "telegram", "init_data": tg_init},
-    )
-    assert claim_ok.status_code == 200
-    assert claim_ok.json()["user"]["user_id"] == user.user_id
-    assert claim_ok.json()["merge_result"]["merged"] is True
-    assert registry.get("anon-tg-plan-7k2m").owner_user_id == user.user_id
+    # What a Telegram account owns moves along once the code's owner agrees.
+    launch = sign_telegram_init_data({"auth_date": int(clock.now) - 5, "user": {"id": 66554433, "first_name": "Lukas"}})
+    lukas = client.post("/api/v1/auth/telegram", json={"init_data": launch}).json()
+    registry.register(trip_id=trip_id, owner_user_id=lukas["user"]["user_id"], html_content="<p>Lukas</p>", slug="lukas-plan-7k2m")
+    claimed = client.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {lukas['access_token']}"},
+                          json={"code": link_code, "agree": True})
+    assert claimed.status_code == 200 and registry.get("lukas-plan-7k2m").owner_user_id == lukas["user"]["user_id"]
+    auth.confirm_link(link_code, user_id=user.user_id)
+    assert registry.get("lukas-plan-7k2m").owner_user_id == user.user_id
 
 
 def test_copy_bridge_and_slug_adversarial_edge_cases():
@@ -923,7 +895,7 @@ def test_copy_bridge_and_slug_adversarial_edge_cases():
 
     # HTTP export blocks leaky summary with 422 and omits secret value.
     exp_blocked = client.get(
-        f"/api/v1/trips/{trip_id}/bridge/export",
+        f"/api/v1/copy-bridge/{trip_id}/export",
         headers={"Authorization": f"Bearer {token}"},
     )
     assert exp_blocked.status_code == 422
@@ -997,7 +969,7 @@ def test_g1_account_takeover_via_unverified_link_claim_is_blocked_for_all_provid
             auth = UnifiedAuthService(MemoryIdentityStore(), oauth_config=OAuthConfig(issuer=ISSUER, resource_url=RESOURCE))
             reg = ShortLinkRegistry()
             bridge = CopyBridge()
-            cfg = CloudHostingConfig(oauth=auth.oauth_config, telegram_bot_token=bot_tok or "")
+            cfg = CloudHostingConfig(oauth=auth.oauth_config, telegram=TelegramBot(bot_tok) if bot_tok else None)
             app = create_cloud_app(cfg, auth=auth, registry=reg, bridge=bridge)
             client = TestClient(app)
 
@@ -1007,13 +979,13 @@ def test_g1_account_takeover_via_unverified_link_claim_is_blocked_for_all_provid
 
             attacker = auth.authenticate_identity("wechat", "attacker")
             att_tok = auth.issue_access_token(attacker.user_id, scopes=("trip:read", "trip:write"))
-            code = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {att_tok}"}).json()["code"]
+            code = auth.issue_link_code(attacker.user_id).code
 
             resp = client.post("/api/v1/auth/link-claim", json={"code": code, "provider": prov, "external_id": ext})
             assert resp.status_code in (401, 503), f"Expected rejection for {prov} (bot={bot_tok}), got {resp.status_code}"
             assert reg.get(page.slug).owner_user_id == victim.user_id
             assert auth.authenticate_identity(prov, ext).user_id == victim.user_id
-            assert client.get("/api/v1/trips/vt/bridge/pending", headers={"Authorization": f"Bearer {att_tok}"}).json()["pending"] == []
+            assert client.get("/api/v1/copy-bridge/vt/pending", headers={"Authorization": f"Bearer {att_tok}"}).json()["pending"] == []
 
 
 def test_g2_hosted_inline_script_uses_exact_sha256_csp_without_unsafe_inline():
@@ -1033,7 +1005,7 @@ def test_g2_hosted_inline_script_uses_exact_sha256_csp_without_unsafe_inline():
     assert "unsafe-inline" not in script_directive
 
 
-def test_g13_oauth_dcr_authorize_and_refresh_token_rotation_end_to_end():
+def test_g13_oauth_dcr_and_refresh_token_rotation():
     clock = MutableClock(1_900_010_000.0)
     app, auth, _reg, _bridge, _trips, _clk = build_stack(clock=clock)
     client = TestClient(app)
@@ -1047,29 +1019,13 @@ def test_g13_oauth_dcr_authorize_and_refresh_token_rotation_end_to_end():
     client_id = reg_resp.json()["client_id"]
     assert client_id.startswith("twc_")
 
-    # 2. Authorize (/oauth/authorize) with PKCE S256 & RFC 8707 resource
+    # 2. The person allowed the app (the browser step is covered in test_oauth_server.py)
     user = auth.authenticate_identity("oauth_mcp", "oauth-e2e-user")
-    session_tok = auth.issue_access_token(user.user_id, scopes=("trip:read", "trip:write"))
     verifier = "v" * 48
-    challenge = compute_pkce_s256(verifier)
-    auth_resp = client.get(
-        "/oauth/authorize",
-        params={
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": "http://127.0.0.1:43210/callback",
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "resource": RESOURCE,
-            "state": "xyz99",
-        },
-        headers={"Authorization": f"Bearer {session_tok}", "Accept": "application/json"},
+    code = auth.create_authorization_code(
+        user_id=user.user_id, client_id=client_id, redirect_uri="http://127.0.0.1:43210/callback",
+        code_challenge=compute_pkce_s256(verifier), code_challenge_method="S256", resource=RESOURCE,
     )
-    assert auth_resp.status_code == 200
-    auth_data = auth_resp.json()
-    assert auth_data["iss"] == ISSUER
-    assert auth_data["state"] == "xyz99"
-    code = auth_data["code"]
 
     # 3. Exchange authorization_code -> gets access_token + refresh_token
     tok_resp = client.post(
@@ -1121,12 +1077,12 @@ def test_jwt_signature_tampering_and_wrong_secret_rejected():
     decoded_pay["sub"] = "usr_forged_admin"
     tampered_pay = base64.urlsafe_b64encode(json.dumps(decoded_pay, separators=(",", ":")).encode()).rstrip(b"=").decode()
     tampered = f"{hdr}.{tampered_pay}.{sig}"
-    assert TestClient(app).post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {tampered}"}).status_code == 401
+    assert TestClient(app).post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {tampered}"}).status_code == 401
     # Token signed by a different secret must be rejected
     other_auth = UnifiedAuthService(MemoryIdentityStore(), oauth_config=auth.oauth_config, token_secret="completely-different-secret!!")
     other_user = other_auth.authenticate_identity("oauth_mcp", "sig-user")
     wrong_sig = other_auth.issue_access_token(other_user.user_id)
-    assert TestClient(app).post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {wrong_sig}"}).status_code == 401
+    assert TestClient(app).post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {wrong_sig}"}).status_code == 401
 
 
 def test_unlisted_entropy_passcode_rate_limit_legacy_lifespan_review_and_shared_sqlite_db(tmp_path):
@@ -1167,7 +1123,7 @@ def test_unlisted_entropy_passcode_rate_limit_legacy_lifespan_review_and_shared_
     _, rec = bridge.record_import(owner.user_id, "t", "想加一天去逛博物馆")
     assert rec is not None
     rev = client.post(
-        f"/api/v1/trips/t/bridge/pending/{rec.import_id}/review",
+        f"/api/v1/copy-bridge/t/pending/{rec.import_id}/review",
         headers={"Authorization": f"Bearer {tok}"},
         json={"decision": "approve"},
     )
@@ -1188,9 +1144,7 @@ def test_unlisted_entropy_passcode_rate_limit_legacy_lifespan_review_and_shared_
     assert events == ["start", "stop"]
 
 
-def test_r2_browser_oauth_consent_scope_escalation_block_unregistered_client_passcode_and_unlisted_entropy():
-    from urllib.parse import parse_qs, urlparse
-
+def test_r2_confidential_client_refresh_reuse_passcode_and_unlisted_entropy():
     app, auth, registry, bridge, trips, _clk = build_stack()
     client = TestClient(app)
 
@@ -1211,44 +1165,17 @@ def test_r2_browser_oauth_consent_scope_escalation_block_unregistered_client_pas
     assert client.post("/oauth/register", json={"redirect_uris": ["https://x.example/cb#frag"]}).status_code == 400
 
     ver = "b" * 48
-    q = {
-        "response_type": "code",
-        "client_id": cid,
-        "redirect_uri": "http://127.0.0.1:41234/cb",
-        "code_challenge": compute_pkce_s256(ver),
-        "code_challenge_method": "S256",
-        "resource": RESOURCE,
-        "state": "st42",
-        "scope": "trip:read trip:write",
-    }
-
-    # Unregistered client + foreign redirect blocked with 400
-    assert (
-        client.get("/oauth/authorize", params={**q, "client_id": "never-registered", "redirect_uri": "https://evil.example/cb"}, follow_redirects=False).status_code
-        == 400
+    redirect_uri = "http://127.0.0.1:41234/cb"
+    u_browser = auth.authenticate_identity("web_magic", "browser-oauth@example.com")
+    code = auth.create_authorization_code(
+        user_id=u_browser.user_id, client_id=cid, redirect_uri=redirect_uri,
+        code_challenge=compute_pkce_s256(ver), code_challenge_method="S256", resource=RESOURCE,
     )
-
-    # Blocker 5: browser GET /oauth/authorize without Bearer returns 200 HTML sign-in & consent form
-    consent = client.get("/oauth/authorize", params=q, follow_redirects=False)
-    assert consent.status_code == 200 and "text/html" in consent.headers["content-type"]
-    assert "Browser MCP Client" in consent.text and "magic_token" in consent.text
-
-    # Deny redirects with error=access_denied
-    deny = client.post("/oauth/authorize", data={**q, "action": "deny"}, follow_redirects=False)
-    assert deny.status_code == 302 and "error=access_denied" in deny.headers["location"]
-
-    # Approve via web_magic token -> 302 code -> /oauth/token (enforces client_secret) -> API works
-    magic = auth.issue_magic_token("browser-oauth@example.com")
-    approved = client.post("/oauth/authorize", data={**q, "magic_token": magic, "action": "approve"}, follow_redirects=False)
-    assert approved.status_code == 302
-    qs = parse_qs(urlparse(approved.headers["location"]).query)
-    code = qs["code"][0]
-    assert qs["iss"][0] == ISSUER and qs["state"][0] == "st42"
 
     assert (
         client.post(
             "/oauth/token",
-            data={"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": q["redirect_uri"], "code_verifier": ver, "resource": RESOURCE},
+            data={"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": redirect_uri, "code_verifier": ver, "resource": RESOURCE},
         ).status_code
         == 401
     )
@@ -1259,16 +1186,15 @@ def test_r2_browser_oauth_consent_scope_escalation_block_unregistered_client_pas
             "code": code,
             "client_id": cid,
             "client_secret": csec,
-            "redirect_uri": q["redirect_uri"],
+            "redirect_uri": redirect_uri,
             "code_verifier": ver,
             "resource": RESOURCE,
         },
     )
     assert tok.status_code == 200
     at, rt1 = tok.json()["access_token"], tok.json()["refresh_token"]
-    u_browser = auth.authenticate_identity("web_magic", "browser-oauth@example.com")
     trips[(u_browser.user_id, "t1")] = sample_trip_summary("t1")
-    assert client.post("/api/v1/trips/t1/bridge/import", headers={"Authorization": f"Bearer {at}"}, json={"raw_text": "加一天看展"}).status_code == 201
+    assert client.post("/api/v1/copy-bridge/t1/import", headers={"Authorization": f"Bearer {at}"}, json={"raw_text": "加一天看展"}).status_code == 201
 
     # Refresh token reuse revokes whole family
     r2 = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": cid, "client_secret": csec, "resource": RESOURCE})
@@ -1277,18 +1203,7 @@ def test_r2_browser_oauth_consent_scope_escalation_block_unregistered_client_pas
     assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": cid, "client_secret": csec, "resource": RESOURCE}).status_code == 400
     assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt2, "client_id": cid, "client_secret": csec, "resource": RESOURCE}).status_code == 400
 
-    # Blocker 6: read-only token cannot escalate to trip:write or unsupported scopes
     ro_user = auth.authenticate_identity("wechat", "ro-only-u")
-    ro_tok = auth.issue_access_token(ro_user.user_id, scopes=("trip:read",))
-    assert (
-        client.get("/oauth/authorize", params={**q, "scope": "admin:all"}, headers={"Authorization": f"Bearer {ro_tok}", "Accept": "application/json"}).status_code
-        == 400
-    )
-    esc = client.get("/oauth/authorize", params=q, headers={"Authorization": f"Bearer {ro_tok}", "Accept": "application/json"})
-    assert esc.status_code == 403 and esc.json()["error"] == "insufficient_scope"
-    esc_post = client.post("/oauth/authorize", data={**q, "session_token": ro_tok, "action": "approve"}, headers={"Accept": "application/json"})
-    assert esc_post.status_code == 403 and esc_post.json()["error"] == "insufficient_scope"
-
     # Empty passcode visits do not consume failure rate-limit quota; guessable unlisted slugs rejected
     pg = registry.register(trip_id="t", owner_user_id=ro_user.user_id, html_content="<p>ok</p>", visibility="passcode", passcode="5678")
     assert all(client.get(f"/t/{pg.slug}").status_code == 403 for _ in range(12))
@@ -1308,11 +1223,11 @@ def test_r4_all_token_issuing_routes_enforce_privilege_attenuation():
     trips[(u.user_id, "t1")] = sample_trip_summary("t1")
     ro_tok = auth.issue_access_token(u.user_id, scopes=("trip:read",))
 
-    # Baseline: read-only token cannot write, issue link-code, or merge anonymous accounts
-    assert client.post("/api/v1/trips/t1/bridge/import", headers={"Authorization": f"Bearer {ro_tok}"}, json={"raw_text": "x"}).status_code == 403
+    # Baseline: read-only token cannot write, enter a link code, or merge anonymous accounts
+    assert client.post("/api/v1/copy-bridge/t1/import", headers={"Authorization": f"Bearer {ro_tok}"}, json={"raw_text": "x"}).status_code == 403
 
-    # 1. Account-mutation guard: read-only token CANNOT mint link-code (blocks Bearer-merge & Telegram re-login escalation)
-    lc_ro = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {ro_tok}"})
+    # 1. Account-mutation guard: a read-only token cannot join accounts
+    lc_ro = client.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {ro_tok}"})
     assert lc_ro.status_code == 403 and lc_ro.json()["error"] == "insufficient_scope"
     anon = auth.create_anonymous_user()
     mg_ro = client.post("/api/v1/auth/merge", headers={"Authorization": f"Bearer {ro_tok}"}, json={"anon_user_id": anon.user_id})
@@ -1323,58 +1238,14 @@ def test_r4_all_token_issuing_routes_enforce_privilege_attenuation():
     att_rw = auth.issue_access_token(attacker.user_id, scopes=("trip:read", "trip:write"))
     _, victim_rec = _bridge.record_import(u.user_id, "t1", "受害者待审行程备注")
     assert victim_rec is not None
-    lc_att = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {att_rw}"})
-    assert lc_att.status_code == 201
-    cl_rev = client.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {ro_tok}"}, json={"code": lc_att.json()["code"]})
+    attacker_code = auth.issue_link_code(attacker.user_id).code
+    cl_rev = client.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {ro_tok}"}, json={"code": attacker_code, "agree": True})
     assert cl_rev.status_code == 403 and cl_rev.json()["error"] == "insufficient_scope"
     # Victim identity & pending resource remain completely isolated from attacker
     assert auth.authenticate_identity("wechat", "ro-attenuation-user").user_id == u.user_id
     assert client.post(
-        f"/api/v1/trips/t1/bridge/pending/{victim_rec.import_id}/review",
+        f"/api/v1/copy-bridge/t1/pending/{victim_rec.import_id}/review",
         headers={"Authorization": f"Bearer {att_rw}"},
         json={"decision": "reject"},
     ).status_code == 404
     assert len(_bridge.list_pending(u.user_id, "t1")) == 1
-
-    # 3. Direct internal link-code capped at trip:read claimed via web_magic also stays capped at trip:read
-    rec_ro = auth.issue_link_code(u.user_id, issuer_scopes=("trip:read",))
-    magic = auth.issue_magic_token("ro-claimed@example.com")
-    cl2 = client.post("/api/v1/auth/link-claim", json={"code": rec_ro.code, "provider": "web_magic", "magic_token": magic})
-    assert cl2.status_code == 200
-    tok2 = cl2.json()["access_token"]
-    assert auth.verify_access_token(tok2).scopes == ("trip:read",)
-    assert client.post("/api/v1/trips/t1/bridge/import", headers={"Authorization": f"Bearer {tok2}"}, json={"raw_text": "x"}).status_code == 403
-
-    # 3. SQLiteIdentityStore persists issuer_scopes on LinkCodeRecord cleanly
-    sql_store = SQLiteIdentityStore(":memory:")
-    sql_auth = UnifiedAuthService(sql_store, oauth_config=OAuthConfig(issuer=ISSUER, resource_url=RESOURCE))
-    su = sql_auth.authenticate_identity("wechat", "sql-ro")
-    rec = sql_auth.issue_link_code(su.user_id, issuer_scopes=("trip:read",))
-    assert sql_store.get_link_code(rec.code).issuer_scopes == ("trip:read",)
-    sql_store.close()
-
-    # 4. Browser POST with read-only session_token and text/html Accept renders HTML error page (403)
-    reg = client.post("/oauth/register", json={"client_name": "Browser", "redirect_uris": ["http://127.0.0.1:45555/cb"]})
-    cid = reg.json()["client_id"]
-    ver = "c" * 48
-    html_err = client.post(
-        "/oauth/authorize",
-        data={
-            "response_type": "code",
-            "client_id": cid,
-            "redirect_uri": "http://127.0.0.1:45555/cb",
-            "code_challenge": compute_pkce_s256(ver),
-            "code_challenge_method": "S256",
-            "resource": RESOURCE,
-            "scope": "trip:read trip:write",
-            "session_token": ro_tok,
-            "action": "approve",
-        },
-        headers={"Accept": "text/html"},
-        follow_redirects=False,
-    )
-    assert html_err.status_code == 403 and "text/html" in html_err.headers["content-type"]
-
-
-
-

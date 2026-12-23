@@ -9,7 +9,7 @@ from typing import Any
 
 from tripwright.backends.common import export_owner, import_owner
 from tripwright.ports.storage import ALL_TABLES
-from tripwright.storage import encode
+from tripwright.storage import UNSET, Erased, encode
 
 _LOCK_KEY = 731947250
 
@@ -34,6 +34,7 @@ class PostgresStore:
         self.lock = threading.RLock()
         self._local = threading.local()
         self.generation = 0
+        self._erased: set[str] = set()
         try:
             from psycopg.types.json import Jsonb
             from psycopg_pool import ConnectionPool
@@ -110,6 +111,10 @@ class PostgresStore:
                 "(owner, (payload->>'created_at') DESC, seq DESC)"
             )
         statements.append("CREATE INDEX IF NOT EXISTS outbox_state ON outbox (owner, (payload->>'state'))")
+        statements.append(
+            "CREATE INDEX IF NOT EXISTS evidence_web_lookup ON evidence (owner, (payload->>'kind'), (payload->>'type'), "
+            "(payload->>'date'), (payload->>'place_id'))"
+        )
         statements.append(
             "CREATE OR REPLACE FUNCTION tripwright_events_guard() RETURNS trigger AS $guard$ "
             "BEGIN "
@@ -207,6 +212,25 @@ class PostgresStore:
         )
         return [self._decode(row[0]) for row in rows]
 
+    def web_evidence(self, owner: str, *, web_type: str | None = None, date=UNSET, place_id=UNSET,
+                     bound_types: tuple[str, ...] | None = None) -> list[dict]:
+        """Web rows in insertion order; an explicit None matches a missing or null date or place (as in SQLite)."""
+        conditions, params = ["owner=%s", "payload->>'kind'='web'"], [owner]
+        if web_type is not None:
+            conditions.append("payload->>'type'=%s")
+            params.append(web_type)
+        if bound_types is not None:
+            conditions.append("payload->>'type'=ANY(%s) AND payload->>'binding' IS NOT NULL")
+            params.append(list(bound_types))
+        for field, value in (("date", date), ("place_id", place_id)):
+            if value is None:
+                conditions.append(f"payload->>'{field}' IS NULL")
+            elif value is not UNSET:
+                conditions.append(f"payload->>'{field}'=%s")
+                params.append(value)
+        rows = self._rows(f"SELECT payload FROM evidence WHERE {' AND '.join(conditions)} ORDER BY seq", params)
+        return [self._decode(row[0]) for row in rows]
+
     def latest(self, table: str, owner: str, field: str | None = None) -> dict | None:
         self._table(table)
         holds = ""
@@ -219,15 +243,18 @@ class PostgresStore:
         row = cursor.fetchone()
         return self._decode(row[0]) if row else None
 
-    def changes(self) -> tuple[int, int]:
-        cursor = self._execute("SELECT pg_current_wal_insert_lsn()::text")
-        row = cursor.fetchone()
-        if not row:
-            return self.generation, 0
-        raw = row[0]
-        text = bytes(raw).decode("ascii") if isinstance(raw, (bytes, bytearray, memoryview)) else str(raw)
-        high, low = text.split("/", 1)
-        return self.generation, int(high, 16) * (1 << 32) + int(low, 16)
+    def highest(self, table: str, owner: str, field: str) -> dict | None:
+        self._table(table)
+        row = self._execute(
+            f"SELECT payload FROM {table} WHERE owner=%s ORDER BY ({self._text_path(field)})::numeric DESC NULLS LAST LIMIT 1", (owner,)
+        ).fetchone()
+        return self._decode(row[0]) if row else None
+
+    def changes(self) -> tuple[int, str]:
+        """A value that differs whenever this object or another connection has written since it was last read. The
+        second part is the set of transactions visible now: every commit moves it, and unlike the write-ahead log
+        position any role may read it, also on a read replica."""
+        return self.generation, self._execute("SELECT pg_current_snapshot()::text").fetchone()[0]
 
     def get(self, table: str, owner: str, record_id: str) -> dict:
         self._table(table)
@@ -244,6 +271,7 @@ class PostgresStore:
     def put(self, table: str, owner: str, record: dict, *, insert: bool = False):
         self._table(table)
         self._ensure_write()
+        self._still_there(owner)
         statement = f"INSERT INTO {table}(owner,id,payload) VALUES(%s,%s,%s)"
         if not insert:
             if table == "events":
@@ -255,6 +283,7 @@ class PostgresStore:
     def replace(self, owner: str, tables: dict[str, list[dict]]):
         self._ensure_write()
         with self.transaction():
+            self._still_there(owner)
             self.generation += 1
             self._execute("SET LOCAL tripwright.allow_event_replace = 'on'")
             for table, records in tables.items():
@@ -266,6 +295,17 @@ class PostgresStore:
                         (owner, record["id"], self._json(record)),
                     )
             self._execute("SET LOCAL tripwright.allow_event_replace = 'off'")
+
+    def _still_there(self, owner: str) -> None:
+        if owner in self._erased:
+            raise Erased("This trip was deleted")
+
+    def erase(self, owner: str) -> None:
+        """As in SQLite: remove everything of one owner and take nothing more for it. PostgreSQL reuses the space itself."""
+        with self.transaction():
+            if owner not in self._erased:
+                self.replace(owner, {table: [] for table in ALL_TABLES})
+            self._erased.add(owner)
 
     def owners(self, table: str) -> list[str]:
         self._table(table)

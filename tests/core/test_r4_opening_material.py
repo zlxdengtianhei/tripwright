@@ -72,7 +72,7 @@ def test_the_road_next_opens_with_the_one_sentence_in_both_languages(service, pl
 
     assert chinese["first_part"] is None and english["first_part"] is None
     # trip60: the one sentence is now the first message's, for every trip message
-    assert chinese["next"].startswith("先写第一条消息，再调别的工具") and "存档写 X，还没核" in chinese["next"]
-    assert "Write the first message before any other tool" in english["next"] and "the plan stores X, not checked yet" in english["next"]
+    assert chinese["next"].startswith("先写第一条消息，再查") and "存档写 X，还没核" in chinese["next"]
+    assert "Write the first message before any lookup" in english["next"] and "the plan stores X, not checked yet" in english["next"]
     assert not chinese["next"].startswith(ROAD_ZH) and ROAD_EN not in english["next"]
     assert len(chinese["next"]) <= 1100 and len(english["next"]) <= 1100

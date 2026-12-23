@@ -11,6 +11,8 @@ from tripwright.storage import Store
 class SQLiteStore(Store):
     """The existing zero-dependency SQLite store, extended behind the same seam with platform tables."""
 
+    tables = ALL_TABLES
+
     def __init__(self, path: str | Path = ":memory:", *, read_only: bool = False):
         super().__init__(path, read_only=read_only)
         if not read_only:

@@ -8,40 +8,59 @@ const server = await createServer({
   root: fileURLToPath(new URL('../', import.meta.url)), esbuild: { jsx: 'automatic' },
   configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
 })
-const calls = []
-let ready = false
-let expanded = false
-globalThis.window = Object.assign(new EventTarget(), {
-  Telegram: { WebApp: {
-    initData: 'fictional-demo',
-    ready() { ready = true },
-    expand() { expanded = true },
-  } },
-})
-globalThis.fetch = async (url, init) => {
-  const path = new URL(url, 'https://demo.example.invalid').pathname
-  calls.push({ path, init })
-  if (path === '/api/v1/auth/telegram') {
-    return Response.json({ access_token: 'demo-session', user: { user_id: 'demo-account' } })
-  }
-  if (path.endsWith('/canvases')) return Response.json({ canvases: [{ slug: 'vienna-alps-demo' }] })
-  if (path === '/api/v1/copy-bridge/vienna-alps-demo/pending') {
-    return Response.json({
-      trip_id: 'vienna-alps-demo',
-      pending: [{ import_id: 'preview-1', created_at: '2027-02-08T09:00:00Z', parsed: { status: 'pending_review', summary: 'demo', items: [], warnings: [] } }],
-    })
-  }
-  return new Response(null, { status: 503 })
-}
+const LAUNCH = 'user=%7B%22id%22%3A7%7D&auth_date=1&hash=ab'
+const at = (hash, search = '') => ({ hash, search })
+globalThis.window = Object.assign(new EventTarget(), { location: at('') })
+window.parent = window
 try {
   const adapter = await server.ssrLoadModule('/src/hostAdapter.ts')
   const api = await server.ssrLoadModule('/src/api.ts')
-  assert(ready && expanded)
-  assert.equal(adapter.host.kind, 'telegram')
+
+  // Launch data counts only inside Telegram: in a browser it is a link that would sign the visitor in as someone else.
+  const launched = '#tgWebAppData=' + encodeURIComponent(LAUNCH) + '&tgWebAppVersion=9.1'
+  window.location = at(launched)
+  assert.equal(adapter.telegramLaunch(), null)
+  const posted = []
+  window.TelegramWebviewProxy = { postEvent: name => posted.push(name) }
+  assert.equal(adapter.telegramLaunch(), LAUNCH)
+  window.location = at('#tgWebAppData=other&' + launched.slice(1))
+  assert.equal(adapter.telegramLaunch(), null, 'two launches in one address cannot both be true')
+  window.location = at('#budget')
+  assert.equal(adapter.telegramLaunch(), null)
+  window.location = at(launched, '?next=%2Fauth%2Flink')
+  let sent
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/v1/auth/telegram')
+    assert.equal(init.credentials, 'same-origin')
+    sent = JSON.parse(init.body)
+    return Response.json({ user: { user_id: 'demo-account' }, next: '/auth/link' })
+  }
+  assert.equal(await adapter.enterFromTelegram(LAUNCH), '/auth/link')
+  assert.deepEqual(sent, { init_data: LAUNCH, next: '/auth/link', framed: false })
+  assert.deepEqual(posted, ['web_app_ready', 'web_app_expand'])
+  delete window.TelegramWebviewProxy
+  window.parent = {}
+  assert.equal(adapter.telegramLaunch(), LAUNCH, "Telegram's web client shows the page in a frame")
+  await adapter.enterFromTelegram(LAUNCH)
+  assert.equal(sent.framed, true)
+  window.parent = window
+  globalThis.fetch = async () => Response.json({ error: 'expired_init_data' }, { status: 401 })
+  await assert.rejects(adapter.enterFromTelegram(LAUNCH), /expired_init_data/)
+  console.log('Telegram launch: read only inside Telegram, one session request, frame and refusal OK')
+
+  globalThis.fetch = async (url) => {
+    const path = new URL(url, 'https://demo.example.invalid').pathname
+    if (path === '/api/v1/auth/anonymous') return Response.json({ access_token: 'demo-session', user: { user_id: 'demo-account' } })
+    if (path.endsWith('/canvases')) return Response.json({ canvases: [{ slug: 'vienna-alps-demo' }] })
+    if (path === '/api/v1/copy-bridge/vienna-alps-demo/pending') {
+      return Response.json({
+        trip_id: 'vienna-alps-demo',
+        pending: [{ import_id: 'preview-1', created_at: '2027-02-08T09:00:00Z', parsed: { status: 'pending_review', summary: 'demo', items: [], warnings: [] } }],
+      })
+    }
+    return new Response(null, { status: 503 })
+  }
   assert.equal((await api.loadCanvases()).source, 'live')
-  assert.equal(adapter.getHostBadge(), 'demo-account')
-  assert.deepEqual(JSON.parse(calls[0].init.body), { init_data: 'fictional-demo' })
-  assert.equal(calls[1].init.headers.get('Authorization'), 'Bearer demo-session')
   assert.equal((await api.bridgePending()).data[0].id, 'preview-1')
   const failedReview = await api.bridgeReview('preview-1', 'accept')
   assert.equal(failedReview.source, 'live')
@@ -49,7 +68,87 @@ try {
   assert.equal(failedReview.errorKind, 'server')
   assert.equal(failedReview.data, null)
   assert.equal((await api.loadCanvas('vienna-alps-demo')).source, 'demo')
-  console.log('Telegram session, canvas fallback, pending list and HTTP 503 review failure OK')
+  console.log('Canvas fallback, pending list and HTTP 503 review failure OK')
+
+  const meta = { trip_id: 'sample-journey', title: { zh: '云朵岛', en: 'Cloud Isle' }, dates: '2031' }
+  globalThis.fetch = async (url, init) => {
+    assert.equal(init.credentials, 'same-origin')
+    if (url.endsWith('/canvases')) return Response.json({ canvases: [{ slug: 'journey' }], trip_meta: meta })
+    assert(url.startsWith('/api/v1/copy-bridge/sample-journey/'))
+    return Response.json({ prompt_text: 'sample', pending: [], import_id: 'draft', summary: 'test' })
+  }
+  const catalog = await api.loadCanvases()
+  const askedFor = []
+  const answer = globalThis.fetch
+  globalThis.fetch = async (url, init) => { askedFor.push(url); return answer(url.split('?')[0], init) }
+  window.location.search = '?trip=sample-journey'
+  await api.loadCanvases()
+  assert.equal(askedFor[0], '/api/v1/canvases?trip=sample-journey', 'a page must name the trip in its address')
+  window.location.search = ''
+  globalThis.fetch = answer
+  assert.deepEqual(catalog.tripMeta, meta)
+  assert.equal((await api.bridgePack('test', meta.trip_id)).data.promptText, 'sample')
+  assert.equal((await api.bridgeIngest('test', meta.trip_id)).data.id, 'draft')
+  assert.deepEqual((await api.bridgePending(meta.trip_id)).data, [])
+  assert.equal((await api.bridgeReview('draft', 'accept', meta.trip_id)).data.reviewed, 'draft')
+  console.log('Live metadata, same-origin cookies and all four dynamic bridge paths OK')
+
+  api.resetSessionForTest()
+  globalThis.fetch = async (url, init) => {
+    assert(!url.includes('/auth/'), 'a signed-in page must not open a guest account')
+    if (url.endsWith('/canvases')) return Response.json({ canvases: [], signed_in: true })
+    assert.equal(init.headers.get('Authorization'), null)
+    return Response.json({ prompt_text: JSON.parse(init.body).lang })
+  }
+  assert.equal((await api.loadCanvases()).noTrips, true)
+  assert.equal((await api.bridgePack('test', 'mine', 'en')).data.promptText, 'en')
+  globalThis.fetch = async () => Response.json({ canvases: [], signed_in: true, trip_meta: { trip_id: 'mine', title: 'Mine', dates: '' } })
+  const empty = await api.loadCanvases()
+  assert.deepEqual([empty.noTrips, empty.unplanned, empty.tripMeta.trip_id], [false, true, 'mine'])
+  for (const answer of [() => Response.json({ error: 'trip_not_found' }, { status: 404 }), () => new Response('Internal Server Error', { status: 500 })]) {
+    globalThis.fetch = async () => answer()
+    assert.equal((await api.loadCanvases()).failed, true, 'the example must not stand in for a trip that cannot be read')
+  }
+  globalThis.fetch = async () => new Response('<h1>Not found</h1>', { status: 404 })
+  assert.equal((await api.loadCanvases()).failed, false, 'a static copy of the page still shows the example')
+  globalThis.fetch = async () => Response.json({ error: 'login_required' }, { status: 401 })
+  assert.deepEqual([(await api.loadCanvases()).status, (await api.loadCanvases()).locked], [401, false])
+  globalThis.fetch = async () => Response.json({ error: 'site_passcode_required' }, { status: 401 })
+  assert.equal((await api.loadCanvases()).locked, true)
+  console.log('Cookie sign-in, empty account, sign-in door and passcode door OK')
+
+  const i18n = await server.ssrLoadModule('/src/i18n.ts')
+  for (const [search, cookie, languages, expected] of [
+    ['', '', ['zh-CN', 'en'], 'zh'], ['', '', ['sv-SE'], 'en'], ['', '', ['sv-SE', 'zh-TW'], 'zh'],
+    ['', 'x=1; tw_lang=en', ['zh-CN'], 'en'], ['?lang=zh', 'tw_lang=en', ['en-US'], 'zh'], ['?lang=xx', '', ['en-US'], 'en'],
+  ]) {
+    globalThis.document = { cookie }
+    window.location = { search }
+    Object.defineProperty(globalThis, 'navigator', { value: { languages }, configurable: true })
+    assert.equal(i18n.detectLang(), expected)
+  }
+  console.log('Language order: address, saved choice, browser, English OK')
+
+  const { CanvasView } = await server.ssrLoadModule('/src/App.tsx')
+  const both = (zh, en) => ({ zh, en })
+  const page = (...blocks) => renderToStaticMarkup(createElement(i18n.LangContext.Provider,
+    { value: { lang: 'en', setLang() {}, t: (_zh, en) => en } },
+    createElement(CanvasView, { tripId: 'sample', ir: {
+      title: both('标题', 'Page title'), root: 'root',
+      elements: { root: { type: 'PageShell', props: {}, children: blocks.map((_, i) => 'b' + i) },
+        ...Object.fromEntries(blocks.map((block, i) => ['b' + i, block])) },
+    } })))
+  const note = { type: 'MarkdownNote', props: { title: null, body: both('先带水', 'Bring water') } }
+  const matrix = page({ type: 'DecisionMatrix', props: {
+    title: both('选馆', 'Pick a gym'), criteria: [{ key: 'near', label: both('近', 'Near'), weight: 2 }],
+    options: [{ id: 'o1', label: both('岩壁甲', 'Gym A'), scores: { near: 4 }, weightedScore: 8, summary: both('离家近', 'Close by') }],
+  } })
+  for (const text of ['Page title', 'Pick a gym', 'Near', 'Gym A', '>4<', '>8<', 'Close by']) assert(matrix.includes(text), text)
+  const future = page(note, { type: 'NotInventedYet', props: { id: 'secret-id', rows: [{ label: both('缆车', 'Cable car') }] } })
+  assert(future.includes('Bring water') && future.includes('Cable car') && !future.includes('secret-id'))
+  const cards = page({ type: 'SpotCardGrid', props: { cards: [] } }, note)
+  assert(cards.includes('Bring water') && cards.split('<h1').length === 2)
+  console.log('Decision tables, unknown blocks and notes beside a main view are all shown OK')
 
   const tab = new Map()
   window.sessionStorage = {
@@ -77,6 +176,8 @@ try {
   console.log('Offline privacy masking and blocking for all seven categories OK')
 
   api.resetSessionForTest()
+  assert.equal((await api.bridgePack('train', meta.trip_id)).data.promptText, '')
+  assert.equal((await api.bridgeIngest('train', meta.trip_id)).data, null)
   const offline = await api.bridgePack('train')
   assert.equal(offline.source, 'demo')
   assert.equal(offline.errorKind, 'network')

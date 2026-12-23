@@ -34,10 +34,17 @@ POLICY_WORD = "private policy word"
 # repository has them). Only what someone holding the page could use directly is stopped: keys and tokens, payment card
 # numbers, identity document numbers and booking or ticket references. This is the one place to change that list: add
 # a category here and give its patterns in BLOCKED; `Policy.blocks` and the share pages read it from here.
-PUBLIC_BLOCKS = ("credential", "bank card", "identity document", "booking reference")  # credential: keys, tokens, passwords, door codes
+PUBLIC_BLOCKS = ("credential", "door code", "bank card", "identity document", "booking reference")  # credential: keys, tokens, passwords
+# What a traveler's own trip does not take either: nothing there needs it, and every AI app they connect would read it.
+# The code of the door and the number of a booking belong in it; they stay out of what is copied or shared.
+OWN_TRIP_BLOCKS = ("credential", "bank card", "identity document")
+# What stays here when a trip goes to a model: also the same five things in looser words (LOOSE below). On a page those
+# patterns would stop a share for a description ("password: at the desk"); a model loses little by not seeing a line.
+# The door code has its own pattern there: a page stops at "door code" and any word, a model may read "ask for the door code".
+MODEL_BLOCKS = (*(block for block in PUBLIC_BLOCKS if block != "door code"), "secret in loose words")
 # The older, stricter scan (`share.yaml` redact: true, and the private site build): every category above, plus emails,
 # phone numbers, flight numbers and any long number that looks like an order.
-REDACTED_BLOCKS = ("email", "order-like identifier", "flight number", "phone number", "credential", "bank card", "identity document")
+REDACTED_BLOCKS = ("email", "order-like identifier", "flight number", "phone number", "credential", "door code", "bank card", "identity document")
 
 CREDENTIAL = (
     re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])", re.I),
@@ -51,9 +58,12 @@ CREDENTIAL = (
     # a labelled key or password: its value has a digit (a word after "secret:" is a description, not a key)
     re.compile(r"(?:api[ _-]?key|access[ _-]?token|auth[ _-]?token|secret|password|passwd|wi-?fi\s*(?:password|key)|密码|口令|密钥|令牌)"
                r"\s*[:=：]\s*(?=[A-Za-z0-9_\-+/=.]*\d)[A-Za-z0-9_\-+/=.]{6,}", re.I),
-    # the code that opens the door of the stay, whose address the page shows
-    re.compile(r"(?:门禁码|门禁密码|门锁密码|开门密码|密码锁|钥匙盒|door\s*code|key\s*(?:box|safe)\s*code|lock\s*box\s*code|keybox|"
-               r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)\s*[:：#]?\s*[A-Za-z0-9#*]{3,}", re.I),
+)
+# the code that opens the door of the stay, whose address the page shows
+_DOOR = (r"(?:门禁码|门禁密码|门锁密码|开门密码|密码锁|钥匙盒|door\s*code|key\s*(?:box|safe)\s*code|lock\s*box\s*code|keybox|"
+         r"T[üu]rcode|Schl[üu]sselsafe|code\s*(?:de\s*la\s*)?porte|digicode)")
+DOOR = (
+    re.compile(_DOOR + r"\s*(?:[:：#]?\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)\s*(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,})", re.I),
 )
 CARD = re.compile(r"(?<![\d+.,/-])(?:\d{4}[ -]){3}\d{1,7}(?![\d.,])|(?<![\d+.,/-])\d{13,19}(?![\d.,])")
 IDENTITY = (
@@ -69,6 +79,34 @@ BOOKING = (
                r"(?:confirmation|reservation|order|ticket|e-?ticket)\s*(?:number|no\.?|code|id)|PNR|r[ée]f[ée]rence\s*de\s*r[ée]servation)"
                r"\s*[:：#]?\s*[A-Za-z0-9][A-Za-z0-9-]{4,}", re.I),
 )
+
+# The words people really write: "Check-in 门禁 4711#", "the wifi password is letmein", "Booking confirmation: 4123.456.789".
+# No list of these is ever complete, so the site says beside the box that a trip is sent, and the privacy page that this check
+# misses some. Do not promise more on the strength of a longer list.
+_PASSWORD = (r"(?:pass\s?(?:word|wd|code|phrase|key)|pass?wort|kennwort|mot\s*de\s*passe|contrase[ñn]a|wachtwoord|l[öo]senord|"
+             r"(?:wi-?fi|login)\s*(?:key|code)|api[ _-]?key|(?:access|auth)[ _-]?token|密码|密碼|口令|暗号|密钥|令牌)")
+_IS = r"\b(?:is|are|was|ist|est|es|är)\b|是|为"
+_NOT_A_DATE = r"(?!\d{4}-\d\d|\d{1,2}[:.]\d\d\b(?!\.?\d)|\d{1,2}[./]\d{1,2}[./]\d{2,4}\b)"
+_NOT_AN_AMOUNT = (r"(?!\d*\s*(?:年|元|円|日元|欧|米|公里|点|分|人|步|路|号|站|楼|层|起|"
+                  r"(?i:yen|jpy|eur|usd|sek|chf|gbp|kr|km|m|min|minutes?|people|steps)\b|[€$£¥%]))")
+LOOSE = (
+    re.compile(_DOOR + r"\s*(?:[:：#]\s*[A-Za-z0-9#*]{3,}|(?:is|=|是|为|est|ist)?\s*(?:(?=[A-Za-z#*]*\d)[A-Za-z0-9#*]{3,}|(?-i:[A-Z]{3,}\b)))", re.I),
+    re.compile(_PASSWORD + rf"[^。.;；!?！？]{{0,30}}?(?:[:=：]|{_IS})\s*\S{{3,}}", re.I),
+    # without a colon, a value shows itself by a digit or a sign ("WiFi 密码 abcdef12，退房 11 点") …
+    re.compile(_PASSWORD + r"[\s\"'“”「(（]*" + _NOT_A_DATE + r"(?=[^\s,;，；。]*[\d@!#$%^&*])[^\s,;，；。]{4,}", re.I),
+    # … or by filling the line ("Wifi password sunshine")
+    re.compile(r"^\s*(?:[\w-]+\s+){0,2}" + _PASSWORD + r"\s*[A-Za-z0-9_\-+/=.]{3,}\s*$", re.I),
+    re.compile(r"(?i:门禁|门锁|开门|大门|房门|单元门|钥匙盒|密码锁|智能锁|保险箱|验证码|安全码|(?<!postal )(?<!post )(?<!zip )(?<!area )\bcode\b|\bpin\b|\bcv[vc]2?\b|"
+               r"lock\s?box|key\s?(?:box|safe)|keypad|combination|digicode|t[üu]rcode|portkod|d[öo]rrkod)[^\d。;；!?！？]{0,15}" + _NOT_AN_AMOUNT + _NOT_A_DATE + r"\d{3,}"),
+    re.compile(r"(?:(?:订单|预订|预定|确认|订座|取票|出票|车票|机票|票|凭证)(?:号码?|编号|单号|代码|码)|"
+               r"(?i:\b(?:booking|confirmation|reservation|r[ée]servation|order|ticket|e-?ticket|voucher|locator|pnr|reference|ref|"
+               r"buchungsnummer|buchungscode|bestellnummer|reservierungsnummer|bokningsnummer|bokningskod|ordernummer)\b))"
+               rf"[^\d。;；!?！？]{{0,20}}?(?:[:：#\s]|{_IS})\s*" + _NOT_A_DATE + _NOT_AN_AMOUNT
+               + r"(?:(?=(?:[A-Z0-9-]*\d){2})[A-Z0-9][A-Z0-9.-]{4,}|[A-Z]{6}\b|(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{6}\b)"),
+    re.compile(r"(?i:护照|身份证|证件|通行证|台胞证|驾照|驾驶证|passe?port|\bid\s*(?:card|number)|identity\s*card|driv\w*\s*licen[cs]e|personnummer|reisepass|ausweis|"
+               r"carte\s*d['’]identit[ée])[^\d。;；!?！？]{0,20}?" + _NOT_A_DATE + r"(?:[A-Za-z]{0,2}(?:\d[ -]?){6,}|\b(?=(?:[A-Za-z0-9]*\d){4})[A-Za-z0-9]{7,})"),
+)
+LOOSE_CARD = re.compile(r"(?<![\d+])(?:\d{4}([ .-]?)\d{6}\1\d{4,5}|\d{4}([ .-])\d{4}\2\d{4}\2\d{1,7})(?!\d)")
 
 
 def luhn(digits: str) -> bool:
@@ -105,6 +143,9 @@ DETECTORS = {
     "email": lambda line: bool(EMAIL.search(line)),
     "order-like identifier": lambda line: any(pattern.search(line) for pattern in ORDER),
     "credential": lambda line: any(pattern.search(line) for pattern in CREDENTIAL),
+    "secret in loose words": lambda line: any(pattern.search(line) for pattern in LOOSE)
+                                          or any(luhn(re.sub(r"\D", "", found[0])) for found in LOOSE_CARD.finditer(line)),
+    "door code": lambda line: any(pattern.search(line) for pattern in DOOR),
     "bank card": lambda line: bool(bank_cards(line)),
     "identity document": lambda line: bool(identity_numbers(line)),
     "booking reference": lambda line: any(pattern.search(line) for pattern in BOOKING),

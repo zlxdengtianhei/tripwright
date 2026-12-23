@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from test_extra_links import NOW, PAGES_BASE, plan_2027, remote_files, sample_log, trip_repo_2027
-from tripwright.genui.bridge import _save_canvas, handle_commit, handle_state
+from tripwright import canvases
+from tripwright.genui.bridge import handle_commit, handle_state
 from tripwright.genui.compiler import compile_pagedoc
 from tripwright.site.publish import PublishError, connect, connection_file, publish, write_json
 from tripwright.site.share import Rules, ShareBlocked, Words, _essentials_view, share_site
@@ -38,10 +39,16 @@ def site(tmp_path):
     config = connection_file(data)
     write_json(config, dict(json.loads(config.read_text()), pages_url=PAGES_BASE))
     store = Store(root / ".tripwright/state.sqlite")
+
+    def commit(owner, draft_id, *args, **kwargs):
+        canvases.save(store, owner, dict(id=draft_id), 1)  # what versions.commit does with a version's pages
+        return dict(number=1)
+
     service = SimpleNamespace(
         store=store, versions=SimpleNamespace(current=lambda owner: dict(plan=plan, number=1)),
         current_trip=lambda owner: plan["id"], clock=lambda owner: NOW, bound=lambda owner: None,
-        state=lambda *args: {}, commit=lambda *args, **kwargs: dict(number=1),
+        state=lambda *args: {},
+        commit=commit,
     )
     try:
         yield service, bare, lambda: publish(root, data_dir=data, store=store, now=NOW)
@@ -61,8 +68,8 @@ def test_public_canvases_publish_and_receipts_follow_live_hash(site):
                 canvas("costs", kind="module"), canvas("quiet", pin=False), canvas("secret", public_share=False),
                 canvas("archive", record_kind="history"), canvas("staged", record_kind="draft"),
                 canvas("deleted", status="deleted"), canvas("other", trip_id="other-trip")):
-        _save_canvas(store, "local", rec)
-    _save_canvas(store, "another", canvas("unrelated"))
+        store.put("canvases", "local", rec)
+    store.put("canvases", "another", canvas("unrelated"))
     store.put("pending_checks", "local", dict(id="check", status="open", resolver="agent", question="Check ferries"))
     committed = handle_commit(svc, "local", "food-v1")
     assert_pending(next(p for p in committed["page"]["subpages"] if p["slug"] == "food"))
@@ -100,7 +107,7 @@ def test_public_canvases_publish_and_receipts_follow_live_hash(site):
             entry = by_slug[slug]
             assert entry["published"] and not entry["pending_publish"]
             assert entry["nav_mounted"] == receipt["nav_mounted"] and entry["url"] == receipt["url"]
-    _save_canvas(store, "local", canvas("food", body="New meal plan"))
+    store.put("canvases", "local", canvas("food", body="New meal plan"))
     current = handle_state(svc, "local", "sync")["page"]["subpages"]
     assert_pending(next(p for p in current if p["slug"] == "food"))
     assert next(p for p in current if p["slug"] == "costs")["published"]
@@ -110,11 +117,11 @@ def test_public_canvases_publish_and_receipts_follow_live_hash(site):
 
 def test_privacy_in_unpinned_canvas_preserves_previous_site_and_invalidates_receipt(site):
     svc, bare, publish_trip = site
-    _save_canvas(svc.store, "local", canvas("guide"))
+    svc.store.put("canvases", "local", canvas("guide"))
     publish_trip()
     before = remote_files(bare)
     # The trip's private booking reference is known only at publication time.
-    _save_canvas(svc.store, "local", canvas("quiet", body="Note 7788990011", pin=False))
+    svc.store.put("canvases", "local", canvas("quiet", body="Note 7788990011", pin=False))
     with pytest.raises(ShareBlocked) as exc:
         publish_trip()
     assert "quiet.html" in str(exc.value) and "7788990011" not in str(exc.value)
@@ -126,15 +133,15 @@ def test_privacy_in_unpinned_canvas_preserves_previous_site_and_invalidates_rece
 
 def test_no_public_canvas_preserves_templates_and_clears_old_receipts(site):
     svc, bare, publish_trip = site
-    _save_canvas(svc.store, "local", canvas("food", public_share=False))
+    svc.store.put("canvases", "local", canvas("food", public_share=False))
     assert publish_trip()["subpages"] == []
     before = remote_files(bare)
-    _save_canvas(svc.store, "local", canvas("food"))
+    svc.store.put("canvases", "local", canvas("food"))
     assert publish_trip()["subpages"]
-    _save_canvas(svc.store, "local", canvas("food", status="deleted"))
+    svc.store.put("canvases", "local", canvas("food", status="deleted"))
     assert publish_trip()["subpages"] == []
     assert remote_files(bare) == before
-    _save_canvas(svc.store, "local", canvas("index"))
+    svc.store.put("canvases", "local", canvas("index"))
     with pytest.raises(PublishError):
         publish_trip()
     assert remote_files(bare) == before

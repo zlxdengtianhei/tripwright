@@ -1,0 +1,79 @@
+name: Publish
+# Runs when a version tag (v0.1.0) is pushed: build once, check the build, publish to PyPI and, only when the
+# repository variable LIST_IN_MCP_REGISTRY is "true", list the server in the public MCP Registry. Both sides trust this
+# workflow through OpenID Connect, so no token is stored.
+# One-time setup on pypi.org: a trusted publisher with workflow "publish.yml" and environment "pypi".
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.12"  # the runner's own Python changes with its image
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.1.0
+      - run: uv python install "$UV_PYTHON"
+      - name: Every version must be the tag's version
+        run: python3 scripts/check_version.py "$GITHUB_REF_NAME"
+      - run: uv build --sdist --wheel --out-dir dist
+      - run: uvx twine check --strict dist/*
+      - name: The long description must have no repository-relative link left
+        run: |
+          unzip -p dist/*.whl '*/METADATA' > "$RUNNER_TEMP/METADATA"
+          if grep -nE '\]\((\./)?(docs|deploy|examples|homepage|skills)/|\]\((LICENSE|README)|(src|href|srcset)="(docs/|deploy/|README|LICENSE)' "$RUNNER_TEMP/METADATA"; then
+            echo "relative link left in the PyPI long description"; exit 1
+          fi
+      - name: Install the wheel in a clean environment and run it
+        run: |
+          uv venv "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl
+          cd "$RUNNER_TEMP" && venv/bin/tripwright demo > /dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/tripwright/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+  mcp-registry:
+    needs: pypi
+    if: vars.LIST_IN_MCP_REGISTRY == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$archive"
+          tar xzf "$archive" mcp-publisher
+      - run: ./mcp-publisher login github-oidc
+      - name: Publish (the registry reads the new PyPI page, which can take a moment to appear)
+        run: for i in 1 2 3 4 5; do ./mcp-publisher publish && exit 0; sleep 30; done; exit 1

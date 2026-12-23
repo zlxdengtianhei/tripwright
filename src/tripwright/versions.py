@@ -4,6 +4,7 @@ import hashlib
 import json
 from copy import deepcopy
 
+from tripwright import canvases
 from tripwright.checks import check_plan, conclusion
 from tripwright.jobs import Jobs
 from tripwright.ledger import Changes, Ledger, Revision, Scope, lock_receipt, offered, refusals
@@ -145,8 +146,7 @@ class Versions:
         self.requery = None
 
     def current(self, owner: str) -> dict:
-        return max(self.store.all("versions", owner), key=lambda version: version["number"],
-                   default=dict(number=0, plan=None, id=None, committed_at=None))
+        return self.store.highest("versions", owner, "number") or dict(number=0, plan=None, id=None, committed_at=None)
 
     def _previous_plan(self, owner: str) -> dict | None:
         previous = self.current(owner)["plan"]
@@ -871,6 +871,10 @@ class Versions:
                            **(dict(restored_from=draft["restored_from"]) if draft.get("restored_from") is not None else {}),
                            **(dict(verifier={key: verifier[key] for key in ("verdict", "unchecked", "conflicts")}) if verifier else {}))
             self.store.put("versions", owner, version, insert=True)
+            if restoring:
+                canvases.restore(self.store, owner, plan_dump["id"], draft["restored_from"], version["number"])
+            elif pages := canvases.save(self.store, owner, draft, version["number"]):
+                draft["pages"] = pages
             for decision_id in sorted({entry["revises"] for entry in changelog if entry.get("revises")}):
                 lines = [entry for entry in changelog if entry.get("revises") == decision_id]
                 self.ledger._audit(owner, draft["source_event"], "revise_decision", decision_id, dict(

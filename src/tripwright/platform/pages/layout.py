@@ -1,0 +1,116 @@
+"""The frame every server-rendered page shares: head, header, language switch, stylesheet, copy button."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+from html import escape
+from pathlib import Path
+from urllib.parse import quote
+
+from tripwright.platform.locale import HTML_LANG
+from tripwright.platform.pages.text import Say, speaker
+from tripwright.site import theme
+
+SOURCE_URL = "https://github.com/zlxdengtianhei/tripwright"
+ISSUES_URL = SOURCE_URL + "/issues"
+SETUP_URL = SOURCE_URL + "/blob/main/deploy/SETUP.md"
+
+_MARK = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">'
+    '<rect width="64" height="64" rx="14" fill="#b4462a"/><g transform="translate(8 8) scale(2)" fill="none" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#fff"><path d="M10 4v10a4 4 0 0 0 4 4h1"/>'
+    '<path d="M5 9h10"/><circle cx="5" cy="9" r="1"/><circle cx="18" cy="18" r="3"/></g></svg>'
+)
+_ICON = f'<link rel="icon" href="data:image/svg+xml,{quote(_MARK)}">'
+
+# The button stays hidden until the script runs, so a page without scripts shows only the address to select.
+_COPY_SCRIPT = """document.querySelectorAll("button[data-copy]").forEach(function(b){
+b.hidden=false;var idle=b.textContent;
+b.addEventListener("click",function(){
+var field=b.parentNode.querySelector("input");
+function done(){b.textContent=b.dataset.done;setTimeout(function(){b.textContent=idle;},2000);}
+function select(){field.focus();field.select();if(document.execCommand("copy"))done();}
+if(navigator.clipboard)navigator.clipboard.writeText(field.value).then(done,select);else select();
+});});"""
+
+
+@dataclass(frozen=True)
+class Frame:
+    """What a page's header needs to know about this request."""
+
+    lang: str
+    switch: dict[str, str] | None = None
+    user_name: str | None = None
+    can_sign_in: bool = False
+
+    @property
+    def say(self) -> Say:
+        return speaker(self.lang)
+
+
+@lru_cache(maxsize=1)
+def stylesheet() -> str:
+    scheme = theme.load()
+    own = Path(__file__).with_name("site.css").read_text(encoding="utf-8")
+    missing = theme.used(own) - set(scheme.variables)
+    if missing:
+        raise ValueError(f"site.css reads values the design file does not give: {', '.join(sorted(missing))}")
+    return theme.style() + "\n" + own
+
+
+def copy_line(say: Say, address: str) -> str:
+    return (
+        f'<div class="copyline"><input type="text" readonly value="{escape(address)}" aria-label="{say("address")}">'
+        f'<button type="button" class="btn" data-copy data-done="{say("copied")}" hidden>{say("copy")}</button></div>'
+    )
+
+
+def _switch(frame: Frame) -> str:
+    if not frame.switch:
+        return ""
+    links = "".join(
+        f'<a href="{escape(frame.switch[code])}" hreflang="{HTML_LANG[code]}" lang="{HTML_LANG[code]}"'
+        f'{_current(code == frame.lang, "true")}>{label}</a>'
+        for code, label in (("zh", "中文"), ("en", "EN"))
+    )
+    return f'<div class="lang" role="group" aria-label="{frame.say("lang.label")}">{links}</div>'
+
+
+def _current(yes: bool, value: str = "page") -> str:
+    return f' aria-current="{value}"' if yes else ""
+
+
+def _navigation(frame: Frame, current: str) -> str:
+    first = ("/", "nav.trips") if frame.user_name else ("/example", "nav.example")
+    links = "".join(f'<a href="{href}"{_current(href == current)}>{frame.say(key)}</a>'
+                    for href, key in (first, ("/connect", "nav.connect")))
+    return f'<nav class="site-nav" aria-label="{frame.say("nav.label")}">{links}</nav>'
+
+
+def _account(frame: Frame, current: str) -> str:
+    if frame.user_name:
+        return (f'<form class="account" method="post" action="/auth/logout"><span class="muted">{escape(frame.user_name)}</span>'
+                f'<button class="btn">{frame.say("nav.sign_out")}</button></form>')
+    if frame.can_sign_in and current != "/auth/login":
+        return f'<a class="btn" href="/auth/login">{frame.say("nav.sign_in")}</a>'
+    return ""
+
+
+def document(frame: Frame, title: str, body: str, *, current: str = "", door: bool = False) -> str:
+    """One page. ``title`` is plain text. A ``door`` stands in front of the whole site, so it links to nothing behind it."""
+    say = frame.say
+    brand = f"{_MARK}<span>TripWright</span>"
+    if door:
+        bar, footer, icon = f'<span class="brand">{brand}</span>{_switch(frame)}', "", ""
+    else:
+        bar = f'<a class="brand" href="/">{brand}</a>{_navigation(frame, current)}{_switch(frame)}{_account(frame, current)}'
+        footer = f'<footer class="wrap">TripWright · <a href="{SOURCE_URL}">{say("foot.source")}</a> · <a href="/privacy">{say("foot.privacy")}</a></footer>'
+        icon = _ICON
+    script = f"<script>{_COPY_SCRIPT}</script>" if "data-copy" in body else ""
+    return (
+        f'<!doctype html><html lang="{HTML_LANG[frame.lang]}" data-language="{frame.lang}"><head><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)}</title>'
+        f'{icon}<style>{stylesheet()}</style></head><body><a class="skip" href="#main">{say("nav.skip")}</a>'
+        f'<header class="top"><div class="bar wrap site-bar">{bar}</div></header>'
+        f'<main id="main" class="wrap">{body}</main>{footer}{script}</body></html>'
+    )

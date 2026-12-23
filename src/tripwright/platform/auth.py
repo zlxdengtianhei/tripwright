@@ -1,4 +1,4 @@
-"""Unified cross-channel identity, Telegram Mini App HMAC verification, Account Linking, Merge-on-Auth,
+"""Unified cross-channel identity, Account Linking, Merge-on-Auth,
 and MCP OAuth 2.1 (2026-07-28) metadata & token guardrails."""
 from __future__ import annotations
 
@@ -12,23 +12,26 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import urlparse
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-Provider = Literal["oauth_mcp", "telegram", "wechat", "web_magic", "anonymous"]
-SUPPORTED_PROVIDERS: frozenset[str] = frozenset({"oauth_mcp", "telegram", "wechat", "web_magic", "anonymous"})
+from tripwright.platform.oauth_grants import Connection, OAuthGrantStore, RefreshGrant, RegisteredOAuthClient, hash_secret
+
+Provider = Literal["oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local"]
+SUPPORTED_PROVIDERS: frozenset[str] = frozenset({
+    "oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local",
+})
 
 # Unambiguous uppercase alphabet for human-typed cross-channel linking codes (omits 0/O/1/I).
 _LINK_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
-_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _DEFAULT_READ_SCOPES = ("trip:read",)
 _DEFAULT_SCOPES: tuple[str, ...] = ("trip:read", "trip:write")
 
@@ -87,7 +90,6 @@ class LinkCodeRecord:
     user_id: str
     created_at: float
     expires_at: float
-    issuer_scopes: tuple[str, ...] = _DEFAULT_SCOPES
     consumed_at: float | None = None
     consumed_by_provider: str | None = None
     consumed_by_external_id: str | None = None
@@ -116,6 +118,19 @@ class TokenClaims:
     issued_at: int
     expires_at: int
     jti: str
+    client_id: str = ""  # the AI app holding the token; empty for our own sign-in
+    connection: str = ""  # the approval it came from; empty in tokens issued before this was recorded
+
+
+@dataclass(frozen=True)
+class ConnectedApp:
+    """An AI app that can use a person's trips now."""
+
+    client_id: str
+    name: str  # what the app calls itself
+    proven_host: str  # the site that published its description, or empty
+    return_hosts: tuple[str, ...]  # where approvals were sent
+    connected_at: float
 
 
 @dataclass(frozen=True)
@@ -162,7 +177,13 @@ class IdentityStore(Protocol):
     def get_link_code(self, code: str) -> LinkCodeRecord | None: ...
     def consume_link_code(self, code: str, *, now_ts: float, provider: str, external_id: str) -> LinkCodeRecord: ...
     def get_merged_target(self, source_user_id: str) -> str | None: ...
+
+    def list_merged_sources(self, target_user_id: str) -> list[str]: ...
     def record_merge(self, source_user_id: str, target_user_id: str, merged_at: str) -> bool: ...
+
+    def erase_users(self, user_ids: Sequence[str]) -> None: ...
+    def list_erased(self) -> list[str]: ...
+    def forget_erased(self, user_ids: Sequence[str]) -> None: ...
 
 
 class MemoryIdentityStore:
@@ -174,6 +195,7 @@ class MemoryIdentityStore:
         self._identities: dict[tuple[str, str], UserIdentity] = {}
         self._link_codes: dict[str, LinkCodeRecord] = {}
         self._merges: dict[str, str] = {}
+        self._erased: set[str] = set()
 
     def get_user(self, user_id: str) -> User | None:
         with self._lock:
@@ -235,7 +257,6 @@ class MemoryIdentityStore:
                 user_id=record.user_id,
                 created_at=record.created_at,
                 expires_at=record.expires_at,
-                issuer_scopes=record.issuer_scopes,
                 consumed_at=now_ts,
                 consumed_by_provider=provider,
                 consumed_by_external_id=external_id,
@@ -246,6 +267,10 @@ class MemoryIdentityStore:
     def get_merged_target(self, source_user_id: str) -> str | None:
         with self._lock:
             return self._merges.get(source_user_id)
+
+    def list_merged_sources(self, target_user_id: str) -> list[str]:
+        with self._lock:
+            return [source for source, target in self._merges.items() if target == target_user_id]
 
     def record_merge(self, source_user_id: str, target_user_id: str, merged_at: str) -> bool:
         del merged_at
@@ -262,6 +287,27 @@ class MemoryIdentityStore:
             self._merges[source_user_id] = target_user_id
             return True
 
+    def erase_users(self, user_ids: Sequence[str]) -> None:
+        with self._lock:
+            gone = {key for key, identity in self._identities.items() if identity.user_id in user_ids}
+            self._identities = {key: identity for key, identity in self._identities.items() if key not in gone}
+            self._link_codes = {
+                code: replace(record, consumed_by_provider=None, consumed_by_external_id=None)
+                if (record.consumed_by_provider, record.consumed_by_external_id) in gone else record
+                for code, record in self._link_codes.items() if record.user_id not in user_ids
+            }
+            self._merges = {source: target for source, target in self._merges.items() if not {source, target} & set(user_ids)}
+            self._users = {user_id: user for user_id, user in self._users.items() if user_id not in user_ids}
+            self._erased.update(user_ids)
+
+    def list_erased(self) -> list[str]:
+        with self._lock:
+            return sorted(self._erased)
+
+    def forget_erased(self, user_ids: Sequence[str]) -> None:
+        with self._lock:
+            self._erased.difference_update(user_ids)
+
 
 class SQLiteIdentityStore:
     """SQLite-backed IdentityStore with atomic single-use link code consumption and merge tracking."""
@@ -275,6 +321,7 @@ class SQLiteIdentityStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.execute("PRAGMA secure_delete=ON")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -300,7 +347,6 @@ class SQLiteIdentityStore:
                     user_id TEXT NOT NULL,
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL,
-                    issuer_scopes TEXT,
                     consumed_at REAL,
                     consumed_by_provider TEXT,
                     consumed_by_external_id TEXT,
@@ -311,11 +357,9 @@ class SQLiteIdentityStore:
                     target_user_id TEXT NOT NULL,
                     merged_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS auth_erased_users (user_id TEXT PRIMARY KEY);
                 """
             )
-            cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(auth_link_codes)").fetchall()}
-            if "issuer_scopes" not in cols:
-                self._conn.execute("ALTER TABLE auth_link_codes ADD COLUMN issuer_scopes TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -384,15 +428,14 @@ class SQLiteIdentityStore:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO auth_link_codes (code, user_id, created_at, expires_at, issuer_scopes, consumed_at, consumed_by_provider, consumed_by_external_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO auth_link_codes (code, user_id, created_at, expires_at, consumed_at, consumed_by_provider, consumed_by_external_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.code,
                     record.user_id,
                     record.created_at,
                     record.expires_at,
-                    " ".join(record.issuer_scopes),
                     record.consumed_at,
                     record.consumed_by_provider,
                     record.consumed_by_external_id,
@@ -403,21 +446,18 @@ class SQLiteIdentityStore:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT code, user_id, created_at, expires_at, issuer_scopes, consumed_at, consumed_by_provider, consumed_by_external_id
+                SELECT code, user_id, created_at, expires_at, consumed_at, consumed_by_provider, consumed_by_external_id
                 FROM auth_link_codes WHERE code = ?
                 """,
                 (code,),
             ).fetchone()
             if not row:
                 return None
-            raw_scopes = row["issuer_scopes"]
-            parsed_scopes = tuple(s for s in str(raw_scopes).split() if s) if raw_scopes is not None else _DEFAULT_SCOPES
             return LinkCodeRecord(
                 code=row["code"],
                 user_id=row["user_id"],
                 created_at=float(row["created_at"]),
                 expires_at=float(row["expires_at"]),
-                issuer_scopes=parsed_scopes,
                 consumed_at=float(row["consumed_at"]) if row["consumed_at"] is not None else None,
                 consumed_by_provider=row["consumed_by_provider"],
                 consumed_by_external_id=row["consumed_by_external_id"],
@@ -454,7 +494,6 @@ class SQLiteIdentityStore:
                 user_id=record.user_id,
                 created_at=record.created_at,
                 expires_at=record.expires_at,
-                issuer_scopes=record.issuer_scopes,
                 consumed_at=now_ts,
                 consumed_by_provider=provider,
                 consumed_by_external_id=external_id,
@@ -467,6 +506,12 @@ class SQLiteIdentityStore:
                 (source_user_id,),
             ).fetchone()
             return str(row["target_user_id"]) if row else None
+
+    def list_merged_sources(self, target_user_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT source_user_id FROM auth_merged_users WHERE target_user_id = ?", (target_user_id,)).fetchall()
+            return [str(row["source_user_id"]) for row in rows]
 
     def record_merge(self, source_user_id: str, target_user_id: str, merged_at: str) -> bool:
         with self._lock:
@@ -495,78 +540,37 @@ class SQLiteIdentityStore:
                     self._conn.execute("ROLLBACK")
                 raise
 
+    def erase_users(self, user_ids: Sequence[str]) -> None:
+        """Remove a person's accounts and every way to sign in to them, and write down whose data elsewhere has to follow,
+        all or nothing. ``forget_erased`` takes that note away once it has."""
+        ids, marks = tuple(user_ids), ", ".join("?" * len(user_ids))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.executemany("INSERT OR IGNORE INTO auth_erased_users VALUES (?)", [(user_id,) for user_id in ids])
+                # Someone else's code this person typed in stays used, but no longer says by whom.
+                self._conn.execute(
+                    "UPDATE auth_link_codes SET consumed_by_provider = NULL, consumed_by_external_id = NULL WHERE EXISTS "
+                    "(SELECT 1 FROM auth_user_identities i WHERE i.provider = consumed_by_provider "
+                    f"AND i.external_id = consumed_by_external_id AND i.user_id IN ({marks}))", ids)
+                self._conn.execute(f"DELETE FROM auth_link_codes WHERE user_id IN ({marks})", ids)
+                self._conn.execute(f"DELETE FROM auth_user_identities WHERE user_id IN ({marks})", ids)
+                self._conn.execute(f"DELETE FROM auth_merged_users WHERE source_user_id IN ({marks}) OR target_user_id IN ({marks})", ids * 2)
+                self._conn.execute(f"DELETE FROM auth_users WHERE user_id IN ({marks})", ids)
+                self._conn.execute("COMMIT")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
 
-# --- Telegram Mini App HMAC-SHA256 verification ------------------------------------------
+    def list_erased(self) -> list[str]:
+        with self._lock:
+            return [str(row["user_id"]) for row in self._conn.execute("SELECT user_id FROM auth_erased_users ORDER BY user_id")]
 
-
-def verify_telegram_init_data(
-    init_data: str,
-    bot_token: str,
-    *,
-    max_age_s: int = 300,
-    now_ts: int | None = None,
-) -> dict[str, Any]:
-    """Verify Telegram WebApp initData HMAC-SHA256 signature and auth_date freshness.
-
-    Follows the official Telegram Mini Apps WebAppData derivation:
-    secret_key = HMAC_SHA256("WebAppData", bot_token), compared in constant time.
-    """
-    if not isinstance(init_data, str) or not init_data.strip():
-        raise AuthError("Missing Telegram initData", code="invalid_init_data", status_code=401)
-    if not isinstance(bot_token, str) or not bot_token.strip():
-        raise AuthError("Telegram bot token is not configured", code="missing_bot_token", status_code=503)
-    if max_age_s <= 0:
-        raise ValueError("max_age_s must be positive")
-
-    raw_pairs = parse_qsl(init_data, keep_blank_values=True, strict_parsing=False)
-    if not raw_pairs:
-        raise AuthError("Malformed Telegram initData", code="invalid_init_data", status_code=401)
-
-    fields: dict[str, str] = {}
-    for key, value in raw_pairs:
-        if key in fields:
-            raise AuthError("Duplicate field in Telegram initData", code="invalid_init_data", status_code=401)
-        fields[key] = value
-
-    received_hash = fields.pop("hash", "")
-    if not _HEX_RE.match(received_hash):
-        raise AuthError("Missing or malformed Telegram signature hash", code="invalid_signature", status_code=401)
-
-    data_check_string = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
-    secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
-    expected_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected_hash.lower(), received_hash.lower()):
-        raise AuthError("Invalid Telegram initData signature", code="invalid_signature", status_code=401)
-
-    raw_auth_date = fields.get("auth_date")
-    if raw_auth_date is None or not raw_auth_date.isdigit():
-        raise AuthError("Missing or invalid Telegram auth_date", code="invalid_init_data", status_code=401)
-    auth_date = int(raw_auth_date)
-    current_ts = int(time.time()) if now_ts is None else int(now_ts)
-    age_s = current_ts - auth_date
-    if age_s > max_age_s:
-        raise AuthError("Telegram initData has expired", code="expired_init_data", status_code=401)
-    if age_s < -60:
-        raise AuthError("Telegram initData auth_date is too far in the future", code="expired_init_data", status_code=401)
-
-    parsed_user: dict[str, Any] | None = None
-    if "user" in fields and fields["user"]:
-        try:
-            candidate = json.loads(fields["user"])
-        except json.JSONDecodeError as exc:
-            raise AuthError("Malformed Telegram user payload", code="invalid_init_data", status_code=401) from exc
-        if not isinstance(candidate, dict):
-            raise AuthError("Telegram user payload must be a JSON object", code="invalid_init_data", status_code=401)
-        parsed_user = candidate
-
-    telegram_user_id = str(parsed_user["id"]) if parsed_user and parsed_user.get("id") is not None else None
-    return {
-        "auth_date": auth_date,
-        "user": parsed_user,
-        "telegram_user_id": telegram_user_id,
-        "query_id": fields.get("query_id"),
-        "fields": fields,
-    }
+    def forget_erased(self, user_ids: Sequence[str]) -> None:
+        with self._lock:
+            self._conn.executemany("DELETE FROM auth_erased_users WHERE user_id = ?", [(user_id,) for user_id in user_ids])
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 # --- MCP OAuth 2.1 (2026-07-28) 5-pitfall guardrails -------------------------------------
@@ -662,6 +666,8 @@ def build_authorization_server_metadata(
         "issuer": base,
         "authorization_endpoint": f"{base}/oauth/authorize",
         "token_endpoint": f"{base}/oauth/token",
+        "revocation_endpoint": f"{base}/oauth/revoke",
+        "revocation_endpoint_auth_methods_supported": ["none", "client_secret_post"],
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
@@ -699,9 +705,10 @@ def unauthorized_response(
     detail: str = "Authentication required",
     code: str = "unauthorized",
     scope: str = "trip:read trip:write",
-    error: str = "invalid_token",
+    error: str | None = "invalid_token",
+    status_code: int = 401,
 ) -> JSONResponse:
-    """Return a 401 response carrying the mandatory MCP WWW-Authenticate Bearer resource_metadata header."""
+    """Return a refusal carrying the MCP WWW-Authenticate Bearer challenge that starts sign-in or scope step-up."""
     header = build_www_authenticate_header(
         resource_metadata_url,
         scope=scope,
@@ -710,7 +717,7 @@ def unauthorized_response(
     )
     return JSONResponse(
         {"error": code, "detail": detail},
-        status_code=401,
+        status_code=status_code,
         headers={"WWW-Authenticate": header, "Cache-Control": "no-store"},
     )
 
@@ -751,8 +758,15 @@ def build_oauth_metadata_routes(oauth_config: OAuthConfig) -> list[Route]:
 # --- Unified Account Service -------------------------------------------------------------
 
 
-def _validate_redirect_uri(redirect_uri: str) -> str:
-    parsed = urlparse(redirect_uri)
+def validate_redirect_uri(redirect_uri: str) -> str:
+    # Python and browsers disagree on backslashes and user info, which would let the page name the wrong host.
+    try:
+        parsed = urlparse(redirect_uri)
+        parsed.port
+    except ValueError:
+        parsed = None
+    if parsed is None or "@" in parsed.netloc or not re.fullmatch(r"[!-\[\]-~]+", redirect_uri):
+        raise AuthError("OAuth redirect_uri is malformed", code="invalid_redirect_uri", status_code=400)
     if parsed.fragment:
         raise AuthError("OAuth redirect_uri must not contain a fragment", code="invalid_redirect_uri", status_code=400)
     scheme = parsed.scheme.lower()
@@ -762,6 +776,10 @@ def _validate_redirect_uri(redirect_uri: str) -> str:
     if scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
         return redirect_uri
     raise AuthError("OAuth redirect_uri must use https or loopback http", code="invalid_redirect_uri", status_code=400)
+
+
+def clean_client_name(name: str) -> str:
+    return "".join(ch for ch in name if ch.isprintable()).strip()[:120]
 
 
 @dataclass
@@ -775,46 +793,8 @@ class _PendingAuthCode:
     resource: str
     scopes: tuple[str, ...]
     expires_at: float
+    app_name: str
     consumed: bool = False
-
-
-@dataclass
-class _RefreshTokenRecord:
-    token: str
-    user_id: str
-    client_id: str
-    resource: str
-    scopes: tuple[str, ...]
-    expires_at: float
-    family_id: str = ""
-    consumed: bool = False
-    revoked: bool = False
-
-
-@dataclass(frozen=True)
-class RegisteredOAuthClient:
-    client_id: str
-    client_name: str
-    redirect_uris: tuple[str, ...]
-    grant_types: tuple[str, ...]
-    response_types: tuple[str, ...]
-    token_endpoint_auth_method: str
-    created_at: int
-    client_secret: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "client_id": self.client_id,
-            "client_name": self.client_name,
-            "redirect_uris": list(self.redirect_uris),
-            "grant_types": list(self.grant_types),
-            "response_types": list(self.response_types),
-            "token_endpoint_auth_method": self.token_endpoint_auth_method,
-            "client_id_issued_at": self.created_at,
-        }
-        if self.client_secret is not None:
-            payload["client_secret"] = self.client_secret
-        return payload
 
 
 @dataclass
@@ -823,36 +803,6 @@ class _MagicTokenRecord:
     external_id: str
     expires_at: float
     consumed: bool = False
-
-
-class AuthPort(Protocol):
-    """Port implemented by UnifiedAuthService for cross-channel identity and token verification."""
-
-    @property
-    def oauth_config(self) -> OAuthConfig: ...
-    def authenticate_identity(self, provider: str, external_id: str, *, display_name: str = "") -> User: ...
-    def authenticate_telegram(
-        self, init_data: str, bot_token: str, *, max_age_s: int = 300, now_ts: int | None = None,
-        anon_user_id: str | None = None, anon_session_token: str | None = None, require_proof: bool = False,
-    ) -> tuple[User, dict[str, Any]]: ...
-    def issue_link_code(self, user_id: str, *, now_ts: float | None = None, ttl_s: int | None = None) -> LinkCodeRecord: ...
-    def claim_link_code(
-        self, code: str, *, provider: str, external_id: str, now_ts: float | None = None, merge_existing: bool = True
-    ) -> tuple[User, MergeResult | None]: ...
-    def merge_anonymous(
-        self, anon_user_id: str, target_user_id: str, *, anon_session_token: str | None = None, require_proof: bool = False
-    ) -> MergeResult: ...
-    def create_anonymous_session(self, *, display_name: str = "Guest") -> dict[str, Any]: ...
-    def merge_anonymous_user(
-        self, anon_user_id: str, target_user_id: str, *, anon_session_token: str | None = None, require_proof: bool = False
-    ) -> MergeResult: ...
-    def issue_access_token(
-        self, user_id: str, *, provider: str = "oauth_mcp", resource: str | None = None, scopes: Sequence[str] | None = None,
-        ttl_s: int | None = None, now_ts: int | None = None
-    ) -> str: ...
-    def verify_access_token(
-        self, token: str, *, expected_resource: str | None = None, required_scopes: Iterable[str] = (), now_ts: int | None = None
-    ) -> TokenClaims: ...
 
 
 class UnifiedAuthService:
@@ -868,18 +818,19 @@ class UnifiedAuthService:
         link_code_ttl_s: int = 600,
         merge_hooks: Sequence[Callable[[str, str], int]] = (),
         clock: Callable[[], float] | None = None,
+        grants: OAuthGrantStore | None = None,
     ) -> None:
         self.store: IdentityStore = store if store is not None else MemoryIdentityStore()
+        self._grants = grants if grants is not None else OAuthGrantStore()
         self._oauth_config = oauth_config or OAuthConfig()
         self._secret = (token_secret or secrets.token_urlsafe(32)).encode("utf-8")
         self.token_ttl_s = token_ttl_s
         self.link_code_ttl_s = link_code_ttl_s
         self._merge_hooks: list[Callable[[str, str], int]] = list(merge_hooks)
+        self._merge_lock = threading.RLock()
         self._clock = clock or time.time
         self._auth_codes_lock = threading.RLock()
         self._auth_codes: dict[str, _PendingAuthCode] = {}
-        self._refresh_tokens: dict[str, _RefreshTokenRecord] = {}
-        self._clients: dict[str, RegisteredOAuthClient] = {}
         self._magic_tokens: dict[str, _MagicTokenRecord] = {}
         self.refresh_token_ttl_s = 30 * 86400
 
@@ -889,6 +840,10 @@ class UnifiedAuthService:
 
     def now(self) -> float:
         return float(self._clock())
+
+    def derive_key(self, purpose: str) -> bytes:
+        """A separate signing key per purpose, so a signature made for one can never be used for another."""
+        return hmac.digest(self._secret, f"tripwright/{purpose}".encode(), "sha256")
 
     def register_merge_hook(self, hook: Callable[[str, str], int]) -> None:
         """Register a resource-ownership migration callback invoked during Merge-on-Auth."""
@@ -904,6 +859,13 @@ class UnifiedAuthService:
                 return current
             current = target
         return current
+
+    def _every_user_id(self, user_id: str) -> list[str]:
+        """This person's id and those of the accounts joined into it. What an app was given keeps the id of that day."""
+        found = [self._resolve_canonical_user_id(user_id)]
+        for known in found:
+            found += [source for source in self.store.list_merged_sources(known) if source not in found]
+        return found
 
     def get_user(self, user_id: str) -> User | None:
         canonical_id = self._resolve_canonical_user_id(user_id)
@@ -937,37 +899,18 @@ class UnifiedAuthService:
         self.store.save_identity(UserIdentity(provider=provider, external_id=ext, user_id=user_id, verified_at=now))
         return user
 
+    def link_identity(self, user_id: str, provider: str, external_id: str) -> None:
+        """Let another sign-in open this account. Refuses one that already opens a different account; never merges."""
+        existing = self.store.get_identity(provider, external_id)
+        if existing is not None and self._resolve_canonical_user_id(existing.user_id) != user_id:
+            raise AuthError("Identity is already linked to a different user", code="identity_conflict", status_code=409)
+        self.store.save_identity(UserIdentity(
+            provider=provider, external_id=external_id, user_id=user_id, verified_at=_utc_now(self._clock()),
+        ))
+
     def create_anonymous_user(self, external_id: str | None = None, *, display_name: str = "Guest") -> User:
         ext = external_id or secrets.token_hex(12)
         return self.authenticate_identity("anonymous", ext, display_name=display_name)
-
-    def authenticate_telegram(
-        self,
-        init_data: str,
-        bot_token: str,
-        *,
-        max_age_s: int = 300,
-        now_ts: int | None = None,
-        anon_user_id: str | None = None,
-        anon_session_token: str | None = None,
-        require_proof: bool = False,
-    ) -> tuple[User, dict[str, Any]]:
-        """Verify Telegram initData, resolve unified User, and optionally run Merge-on-Auth."""
-        effective_now = int(self._clock()) if now_ts is None else int(now_ts)
-        verified = verify_telegram_init_data(init_data, bot_token, max_age_s=max_age_s, now_ts=effective_now)
-        tg_user = verified.get("user")
-        tg_user_id = verified.get("telegram_user_id")
-        if not tg_user_id or not isinstance(tg_user, dict):
-            raise AuthError("Telegram initData missing user.id", code="invalid_init_data", status_code=401)
-        display_parts = [str(tg_user.get("first_name") or "").strip(), str(tg_user.get("last_name") or "").strip()]
-        display_name = " ".join(part for part in display_parts if part) or str(tg_user.get("username") or "").strip()
-        user = self.authenticate_identity("telegram", tg_user_id, display_name=display_name)
-        merge_result: MergeResult | None = None
-        if anon_user_id and self._resolve_canonical_user_id(anon_user_id) != user.user_id:
-            merge_result = self.merge_anonymous(
-                anon_user_id, user.user_id, anon_session_token=anon_session_token, require_proof=require_proof,
-            )
-        return user, {**verified, "merge_result": merge_result.to_dict() if merge_result else None}
 
     def derive_scopes(
         self,
@@ -1007,98 +950,67 @@ class UnifiedAuthService:
             allowed &= set(scopes)
         return tuple(s for s in supported if s in allowed)
 
-    def issue_link_code(
-        self,
-        user_id: str,
-        *,
-        issuer_scopes: Sequence[str] | None = None,
-        now_ts: float | None = None,
-        ttl_s: int | None = None,
-    ) -> LinkCodeRecord:
-        """Issue an 8-character single-use cross-channel account linking code carrying the issuer's scope ceiling."""
-        canonical_id = self._resolve_canonical_user_id(user_id)
-        if self.store.get_user(canonical_id) is None:
+    def issue_link_code(self, user_id: str) -> LinkCodeRecord:
+        """A code this person types into their other account to join the two. It works once, for ten minutes."""
+        owner = self.get_user(user_id)
+        if owner is None:
             raise AuthError("Unknown user", code="user_not_found", status_code=404)
-        now = self._clock() if now_ts is None else float(now_ts)
-        effective_ttl = self.link_code_ttl_s if ttl_s is None else int(ttl_s)
-        if effective_ttl <= 0:
-            raise ValueError("ttl_s must be positive")
-        resolved_issuer_scopes = (
-            self.intersect_scopes(issuer_scopes)
-            if issuer_scopes is not None
-            else self._oauth_config.scopes_supported
-        )
+        now = self._clock()
         for _ in range(16):
             code = "".join(secrets.choice(_LINK_ALPHABET) for _ in range(8))
             if self.store.get_link_code(code) is None:
-                record = LinkCodeRecord(
-                    code=code,
-                    user_id=canonical_id,
-                    created_at=now,
-                    expires_at=now + effective_ttl,
-                    issuer_scopes=resolved_issuer_scopes,
-                )
+                record = LinkCodeRecord(code=code, user_id=owner.user_id, created_at=now, expires_at=now + self.link_code_ttl_s)
                 self.store.save_link_code(record)
                 return record
         raise RuntimeError("Failed to allocate unique link code")
 
-    def claim_link_code(
-        self,
-        code: str,
-        *,
-        provider: str,
-        external_id: str,
-        now_ts: float | None = None,
-        merge_existing: bool = True,
-    ) -> tuple[User, MergeResult | None]:
-        """Consume a one-time linking code and bind (provider, external_id) to the code issuer's user_id."""
-        if provider not in SUPPORTED_PROVIDERS:
-            raise AuthError(f"Unsupported identity provider: {provider}", code="unsupported_provider", status_code=400)
-        ext = external_id.strip()
-        if not ext:
-            raise AuthError("external_id must not be empty", code="invalid_identity", status_code=400)
-        normalized_code = re.sub(r"[\s-]+", "", code or "").upper()
-        if not normalized_code:
-            raise AuthError("Link code is required", code="invalid_link_code", status_code=400)
-
-        now = self._clock() if now_ts is None else float(now_ts)
-        preview = self.store.get_link_code(normalized_code)
-        if preview is None:
+    def read_link_code(self, code: str) -> LinkCodeRecord:
+        """What is known about a typed code, claimed or not, while it is still valid."""
+        record = self.store.get_link_code(re.sub(r"[\s-]+", "", code or "").upper())
+        if record is None:
             raise AuthError("Unknown link code", code="invalid_link_code", status_code=404)
-        if preview.consumed_at is not None:
-            raise AuthError("Link code has already been used", code="link_code_consumed", status_code=409)
-        if now > preview.expires_at:
+        if self._clock() > record.expires_at:
             raise AuthError("Link code has expired", code="expired_link_code", status_code=410)
+        return record
 
-        target_user_id = self._resolve_canonical_user_id(preview.user_id)
-        existing_identity = self.store.get_identity(provider, ext)
-        existing_user_id = (
-            self._resolve_canonical_user_id(existing_identity.user_id) if existing_identity is not None else None
-        )
-        if existing_user_id is not None and existing_user_id != target_user_id and not merge_existing:
-            raise AuthError(
-                "Identity is already linked to a different user",
-                code="identity_conflict",
-                status_code=409,
-            )
+    def link_code_owner(self, code: str, *, asked_by: str) -> User:
+        """Whose account a code would join. The person must be signed in to a different one."""
+        owner = self.get_user(self.read_link_code(code).user_id)
+        asker = self.get_user(asked_by)
+        if owner is None or asker is None:
+            raise AuthError("Unknown user", code="user_not_found", status_code=404)
+        if owner.user_id == asker.user_id:
+            raise AuthError("This code is from the same account", code="link_same_account", status_code=409)
+        return owner
 
-        self.store.consume_link_code(normalized_code, now_ts=now, provider=provider, external_id=ext)
+    def claim_link_code(self, code: str, *, user_id: str, provider: str) -> User:
+        """Say that the code's account is also mine, from the sign-in ``provider``. Its owner still has to agree.
 
-        merge_result: MergeResult | None = None
-        if existing_user_id is not None and existing_user_id != target_user_id:
-            merge_result = self._merge_users(existing_user_id, target_user_id, allow_non_anonymous=True)
-        else:
-            self.store.save_identity(
-                UserIdentity(
-                    provider=provider,
-                    external_id=ext,
-                    user_id=target_user_id,
-                    verified_at=_utc_now(now),
-                )
-            )
-        target_user = self.store.get_user(target_user_id)
-        assert target_user is not None
-        return target_user, merge_result
+        A code can be overheard or asked for by a stranger, so typing one joins nothing.
+        """
+        owner = self.link_code_owner(code, asked_by=user_id)
+        mine = next((identity for identity in self.list_identities(user_id) if identity.provider == provider), None)
+        if mine is None:
+            raise AuthError("The caller does not hold this sign-in", code="identity_proof_required", status_code=401)
+        record = self.read_link_code(code)
+        self.store.consume_link_code(record.code, now_ts=self._clock(), provider=mine.provider, external_id=mine.external_id)
+        return owner
+
+    def link_claimant(self, record: LinkCodeRecord) -> tuple[str, User] | None:
+        """The sign-in and the person that claimed a code, or None while nobody has."""
+        identity = self.store.get_identity(record.consumed_by_provider or "", record.consumed_by_external_id or "")
+        user = self.get_user(identity.user_id) if identity else None
+        return (identity.provider, user) if identity and user else None
+
+    def confirm_link(self, code: str, *, user_id: str) -> MergeResult:
+        """The code's owner agrees: the account that claimed the code becomes part of the owner's."""
+        record, owner = self.read_link_code(code), self.get_user(user_id)
+        if owner is None or self._resolve_canonical_user_id(record.user_id) != owner.user_id:
+            raise AuthError("Unknown link code", code="invalid_link_code", status_code=404)
+        claimed = self.link_claimant(record)
+        if claimed is None:
+            raise AuthError("Nobody has entered this code yet", code="link_not_claimed", status_code=409)
+        return self._merge_users(claimed[1].user_id, owner.user_id, allow_non_anonymous=True)
 
     def create_anonymous_session(self, *, display_name: str = "Guest") -> dict[str, Any]:
         """Always provision a fresh principal. A caller-supplied ID cannot recover a guest session."""
@@ -1140,6 +1052,10 @@ class UnifiedAuthService:
     merge_anonymous_user = merge_anonymous
 
     def _merge_users(self, source_user_id: str, target_user_id: str, *, allow_non_anonymous: bool) -> MergeResult:
+        with self._merge_lock:
+            return self._merge_two(source_user_id, target_user_id, allow_non_anonymous=allow_non_anonymous)
+
+    def _merge_two(self, source_user_id: str, target_user_id: str, *, allow_non_anonymous: bool) -> MergeResult:
         canonical_target = self._resolve_canonical_user_id(target_user_id)
         if self.store.get_user(canonical_target) is None:
             raise AuthError("Target user not found", code="user_not_found", status_code=404)
@@ -1175,16 +1091,16 @@ class UnifiedAuthService:
 
         if not allow_non_anonymous:
             source_identities = self.store.list_identities(source_user_id)
-            is_anonymous = source_user_id.startswith("anon_") or all(
-                ident.provider == "anonymous" for ident in source_identities
-            )
-            if not is_anonymous:
+            # The id says how the account began, not what it is now: a real account may have been joined into a guest's.
+            if not source_identities or any(ident.provider != "anonymous" for ident in source_identities):
                 raise AuthError(
                     "merge_anonymous only accepts anonymous source accounts",
                     code="source_not_anonymous",
                     status_code=400,
                 )
 
+        # What the account owns moves before the merge is on record: if that fails, the same merge can be done again.
+        migrated_resources = sum(int(hook(source_user_id, canonical_target) or 0) for hook in self._merge_hooks)
         recorded = self.store.record_merge(source_user_id, canonical_target, _utc_now(self._clock()))
         if not recorded:
             return MergeResult(
@@ -1197,7 +1113,6 @@ class UnifiedAuthService:
             )
 
         migrated_identities = self.store.reassign_identities(source_user_id, canonical_target)
-        migrated_resources = sum(int(hook(source_user_id, canonical_target) or 0) for hook in self._merge_hooks)
         return MergeResult(
             source_user_id=source_user_id,
             target_user_id=canonical_target,
@@ -1238,72 +1153,68 @@ class UnifiedAuthService:
         grant_types: Sequence[str] = ("authorization_code", "refresh_token"),
         response_types: Sequence[str] = ("code",),
         token_endpoint_auth_method: str = "none",
-    ) -> RegisteredOAuthClient:
-        """RFC 7591 Dynamic Client Registration (public PKCE S256 clients)."""
+    ) -> tuple[RegisteredOAuthClient, str | None]:
+        """RFC 7591 Dynamic Client Registration. The second value is the client secret; it cannot be read again."""
         if not redirect_uris:
             raise AuthError("redirect_uris must contain at least one URI", code="invalid_client_metadata", status_code=400)
-        validated_uris = tuple(_validate_redirect_uri(str(uri)) for uri in redirect_uris)
-        allowed_grants = {"authorization_code", "refresh_token"}
-        resolved_grants = tuple(grant_types) if grant_types else ("authorization_code", "refresh_token")
-        if any(g not in allowed_grants for g in resolved_grants):
-            raise AuthError("Unsupported grant_type in client registration", code="invalid_client_metadata", status_code=400)
-        resolved_responses = tuple(response_types) if response_types else ("code",)
-        if any(r != "code" for r in resolved_responses):
+        if len(redirect_uris) > 10:
+            raise AuthError("Too many redirect_uris", code="invalid_client_metadata", status_code=400)
+        validated_uris = tuple(validate_redirect_uri(str(uri)) for uri in redirect_uris)
+        # RFC 7591 section 3.2.1: register the subset we support and say so in the answer.
+        resolved_grants = tuple(g for g in grant_types if g in ("authorization_code", "refresh_token"))
+        if "authorization_code" not in resolved_grants:
+            raise AuthError("Only the authorization_code grant is supported", code="invalid_client_metadata", status_code=400)
+        if any(r != "code" for r in response_types):
             raise AuthError("Only response_type 'code' is supported", code="invalid_client_metadata", status_code=400)
         if token_endpoint_auth_method not in ("none", "client_secret_post"):
             raise AuthError("Unsupported token_endpoint_auth_method", code="invalid_client_metadata", status_code=400)
-        issued_secret = (
-            f"tws_{secrets.token_urlsafe(32)}" if token_endpoint_auth_method == "client_secret_post" else None
-        )
+        secret = f"tws_{secrets.token_urlsafe(32)}" if token_endpoint_auth_method == "client_secret_post" else None
         client = RegisteredOAuthClient(
             client_id=f"twc_{secrets.token_hex(12)}",
-            client_name=(client_name or "MCP Client").strip()[:120],
+            client_name=clean_client_name(client_name) or "MCP Client",
             redirect_uris=validated_uris,
             grant_types=resolved_grants,
-            response_types=resolved_responses,
+            response_types=("code",),
             token_endpoint_auth_method=token_endpoint_auth_method,
             created_at=int(self._clock()),
-            client_secret=issued_secret,
+            client_secret_hash=hash_secret(secret) if secret else None,
         )
-        with self._auth_codes_lock:
-            self._clients[client.client_id] = client
-        return client
+        self._grants.save_client(client)
+        return client, secret
 
     def get_registered_client(self, client_id: str) -> RegisteredOAuthClient | None:
-        with self._auth_codes_lock:
-            return self._clients.get(client_id)
+        return self._grants.get_client(client_id)
 
     def _verify_client_secret(self, client_id: str, client_secret: str | None) -> None:
-        reg = self.get_registered_client(client_id)
-        if reg is not None and reg.token_endpoint_auth_method == "client_secret_post":
-            if not client_secret or not reg.client_secret or not hmac.compare_digest(
-                client_secret.encode("utf-8"), reg.client_secret.encode("utf-8")
-            ):
+        client = self.get_registered_client(client_id)
+        if client is not None and client.client_secret_hash is not None:
+            if not client_secret or not hmac.compare_digest(hash_secret(client_secret), client.client_secret_hash):
                 raise AuthError("Invalid or missing client_secret", code="invalid_client", status_code=401)
 
-    def _issue_refresh_token(
-        self,
-        *,
-        user_id: str,
-        client_id: str,
-        resource: str,
-        scopes: tuple[str, ...],
-        now_ts: float,
-        family_id: str | None = None,
-    ) -> str:
-        raw = f"twr_{secrets.token_urlsafe(32)}"
-        fid = family_id or secrets.token_hex(12)
-        with self._auth_codes_lock:
-            self._refresh_tokens[raw] = _RefreshTokenRecord(
-                token=raw,
-                user_id=user_id,
-                client_id=client_id,
-                resource=resource,
-                scopes=scopes,
-                expires_at=now_ts + self.refresh_token_ttl_s,
-                family_id=fid,
-            )
-        return raw
+    def _issue_token_pair(
+        self, *, user_id: str, client_id: str, resource: str, scopes: tuple[str, ...], now: float,
+        family_id: str = "", app_name: str = "", return_host: str = "",
+    ) -> dict[str, Any]:
+        """Continue the connection ``family_id``, or open a new one."""
+        grant = RefreshGrant(user_id=user_id, client_id=client_id, resource=resource, scopes=scopes,
+                             family_id=family_id or secrets.token_hex(12), expires_at=now + self.refresh_token_ttl_s)
+        access_token = self.issue_access_token(
+            user_id, provider="oauth_mcp", resource=resource, scopes=scopes, now_ts=int(now), client_id=client_id,
+            connection=grant.family_id,
+        )
+        refresh_token = f"twr_{secrets.token_urlsafe(32)}"
+        if not family_id:
+            self._grants.open_connection(refresh_token, grant, app_name=app_name, return_host=return_host, now=now)
+        elif not self._grants.extend_connection(refresh_token, grant):
+            raise AuthError("The app was disconnected", code="invalid_grant", status_code=400)
+        return {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "Bearer",
+            "expires_in": self.token_ttl_s,
+            "scope": " ".join(scopes),
+            "resource": resource,
+        }
 
     def exchange_refresh_token(
         self,
@@ -1317,49 +1228,89 @@ class UnifiedAuthService:
         """Rotate a single-use OAuth 2.1 refresh_token bound to client_id and RFC 8707 resource,
         with reuse detection that revokes the entire token family on replay."""
         now = self._clock() if now_ts is None else float(now_ts)
-        with self._auth_codes_lock:
-            entry = self._refresh_tokens.get(refresh_token)
-            if entry is None:
-                raise AuthError("Invalid or expired refresh_token", code="invalid_grant", status_code=400)
-            if entry.consumed:
-                # OAuth 2.1 refresh token reuse detection: revoke the whole token family.
-                for item in self._refresh_tokens.values():
-                    if item.family_id and item.family_id == entry.family_id:
-                        item.revoked = True
-                raise AuthError("Refresh token replay detected; token family revoked", code="invalid_grant", status_code=400)
-            if entry.revoked or now > entry.expires_at:
-                raise AuthError("Invalid or expired refresh_token", code="invalid_grant", status_code=400)
-            if entry.client_id and client_id != entry.client_id:
-                raise AuthError("Client mismatch or missing client_id for refresh_token", code="invalid_grant", status_code=400)
-            self._verify_client_secret(entry.client_id, client_secret)
-            target_resource = entry.resource
-            if resource:
-                target_resource = validate_resource_indicator(resource, entry.resource, status_code=400)
-            entry.consumed = True
 
-        new_access = self.issue_access_token(
-            entry.user_id,
-            provider="oauth_mcp",
-            resource=target_resource,
-            scopes=entry.scopes,
-            now_ts=int(now),
+        def check(grant: RefreshGrant) -> None:
+            if client_id != grant.client_id:
+                raise AuthError("Refresh token belongs to another client", code="invalid_grant", status_code=400)
+            self._verify_client_secret(grant.client_id, client_secret)
+            if resource:
+                validate_resource_indicator(resource, grant.resource, status_code=400)
+
+        grant = self._grants.redeem_refresh_token(refresh_token, now=now, check=check)
+        if grant is None:
+            raise AuthError("Invalid, expired or already used refresh_token", code="invalid_grant", status_code=400)
+        return self._issue_token_pair(
+            user_id=grant.user_id, client_id=grant.client_id, resource=grant.resource, scopes=grant.scopes,
+            family_id=grant.family_id, now=now,
         )
-        new_refresh = self._issue_refresh_token(
-            user_id=entry.user_id,
-            client_id=entry.client_id,
-            resource=target_resource,
-            scopes=entry.scopes,
-            now_ts=now,
-            family_id=entry.family_id,
-        )
-        return {
-            "access_token": new_access,
-            "refresh_token": new_refresh,
-            "token_type": "Bearer",
-            "expires_in": self.token_ttl_s,
-            "scope": " ".join(entry.scopes),
-            "resource": target_resource,
-        }
+
+    # --- The apps a person connected -----------------------------------------------------
+
+    def connected_apps(self, user_id: str) -> list[ConnectedApp]:
+        """Newest first. An app approved twice is listed once, since it is disconnected as one."""
+        found = self._grants.list_connections(self._every_user_id(user_id), now=self._clock(), refresh_ttl_s=self.refresh_token_ttl_s)
+        by_app: dict[str, list[Connection]] = {}
+        for connection in sorted(found, key=lambda connection: connection.connected_at):
+            by_app.setdefault(connection.client_id, []).append(connection)
+        apps = []
+        for client_id, connections in by_app.items():
+            registered = self.get_registered_client(client_id)
+            hosts = [connection.return_host for connection in connections if connection.return_host]
+            if registered and len(hosts) < len(connections):  # not recorded at the time: name every place it could be
+                hosts += [urlparse(uri).hostname or "" for uri in registered.redirect_uris]
+            proven = "" if registered else urlparse(client_id).hostname or ""
+            names = [connection.app_name for connection in connections if connection.app_name]
+            apps.append(ConnectedApp(
+                client_id=client_id, name=names[-1] if names else registered.client_name if registered else proven or client_id,
+                proven_host=proven, return_hosts=tuple(dict.fromkeys(hosts)), connected_at=connections[0].connected_at,
+            ))
+        return apps[::-1]
+
+    def disconnect_app(self, user_id: str, client_id: str) -> bool:
+        """The app loses every token it holds for this person at once. False when it was not connected."""
+        everyone = self._every_user_id(user_id)
+        with self._auth_codes_lock:  # a code approved a moment ago must not open the connection again
+            self._auth_codes = {code: entry for code, entry in self._auth_codes.items()
+                                if entry.client_id != client_id or entry.user_id not in everyone}
+            return self._grants.end_app(everyone, client_id)
+
+    def revoke_token(self, token: str, *, client_id: str = "", client_secret: str | None = None) -> None:
+        """RFC 7009: an app gives up its connection by either token. An unknown or expired token needs no work."""
+        held = self._grants.family_of(token)
+        if held is None:
+            try:
+                claims = self.verify_access_token(token)
+            except AuthError:
+                return
+            if not claims.client_id:
+                raise AuthError("Only tokens given to an app can be revoked here", code="unsupported_token_type", status_code=400)
+            held = claims.connection, claims.client_id
+        family_id, owner = held
+        if client_id and client_id != owner:
+            raise AuthError("Token belongs to another client", code="invalid_grant", status_code=400)
+        self._verify_client_secret(owner, client_secret)
+        if family_id:
+            self._grants.end_connection(family_id)
+        else:
+            self._grants.end_app(self._every_user_id(claims.user_id), owner)
+
+    def erase_account(self, user_id: str) -> list[str]:
+        """End the account and those joined into it: nobody can sign in to them, and no token of them works any more.
+        Returns their ids, under which other stores still keep data. A merge that is under way finishes first."""
+        with self._merge_lock, self._auth_codes_lock:
+            everyone = self._every_user_id(user_id)
+            self.store.erase_users(everyone)
+            self._auth_codes = {code: entry for code, entry in self._auth_codes.items() if entry.user_id not in everyone}
+        return everyone
+
+    def erased_accounts(self) -> list[str]:
+        """The accounts that ended and may still have data somewhere."""
+        return self.store.list_erased()
+
+    def finish_erasing(self, user_ids: Sequence[str]) -> None:
+        """Every other store has let go of these accounts."""
+        self._grants.erase(user_ids)
+        self.store.forget_erased(user_ids)
 
     # --- OAuth 2.1 PKCE S256 Authorization Code + HS256 JWT tokens -----------------------
 
@@ -1375,6 +1326,7 @@ class UnifiedAuthService:
         scopes: Sequence[str] = _DEFAULT_SCOPES,
         ttl_s: int = 300,
         now_ts: float | None = None,
+        app_name: str = "",
     ) -> str:
         """Issue a single-use OAuth 2.1 authorization code bound to PKCE S256 and a specific resource URI."""
         canonical_id = self._resolve_canonical_user_id(user_id)
@@ -1382,7 +1334,7 @@ class UnifiedAuthService:
             raise AuthError("Unknown user", code="user_not_found", status_code=404)
         if not client_id.strip():
             raise AuthError("Missing client_id", code="invalid_client", status_code=400)
-        _validate_redirect_uri(redirect_uri)
+        validate_redirect_uri(redirect_uri)
         if code_challenge_method != "S256":
             raise AuthError("Only PKCE S256 is permitted", code="invalid_pkce_method", status_code=400)
         if not code_challenge.strip():
@@ -1399,6 +1351,7 @@ class UnifiedAuthService:
                 status_code=400,
             )
 
+        self._grants.keep_client(client_id.strip())
         now = self._clock() if now_ts is None else float(now_ts)
         code = secrets.token_urlsafe(24)
         entry = _PendingAuthCode(
@@ -1411,8 +1364,10 @@ class UnifiedAuthService:
             resource=validated_resource,
             scopes=resolved_scopes,
             expires_at=now + ttl_s,
+            app_name=app_name,
         )
         with self._auth_codes_lock:
+            self._auth_codes = {k: v for k, v in self._auth_codes.items() if v.expires_at >= now}
             self._auth_codes[code] = entry
         return code
 
@@ -1444,29 +1399,10 @@ class UnifiedAuthService:
             verify_pkce_s256(code_verifier, entry.code_challenge, method=entry.code_challenge_method)
             validated_resource = validate_resource_indicator(resource, entry.resource, status_code=400)
             entry.consumed = True
-
-        token = self.issue_access_token(
-            entry.user_id,
-            provider="oauth_mcp",
-            resource=validated_resource,
-            scopes=entry.scopes,
-            now_ts=int(now),
-        )
-        refresh_token = self._issue_refresh_token(
-            user_id=entry.user_id,
-            client_id=entry.client_id,
-            resource=validated_resource,
-            scopes=entry.scopes,
-            now_ts=now,
-        )
-        return {
-            "access_token": token,
-            "refresh_token": refresh_token,
-            "token_type": "Bearer",
-            "expires_in": self.token_ttl_s,
-            "scope": " ".join(entry.scopes),
-            "resource": validated_resource,
-        }
+            return self._issue_token_pair(
+                user_id=entry.user_id, client_id=entry.client_id, resource=validated_resource, scopes=entry.scopes, now=now,
+                app_name=entry.app_name, return_host=urlparse(entry.redirect_uri).hostname or "",
+            )
 
     def issue_access_token(
         self,
@@ -1477,6 +1413,8 @@ class UnifiedAuthService:
         scopes: Sequence[str] | None = None,
         ttl_s: int | None = None,
         now_ts: int | None = None,
+        client_id: str = "",
+        connection: str = "",
     ) -> str:
         """Issue an HS256 JWT bound to issuer and RFC 8707 resource audience."""
         canonical_id = self._resolve_canonical_user_id(user_id)
@@ -1498,6 +1436,8 @@ class UnifiedAuthService:
             "iat": now,
             "exp": now + lifetime,
             "jti": secrets.token_hex(12),
+            **({"client_id": client_id} if client_id else {}),
+            **({"connection": connection} if connection else {}),
         }
         signing_input = (
             f"{_b64url_encode(json.dumps(header, separators=(',', ':')).encode('utf-8'))}."
@@ -1564,8 +1504,16 @@ class UnifiedAuthService:
             )
 
         canonical_user_id = self._resolve_canonical_user_id(sub)
+        if self.store.get_user(canonical_user_id) is None:
+            raise AuthError("The account was deleted", code="invalid_token", status_code=401)
         if sub.startswith("anon_") and sub != canonical_user_id:
             raise AuthError("Guest session has ended", code="invalid_token", status_code=401)
+        client_id, connection = str(payload.get("client_id") or ""), str(payload.get("connection") or "")
+        if client_id and not (
+            self._grants.is_connected(connection) if connection
+            else self._grants.is_connected_since_before_naming(self._every_user_id(canonical_user_id), client_id)
+        ):
+            raise AuthError("The app was disconnected", code="invalid_token", status_code=401)
         return TokenClaims(
             user_id=canonical_user_id,
             issuer=iss,
@@ -1575,7 +1523,15 @@ class UnifiedAuthService:
             issued_at=iat,
             expires_at=exp,
             jti=str(payload.get("jti") or ""),
+            client_id=client_id,
+            connection=connection,
         )
+
+
+def refuse_app_token(claims: TokenClaims) -> None:
+    """An app was allowed to use trips, not to change who can sign in. Call before any account operation."""
+    if claims.client_id:
+        raise AuthError("Sign in on the website to change the account", code="account_session_required", status_code=403)
 
 
 def extract_bearer_token(request: Request) -> str | None:

@@ -106,8 +106,8 @@ class FakeCursor:
         self.sql = sql
 
     def fetchone(self):
-        if "pg_current_wal_insert_lsn" in self.sql:
-            return ("0/20",)
+        if "pg_current_snapshot" in self.sql:
+            return ("20:20:",)
         if "pg_database_size" in self.sql:
             return (0,)
         if self.sql.startswith("SELECT count(*), COALESCE"):
@@ -229,6 +229,9 @@ def test_postgres_where_latest_replace_and_transaction_state_machine():
     latest_sql, _ = log[-1]
     assert "payload->>'first_text' IS NOT NULL" in latest_sql
     assert "ORDER BY payload->>'created_at' DESC NULLS LAST, seq DESC LIMIT 1" in latest_sql
+
+    store.highest("versions", "alice", "number")
+    assert "ORDER BY (payload->>'number')::numeric DESC NULLS LAST LIMIT 1" in log[-1][0]
 
     log.clear()
     with store.attempt():

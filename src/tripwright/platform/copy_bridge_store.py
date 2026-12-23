@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -98,6 +99,8 @@ class CopyBridgeStorePort(Protocol):
         self, user_id: str, trip_id: str | None = None, *, status: ReviewStatus | None = None,
     ) -> list[ReviewedImportRecord]: ...
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int: ...
+    def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int: ...
+    def erase(self, user_id: str, trip_id: str | None = None, *, until: str = "9999") -> None: ...
     def close(self) -> None: ...
 
 
@@ -154,12 +157,25 @@ class InMemoryCopyBridgeStore:
             ]
 
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int:
+        return self._change(lambda row: row.user_id == from_user_id, user_id=to_user_id)
+
+    def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int:
+        return self._change(lambda row: (row.user_id, row.trip_id) == (user_id, trip_id), trip_id=new_trip_id)
+
+    def erase(self, user_id: str, trip_id: str | None = None, *, until: str = "9999") -> None:
+        with self._lock:
+            for records in (self._pending, self._history):
+                for key, row in list(records.items()):
+                    if row.user_id == user_id and trip_id in (None, row.trip_id) and row.created_at <= until:
+                        del records[key]
+
+    def _change(self, chosen: Callable[[PendingImportRecord], bool], **fields: str) -> int:
         with self._lock:
             moved = 0
             for records in (self._pending, self._history):
                 for key, row in records.items():
-                    if row.user_id == from_user_id:
-                        records[key] = replace(row, user_id=to_user_id)
+                    if chosen(row):
+                        records[key] = replace(row, **fields)
                         moved += 1
             return moved
 
@@ -207,6 +223,7 @@ class _SqlCopyBridgeStore:
         try:
             if not self._postgres:
                 self._execute("PRAGMA journal_mode=WAL")
+                self._execute("PRAGMA secure_delete=ON")
             self._execute(_TABLE)
             self._execute(_INDEX)
         except Exception:
@@ -284,6 +301,18 @@ class _SqlCopyBridgeStore:
 
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int:
         return self._execute("UPDATE copy_bridge_imports SET user_id = ? WHERE user_id = ?", (to_user_id, from_user_id))
+
+    def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int:
+        return self._execute("UPDATE copy_bridge_imports SET trip_id = ? WHERE user_id = ? AND trip_id = ?", (new_trip_id, user_id, trip_id))
+
+    def erase(self, user_id: str, trip_id: str | None = None, *, until: str = "9999") -> None:
+        """Remove one person's replies, or those of one trip. ``until`` spares a later trip of the same name."""
+        sql, args = "DELETE FROM copy_bridge_imports WHERE user_id = ? AND created_at <= ?", (user_id, until)
+        if trip_id is not None:
+            sql, args = sql + " AND trip_id = ?", (*args, trip_id)
+        self._execute(sql, args)
+        if not self._postgres:
+            self._execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 class SqliteCopyBridgeStore(_SqlCopyBridgeStore):

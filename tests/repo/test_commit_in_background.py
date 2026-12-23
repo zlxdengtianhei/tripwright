@@ -16,7 +16,6 @@ def test_commit_returns_before_git_and_the_background_loop_pushes_it(tmp_path):
     store = Store(repository.state_path)
     service = Tripwright(store, repository=repository)  # the default commit_wait, as the server runs it
     service.committer.batch_seconds = 0.2
-    service.committer.start()
     try:
         turn = service.turn("local", "Create the fictional trip.", "seed")
         draft = service.propose("local", ctx_id=turn["ctx_id"], base_version=turn["base_version"], plan=plan(), idempotency_key="seed")
@@ -26,6 +25,7 @@ def test_commit_returns_before_git_and_the_background_loop_pushes_it(tmp_path):
         assert version["accepted"] and version["number"] == 1 and took < 1.0, took
         assert version["write"]["state"] in ("received", "pending_sync")  # not waited for
         assert service.state("local")["number"] == 1  # the plan is saved: the next read already has it
+        service.committer.start()  # only now, so that a fast loop cannot be done before the line above looks
         deadline = time.monotonic() + 20
         while service.state("local", view="sync")["unsynced"] and time.monotonic() < deadline:
             time.sleep(0.1)

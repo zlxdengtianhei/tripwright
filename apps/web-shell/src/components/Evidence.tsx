@@ -35,9 +35,10 @@ export function PriceChip({ info, evidence }: { info: PriceInfo | null; evidence
   const ev = info.evidenceId ? evidence[info.evidenceId] : undefined
   let badge: React.ReactNode = null
   if (ev) {
+    const needsReview = ev.stale || ev.counts_as_checked === false
     badge = (
       <>
-        <span className={ev.stale ? 'badge stale' : 'badge verified'}>{ev.stale ? t('待复核', 'Stale') : t('已核', 'Verified')}</span>
+        <span className={needsReview ? 'badge stale' : 'badge verified'}>{needsReview ? t('待复核', 'Stale') : t('已核', 'Verified')}</span>
         <button type="button" className="ev-btn" onClick={() => setDrawer(ev)}>{t('出处', 'Source')}</button>
       </>
     )

@@ -189,7 +189,7 @@ def test_valkey_atomic_scripts_and_redacted_health(monkeypatch):
 def test_public_pages_and_passcode(client):
     landing = client.get("/")
     assert not scan_text(landing.text, Policy(blocks=PUBLIC_BLOCKS))
-    assert "TripWright Cloud" in landing.text and "<script" not in landing.text
+    assert "TripWright" in landing.text
     for slug in (TRIP_ID, "vienna-bouldering", "evidence-graph", "passcode-demo"):
         assert f'href="/t/{slug}"' in landing.text
     budget = client.get("/t/" + TRIP_ID)
@@ -198,11 +198,12 @@ def test_public_pages_and_passcode(client):
     for marker in ("Stuhleck", "Semmering", "市区抱石", "localStorage", "data-reset-all", "未核估算"):
         assert marker in budget.text
     assert "eval(" not in budget.text
-    scripts = re.findall(r"<script>(.*?)</script>", budget.text, re.S)
-    assert scripts
-    for script in scripts:
-        digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-        assert "sha256-" + digest in budget.headers["Content-Security-Policy"]
+    for page in (landing, budget):
+        scripts = re.findall(r"<script>(.*?)</script>", page.text, re.S)
+        assert scripts
+        for script in scripts:
+            digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+            assert "sha256-" + digest in page.headers["Content-Security-Policy"]
     gym = client.get("/t/vienna-bouldering").text
     assert all(name in gym for name in ("Boulderbar Nord", "Blockfabrik Süd", "Kletterhalle West"))
     graph = client.get("/t/evidence-graph").text

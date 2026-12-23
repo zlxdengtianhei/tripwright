@@ -49,6 +49,10 @@ No variable is required by the three Docker commands in SETUP. Set a variable on
 
 The image starts as root so its entrypoint can give a named or platform volume to UID 10001, then drops privileges. `/data` already belongs to 10001 in the image, so a deployment that starts with `user: "10001:10001"` and other hardening options needs no manual ownership step.
 
+## A site where people sign in
+
+The settings above run a personal service opened by one secret address. To run a site where each visitor signs in with GitHub or Google and connects AI apps through OAuth, see [ACCOUNTS.md](ACCOUNTS.md).
+
 ## Who can connect
 
 Only the complete `/mcp/<key>` address opens MCP. Missing and wrong keys both return 404. Host headers are not compared with `TRIPWRIGHT_PUBLIC_URL`, so localhost and tunnel addresses work together. The key never appears in `/healthz`, `/readyz` or the service log; `tripwright address` is the command that deliberately prints it.
