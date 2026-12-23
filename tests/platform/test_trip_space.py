@@ -481,6 +481,13 @@ def test_a_refusal_of_the_engine_is_a_sentence_and_changes_nothing(site):
 # --- all of it with the official MCP client --------------------------------------------------------------------------
 
 
+def test_a_request_larger_than_the_transport_takes_is_refused_before_it_is_read(site):
+    ann = Traveler(site, "ann")
+    answer = ann.rpc("tools/call", {"name": "turn", "arguments": {"text": "x" * 1024 * 1024}})
+    assert (answer.status_code, answer.json()) == (413, {"error": "request_too_large"})
+    assert ann.trips() == {}
+
+
 def test_a_new_account_plans_two_trips_by_talking_and_finds_them_after_a_restart(tmp_path, monkeypatch):
     vendor, port = FakeVendor(), free_port()
     text = "I am allergic to peanuts"

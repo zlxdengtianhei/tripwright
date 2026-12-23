@@ -31,6 +31,7 @@ from tripwright.platform.trip_index import FIRST_TRIP, TRIP_ID, NameTaken, TripR
 from tripwright.platform.usage import AI_APP, UsageLog
 
 READ_ONLY_TOOLS = ("state", "explain")
+MAX_BODY = 1024 * 1024
 SESSION_HEADER = "mcp-session-id"
 # Which stored records an argument's ID may name.
 HANDED_OUT = {"ctx_id": ("contexts",), "draft_id": ("drafts",), "job_id": ("jobs", "contexts")}
@@ -45,6 +46,16 @@ def _read(body: bytes) -> tuple[str, dict[str, Any]]:
     if not isinstance(rpc, dict):
         return "", {}
     return str(rpc.get("method")), _object(rpc.get("params"))
+
+
+async def _body(request: Request) -> bytes | None:
+    """The request's body, or None once it is larger than the transport takes: this app reads it first."""
+    body = bytearray()
+    async for part in request.stream():
+        body += part
+        if len(body) > MAX_BODY:
+            return None
+    return bytes(body)
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -113,7 +124,7 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
     transport = create_server(service, local_user=None, manage_jobs=False).streamable_http_app(
         stateless_http=True,
         json_response=True,
-        max_request_body_size=1024 * 1024,
+        max_request_body_size=MAX_BODY,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     trip_of_call = TripOfCall(service)
@@ -138,7 +149,9 @@ def create_trip_mcp_app(service: TravelerTrips, oauth_login: OAuthLoginService, 
                                        status_code=404, headers=private_headers())
                 return await refused(scope, receive, send)
 
-            body, sent = await request.body(), False
+            body, sent = await _body(request), False
+            if body is None:
+                return await JSONResponse({"error": "request_too_large"}, 413, headers=private_headers())(scope, receive, send)
             method, params = _read(body)
 
             async def replay_receive():
