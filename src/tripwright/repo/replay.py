@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from tripwright import canvases
 from tripwright.jobs import Jobs
 from tripwright.ledger import Ledger
 from tripwright.repo import rebase
@@ -30,15 +31,14 @@ def replay(service, scratch, owner: str, op: dict) -> dict | None:
     if op["kind"] == "turn":
         return _turn(scratch, owner, data)
     if op["kind"] == "job":
-        present = {record["id"] for record in scratch.all("evidence", owner)}
         with scratch.transaction():
-            for record in data.get("evidence", []):
-                if record["id"] not in present:
-                    scratch.put("evidence", owner, record, insert=True)
-            asked = {record["id"] for record in scratch.all("undecided", owner)}
-            for record in data.get("undecided", []):  # a conflict question (decide.py) travels like evidence
-                if record["id"] not in asked:
-                    scratch.put("undecided", owner, record, insert=True)
+            # a conflict question (decide.py) and pages that had no file yet (Committer._file_pages) travel like evidence
+            for table in ("evidence", "undecided"):
+                present = {record["id"] for record in scratch.all(table, owner)}
+                for record in data.get(table, []):
+                    if record["id"] not in present:
+                        scratch.put(table, owner, record, insert=True)
+            canvases.add(scratch, owner, data.get("canvases", []))
         return None
     if op["kind"] == "commit":
         return _commit(scratch, owner, op, data)

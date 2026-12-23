@@ -10,12 +10,14 @@ never wait for it.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import threading
 import time
 from datetime import datetime, timezone
 
+from tripwright import canvases
 from tripwright.repo import index, layout
 from tripwright.repo.files import view_repo
 from tripwright.repo.git import GitError
@@ -97,6 +99,7 @@ class Committer:
         with self.lock:
             head = self.repo.git.rev("HEAD")
             record = self.head_record()
+            self._file_pages(record)
             if record is not None and record.get("commit") == head:
                 return dict(rebuilt=False, problems=[], adopted=self.service.adopt_manual_edits())
             with self.store.transaction():
@@ -118,6 +121,25 @@ class Committer:
             return dict(rebuilt=True, problems=generation["problems"], manual_plan=generation["manual_plan"] is not None,
                         replayed=[op["id"] for op in outcome["replayed"]], conflicts=[op["id"] for op, _ in outcome["conflicts"]],
                         adopted=adopted)
+
+    def _file_pages(self, record: dict | None):
+        """Pages an older service kept only in this database become a write of their own, so they reach the repository
+        and no rebuild of the index loses them. Pages of a write still in the outbox are that write's to bring."""
+        rows = canvases.history(self.store.all(canvases.TABLE, self.owner)) if record else []
+        base = self.repo.git.rev(record["commit"]) if rows else None
+        if base is None:
+            return
+        carried = {op.get("version_id") for op in self.outbox.open(self.owner)}
+        coming = {version["number"] for version in self.store.all("versions", self.owner) if version["id"] in carried}
+        listed = set(self.repo.git.run("ls-tree", "-r", "-z", "--name-only", base, "--", layout.TRIPS).split("\0"))
+        folders = {path.split("/")[1] for path in listed if path}
+        missing = [row for row in rows if canvases.page_of(row)[0] in folders and not listed.issuperset(layout.page_files([row]))
+                   and not (canvases.page_of(row)[0] == record.get("trip") and row["version_id"] in coming)]
+        if missing:
+            key = "pages:" + hashlib.sha256("".join(row["id"] for row in missing).encode()).hexdigest()[:12]
+            with self.store.transaction():
+                self.outbox.add(self.owner, kind="job", tool="job", key=key, records=[row["id"] for row in missing],
+                                replay=dict(canvases=missing))
 
     def _replayed(self, tables: dict, ops: list[dict], head: str) -> dict:
         """One generation: `tables` plus the operations replayed on it, built beside the live index."""
@@ -370,7 +392,9 @@ class Committer:
             trip = (self.head_record() or {}).get("trip")
         # Replay continues the trip this index follows, even if the other writer's configuration names another one.
         generation = self.repo.load(canonical, trip=trip)
-        outcome = self._replayed(generation["tables"], ops, canonical)
+        with self.store.transaction():
+            pages = index.kept_pages(self.store.all(canvases.TABLE, self.owner), generation["tables"][canvases.TABLE], generation["problems"])
+        outcome = self._replayed(dict(generation["tables"], canvases=pages), ops, canonical)
         previous_head = self.repo.git.rev("HEAD")
         try:
             self.repo.git.run("reset", "-q", "--keep", canonical)

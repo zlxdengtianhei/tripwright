@@ -8,6 +8,7 @@ trip and message, so later status changes on this trip never rewrite the profile
 """
 from __future__ import annotations
 
+from tripwright import canvases
 from tripwright.ledger import Ledger
 from tripwright.repo import index, layout
 from tripwright.storage import Store, now
@@ -43,7 +44,9 @@ def switch(service, owner: str, trip: str) -> dict:
     exists = f"{layout.trip_folder(trip)}/trip.yaml" in working
     generation = repository.load("HEAD", trip=trip) if exists else None
     tables = generation["tables"] if generation else {name: [] for name in index.TRIP_TABLES}
-    tables = dict(tables, profiles=service.store.all("profiles", owner))
+    held = service.store.all(canvases.TABLE, owner)
+    pages, problems = layout.page_rows(working)
+    tables = dict(tables, profiles=service.store.all("profiles", owner), canvases=index.kept_pages(held, pages, problems))
     service.store.replace(owner, tables)
     head = service.committer.head_record() or {}
     service.committer.set_head(head.get("commit") or repository.git.rev("HEAD"), trip=trip)

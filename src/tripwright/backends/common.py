@@ -57,7 +57,7 @@ def import_owner(store, owner: str, source: str | Path, table_names) -> None:
         path = source / "ledger" / f"{table}.jsonl"
         if path.exists():
             snapshot[table] = [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
-        elif table in CORE_TABLES:
+        elif table in CORE_TABLES and table != "canvases":  # a plain export had no pages once
             snapshot[table] = [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
         else:
             snapshot[table] = []
