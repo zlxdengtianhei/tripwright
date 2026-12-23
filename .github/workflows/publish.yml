@@ -10,9 +10,12 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.12"  # the runner's own Python changes with its image
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.1.0
+      - run: uv python install "$UV_PYTHON"
       - name: Every version must be the tag's version
         run: python3 scripts/check_version.py "$GITHUB_REF_NAME"
       - run: uv build --sdist --wheel --out-dir dist
@@ -25,7 +28,7 @@ jobs:
           fi
       - name: Install the wheel in a clean environment and run it
         run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/venv"
+          uv venv "$RUNNER_TEMP/venv"
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl
           cd "$RUNNER_TEMP" && venv/bin/tripwright demo > /dev/null
       - uses: actions/upload-artifact@v7

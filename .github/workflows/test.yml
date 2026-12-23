@@ -19,8 +19,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - run: uv python install "$UV_PYTHON"
       - run: uv sync --extra dev
       - run: uv run pytest -q
+
+  package:  # what publish.yml does with a tag, short of publishing
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install "$UV_PYTHON"
+      - run: uv build --sdist --wheel --out-dir dist
+      - run: uvx twine check --strict dist/*
+      - name: Install the wheel in a clean environment and run it
+        run: |
+          uv venv "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl
+          cd "$RUNNER_TEMP" && venv/bin/tripwright demo > /dev/null
 
   mcp-l1:
     runs-on: ubuntu-latest
