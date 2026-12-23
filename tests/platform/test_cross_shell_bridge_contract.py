@@ -147,7 +147,7 @@ def test_web_shell_live_copy_bridge_contract(live_cloud_server: str):
           const url = typeof input === 'string' && input.startsWith('/') ? BASE + input : input
           return realFetch(url, init)
         }
-        globalThis.window = new EventTarget()
+        globalThis.window = Object.assign(new EventTarget(), { location: { search: '' } })
 
         const server = await createServer({
           root: process.cwd(),

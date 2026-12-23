@@ -736,6 +736,7 @@ class UnifiedAuthService:
         self.token_ttl_s = token_ttl_s
         self.link_code_ttl_s = link_code_ttl_s
         self._merge_hooks: list[Callable[[str, str], int]] = list(merge_hooks)
+        self._merge_lock = threading.RLock()
         self._clock = clock or time.time
         self._auth_codes_lock = threading.RLock()
         self._auth_codes: dict[str, _PendingAuthCode] = {}
@@ -953,6 +954,10 @@ class UnifiedAuthService:
     merge_anonymous_user = merge_anonymous
 
     def _merge_users(self, source_user_id: str, target_user_id: str, *, allow_non_anonymous: bool) -> MergeResult:
+        with self._merge_lock:
+            return self._merge_two(source_user_id, target_user_id, allow_non_anonymous=allow_non_anonymous)
+
+    def _merge_two(self, source_user_id: str, target_user_id: str, *, allow_non_anonymous: bool) -> MergeResult:
         canonical_target = self._resolve_canonical_user_id(target_user_id)
         if self.store.get_user(canonical_target) is None:
             raise AuthError("Target user not found", code="user_not_found", status_code=404)
@@ -998,6 +1003,8 @@ class UnifiedAuthService:
                     status_code=400,
                 )
 
+        # What the account owns moves before the merge is on record: if that fails, the same merge can be done again.
+        migrated_resources = sum(int(hook(source_user_id, canonical_target) or 0) for hook in self._merge_hooks)
         recorded = self.store.record_merge(source_user_id, canonical_target, _utc_now(self._clock()))
         if not recorded:
             return MergeResult(
@@ -1010,7 +1017,6 @@ class UnifiedAuthService:
             )
 
         migrated_identities = self.store.reassign_identities(source_user_id, canonical_target)
-        migrated_resources = sum(int(hook(source_user_id, canonical_target) or 0) for hook in self._merge_hooks)
         return MergeResult(
             source_user_id=source_user_id,
             target_user_id=canonical_target,

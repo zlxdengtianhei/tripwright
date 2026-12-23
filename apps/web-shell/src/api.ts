@@ -128,8 +128,14 @@ type CatalogReply = { canvases?: typeof demoCanvases; trip_meta?: TripMeta; sign
 
 let cookieAccount = false
 
+/** The trip in this page's own address. Opening it changes nothing on the server, so every request names it. */
+function ofThisTrip(path: string): string {
+  const trip = new URLSearchParams(window.location.search).get('trip')
+  return trip ? `${path}?trip=${encodeURIComponent(trip)}` : path
+}
+
 export async function loadCanvases(): Promise<Catalog> {
-  const res = await requestJson<typeof demoCanvases | CatalogReply>('/api/v1/canvases', undefined, await canvasSession())
+  const res = await requestJson<typeof demoCanvases | CatalogReply>(ofThisTrip('/api/v1/canvases'), undefined, await canvasSession())
   const reply = Array.isArray(res.data) ? { canvases: res.data } as CatalogReply : res.data
   const list = reply?.canvases
   cookieAccount = res.ok && reply?.signed_in === true
@@ -143,7 +149,7 @@ export async function loadCanvases(): Promise<Catalog> {
 }
 
 export async function loadCanvas(slug: string): Promise<ApiResult<Record<string, unknown> | null>> {
-  const res = await requestJson<Record<string, unknown>>(`/api/v1/canvases/${encodeURIComponent(slug)}`, undefined, await canvasSession())
+  const res = await requestJson<Record<string, unknown>>(ofThisTrip(`/api/v1/canvases/${encodeURIComponent(slug)}`), undefined, await canvasSession())
   if (res.ok && res.data && typeof res.data === 'object') {
     const inner = res.data.render_ir
     const ir = inner && typeof inner === 'object' ? (inner as Record<string, unknown>) : res.data
@@ -179,6 +185,14 @@ export interface BridgePending {
   items: BridgeItem[]
   status: 'pending_review' | 'blocked_privacy'
   warnings: string[]
+}
+
+/** What approving a reply did to the trip. Without it the site is a read-only preview and nothing changed. */
+export interface BridgeApplied {
+  version: number | null
+  saved: number
+  /** Suggestions that move the itinerary: kept as requests, not carried out. */
+  left_to_plan: { summary: string; day: string | null }[]
 }
 
 const REPLY_BEGIN = '---TRIPWRIGHT-REPLY-BEGIN---'
@@ -399,12 +413,12 @@ export async function bridgePending(tripId?: string): Promise<ApiResult<BridgePe
   return { data: mapped, source: 'live', status: res.status }
 }
 
-export async function bridgeReview(id: string, action: 'accept' | 'reject', tripId?: string): Promise<ApiResult<{ reviewed: string; action: string } | null>> {
+export async function bridgeReview(id: string, action: 'accept' | 'reject', tripId?: string): Promise<ApiResult<{ reviewed: string; action: string; applied: BridgeApplied | null } | null>> {
   const res = await bridgeRequest(`pending/${encodeURIComponent(id)}/review`, {
     decision: action === 'accept' ? 'approve' : 'reject',
   }, tripId)
   if (!res.ok || privacyBlocked(res) || (res.data?.import_id ?? res.data?.reviewed) !== id) return failure(res, null)
-  return { data: { reviewed: id, action }, source: 'live', status: res.status }
+  return { data: { reviewed: id, action, applied: (res.data?.applied as BridgeApplied | null | undefined) ?? null }, source: 'live', status: res.status }
 }
 
 export const apiSourceLabels = bi('实时云端 API', 'Live cloud API')

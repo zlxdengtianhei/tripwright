@@ -27,7 +27,7 @@ Keep progress notes, tools, files and saving out of the answer.
 
 - 首行按核查状态答所问，第二行写“按现在 HH:MM 算”（取 `turn.now`，没有先跑 date）与必要假设；不编“几点查”。不写证据号、字段名或工具状态。
 - 语言风格：像熟悉路况的同行人直接说怎么走，中文自然、不用翻译腔，不写“好的/为您查询/正在整理”等套话与工作注记。首句先给能照着走的动作（坐、换、买、搜、几点出门），条件和截止写在动作前；聊天回复不用 Markdown 表格，地名单独一行原文、下一行中文名与链接。时刻写 24 小时制 HH:MM 与时区（存档标“存档写 X，还没核”，实况标读数时刻）；价格不估，必附“（币种 金额，来源，YYYY-MM-DD HH:MM 时区 查，链接）”。提醒只摆现价、截止与推荐默认，末句写“不改不用回”，不用“尽快、赶紧、抓紧、别忘了、以免涨价”等催促词。
-- 每条旅行消息先发第一段（1—5 行，按 `points` 逐件答，正文最多 8 行；第一段只照 `turn` 回包已有材料直出，推演与深查留给第二段；两段标题不并一条，未核标“存档，没核”），再走 0/1/2 三档与统一次序：首段先答 → 后台取证 → `propose` → 核对员 → `commit` → 第二段（首段前绝不派子代理、不猜班次店名；无后台超约 90 秒只发 1 行进度；详见 `references/twostage.md`）。
+- 每条旅行消息先发第一段（1—5 行，按 `points` 逐件答，正文最多 8 行；第一段只照 `turn` 回包已有材料直出，推演与深查留给第二段；两段标题不并一条，未核标“存档，没核”），再走 0/1/2 三档与统一次序：首段先答 → 后台取证 → `propose` → 核对员 → `commit` → 第二段（首段前不查、不等子代理，不猜班次店名；无后台超约 90 秒只发 1 行进度；详见 `references/twostage.md`）。
 - 第二段用服务给的 `second_part_title`，首句先写“和第一段不同”（没第一段写“和刚才那条短消息不同”）或“和上面一样，已核”；子代理报告无论是什么语言，主会话一律用用户的语言答复。0/1 档正文最多 12 行，2 档整条路线不限行数（开头 2—3 行重定位摘要并交齐 5 要素）；问最晚、末班照抄 `latest_departure` 的 `first_line`。“## 完整安排”从现在到最后硬节点逐行写。
 - 交通照抄本问 `sentences`，保留每程、换乘、站名、时刻和范围；不拼“首程线路 → 终点”。空结果或 `fallback: null` 不等于没车。窗口外、缺覆盖或换季照抄 `window.text`、`coverage`；“唯一、最后、最晚”只用有覆盖支持的原句。交通段照 `note` 说一次“按时刻表，不是实时”；票照 `tickets`（存的票）说；实时程标记保留。
 - 问最晚、末班：`latest_departure` 只给 `origin`、`destination`；有期限才另给 `by`（到达）、`board_at`（赶某班，`destination` 填上车站）或 `anchor_id` 之一。主选、后备、`later`、`candidates`（含 `via_station`）按原句用途给；后备要比主选晚开。没查的走法写“这次只查了 X”。起终点用地点编号或存的名字，不用街道地址。工具里的说法不进回答：余量写“你计划留的余量”，截止写“柜台 HH:MM 关”。
@@ -128,7 +128,7 @@ Only use those website steps if the tool or a read page supplies them. No inquir
 
 Without the TripWright tools, step 1 runs `uvx --from ./tools/<wheel> tripwright --repo . first-part --text <message> --points <JSON>`.
 - Step 1: put what the message states in `record` (`source.event: "this"`, `true_from` an ISO time with offset, never "this"; see `references/records.md`). Pass `speaker` only when known from state (a person ID or name, never "user"/"我"; omit otherwise). Subagents never call `turn`. Dispatch whom `flow.dispatch` names; a file screenshot is `turn(text=<transcription>, nature="screenshot_extraction", record=...)`, then propose on the same `ctx_id`, `base_version`.
-- Step 3: slice background `tripwright-researcher` by tier (`references/twostage.md`; `focus: fares` only when `flow.dispatch` names it; pass stored place IDs/names, never addresses; reports enter via `turn(..., from_user=false)`). Dispatch `tripwright-verifier` (`draft_id`, `job_id`, `ctx_id`) when `propose` names it and wait for its verdict before `commit`. Write nothing on the first of multiple reports; close every unchecked item in part 2.
+- Step 3: slice background `tripwright-researcher` by tier (`references/twostage.md`; `focus: fares` only when `flow.dispatch` names it; pass stored place IDs/names, never addresses; reports come back through `result(second_part.job_id)`, not `turn`). Dispatch `tripwright-verifier` (`draft_id`, `job_id`, `ctx_id`) when `propose` names it and wait for its verdict before `commit`. Write nothing on the first of multiple reports; close every unchecked item in part 2.
 - Step 6: you alone call `commit`, after reading reports; do not wait for repo/page. Never tell the user write states; report `write.blocked` by its `hint`, conflict `user_line` first, and with `storage.kind: local` remind to back up the data directory (`references/records.md`).
 <!-- /only -->
 
@@ -146,7 +146,7 @@ Read this from `SKILL.md` when the user's own preferences compete, before `propo
 
 Each collection takes an array. Use `subject: [person_id|"*"]` and `source: {event}` (`"this"` for this message, optional `nature` and `basis` except as noted below). None of these entries or their sources accepts `quote`.
 - `facts` — key, value, text, subject, true_from, invalidated_by, source.
-- `pending_checks` — question, due_at, responsible, subject, source, consequence, alternative. Use `question` in place of `text`.
+- `pending_checks` — one sentence each: what is still open (“shuttle times on Sunday”). The service adds responsible, due_at, subject, source, consequence and alternative. An object {question, …} only to set recheck_on, deadline, resolver, urgency, cost_of_delay or default_choice.
 - `decisions` — question, options (nonempty array), choice, decided_by (`"user"` or `"agent"`), subject, source (set `source.basis: "user_explicit"` when `decided_by` is `"user"`). Omit `key`. Send via `propose`, never `turn.record`.
 
 Give `true_from` and `due_at` an ISO time with offset (`YYYY-MM-DDTHH:MM:SS+HH:MM`). Omit `turn.speaker` unless state identifies the person. Never send `"user"` or `"我"` as the speaker.
@@ -273,9 +273,11 @@ Read this from `SKILL.md` before dispatching researchers on tier 1/2, phrasing a
 | Tier | Trigger | Part 1 limit & zero-archive rule | Researchers (`background: true`) | Part 2 |
 |---|---|---|---|---|
 | **Tier 0** | Stored verified plan or 1 quick ≤15 s fact answers it | ≤30 s, single complete message | None | None |
-| **Tier 1** | 1–2 venues or 1 leg, 2–4 lookups | ≤45 s; zero-archive allows ≤{{policy.ZERO_ARCHIVE_MAX_LOOKUPS}} lookup ≤{{policy.ZERO_ARCHIVE_LOOKUP_SECONDS}} s (`query` or `WebSearch`), stop if no clear number | 1–2 slices, {{policy.TIER1_BG_RANGE_ZH}} each | ≤12 body lines, differences first |
-| **Tier 2** | Whole route contract, ≥2 must-go places, or multi-option cost compare | ≤60 s; zero-archive allows ≤{{policy.ZERO_ARCHIVE_MAX_LOOKUPS}} lookup ≤{{policy.ZERO_ARCHIVE_LOOKUP_SECONDS}} s; list 4–5 check items + ETA ({{policy.TIER2_BG_RANGE_ZH}}), never guess schedules/shops, **never dispatch subagents before part 1**, then end turn | 2–4 slices by place/leg, {{policy.TIER2_BG_RANGE_ZH}} (hard stop {{policy.TIER2_BG_HARD_STOP_SECONDS}} s) | No 12-line cap; 2–3-line reorientation + differences + full 5 elements |
+| **Tier 1** | 1–2 venues or 1 leg, 2–4 lookups | ≤45 s; zero-archive allows ≤{{policy.ZERO_ARCHIVE_MAX_LOOKUPS}} lookup ≤{{policy.ZERO_ARCHIVE_LOOKUP_SECONDS}} s (`query` or `WebSearch`), stop if no clear number | 1, {{policy.TIER1_BG_RANGE_ZH}} | ≤12 body lines, differences first |
+| **Tier 2** | Whole route contract, ≥2 must-go places, or multi-option cost compare | ≤60 s; zero-archive allows ≤{{policy.ZERO_ARCHIVE_MAX_LOOKUPS}} lookup ≤{{policy.ZERO_ARCHIVE_LOOKUP_SECONDS}} s; list 4–5 check items + ETA ({{policy.TIER2_BG_RANGE_ZH}}), never guess schedules/shops, then end the reply | 1–2, split by place/leg, {{policy.TIER2_BG_RANGE_ZH}} (hard stop {{policy.TIER2_BG_HARD_STOP_SECONDS}} s) | No 12-line cap; 2–3-line reorientation + differences + full 5 elements |
 
+- **Part 1 is the reply's last text:** a host shows the user nothing until a reply ends, so hand `second_part.brief` to one background researcher and end the reply with part 1. `result(second_part.job_id)` gives the lookups (the researcher reads it, or you without background agents); once the report wakes you the same call gives `must_include` (the checked sentences with source) and `not_read` (with reason), both carried by part 2.
+- **One researcher:** each report wakes the main agent and invites a filler line, and a researcher runs its own searches at once. A second one only for a route contract besides several venues.
 - **Fixed order:** First part answers → background researchers gather evidence → `propose` (service auto-binds/self-fetches official hours & prices) → `tripwright-verifier` if multi-leg plan changed → `commit` → second part (`## 核过之后`).
 - **No background subagents (B-class host):** Stay in one turn; if lookups exceed ~90 s, send at most 1 progress line naming completed sub-items and ETA — never filler notes.
 

@@ -137,21 +137,31 @@ def catalog(repository, *, current_trip: str | None = None, current_plan: dict |
             id=current_trip, title=None, start=None, end=None, areas=[], current=True
         )
         if current_plan and (current_plan.get("id") in (None, current_trip)):
-            days = [str(day["date"]) for day in current_plan.get("days") or [] if isinstance(day, dict) and day.get("date")]
-            existing = dict(
-                id=current_trip,
-                title=current_plan.get("title"),
-                start=str(current_plan["start"]) if current_plan.get("start") else (days[0] if days else None),
-                end=str(current_plan["end"]) if current_plan.get("end") else (days[-1] if days else None),
-                areas=list(current_plan.get("areas") or []),
-                current=True,
-            )
+            existing = entry(current_trip, current_plan, current=True)
         else:
             existing = dict(existing, current=True)
         entries[current_trip] = existing
-    for trip_id, entry in entries.items():
-        entry["current"] = (trip_id == current_trip)
-    return sorted(entries.values(), key=lambda item: (item["start"] or item["id"], item["id"]))
+    for trip_id, listed in entries.items():
+        listed["current"] = (trip_id == current_trip)
+    return in_order(list(entries.values()))
+
+
+def entry(trip_id: str, plan: dict[str, Any] | None, *, current: bool) -> dict[str, Any]:
+    """A trip's line in the catalog, from its plan (or without one yet)."""
+    plan = plan or {}
+    days = [str(day["date"]) for day in plan.get("days") or [] if isinstance(day, dict) and day.get("date")]
+    return dict(
+        id=trip_id,
+        title=plan.get("title"),
+        start=str(plan["start"]) if plan.get("start") else (days[0] if days else None),
+        end=str(plan["end"]) if plan.get("end") else (days[-1] if days else None),
+        areas=list(plan.get("areas") or []),
+        current=current,
+    )
+
+
+def in_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(entries, key=lambda item: (item["start"] or item["id"], item["id"]))
 
 
 def format_list(trips: list[dict[str, Any]], language: str = "zh") -> str:

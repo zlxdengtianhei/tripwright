@@ -1,0 +1,50 @@
+"""A request typed on the website, as a ledger record: how strong it is and whether it outlives the trip, read from its words.
+
+An AI app reads the sentence and fills these in itself. The website has no model at this point, so it goes by plain
+words and leaves the rest at "prefer, for this trip"; the sentence itself is always kept as written.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Any
+
+HEDGE = re.compile(r"最好|尽量|尽可能|希望|优先|if possible|ideally|preferably|would (?:like|love|prefer)|try to", re.I)
+OPTIONAL = re.compile(r"有空(?:的话|就|再)|来得及(?:的话|就|再)|可有可无|顺路(?:的话|就|再)|if (?:there(?:'|’)?s|there is|we have) time|optional", re.I)
+FORBID = re.compile(r"不要|不能|不可以|不许|不得|不去|不吃|不坐|不住|不想|千万别|(?<![特分区级性类])别(?!的|人|处|墅)|禁止|避免|拒绝|"
+                    r"\b(?:never|no|not|don(?:'|’)?t|do not|avoid|can(?:'|’)?t|cannot|must not|without)\b", re.I)
+MUST = re.compile(r"必须|(?<!不)一定|务必|只能|只要|只吃|只住|非.{1,8}不可|得有|要有|过敏|"
+                  r"\b(?:must|always|only|need(?:s)?|has to|have to|required?|allerg\w*)\b", re.I)
+# Said about the person rather than about this trip: the next trip asks whether it still holds.
+LASTING = re.compile(r"以后|每次|一直|从来|从不|向来|过敏|忌口|素食|吃素|清真|轮椅|晕车|晕船|恐高|"
+                     r"\b(?:always|never|every trip|from now on|allerg\w*|vegetarian|vegan|halal|kosher|wheelchair|(?:car|motion|sea)[- ]?sick)\b", re.I)
+
+
+def strength(text: str) -> str:
+    if OPTIONAL.search(text):
+        return "optional"
+    if HEDGE.search(text):
+        return "prefer"
+    if FORBID.search(text):
+        return "forbid"
+    return "must" if MUST.search(text) else "prefer"
+
+
+def recorded(wants: list[str], turn: dict[str, Any], *, day: str | None = None) -> dict[str, Any] | None:
+    """The requests as ledger items quoting the message ``turn`` received, without the ones it already recorded itself."""
+    event_id = (turn.get("receipt") or {}).get("event_id")
+    already = [entry["quote"] for entry in (turn.get("recorded") or {}).get("standing") or []]
+    items = []
+    for want in dict.fromkeys(wants):
+        if any(want in quote or quote in want for quote in already):
+            continue
+        how = strength(want)
+        items.append({
+            "kind": "constraint" if how in ("must", "forbid") else "preference",
+            # The same sentence said twice is one request.
+            "key": f"said:{hashlib.sha256(want.encode('utf-8')).hexdigest()[:12]}",
+            "text": want, "quote": want, "subject": ["*"], "strength": how, "long_term": bool(LASTING.search(want)),
+            "source": {"event": event_id, "basis": "user_explicit"},
+            **({"scope": {"start": day, "end": day}} if day else {}),
+        })
+    return {"items": items} if items and event_id else None

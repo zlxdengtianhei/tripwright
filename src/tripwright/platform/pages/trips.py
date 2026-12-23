@@ -69,8 +69,20 @@ def want_list(say: Say, detail: dict[str, Any], stops: list[Stop]) -> str:
         extra = f'<span class="where">{say("trip.want.met")} {where}</span>' if where else ""
         if usage.get("status") == "traded_off" and usage.get("reason"):
             extra = f'<small>{say("trip.want.traded", reason=usage["reason"])}</small>'
+        if item.get("carried") == "pending":
+            extra = _still_holds(say, detail["trip_id"], str(item["id"]))
         rows.append(f'<li><span>{escape(str(item.get("text") or ""))}</span>{extra}</li>')
     return f'<ul class="wants">{"".join(rows)}</ul>'
+
+
+def _still_holds(say: Say, trip_id: str, item_id: str) -> str:
+    """The question about a request brought from an earlier trip. It applies until the traveler says otherwise."""
+    return (
+        f'<form class="ask" method="post" action="/trips/{escape(trip_id)}/carried"><small>{say("trip.carried")}</small>'
+        f'<input type="hidden" name="item" value="{escape(item_id)}"><span class="views">'
+        f'<button class="btn" name="keep" value="yes">{say("trip.carried.keep")}</button>'
+        f'<button class="btn" name="keep" value="no">{say("trip.carried.leave")}</button></span></form>'
+    )
 
 
 def example_excerpt(frame: Frame) -> str:
@@ -110,7 +122,9 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, aside_befor
     stops = [stop for _, day_stops in days for stop in day_stops]
     span = date_span(str(plan.get("start") or ""), str(plan.get("end") or ""), frame.lang)
     version = int(detail.get("version") or 0)
-    meta = " · ".join(filter(None, [span, _count(say, len(days)), say("trip.version", n=version)]))
+    meta = " · ".join(filter(None, [span, _count(say, len(days)), say("trip.version", n=version)])) if days else say("trip.unsaved")
+    if days and plan.get("timezone") == "UTC":
+        meta += f'<br>{say("trip.zone.unknown")}'
     empty = f'<p class="muted">{say("trip.empty_day")}</p>'
     blocks = "".join(
         f'<article class="day-block" id="{escape(str(day.get("date") or ""))}">{_day_heading(day, frame.lang)}'
@@ -139,6 +153,8 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, values: dict
     say = frame.say
     action = f'<form class="fields" method="post" action="/trips/{escape(detail["trip_id"])}/ai-edit"'
     days = _numbered(detail.get("plan") or {})
+    if not days:
+        return ""
 
     def kept(name: str) -> str:
         return escape(values.get(name, ""))
@@ -196,7 +212,7 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, more_sign_ins
         f'<li><a href="/trips/{escape(trip["trip_id"])}"><b>{escape(str(trip["title"]))}</b><span data-trip-version="V{int(trip.get("version") or 0)}">'
         + " · ".join(filter(None, [
             date_span(str(trip.get("start") or ""), str(trip.get("end") or ""), frame.lang),
-            _count(say, int(trip.get("days_count") or 0)),
+            _count(say, int(trip["days_count"])) if trip.get("days_count") else say("trip.unsaved"),
             escape(", ".join(str(area) for area in trip.get("areas") or [] if area != trip["title"])),
         ])) + "</span></a></li>"
         for trip in trips

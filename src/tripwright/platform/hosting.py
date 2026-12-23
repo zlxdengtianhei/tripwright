@@ -596,11 +596,13 @@ def private_page(content: str, status_code: int = 200) -> HTMLResponse:
     return HTMLResponse(content, status_code, headers={**headers, "Referrer-Policy": "same-origin"})
 
 
-def _ensure_merge_hooks(auth: UnifiedAuthService, registry: ShortLinkRegistry, bridge: CopyBridge) -> None:
+def _ensure_merge_hooks(auth: UnifiedAuthService, registry: ShortLinkRegistry, bridge: CopyBridge, trip_workspace: Any | None) -> None:
     existing = getattr(auth, "_merge_hooks", [])
     if registry.reassign_owner not in existing:
         auth.register_merge_hook(registry.reassign_owner)
-    if bridge.reassign_owner not in existing:
+    if trip_workspace is not None:
+        auth.register_merge_hook(lambda source, target: trip_workspace.join_accounts(source, target, bridge))
+    elif bridge.reassign_owner not in existing:
         auth.register_merge_hook(bridge.reassign_owner)
 
 
@@ -636,7 +638,7 @@ def build_cloud_routes(
     auth_service = auth or UnifiedAuthService(oauth_config=cfg.oauth)
     link_registry = registry or ShortLinkRegistry()
     copy_bridge = bridge or CopyBridge()
-    _ensure_merge_hooks(auth_service, link_registry, copy_bridge)
+    _ensure_merge_hooks(auth_service, link_registry, copy_bridge, trip_workspace)
     if usage is not None:
         auth_service.register_merge_hook(usage.reassign)
 
@@ -762,11 +764,6 @@ def build_cloud_routes(
     async def shell(request):
         """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to
         open first, because Telegram puts who is asking after the ``#``, which never reaches the server."""
-        requested_trip = request.query_params.get("trip")
-        session = oauth_login.browser_session(request) if oauth_login is not None else None
-        if trip_workspace is not None and session is not None and requested_trip:
-            if trip_workspace.index.get(session.user_id, requested_trip) is not None:
-                await run_in_threadpool(trip_workspace.index.set_active, session.user_id, requested_trip)
         base = web_shell_dist.resolve()
         path = (base / request.path_params.get("path", "")).resolve()
         if not path.is_relative_to(base):
@@ -1047,8 +1044,14 @@ def build_cloud_routes(
             return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
         return JSONResponse(result.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
 
+    def _bridge_user(request: Request, scope: str) -> tuple[TokenClaims | None, Response | None]:
+        """The browser session counts here, so a request that writes must come from this site."""
+        if oauth_login is not None and request.method == "POST" and (refused := oauth_login.check_same_origin(request)) is not None:
+            return None, refused
+        return _authenticate_request(request, auth_service, required_scopes=(scope,), oauth_login=oauth_login)
+
     async def bridge_export(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",), oauth_login=oauth_login)
+        claims, error_response = _bridge_user(request, "trip:read")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1087,7 +1090,7 @@ def build_cloud_routes(
         return JSONResponse(bundle.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
 
     async def bridge_import(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",), oauth_login=oauth_login)
+        claims, error_response = _bridge_user(request, "trip:write")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1120,7 +1123,7 @@ def build_cloud_routes(
         )
 
     async def bridge_pending(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",), oauth_login=oauth_login)
+        claims, error_response = _bridge_user(request, "trip:read")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1130,7 +1133,7 @@ def build_cloud_routes(
         return JSONResponse({"trip_id": trip_id, "pending": items}, status_code=200, headers={"Cache-Control": "no-store"})
 
     async def bridge_history(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:read",), oauth_login=oauth_login)
+        claims, error_response = _bridge_user(request, "trip:read")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1145,7 +1148,7 @@ def build_cloud_routes(
         )
 
     async def bridge_review(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",), oauth_login=oauth_login)
+        claims, error_response = _bridge_user(request, "trip:write")
         if error_response is not None:
             return error_response
         assert claims is not None
@@ -1158,10 +1161,21 @@ def build_cloud_routes(
         decision = str(body.get("decision") or "").strip().lower()
         if decision not in ("approve", "reject"):
             return JSONResponse({"error": "invalid_decision", "detail": "decision must be 'approve' or 'reject'"}, status_code=400)
+        applied = None  # a read-only preview has no trip to change
+        if decision == "approve" and trip_workspace is not None:
+            from tripwright.platform.trip_workspace import WorkspaceError
+
+            reply = await run_in_threadpool(copy_bridge.pending, claims.user_id, trip_id, import_id)
+            if reply is None:
+                return JSONResponse({"error": "import_not_found"}, status_code=404)
+            try:
+                applied = await run_in_threadpool(trip_workspace.adopt_reply, claims.user_id, reply, lang=negotiate(request))
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, exc.status_code, headers={"Cache-Control": "no-store"})
         reviewed = await run_in_threadpool(copy_bridge.review_pending, claims.user_id, trip_id, import_id, decision)
         if reviewed is None:
             return JSONResponse({"error": "import_not_found"}, status_code=404)
-        return JSONResponse(reviewed, status_code=200, headers={"Cache-Control": "no-store"})
+        return JSONResponse({**reviewed, "applied": applied}, status_code=200, headers={"Cache-Control": "no-store"})
 
     async def admin_health(request: Request) -> Response:
         expected_token = cfg.resolve_admin_token()
@@ -1227,10 +1241,6 @@ def build_cloud_routes(
                                require_user=_require_workspace_user, frame=frame, show=private_page),
         Route("/api/v1/auth/anonymous", limited(auth_anonymous, 20), methods=["POST"]),
         Route("/api/v1/auth/merge", auth_merge_anonymous, methods=["POST"]),
-        Route("/api/v1/trips/{trip_id:str}/bridge/export", bridge_export, methods=["GET"]),
-        Route("/api/v1/trips/{trip_id:str}/bridge/import", bridge_import, methods=["POST"]),
-        Route("/api/v1/trips/{trip_id:str}/bridge/pending", bridge_pending, methods=["GET"]),
-        Route("/api/v1/trips/{trip_id:str}/bridge/pending/{import_id:str}/review", bridge_review, methods=["POST"]),
         Route("/admin/health", admin_health, methods=["GET"]),
     ]
     if web_shell_dist and (web_shell_dist / "index.html").is_file():
@@ -1356,8 +1366,14 @@ def build_cloud_routes(
         async def web_trip_detail(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
             detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
-            await run_in_threadpool(trip_workspace.index.set_active, user.user_id, tid)
             return private_page(pages.render_trip(frame(request, user_name=user.display_name), detail))
+
+        async def web_answer_carried(request: Request, user) -> Response:
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            tid = request.path_params["trip_id"]
+            await run_in_threadpool(trip_workspace.answer_carried, user.user_id, tid, fields.get("item", ""),
+                                    keep=fields.get("keep") == "yes", lang=negotiate(request))
+            return RedirectResponse(f"/trips/{tid}", status_code=303, headers=private_headers())
 
         async def web_edit_trip(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
@@ -1383,6 +1399,7 @@ def build_cloud_routes(
             Route("/trips/new", limited(web_page(web_create_trip), 30), methods=["POST"]),
             Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail)), methods=["GET"]),
             Route("/trips/{trip_id:str}/ai-edit", limited(web_page(web_edit_trip), 30), methods=["POST"]),
+            Route("/trips/{trip_id:str}/carried", limited(web_page(web_answer_carried)), methods=["POST"]),
         ]
     return routes
 
@@ -1442,7 +1459,9 @@ def create_cloud_app(
         )
     )
     if trip_workspace is not None and oauth_login is not None:
-        endpoint = mcp = trip_workspace.create_unified_mcp_app(oauth_login)
+        from tripwright.platform.trip_mcp import create_trip_mcp_app
+
+        endpoint = mcp = create_trip_mcp_app(trip_workspace.service, oauth_login, usage=usage)
     else:
         mcp = _canvas_mcp(catalog, link_registry)
 
@@ -1466,6 +1485,9 @@ def create_cloud_app(
             if callable(legacy):
                 await stack.enter_async_context(legacy(legacy_remote_app))
             await stack.enter_async_context(mcp.router.lifespan_context(mcp))
+            if trip_workspace is not None:  # opening hours and fares are checked after the answer, by this worker
+                trip_workspace.service.jobs.start()
+                stack.push_async_callback(run_in_threadpool, trip_workspace.service.jobs.stop)
             yield
 
     async def not_found(request, _exc):
@@ -1490,6 +1512,7 @@ def create_cloud_app(
     app.state.cloud_auth = auth_service
     app.state.short_links = link_registry
     app.state.copy_bridge = copy_bridge
+    app.state.trip_workspace = trip_workspace
     if site_passcode_file is not None or site_passcode is not None:
         from tripwright.platform.site_gate import SitePasscodeGateMiddleware
 

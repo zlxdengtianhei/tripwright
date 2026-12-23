@@ -30,6 +30,7 @@ def test_site_in_a_browser(tmp_path):
         "TRIPWRIGHT_HOST": "127.0.0.1", "TRIPWRIGHT_PORT": str(port), "TRIPWRIGHT_DATA_DIR": str(tmp_path / "data"),
         "TRIPWRIGHT_UNIFIED_WORKSPACE": "1", "TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH": "1", "TRIPWRIGHT_WEB_SHELL_DIST": str(SHELL),
         "TRIPWRIGHT_TG_BOT_TOKEN": BOT_TOKEN,
+        "TRIPWRIGHT_PROVIDERS": "synthetic",
     }
     log = (tmp_path / "server.log").open("w")
     server = subprocess.Popen([sys.executable, "-m", "tripwright.platform.cloud_server"], env=env, stdout=log, stderr=log)

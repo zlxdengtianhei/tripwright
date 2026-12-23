@@ -8,9 +8,11 @@ Read this from `SKILL.md` before dispatching researchers on tier 1/2, phrasing a
 | Tier | Trigger | Part 1 limit & zero-archive rule | Researchers (`background: true`) | Part 2 |
 |---|---|---|---|---|
 | **Tier 0** | Stored verified plan or 1 quick ≤15 s fact answers it | ≤30 s, single complete message | None | None |
-| **Tier 1** | 1–2 venues or 1 leg, 2–4 lookups | ≤45 s; zero-archive allows ≤1 lookup ≤20 s (`query` or `WebSearch`), stop if no clear number | 1–2 slices, 90—120 秒 each | ≤12 body lines, differences first |
-| **Tier 2** | Whole route contract, ≥2 must-go places, or multi-option cost compare | ≤60 s; zero-archive allows ≤1 lookup ≤20 s; list 4–5 check items + ETA (3—5 分钟), never guess schedules/shops, **never dispatch subagents before part 1**, then end turn | 2–4 slices by place/leg, 3—5 分钟 (hard stop 300 s) | No 12-line cap; 2–3-line reorientation + differences + full 5 elements |
+| **Tier 1** | 1–2 venues or 1 leg, 2–4 lookups | ≤45 s; zero-archive allows ≤1 lookup ≤20 s (`query` or `WebSearch`), stop if no clear number | 1, 90—120 秒 | ≤12 body lines, differences first |
+| **Tier 2** | Whole route contract, ≥2 must-go places, or multi-option cost compare | ≤60 s; zero-archive allows ≤1 lookup ≤20 s; list 4–5 check items + ETA (3—5 分钟), never guess schedules/shops, then end the reply | 1–2, split by place/leg, 3—5 分钟 (hard stop 300 s) | No 12-line cap; 2–3-line reorientation + differences + full 5 elements |
 
+- **Part 1 is the reply's last text:** a host shows the user nothing until a reply ends, so hand `second_part.brief` to one background researcher and end the reply with part 1. `result(second_part.job_id)` gives the lookups (the researcher reads it, or you without background agents); once the report wakes you the same call gives `must_include` (the checked sentences with source) and `not_read` (with reason), both carried by part 2.
+- **One researcher:** each report wakes the main agent and invites a filler line, and a researcher runs its own searches at once. A second one only for a route contract besides several venues.
 - **Fixed order:** First part answers → background researchers gather evidence → `propose` (service auto-binds/self-fetches official hours & prices) → `tripwright-verifier` if multi-leg plan changed → `commit` → second part (`## 核过之后`).
 - **No background subagents (B-class host):** Stay in one turn; if lookups exceed ~90 s, send at most 1 progress line naming completed sub-items and ETA — never filler notes.
 

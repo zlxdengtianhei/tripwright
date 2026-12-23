@@ -29,18 +29,19 @@ async def scenario(directory: Path) -> list[dict]:
                            subject=["*"], strength="prefer", long_term=True, source=dict(event="this", basis="user_explicit"))
             second = await call(session, "turn", dict(text="问人用英语和德语就行。", request_id="m1-2", nature="user_verbatim",
                                                      native_ref="fixture:m1-2", speaker="u1", scenario="plan", record=dict(items=[setting])))
-            return [first, second]
+            offers = [(await call(session, "result", dict(job_id=turn["second_part"]["job_id"])))["result"]["offer"] for turn in (first, second)]
+            return first, second, offers
 
 
 def test_turn_over_stdio_carries_consider_ask_offer_and_next(tmp_path):
-    first, second = asyncio.run(scenario(tmp_path))
-    for key in ("consider", "ask", "offer", "next"):
+    first, second, offers = asyncio.run(scenario(tmp_path))
+    for key in ("consider", "ask", "next"):
         assert key in first and key in second, key
     assert [question["id"] for question in first["ask"]] == ["must_go"]
-    assert first["offer"]["say"] == "我可以帮你起草询问内容（英语）。"
+    assert offers[0]["say"] == "我可以帮你起草询问内容（英语）。"
     assert any(entry["kind"] == "ask_languages" and entry["text"] == "英语、德语" and entry["from"]["tier"] == "long_term"
                for entry in second["consider"]["entries"])
-    assert second["offer"]["languages"] == ["en", "de"]
+    assert offers[1]["languages"] == ["en", "de"]
     assert second["recorded"]["defaulted"] == [dict(id="must_go", scope={}, text="用户没提必须去的地方，按没有算")]
     assert "must_go" not in [question["id"] for question in second["ask"]]
     (tmp_path / "turn.json").write_text(json.dumps(second, ensure_ascii=False, indent=1), encoding="utf-8")

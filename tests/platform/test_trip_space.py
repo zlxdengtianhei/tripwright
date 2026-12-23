@@ -1,0 +1,531 @@
+"""A traveler's trips on the hosted site stay apart, stay complete, and keep what was said on earlier ones.
+
+Everything goes in through HTTP, as a browser and an AI app would. People, trips and places are made up.
+"""
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+import pytest
+from oauth_fakes import Browser, FakeVendor, free_port, serve
+from starlette.testclient import TestClient
+from test_oauth_server import configure, connect_ai_app
+
+from tripwright.platform.cloud_server import build_staging_app_from_env
+from tripwright.platform.typed_requests import strength
+from tripwright.platform.usage import AI_APP, UsageLog
+from tripwright.providers.base import Place, Sourced
+
+ORIGIN = "http://127.0.0.1:18791"
+
+
+@pytest.fixture
+def boot(tmp_path, monkeypatch):
+    """Start the site on the same data directory, as often as a test likes."""
+    shell = tmp_path / "shell"
+    shell.mkdir()
+    (shell / "index.html").write_text("<title>Interactive view</title>")
+    for name in ("WORKSPACE_TRIP_DIR", "SITE_PASSCODE_FILE", "SITE_PASSCODE", "DATABASE_URL"):
+        monkeypatch.delenv(f"TRIPWRIGHT_{name}", raising=False)
+    for name, value in {"HOST": "127.0.0.1", "PUBLIC_ORIGIN": ORIGIN, "DATA_DIR": str(tmp_path / "site"), "UNIFIED_WORKSPACE": "1",
+                        "ENABLE_LOCAL_TEST_AUTH": "1", "WEB_SHELL_DIST": str(shell)}.items():
+        monkeypatch.setenv(f"TRIPWRIGHT_{name}", value)
+    return lambda: TestClient(build_staging_app_from_env(), base_url=ORIGIN)
+
+
+@pytest.fixture
+def site(boot):
+    with boot() as client:
+        yield client
+
+
+class Traveler:
+    """One account: its browser, and its AI app."""
+
+    def __init__(self, site: TestClient, name: str) -> None:
+        self.browser = TestClient(site.app, base_url=ORIGIN)
+        started = self.browser.post("/auth/oauth/dev_local/start", data={"account_id": name, "display_name": name.title(), "next": "/"},
+                                    follow_redirects=False)
+        self.browser.get(started.headers["location"], follow_redirects=False)
+        self.user_id = self.browser.get("/api/v1/auth/me").json()["user"]["user_id"]
+        self.token = site.app.state.cloud_auth.issue_access_token(self.user_id, provider="dev_local", scopes=("trip:read", "trip:write"))
+        self.numbers = itertools.count(1)
+
+    def rpc(self, method: str, params: dict, *, session: str | None = None, address: str = "/mcp"):
+        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json, text/event-stream"}
+        if session:
+            headers["Mcp-Session-Id"] = session
+        return self.browser.post(address, headers=headers, json={"jsonrpc": "2.0", "id": next(self.numbers), "method": method, "params": params})
+
+    def ask(self, tool: str, arguments: dict | None = None, *, chat: str | None = None, **where) -> dict:
+        """A tool call's whole result. ``chat`` is the conversation as ChatGPT names it."""
+        params = {"name": tool, "arguments": arguments or {}, **({"_meta": {"openai/session": chat}} if chat else {})}
+        response = self.rpc("tools/call", params, **where)
+        assert response.status_code == 200, response.text
+        return response.json()["result"]
+
+    def call(self, tool: str, arguments: dict | None = None, **where) -> dict:
+        result = self.ask(tool, arguments, **where)
+        assert not result.get("isError"), result
+        return result["structuredContent"]
+
+    def refused(self, tool: str, arguments: dict, **where) -> str:
+        result = self.ask(tool, arguments, **where)
+        assert result.get("isError"), result
+        return result["content"][0]["text"]
+
+    def make(self, trip_id: str, **fields) -> dict:
+        made = self.browser.post("/api/v1/trips", json={"title": trip_id.title(), "trip_id": trip_id, "start": "2030-05-01",
+                                                        "end": "2030-05-02", "areas": ["Example Bay"], **fields})
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    def trips(self) -> dict[str, dict]:
+        return {trip["trip_id"]: trip for trip in self.browser.get("/api/v1/trips").json()["trips"]}
+
+    def requests_of(self, trip_id: str) -> dict[str, dict]:
+        return {item["text"]: item for item in self.browser.get(f"/api/v1/trips/{trip_id}").json()["items"]}
+
+    def save(self, turn: dict, plan: dict, **where) -> dict:
+        draft = self.call("propose", {"ctx_id": turn["ctx_id"], "base_version": turn["base_version"], "plan": plan}, **where)
+        return self.call("commit", {"draft_id": draft["draft_id"], "accept_unverified": True}, **where)
+
+    def join(self, owner: Traveler):
+        """This account becomes part of ``owner``'s: the owner shows a code, this one enters it, the owner agrees."""
+        auth = self.browser.app.state.cloud_auth
+        code = auth.issue_link_code(owner.user_id).code
+        auth.claim_link_code(code, user_id=self.user_id, provider="dev_local")
+        return owner.browser.post("/auth/link", data={"code": code, "act": "confirm"}, follow_redirects=False)
+
+
+def plan_of(trip_id: str, title: str, *, day: str = "2030-06-01", text: str = "Walk along the beach") -> dict:
+    block = {"id": "b1", "start": "10:00", "end": "11:00", "kind": "visit", "text": text}
+    return {
+        "id": trip_id, "title": title, "start": day, "end": day, "timezone": "Europe/Vienna", "areas": ["Example Bay"],
+        "people": [{"id": "p1", "name": "Nora"}], "default_pace": "relaxed", "budgets": {}, "places": [], "bookings": [],
+        "days": [{"date": day, "title": "Arrive", "area": "Example Bay", "notes": None, "anchors": [],
+                  "plans": [{"id": "P1", "name": "Main", "note": None, "tracks": [{"subject": ["p1"], "blocks": [block]}]}]}],
+    }
+
+
+def current(nora: Traveler, **where) -> str:
+    return nora.call("state", {}, **where)["plan"]["id"]
+
+
+# --- a conversation stays on its trip --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("chat", [None, "chat-1"])
+def test_looking_at_another_trip_in_the_browser_does_not_move_the_conversation(site, chat):
+    nora = Traveler(site, "nora")
+    nora.make("lake"), nora.make("city")
+    before = current(nora, chat=chat)
+    other = {"lake": "city", "city": "lake"}[before]
+    for page in (f"/trips/{other}", f"/app/?trip={other}", f"/api/v1/canvases?trip={other}"):
+        assert nora.browser.get(page).status_code == 200
+        assert current(nora, chat=chat) == before, page
+    said = nora.call("turn", {"text": "The first morning stays free"}, chat=chat)
+    assert said["current_summary"]["trip"] == before
+
+
+def test_writing_on_the_website_does_not_move_a_conversation_either(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    assert nora.call("turn", {"text": "What is planned?"}, chat="chat-1")["current_summary"]["trip"] == "lake"
+    nora.make("city")
+    nora.browser.post("/api/v1/trips/city/ai-edit", json={"add_requirement": "Dinner at seven"})
+    assert current(nora, chat="chat-1") == "lake"
+
+
+def test_two_conversations_in_one_app_stay_on_their_own_trips(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake"), nora.make("city")
+    opened = [nora.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
+              for _ in range(2)]
+    sessions = [response.headers["mcp-session-id"] for response in opened]
+    assert sessions[0] != sessions[1]
+    for ways in ([{"chat": "one"}, {"chat": "two"}], [{"session": session} for session in sessions]):
+        nora.call("turn", {"text": "Plan the lake", "trip": "lake"}, **ways[0])
+        nora.call("turn", {"text": "Plan the city", "trip": "city"}, **ways[1])
+        assert [current(nora, **way) for way in ways] == ["lake", "city"]
+        assert nora.call("turn", {"text": "Quiet evenings"}, **ways[0])["current_summary"]["trip"] == "lake"
+
+
+def test_a_draft_is_saved_in_the_trip_it_was_made_for_even_after_the_app_moved_on(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake"), nora.make("city")
+    turn = nora.call("turn", {"text": "Add a swim", "trip": "lake"})
+    nora.call("turn", {"text": "Now the city", "trip": "city"})
+    day = nora.call("state", {"view": "day", "date": "2030-05-01"})["json"] | {"title": "Swim day"}
+    draft = nora.call("propose", {"ctx_id": turn["ctx_id"], "base_version": turn["base_version"], "days": [day]})
+    nora.call("turn", {"text": "Back to the city", "trip": "city"})
+    nora.call("commit", {"draft_id": draft["draft_id"], "accept_unverified": True})
+    assert {name: trip["version"] for name, trip in nora.trips().items()} == {"lake": 2, "city": 1}
+
+
+def test_an_address_that_names_a_trip_opens_only_that_one(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake"), nora.make("city")
+    pinned = {"address": "/mcp?trip=lake"}
+    assert current(nora, **pinned) == "lake"
+    assert "only opens trip 'lake'" in nora.refused("turn", {"text": "The city", "trip": "city"}, **pinned)
+    assert nora.rpc("tools/list", {}, address="/mcp?trip=nowhere").status_code == 404
+
+
+# --- listing, switching and starting trips by talking ----------------------------------------------------------------
+
+
+def test_trips_can_be_listed_switched_and_opened_in_the_conversation(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake"), nora.make("city")
+    listed = nora.call("state", {"view": "trips"})
+    assert [trip["id"] for trip in listed["trips"]] == ["city", "lake"]
+    assert {key: listed["trips"][1][key] for key in ("title", "start", "end")} == {"title": "Lake", "start": "2030-05-01", "end": "2030-05-02"}
+    switched = nora.call("turn", {"text": "Let us look at the lake", "trip": "lake"})
+    assert [trip["id"] for trip in switched["trips"] if trip["current"]] == ["lake"] and 'trip="lake"' in switched["this_trip"]
+    assert current(nora) == "lake"
+
+    turn = nora.call("turn", {"text": "And in June we go to the island", "new_trip": "island"})
+    assert turn["base_version"] == 0 and turn["current_summary"]["trip"] == "island"
+    assert "no saved plan yet" in nora.call("state")["next_step"]
+    assert "No plan is saved yet" in nora.browser.get("/trips/island", headers={"Accept-Language": "en"}).text
+    assert "plan.id must be the current trip 'island'" in nora.refused("propose", {"ctx_id": turn["ctx_id"], "plan": plan_of("other", "Other")})
+    nora.save(turn, plan_of("island", "Island week"))
+    assert nora.trips()["island"]["title"] == "Island week"
+
+
+def test_the_first_sentence_of_a_new_account_starts_a_trip_named_by_its_plan(site):
+    nora = Traveler(site, "nora")
+    turn = nora.call("turn", {"text": "We go to the sea in June"})
+    assert nora.trips() == {}  # listed once there is something to show
+    assert "cannot be used" in nora.refused("propose", {"ctx_id": turn["ctx_id"], "plan": plan_of("am Meer", "Sea")})
+    nora.save(turn, plan_of("sea-2030", "By the sea"))
+    assert {name: trip["title"] for name, trip in nora.trips().items()} == {"sea-2030": "By the sea"}
+    again = nora.call("turn", {"text": "What did I say?", "trip": "sea-2030"})
+    assert again["base_version"] == 1 and [trip["id"] for trip in nora.call("state", {"view": "trips"})["trips"]] == ["sea-2030"]
+    another = nora.call("turn", {"text": "And one more", "new_trip": "first-trip"})
+    assert another["base_version"] == 0 and nora.trips()["sea-2030"]["version"] == 1
+
+
+def test_a_refused_first_message_leaves_no_empty_trip_behind(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    assert "cannot be used" in nora.refused("turn", {"text": "A new one", "new_trip": "京都"})
+    nora.refused("turn", {"text": " ", "new_trip": "city"})
+    assert list(nora.trips()) == ["lake"] and current(nora) == "lake"
+
+
+# --- what was said for good comes along ------------------------------------------------------------------------------
+
+
+def lasting(text: str, **fields) -> dict:
+    return {"kind": "constraint", "key": "food", "quote": text, "text": text, "subject": ["*"], "strength": "must", "long_term": True,
+            "source": {"event": "this", "basis": "user_explicit"}, **fields}
+
+
+def test_a_lasting_preference_comes_along_and_waits_for_an_answer(site):
+    nora = Traveler(site, "nora")
+    text = "I am allergic to peanuts"
+    first = nora.call("turn", {"text": text, "record": {"items": [lasting(text)]}})
+    nora.save(first, plan_of("sea", "Sea"))
+    nora.call("turn", {"text": "One museum is enough", "record": {"items": [
+        lasting("One museum is enough", key="museum", long_term=False, strength="prefer")]}})
+
+    second = nora.call("turn", {"text": "Next, the island", "new_trip": "island"})
+    waiting = {entry["text"]: entry for entry in second["memory"]["pending"]}
+    assert waiting[text]["from_trip"] == "sea" and "One museum is enough" not in waiting
+    assert "p1" in {entry["id"] for entry in waiting.values()}  # and the people of that trip
+    third = nora.call("turn", {"text": "Yes, still", "record": {"carry": [{"id": waiting[text]["id"], "status": "confirmed",
+                                                                             "source": {"event": "this", "basis": "user_explicit"}}]}})
+    assert text not in {entry["text"] for entry in (third.get("memory") or {}).get("pending", [])}
+
+
+def test_the_website_brings_it_along_too_and_asks_on_the_page(site):
+    nora = Traveler(site, "nora")
+    nora.browser.post("/trips/new", data={"title": "Sea", "start": "2030-05-01", "end": "2030-05-02", "requirements": "花生过敏\n最好住海边"})
+    nora.browser.post("/trips/new", data={"title": "Island", "start": "2030-06-01", "end": "2030-06-02"})
+    island = next(name for name, trip in nora.trips().items() if trip["title"] == "Island")
+    assert {text: item["carried"] for text, item in nora.requests_of(island).items()} == {"花生过敏": "pending"}
+    page = nora.browser.get(f"/trips/{island}", headers={"Accept-Language": "zh"}).text
+    assert "这趟还算数吗" in page
+    item = re.search(r'name="item" value="([^"]+)"', page)[1]
+    foreign = nora.browser.post(f"/trips/{island}/carried", data={"item": item, "keep": "no"}, headers={"Origin": "https://evil.example"})
+    assert foreign.status_code == 403
+    nora.browser.post(f"/trips/{island}/carried", data={"item": item, "keep": "yes"})
+    assert nora.requests_of(island)["花生过敏"]["carried"] == "confirmed"
+    assert "这趟还算数吗" not in nora.browser.get(f"/trips/{island}", headers={"Accept-Language": "zh"}).text
+    nora.browser.post(f"/trips/{island}/carried", data={"item": item, "keep": "no"})
+    assert nora.requests_of(island) == {}
+
+
+@pytest.mark.parametrize("text, how", [
+    ("任何餐厅都不能有花生", "forbid"), ("晚饭必须有素食", "must"), ("最好不要早起", "prefer"), ("花生过敏", "must"), ("特别想看海", "prefer"),
+    ("有空的话去看展", "optional"), ("不一定要去博物馆", "prefer"), ("Never leave before 9:30", "forbid"), ("Dinner needs vegetarian options", "must"),
+    ("Ideally no night trains", "prefer"), ("A room with a view", "prefer"),
+])
+def test_a_typed_request_is_as_strong_as_its_words(text, how):
+    assert strength(text) == how
+
+
+def test_typed_requests_keep_their_strength_and_a_repeated_one_is_one_request(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    for _ in range(2):
+        nora.browser.post("/api/v1/trips/lake/ai-edit", json={"add_requirement": "任何餐厅都不能有花生"})
+    items = [item for item in nora.browser.get("/api/v1/trips/lake").json()["items"]]
+    assert [(item["text"], item["strength"], item["kind"]) for item in items] == [("任何餐厅都不能有花生", "forbid", "constraint")]
+
+
+# --- checks after the answer, on real data ---------------------------------------------------------------------------
+
+
+def test_checks_queued_by_a_proposal_are_carried_out_while_the_site_runs(boot):
+    with boot() as site:
+        nora = Traveler(site, "nora")
+        turn = nora.call("turn", {"text": "To the sea"})
+        draft = nora.call("propose", {"ctx_id": turn["ctx_id"], "plan": plan_of("sea", "Sea")})
+        job = draft["job_id"]
+        deadline = time.monotonic() + 30
+        while (answer := nora.call("result", {"job_id": job}))["status"] in ("queued", "running"):
+            assert time.monotonic() < deadline, answer
+            time.sleep(0.1)
+        assert answer["status"] == "completed", answer
+        worker = site.app.state.trip_workspace.service.jobs.thread
+        assert worker.is_alive()
+    assert not worker.is_alive()
+
+
+def test_lookups_use_real_sources_unless_the_operator_asks_for_the_demo(boot, monkeypatch):
+    monkeypatch.delenv("TRIPWRIGHT_PROVIDERS")
+    with boot() as site:
+        assert site.app.state.trip_workspace.service.query_router.mode == "live"
+
+
+def test_people_who_only_talk_to_an_ai_app_are_counted_too(site, tmp_path):
+    for name in ("nora", "omar"):
+        Traveler(site, name).call("state", {"view": "trips"})
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert UsageLog(tmp_path / "site" / "usage.sqlite").people(today, today, AI_APP) == 2
+
+
+# --- one person, two sign-ins ----------------------------------------------------------------------------------------
+
+
+def test_joining_two_accounts_keeps_every_trip_and_renames_the_second_of_a_pair(site):
+    nora, omar = Traveler(site, "nora"), Traveler(site, "omar")
+    nora.make("lake", title="Nora's lake"), omar.make("lake", title="Omar's lake"), omar.make("city", title="Omar's city")
+    draft_turn = omar.call("turn", {"text": "Sail on the lake", "trip": "lake"}, chat="omar-1")
+    held = omar.browser.post("/api/v1/copy-bridge/lake/import", json={"raw_text": "Bring a warm jacket"}).json()["import_id"]
+    joined = omar.join(nora)
+    assert joined.status_code == 303, joined.text
+    assert {name: trip["title"] for name, trip in nora.trips().items()} == {
+        "lake": "Nora's lake", "lake-2": "Omar's lake", "city": "Omar's city"}
+
+    assert current(omar, chat="omar-1") == "lake-2"  # the conversation is still on its trip
+    day = omar.call("state", {"view": "day", "date": "2030-05-01"}, chat="omar-1")["json"] | {"title": "Sailing"}
+    draft = omar.call("propose", {"ctx_id": draft_turn["ctx_id"], "days": [day]}, chat="omar-1")
+    omar.call("commit", {"draft_id": draft["draft_id"], "accept_unverified": True}, chat="omar-1")
+    detail = nora.browser.get("/api/v1/trips/lake-2").json()
+    assert detail["plan"]["days"][0]["title"] == "Sailing" and len([c for c in detail["canvases"] if "schedule" in c["slug"]]) == 1
+    waiting = nora.browser.get("/api/v1/copy-bridge/lake-2/pending").json()["pending"]
+    assert [reply["import_id"] for reply in waiting] == [held]
+    assert nora.browser.get("/api/v1/copy-bridge/lake/pending").json()["pending"] == []
+
+
+def test_a_join_that_breaks_off_can_be_done_again(site, monkeypatch):
+    nora, omar = Traveler(site, "nora"), Traveler(site, "omar")
+    nora.make("lake", title="Nora's lake"), omar.make("lake", title="Omar's lake")
+    index = site.app.state.trip_workspace.index
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "move", lambda *_: (_ for _ in ()).throw(RuntimeError("disk full")))
+        with pytest.raises(RuntimeError):
+            omar.join(nora)
+    assert [trip["title"] for trip in omar.trips().values()] == ["Omar's lake"]  # still there for the one who tries again
+    assert omar.make("lake")["version"] == 1  # and goes on being used meanwhile
+    assert omar.join(nora).status_code == 303
+    assert {name: trip["title"] for name, trip in nora.trips().items()} == {"lake": "Nora's lake", "lake-2": "Omar's lake", "lake-3": "Lake"}
+    assert {name: nora.browser.get(f"/api/v1/trips/{name}").json()["plan"]["id"] for name in nora.trips()} == {
+        name: name for name in nora.trips()}
+
+
+# --- nobody reads anybody else's -------------------------------------------------------------------------------------
+
+
+def test_two_people_with_a_trip_of_the_same_name_never_see_each_others(site):
+    nora, omar = Traveler(site, "nora"), Traveler(site, "omar")
+    for who, secret in ((nora, "Nora proposes at the lighthouse"), (omar, "Omar hides a birthday cake")):
+        who.make("lake", title=f"Lake of {who.browser.get('/api/v1/auth/me').json()['user']['display_name']}", initial_note=secret)
+        turn = who.call("turn", {"text": secret, "trip": "lake", "record": {"items": [lasting(secret, key="secret")]}})
+        who.drafted = turn["ctx_id"]
+    for who, others in ((nora, "Omar hides"), (omar, "Nora proposes")):
+        seen = [who.browser.get("/api/v1/trips/lake").text, who.browser.get("/trips/lake").text, who.browser.get("/").text]
+        seen += [str(who.ask("state", {"view": view})) for view in ("plan", "ledger", "memory", "trips", "history")]
+        seen.append(str(who.call("turn", {"text": "A new trip", "new_trip": "next"})))
+        assert not [text for text in seen if others in text]
+    omar.call("turn", {"text": "Back to the lake", "trip": "lake"})
+    day = omar.call("state", {"view": "day", "date": "2030-05-01"})["json"]
+    assert "Unknown" in omar.refused("propose", {"ctx_id": nora.drafted, "days": [day]})
+
+
+def test_the_same_trip_made_twice_at_once_is_made_once(site):
+    nora = Traveler(site, "nora")
+    body = {"title": "Lake", "trip_id": "lake", "start": "2030-05-01", "end": "2030-05-02"}
+    with ThreadPoolExecutor(8) as pool:
+        answers = [answer.status_code for answer in pool.map(lambda _: nora.browser.post("/api/v1/trips", json=body), range(8))]
+    assert sorted(answers) == [201] + [409] * 7
+    assert nora.trips()["lake"]["version"] == 1
+
+
+# --- another AI's reply ----------------------------------------------------------------------------------------------
+
+REPLY = """---TRIPWRIGHT-REPLY-BEGIN---
+{"summary": "Two ideas", "requirements": ["Never start before 9:30"], "todos": ["Is the lighthouse open on Mondays?"],
+ "places": [{"name": "Example Lighthouse", "note": "best at dusk"}],
+ "schedule_suggestions": [{"day": "2030-05-02", "change": "Move the boat trip to the afternoon"}]}
+---TRIPWRIGHT-REPLY-END---"""
+
+
+def test_approving_another_ais_reply_changes_the_trip(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    held = [nora.browser.post("/api/v1/copy-bridge/lake/import", json={"raw_text": text}).json()["import_id"] for text in (REPLY, "Bring boots")]
+    review = f"/api/v1/copy-bridge/lake/pending/{held[0]}/review"
+    assert nora.browser.post(review, json={"decision": "approve"}, headers={"Origin": "https://evil.example"}).status_code == 403
+    applied = nora.browser.post(review, json={"decision": "approve"}).json()["applied"]
+    detail = nora.browser.get("/api/v1/trips/lake").json()
+    assert applied["version"] == detail["version"] and applied["left_to_plan"] == [
+        {"summary": "Move the boat trip to the afternoon", "day": "2030-05-02"}]
+    items = {item["text"]: item for item in detail["items"]}
+    assert items["Never start before 9:30"]["strength"] == "forbid" and items["Example Lighthouse: best at dusk"]["kind"] == "goal"
+    assert items["Move the boat trip to the afternoon"]["scope"]["start"] == "2030-05-02"
+    assert [check["question"] for check in detail["pending_checks"]] == ["Is the lighthouse open on Mondays?"]
+    assert "Never start before 9:30" in str(nora.call("turn", {"text": "What must hold?"})["records"])
+
+    nora.browser.post(f"/api/v1/copy-bridge/lake/pending/{held[1]}/review", json={"decision": "reject"})
+    assert "Bring boots" not in nora.requests_of("lake")
+    assert nora.browser.get("/api/v1/copy-bridge/lake/pending").json()["pending"] == []
+
+
+def test_a_reply_that_could_not_be_saved_stays_in_the_list(site, monkeypatch):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    held = nora.browser.post("/api/v1/copy-bridge/lake/import", json={"raw_text": REPLY}).json()["import_id"]
+    review = f"/api/v1/copy-bridge/lake/pending/{held}/review"
+    service = site.app.state.trip_workspace.service
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "commit", lambda *_, **__: (_ for _ in ()).throw(ValueError("Commit refused: a booked item")))
+        assert nora.browser.post(review, json={"decision": "approve"}).status_code == 422
+    assert [reply["import_id"] for reply in nora.browser.get("/api/v1/copy-bridge/lake/pending").json()["pending"]] == [held]
+    assert nora.browser.post(review, json={"decision": "approve"}).json()["applied"]["version"] == nora.trips()["lake"]["version"]
+
+
+def test_there_is_one_set_of_reply_routes_and_it_is_limited(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    assert nora.browser.get("/api/v1/trips/lake/bridge/pending").status_code == 404
+    answers = [nora.browser.get("/api/v1/copy-bridge/lake/pending").status_code for _ in range(61)]
+    assert answers[0] == 200 and answers[-1] == 429
+
+
+@pytest.mark.parametrize("path", ["/api/v1/copy-bridge/lake/export", "/api/v1/copy-bridge/lake/import",
+                                  "/api/v1/trips", "/api/v1/trips/lake/ai-edit", "/trips/new", "/trips/lake/ai-edit"])
+def test_another_site_cannot_write_with_the_browsers_session(site, path):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    assert nora.browser.post(path, json={}, headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+# --- the trip's own clock, and refusals people can read --------------------------------------------------------------
+
+
+def test_a_new_trip_keeps_the_time_of_the_place_it_goes_to(site):
+    class Atlas:
+        async def search(self, text, limit=5, **_):
+            known = {"京都": Place("京都市", 35.01, 135.77), "Lisbon": Place("Lisboa", 38.72, -9.14)}
+            return Sourced(value=[known[text]] if text in known else [], source="atlas",
+                           fetched_at=datetime.now(timezone.utc), valid_until=None)
+
+    nora = Traveler(site, "nora")
+    site.app.state.trip_workspace.service.query_router.geocode = Atlas()
+    zones = {name: nora.make(name, areas=areas)["plan"]["timezone"]
+             for name, areas in {"kyoto": ["京都"], "lisbon": ["Lisbon"], "far": ["Nowhere in Particular", "Lisbon"], "open": []}.items()}
+    assert zones == {"kyoto": "Asia/Tokyo", "lisbon": "Europe/Lisbon", "far": "Europe/Lisbon", "open": "UTC"}
+    assert "read as UTC for now" in nora.browser.get("/trips/open", headers={"Accept-Language": "en"}).text
+    assert "read as UTC for now" not in nora.browser.get("/trips/kyoto", headers={"Accept-Language": "en"}).text
+
+
+def test_a_refusal_of_the_engine_is_a_sentence_and_changes_nothing(site):
+    nora = Traveler(site, "nora")
+    nora.make("lake")
+    line = {"day_date": "2030-05-01", "block_start": "14:00", "add_block_text": "Row on the lake"}
+    page = {"Accept": "text/html", "Accept-Language": "en"}
+    assert nora.browser.post("/trips/lake/ai-edit", data=line, headers=page).status_code == 200
+    again = nora.browser.post("/trips/lake/ai-edit", data=line, headers=page)
+    assert again.status_code == 422 and "already planned at that time" in again.text
+    refused = nora.browser.post("/api/v1/trips/lake/ai-edit", json=line)
+    assert refused.status_code == 422 and refused.json() == {
+        "error": "time_taken", "detail": "Something is already planned at that time. Nothing was changed."}
+    assert nora.trips()["lake"]["version"] == 2
+
+
+# --- all of it with the official MCP client --------------------------------------------------------------------------
+
+
+def test_a_request_larger_than_the_transport_takes_is_refused_before_it_is_read(site):
+    ann = Traveler(site, "ann")
+    answer = ann.rpc("tools/call", {"name": "turn", "arguments": {"text": "x" * 1024 * 1024}})
+    assert (answer.status_code, answer.json()) == (413, {"error": "request_too_large"})
+    assert ann.trips() == {}
+
+
+def test_a_new_account_plans_two_trips_by_talking_and_finds_them_after_a_restart(tmp_path, monkeypatch):
+    vendor, port = FakeVendor(), free_port()
+    text = "I am allergic to peanuts"
+
+    async def ask(session, tool, **arguments):
+        result = await session.call_tool(tool, arguments)
+        assert not result.is_error, result
+        return result.structured_content
+
+    async def save(session, turn, plan):
+        draft = await ask(session, "propose", ctx_id=turn["ctx_id"], base_version=0, plan=plan)
+        await ask(session, "commit", draft_id=draft["draft_id"], accept_unverified=True)
+
+    async def plan_two_trips(session):
+        listed = await session.list_tools()
+        size = len(json.dumps([tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in listed.tools],
+                              ensure_ascii=False, separators=(",", ":")).encode())
+        assert size <= 20_000
+        assert "no saved trip yet" in (await ask(session, "state"))["next_step"]
+        first = await ask(session, "turn", text=text, record={"items": [lasting(text)]})
+        await save(session, first, plan_of("sea", "By the sea"))
+        second = await ask(session, "turn", text="Now the island", new_trip="island")
+        assert text in {entry["text"] for entry in second["memory"]["pending"]}
+        await save(session, second, plan_of("island", "Island week", day="2030-07-01"))
+        browser = Browser(base)
+        browser.sign_in()
+        for name in ("sea", "island", "sea"):
+            assert browser.get(f"/trips/{name}").status_code == 200
+            assert (await ask(session, "state"))["plan"]["id"] == "island"
+        return browser
+
+    async def look_again(session):
+        assert (await ask(session, "state"))["plan"]["id"] == "island"
+        assert [trip["title"] for trip in (await ask(session, "state", view="trips"))["trips"]] == ["By the sea", "Island week"]
+        return await ask(session, "turn", text="Where were we?")
+
+    with serve(vendor.app, free_port()) as vendor_base:
+        vendor.install(monkeypatch, vendor_base)
+        configure(monkeypatch, tmp_path / "site", f"http://127.0.0.1:{port}")
+        with serve(build_staging_app_from_env(), port) as base:
+            _, tokens, browser = asyncio.run(connect_ai_app(base, "github", plan_two_trips))
+        with serve(build_staging_app_from_env(), port) as base:
+            _, _, turn = asyncio.run(connect_ai_app(base, "github", look_again, tokens=tokens))
+            assert text in {entry["text"] for entry in turn["memory"]["pending"]}  # nobody has answered it yet
+            assert [trip["trip_id"] for trip in browser.get("/api/v1/trips").json()["trips"]] == ["island", "sea"]

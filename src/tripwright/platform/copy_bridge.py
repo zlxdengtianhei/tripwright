@@ -543,6 +543,12 @@ class CopyBridge:
     ) -> list[ReviewedImportRecord]:
         return self._store.list_history(user_id, trip_id, status=status)
 
+    def pending(self, user_id: str, trip_id: str, import_id: str) -> PendingImportRecord | None:
+        return next((record for record in self.list_pending(user_id, trip_id) if record.import_id == import_id), None)
+
+    def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int:
+        return self._store.rename_trip(user_id, trip_id, new_trip_id)
+
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int:
         """Move both pending and reviewed imports and report their combined count."""
         return self._store.reassign_owner(from_user_id, to_user_id)

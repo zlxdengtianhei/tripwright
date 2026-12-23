@@ -44,6 +44,7 @@ ITEM_SCHEMA = {
 }
 CHANGES_SCHEMA = {"type": "object", "additionalProperties": True, "properties": {
     "items": {"type": "array", "items": ITEM_SCHEMA},
+    "pending_checks": {"type": "array"},
 }}
 # JSON Schema guides the host; the service validates values so SDK/pydantic dumps never leak to the user.
 RecordArguments = Annotated[Any, WithJsonSchema(CHANGES_SCHEMA)]
@@ -131,9 +132,9 @@ RoleArgument = Annotated[str | None, WithJsonSchema({"anyOf": [{"type": "string"
     "when you cannot dispatch it; single returns the order in which one agent does the roles.")})]
 # the verifier's verdict handed back to the service (analysis 5.14, 2026-11-13)
 ReportArgument = Annotated[dict | None, WithJsonSchema({"description": (
-    "The verifier only, after checking the draft: {verdict: passed|conflict|incomplete, unchecked: [one sentence per item it "
-    "could not check], conflicts: [one sentence per conflict]}. Recorded on the draft; commit then refuses a conflict and "
-    "treats unchecked lines like unverified facts. Recorded only for a completed result."),
+    "The verifier only, after checking the draft: {verdict, unchecked, "
+    "conflicts}, one sentence per item. Recorded on the draft; commit then refuses a conflict and treats unchecked lines like "
+    "unverified facts. Recorded only for a completed result."),
     "anyOf": [{"type": "object", "properties": {
                    "verdict": {"type": "string", "enum": ["passed", "conflict", "incomplete"]},
                    "unchecked": {"type": "array", "items": {"type": "string"}},
@@ -172,10 +173,11 @@ UsageArguments = Annotated[Any, WithJsonSchema({
 
 TURN_DESCRIPTION = (
     "Receives one user message about a trip and returns what the service holds for it. Only what arrives here is "
-    "stored: a skipped turn leaves no record; propose takes the ctx_id and base_version it returns. Returns the "
-    "applicable requirements and decisions (pack, consider), the time, next and flow: this message's steps. A "
+    "stored; propose takes the ctx_id and base_version it returns. Returns the "
+    "applicable requirements and decisions (pack, consider), time, next, and second_part: its result() gives "
+    "later steps. A "
     "quick question (scenario='quick', with its points) also returns first_part, drafted from the plan with "
-    "unchecked times marked, and second_part_title after the lookups; with no draft, opening_material: the "
+    "unchecked times marked; with no draft, opening_material: the "
     "nearest stored facts, archived and unchecked. record stores what the message states with the user's exact "
     "words. Continuing an unfinished second part needs no new turn. A screenshot's transcription "
     "is its own turn: nature='screenshot_extraction' and native_ref='screenshot:<YYYY-MM-DD>#<n>'. Records may "
@@ -265,6 +267,10 @@ class Opening:
     def start(self, *, background: bool):
         """Open (in a thread when not open yet) and then start the service's background workers when asked."""
         self.background = background
+        if background:
+            from tripwright.recall import warm
+
+            threading.Thread(target=warm, name="tripwright-words", daemon=True).start()
         if self.done.is_set():
             self._started()
             return
@@ -389,7 +395,7 @@ def create_server(service: "Tripwright | Opening", *, local_user: str | None = "
     @server.tool(title="Retrieve or cancel the persistent second-response result", annotations=replace, structured_output=True)
     @expose_errors
     def result(job_id: str, cancel: bool = False, ack_events: list[str] | None = None, report: ReportArgument = None) -> dict[str, Any]:
-        """Returns a persistent job's result; cancel=true stops the job. ack_events names later messages that change nothing for it. A completed deep check returns its draft and verdict; commit does not accept a stale result. The verifier hands its own verdict back with report."""
+        """Returns a persistent job's result, or for second_part.job_id the lookups and checked sentences of part 2. cancel=true stops the job. ack_events names later messages that change nothing for it. A completed deep check returns its draft and verdict; commit does not accept a stale result. The verifier hands its own verdict back with report."""
         return ready().result(identity(), job_id, cancel=cancel, ack_events=ack_events, report=report)
 
     @server.tool(title="Read committed trip, day, decisions or profile", annotations=read, structured_output=True)

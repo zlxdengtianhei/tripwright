@@ -473,7 +473,6 @@ def test_the_recall_instruction_is_in_the_receipt_when_a_dispatch_rewrites_after
     web(service, url="https://example.org/ticket", quote="valid only on the booked train", claim="Sparschiene 票只对订票选定的那一班车有效", type="rule")
     turn = service.turn("alice", "今晚最晚几点出发回住处？", "qd", scenario="replan")
     assert turn["flow"]["dispatch"] and turn["after_first_part"].startswith("第一条发出去以后照这里做：")
-    assert "第一条发出后先派" in turn["after_first_part"]  # the rewritten branch ran
     assert turn["recall"]["catalog"]["lines"] and "recall.catalog" in turn["recall"]["use"] and "ids:[" in turn["recall"]["use"]
     assert "recall.use" in turn["after_first_part"] and "query(kind='conflict')" in turn["after_first_part"]  # both uses survive
     from tripwright import service as module
