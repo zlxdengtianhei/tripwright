@@ -442,7 +442,7 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
             subpages = []
             url = _page_url(connection, path)
             if not settings.get("off"):
-                from tripwright.genui.bridge import _live_records, _load_canvases
+                from tripwright import canvases as trip_pages
 
                 _, build = _roots(data_dir)
                 site_base = connection.get("pages_url") or pages_url(connection["repo_url"])
@@ -453,7 +453,7 @@ def publish(repo_root, *, trip: str | None = None, rev: str = "HEAD", data_dir=N
                 extras = dict(intro=settings.get("intro"), route=settings.get("route"),
                               changes=settings.get("changes"), extra_links=settings.get("extra_links"),
                               pages_url=site_base)
-                canvases = [rec for rec in _live_records(_load_canvases(store, owner))
+                canvases = [rec for rec in trip_pages.live(store.all(trip_pages.TABLE, owner))
                             if rec.get("trip_id") == trip and rec.get("status") == "active" and rec.get("public_share")]
                 if canvases:
                     extras["canvases"] = canvases

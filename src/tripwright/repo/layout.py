@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from tripwright import canvases
+
 FORMAT = 1
 TRIPS = "trips"
 PROFILE = "profile"
@@ -51,6 +53,8 @@ def line(value) -> str:
 
 def parse(path: str, text: str):
     try:
+        if path.endswith(".json"):
+            return json.loads(text)
         return yaml.safe_load(text) if not path.endswith(".jsonl") else [json.loads(row) for row in text.splitlines() if row.strip()]
     except (yaml.YAMLError, json.JSONDecodeError) as error:
         raise ValueError(f"{path}: {error}") from None
@@ -180,6 +184,45 @@ def plan_digest(plan: dict | None) -> str | None:
     if plan is None:
         return None
     return "sha256:" + hashlib.sha256(line(plan).encode()).hexdigest()[:16]
+
+
+# --- pages ----------------------------------------------------------------------
+
+PAGE_PATH = re.compile(rf"^{TRIPS}/([^/]+)/pages/([a-z0-9-]+)/(\d+)\.json$")
+
+
+def page_files(rows: list[dict]) -> dict[str, str]:
+    """`pages/<slug>/<version>.json`, one file for each version that changed the page: the newest is the page now, and
+    an undo finds the older ones."""
+    files = {}
+    for row in canvases.history(rows):
+        trip, slug = canvases.page_of(row)
+        record = {key: value for key, value in row.items() if key not in ("id", "record_kind")}
+        files[f"{trip_folder(trip)}/pages/{slug}/{row['version_id']}.json"] = json.dumps(record, ensure_ascii=False, indent=1) + "\n"
+    return files
+
+
+def page_id(path: str) -> str | None:
+    """The history row a page file holds, by its path; None for any other file."""
+    match = PAGE_PATH.match(path)
+    return canvases.as_history(dict(trip_id=match[1], slug=match[2], version_id=int(match[3])))["id"] if match else None
+
+
+def page_rows(files: dict[str, str]) -> tuple[list[dict], list[str]]:
+    """The history rows of every trip's page files, and the files that do not hold what their path says."""
+    rows, problems = [], []
+    for path, text in sorted(files.items()):
+        row_id = page_id(path)
+        if row_id is None:
+            continue
+        try:
+            row = canvases.as_history(parse(path, text))
+            if row["id"] != row_id:
+                raise ValueError("the trip, page or version inside differs from the file's place")
+            rows.append(row)
+        except (ValueError, KeyError, TypeError) as error:
+            problems.append(str(error) if str(error).startswith(path) else f"{path}: {error}")
+    return rows, problems
 
 
 # --- whole trip -----------------------------------------------------------------

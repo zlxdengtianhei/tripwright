@@ -106,8 +106,8 @@ class FakeCursor:
         self.sql = sql
 
     def fetchone(self):
-        if "pg_current_wal_insert_lsn" in self.sql:
-            return ("0/20",)
+        if "pg_current_snapshot" in self.sql:
+            return ("20:20:",)
         if "pg_database_size" in self.sql:
             return (0,)
         if self.sql.startswith("SELECT count(*), COALESCE"):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from tripwright import canvases
 from tripwright.repo import index, layout, memory
 from tripwright.repo.snapshot import take
 
@@ -121,9 +122,11 @@ def repository_files(service, tables: dict, *, trip: str | None, upto: str | Non
     """Every file one commit writes, and the generated or plan files it removes (days no longer in the plan)."""
     repository = service.repository
     owner = repository.owner
+    pages = canvases.history(tables[canvases.TABLE])
     if upto:
         number = next(version["number"] for version in tables["versions"] if version["id"] == upto)
         tables = dict(tables, versions=[version for version in tables["versions"] if version["number"] <= number])
+        pages = [row for row in pages if canvases.page_of(row)[0] != trip or row["version_id"] <= number]
     working = repository.working()
     config = index.config_of(working)
     files: dict[str, str] = {}
@@ -142,6 +145,8 @@ def repository_files(service, tables: dict, *, trip: str | None, upto: str | Non
         raw = {event["id"]: path for path, text in files.items() if path.startswith(folder + "/raw/")
                for event in [layout.event_record(path, text)]}
         files.update(profile_files(tables, trip=trip, existing=working, raw=raw))
+        trips = {trip, *trips_on_disk(working)}
+        files.update(layout.page_files([row for row in pages if canvases.page_of(row)[0] in trips]))
     snapshot = dict(take_tables(tables, owner, at), repo=repo)
     shown = [dict(notice_id=notice["notice_id"], user_line=notice["user_line"]) for notice in notices]
     others = other_states({key: value for key, value in trips_on_disk(working).items() if key != trip}, snapshot)

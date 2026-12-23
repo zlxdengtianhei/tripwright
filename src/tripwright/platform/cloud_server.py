@@ -112,6 +112,12 @@ def build_staging_app_from_env():
     db = read_secret_env("TRIPWRIGHT_DATABASE_URL")
     if db and not db.startswith(("postgres://", "postgresql://")):
         raise ValueError("Expected a PostgreSQL database URL")
+    if db and unified_workspace:
+        raise ValueError(
+            "TRIPWRIGHT_DATABASE_URL cannot be used with TRIPWRIGHT_UNIFIED_WORKSPACE=1 yet: accounts and the list of who "
+            "owns which trip are files in TRIPWRIGHT_DATA_DIR, so a new instance would show people an empty account while "
+            "their trips are still in the database. Unset TRIPWRIGHT_DATABASE_URL and put TRIPWRIGHT_DATA_DIR on a "
+            "persistent disk: trips, accounts and ownership are then kept and backed up together (deploy/ACCOUNTS.md).")
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
     models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}) if key else None

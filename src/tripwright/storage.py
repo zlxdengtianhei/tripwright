@@ -16,7 +16,7 @@ import yaml
 TABLES = (
     "events", "items", "facts", "decisions", "pending_checks", "undecided",
     "journal", "versions", "evidence", "jobs", "inbox", "profiles", "contexts", "drafts",
-    "carry", "outbox", "notices", "repo", "share",
+    "carry", "outbox", "notices", "repo", "share", "canvases",
 )
 
 
@@ -77,7 +77,7 @@ def day_document(version: dict, day: dict) -> dict:
     return dict(day, verification=dict(version=version["number"], checked_at=version.get("checks", {}).get("checked_at"), checks=checks))
 
 
-_UNSET = object()
+UNSET = object()  # a `web_evidence` filter that was not given (None asks for records without that field)
 
 
 class Store:
@@ -182,7 +182,7 @@ class Store:
                 f"SELECT payload FROM {table} WHERE owner=? AND json_extract(payload, '$.{field}') IN ({marks}) ORDER BY rowid",
                 (owner, *values))]
 
-    def web_evidence(self, owner: str, *, web_type: str | None = None, date=_UNSET, place_id=_UNSET,
+    def web_evidence(self, owner: str, *, web_type: str | None = None, date=UNSET, place_id=UNSET,
                      bound_types: tuple[str, ...] | None = None) -> list[dict]:
         """Web rows in insertion order. An explicit None matches a missing/null date or place.
         Plan checks request only bound rows of the types they can use."""
@@ -197,7 +197,7 @@ class Store:
                                "json_extract(payload, '$.binding') IS NOT NULL"])
             params.extend(bound_types)
         for key, value in (("date", date), ("place_id", place_id)):
-            if value is _UNSET:
+            if value is UNSET:
                 continue
             field = f"json_extract(payload, '$.{key}')"
             if value is None:
@@ -320,7 +320,11 @@ class Store:
             raise ValueError("Unsupported export format")
         snapshot = {}
         for table in TABLES:
-            snapshot[table] = [json.loads(line) for line in (source / "ledger" / f"{table}.jsonl").read_text().splitlines() if line]
+            path = source / "ledger" / f"{table}.jsonl"
+            if table == "canvases" and not path.exists():  # an export made before pages were part of it
+                snapshot[table] = []
+                continue
+            snapshot[table] = [json.loads(line) for line in path.read_text().splitlines() if line]
         current = max(snapshot["versions"], key=lambda version: version["number"], default={})
         if current and current.get("plan") is not None:
             visible = {key: value for key, value in metadata.items() if key not in ("version", "export_format")}

@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from tripwright.checks import departure_clock
 from tripwright.consider import SETTING
 from tripwright.evidence import uncounted
-from tripwright.ledger import Ledger, Scope, offered, overlaps, people_overlap
+from tripwright.ledger import Ledger, Scope, apply_exceptions, excepts, offered, overlaps, people_overlap
 from tripwright.locks import unescape
 from tripwright.render.pack import pack_meta, render_pack
 from tripwright.storage import Store
@@ -39,6 +39,7 @@ SECTIONS = ["header", "principles", "hard", "facts", "hard_nodes", "decisions", 
 GROUPS = ("items", "facts", "decisions", "hard_nodes", "checks_due", "questions")
 ITEM_ORDER = ("principle", "hard", "preference", "goal", "rule")
 REASONS = ("people", "time", "date", "place", "channel")  # listing order of omitted entries (the schema's enum order)
+EXCEPTED = "covered_by_exception"  # listed after them: in scope, but an exception holds for the whole read
 LIVE = {"items": ("active",), "facts": ("active",), "decisions": ("active", "review"), "pending_checks": ("open",)}
 GROUP_OF = {"items": "items", "facts": "facts", "decisions": "decisions", "pending_checks": "checks_due"}
 OPTIONAL_GOALS = ("quick", "status")
@@ -360,12 +361,12 @@ def rank(subject: list[str], people: list[str]) -> tuple:
 
 def orders(items: list[tuple[str, dict]], profile: dict) -> list[dict]:
     """Pairs of required preferences of the same people whose scopes overlap. Without a user order the planner must
-    give options when they compete (CONTRACTS 3.1)."""
+    give options when they compete (CONTRACTS 3.1). An exception and what it departs from never compete."""
     stated = [entry for entry in profile.get("concession_order") or [] if isinstance(entry, dict) and entry.get("order")]
     found = []
     for index, (first_id, first) in enumerate(items):
         for second_id, second in items[index + 1:]:
-            if set(first["subject"]) != set(second["subject"]):
+            if set(first["subject"]) != set(second["subject"]) or excepts(first, second):
                 continue
             if not overlaps(Scope.model_validate(first["scope"]), Scope.model_validate(second["scope"])):
                 continue
@@ -520,6 +521,11 @@ def compile_pack(store: Store, owner: str, *, kind: str, scenario: str, pack_id:
             else:
                 key = (rank(record["subject"], people), index)
             kept[GROUP_OF[table]].append((key, record))
+    covered, beside = apply_exceptions([record for _, record in kept["items"]], subject=people, scope=window)
+    for key, record in kept["items"]:
+        if record["id"] in covered:
+            omitted.append(((len(REASONS), 0, key[-1]), dict(id=record["id"], reason=EXCEPTED)))
+    kept["items"] = [(key, record) for key, record in kept["items"] if record["id"] not in covered]
     stored = {group: [record for _, record in sorted(entries, key=lambda entry: entry[0])] for group, entries in kept.items()}
 
     records: dict[str, dict] = {}
@@ -530,6 +536,8 @@ def compile_pack(store: Store, owner: str, *, kind: str, scenario: str, pack_id:
             records[record["id"]] = pack_record(table, record, events, at)
             origins[record["id"]] = record
             required[group].append(record["id"])
+    for item_id, general in beside.items():
+        records[item_id]["exception_of"] = general
     pending = [item["id"] for item in stored["items"] if (carried.get(item["id"]) or {}).get("status") == "pending"]
     for item_id in pending:
         records[item_id]["memory"] = "pending"

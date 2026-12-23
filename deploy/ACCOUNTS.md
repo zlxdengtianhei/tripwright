@@ -30,4 +30,6 @@ Accounts and app connections are in `identities.sqlite`, the list of trips and s
 
 - a second process or machine serves the same site, including a rolling deployment that overlaps two versions;
 - the platform gives no persistent disk, as on Cloud Run;
-- backups must restore accounts and trips to the same moment. With `TRIPWRIGHT_DATABASE_URL` the trips are in PostgreSQL while these two files are not.
+- backups must restore accounts and trips to the same moment on different machines.
+
+Until then, do not set `TRIPWRIGHT_DATABASE_URL` here: it moves only the trips, so a new instance would greet everyone as a new person while their trips are still in the database. The server refuses to start with both settings. Leave the database out and back up `TRIPWRIGHT_DATA_DIR` as a whole.
