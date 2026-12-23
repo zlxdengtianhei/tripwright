@@ -461,17 +461,17 @@ def test_item3_plan_venues_target_hint_subsequence_schema_and_html_clean(tmp_pat
     try:
         # Turn prompts stay within length budgets and contain no trip60 forbidden invitations
         zh = service.turn("alice", "帮我查萨尔茨堡攀岩馆门票多少钱并生成一个行程网页", scenario="plan")
-        assert "target" in zh["next"] and "target" in zh["after_first_part"]
+        assert "target" not in zh["next"] and "target" in zh["after_first_part"]  # no lookup beside "write first"
         assert _is_subsequence(OPEN_FIRST["zh"], zh["next"])
         assert _is_subsequence(SAY_BEFORE_SAVE["zh"], zh["after_first_part"])
-        assert zh["next"].endswith(fares.POINTER["zh"])
+        assert fares.POINTER["zh"] not in zh["next"]
         assert zh["after_first_part"].startswith(AFTER_OPEN["zh"] + fares.POINTER["zh"])
         assert len(zh["next"]) <= 600
         for forbidden in ("state(view='memory')", "query(kind=", "state(view='day'", "propose", "先派"):
             assert forbidden not in PLAN_VENUES["zh"] and forbidden not in PLAN_VENUES["en"]
 
         en = service.turn("alice", "Plan a 2-day Salzburg climbing trip", scenario="plan")
-        assert "target" in en["next"] and "target" in en["after_first_part"]
+        assert "target" not in en["next"] and "target" in en["after_first_part"]
         assert _is_subsequence(OPEN_FIRST["en"], en["next"])
         assert _is_subsequence(SAY_BEFORE_SAVE["en"], en["after_first_part"])
         assert len(en["next"]) <= 1100

@@ -95,6 +95,11 @@ def _topic_tracker(service: Any, pack: GuidancePack) -> TopicTracker:
 
 
 def handle_turn(service: Any, owner: str, text: str, request_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+    """The turn as a host gets it: first what the first message needs, the rest under `second_part.job_id`."""
+    return service.hold_second_part(owner, _turn_with_cue(service, owner, text, request_id, **kwargs))
+
+
+def _turn_with_cue(service: Any, owner: str, text: str, request_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
     """Only add a page cue to an eligible user turn. Native guidance remains owned by the service."""
     result = service.turn(owner, text, request_id, **kwargs)
     if not kwargs.get("from_user", True) or kwargs.get("scenario") == "system" or not isinstance(result, dict):

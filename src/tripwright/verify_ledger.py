@@ -41,6 +41,26 @@ _PRICE_NOTE_RE = re.compile(r"票价|门票|雪票|价格|收费|费用|\b(?:pri
 _HOURS_NOTE_RE = re.compile(r"营业|开放|关门|闭馆|时间|几点|\b(?:hours|open|opening|closing)\b", re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
+# What no official page can answer: a fact kept in the user's own wallet, phone or mailbox, or the validity and number of
+# a card or document they hold. Whether such a card is accepted, and anything a venue publishes, stays the agent's.
+_KEPT_BY_USER_RE = re.compile(
+    r"票夹|钱包|卡包|用户(?:的)?(?:手机|邮箱|邮件|相册)|(?:你|我)(?:的)?(?:手机|邮箱|邮件|相册)(?:里|上|中)"
+    r"|\b(?:user'?s?|your|my) (?:own )?(?:phone|wallet|inbox|e-?mail|mailbox)\b|\bwallet app\b", re.IGNORECASE)
+_USER_CARD_RE = re.compile(
+    r"月票|年票|周票|季票|通票|会员卡|学生证|护照|身份证|驾照|驾驶证|居留卡|签证|证件"
+    r"|\b(?:monthly|weekly|annual|season|personal|travel) (?:pass|ticket|card)\b|\b(?:passport|student card|driving licen[cs]e|residence permit|visa)\b", re.IGNORECASE)
+_CARD_DETAIL_RE = re.compile(
+    r"有效期|到期|截止日|哪天到|到哪天|过期|证号|卡号|\b(?:expir\w*|valid (?:until|till|through|to)|card number|passport number)\b", re.IGNORECASE)
+_OWN_RE = re.compile(r"用户|个人|自己|你的|我的|本人|\b(?:user|your|my|own|personal)\b", re.IGNORECASE)
+_MARK_RE = re.compile(r"[，,；;、（(]?\s*(?:还|都|尚)?(?:没核|未核|待核|unchecked|unverified)\s*[）)]?", re.IGNORECASE)
+
+
+def user_only(text: str) -> bool:
+    """Whether only the user can settle this: it sits in their wallet, phone or mail, or is the validity or number of a
+    card they hold."""
+    return bool(_KEPT_BY_USER_RE.search(text)
+                or _USER_CARD_RE.search(text) and _CARD_DETAIL_RE.search(text) and _OWN_RE.search(text))
+
 
 def parse_date_or_time(raw: str | None, *, end_of_day: bool = True) -> datetime | None:
     """Parse an ISO date (`YYYY-MM-DD`) or timezone-aware ISO datetime into a UTC-comparable aware datetime."""
@@ -89,6 +109,71 @@ def _target_date(pending: dict, plan: dict | None) -> date | None:
             except ValueError:
                 pass
     return None
+
+
+def _user_question(text: str, language: str) -> tuple[str, str]:
+    """(question, default) of a check only the user can settle, from the note that says so."""
+    said = _snippet(_MARK_RE.sub("", text).strip(" 。.；;，,"), 120)
+    if language == "en":
+        return (f"Only you can see this one: {said}. Could you look and tell me?", "planned as valid on the day")
+    return f"这条只有你能看到：{said}。看一眼告诉我就行", "按到时能用排"
+
+
+def check_objects(checks: Any) -> Any:
+    """`pending_checks` with each bare sentence as an object."""
+    return [dict(question=entry) if isinstance(entry, str) and entry.strip() else entry for entry in checks] if isinstance(checks, list) else checks
+
+
+def complete_checks(checks: Any, *, plan: dict | None, event_id: str, at: str, language: str = "zh") -> Any:
+    """`pending_checks` as a host may write them, completed: a sentence, or an object with only `question`, is enough. What
+    it leaves out is filled in: who settles it (`user_only`; a later recheck_on means not published yet), when it is
+    due, what follows. What the host wrote is kept."""
+    if not isinstance(checks, list):
+        return checks
+    en, done = language == "en", []
+    for entry in check_objects(checks):
+        if not isinstance(entry, dict):
+            done.append(entry)
+            continue
+        entry = dict(entry)
+        if not entry.get("question") and isinstance(entry.get("text"), str):
+            entry["question"] = entry.pop("text")
+        text = str(entry.get("question") or "")
+        short = not all(entry.get(name) for name in ("due_at", "responsible", "consequence", "alternative"))
+        if short and text and not (entry.get("resolver") or entry.get("urgency") or entry.get("cost_of_delay")):
+            entry["resolver"] = "user" if user_only(text) else "unreleased" if entry.get("recheck_on") else "agent"
+            if entry["resolver"] == "user":
+                question, default = _user_question(text, language)
+                entry.update(question=question, default_choice=entry.get("default_choice") or default)
+        if short:
+            day = _target_date(entry, plan)
+            when = entry.get("deadline") or entry.get("recheck_on") or (day.isoformat() if day and day >= aware(at).date() else None)
+            due = parse_date_or_time(when, end_of_day=False) if when else aware(at) + timedelta(days=1)
+            for name, value in dict(
+                due_at=due.isoformat(), responsible=entry.get("resolver") or "agent", subject=["*"],
+                source=dict(event=event_id, basis="agent_inference"),
+                consequence="Not settled; the plan rests on an assumption." if en else "没定之前，计划按假设排。",
+                alternative="Keep the current plan and say what is open." if en else "先照现在的计划，写明哪条还没定。").items():
+                if not entry.get(name):
+                    entry[name] = value
+        done.append(entry)
+    return done
+
+
+def ask_with_draft(store, owner: str, *, event_id: str, at: str, asked: set[str], language: str = "zh") -> list[dict]:
+    """The questions only the user can answer that this message's draft raised, marked as asked: they go into the message
+    that reports the draft, so the next turn does not ask them again. `asked`: what the turn itself already asked. A
+    receipt sent again carries the same questions."""
+    from tripwright.consider import say_with_default
+
+    found = []
+    for check in store.all("pending_checks", owner):
+        if (check.get("status") == "open" and check.get("resolver") == "user" and (check.get("asked_count") or 0) <= 1 and check["id"] not in asked
+                and (check.get("source") or {}).get("event") == event_id and len(found) < policy.ASKS_PER_TURN):
+            store.put("pending_checks", owner, dict(check, asked_count=1, asked_at=at, asked_facts=dict(check.get("facts") or {}),
+                                                    asked_due_at=check.get("due_at")))
+            found.append(dict(id=check["id"], say=say_with_default(check, language)))
+    return found
 
 
 def lazy_schedule_warning(pending: dict, *, plan: dict | None, at: str, language: str = "zh") -> dict | None:
@@ -387,6 +472,7 @@ def scan_plan_unverified(
             candidates.append((f"plan:place:{pid}:price_note", f"{pname} 票价", str(price["note"]), None, pid, ["*"], []))
 
     created_ids: list[str] = []
+    asked_ids: list[str] = []
     for ref, label, text, day_date, place_id, subj, ev_ids in candidates:
         if not UNVERIFIED_RE.search(text):
             continue
@@ -395,7 +481,9 @@ def scan_plan_unverified(
         if _block_or_place_verified(store, owner, note=text, place_id=place_id,
                                     block_evidence_ids=ev_ids, at=at, at_dt=at_dt):
             continue
-        question = f"{label}：{_snippet(text)}" if language != "en" else f"{label}: {_snippet(text)}"
+        private = user_only(text)
+        question, default_choice = (_user_question(text, language) if private else
+                                    (f"{label}：{_snippet(text)}" if language != "en" else f"{label}: {_snippet(text)}", None))
         if question.strip().casefold() in existing_questions:
             continue
         check_id = identifier("P")
@@ -413,10 +501,10 @@ def scan_plan_unverified(
             "id": check_id,
             "question": question,
             "due_at": due_iso,
-            "responsible": "agent",
+            "responsible": "user" if private else "agent",
             "deadline": None,
             "recheck_on": None,
-            "resolver": "agent",
+            "resolver": "user" if private else "agent",
             "priority_tier": infer_priority_tier(text),
             "source_ref": ref,
             "subject": subj or ["*"],
@@ -437,12 +525,12 @@ def scan_plan_unverified(
             ),
             "names": [],
             "asks": [],
-            "urgency": None,
+            "urgency": "now" if private else None,
             "cost_of_delay": False,
             "ask_after": None,
             "asked_count": 0,
             "asked_at": None,
-            "default_choice": None,
+            "default_choice": default_choice,
             "topic": None,
             "facts": {},
             "asked_facts": None,
@@ -453,9 +541,15 @@ def scan_plan_unverified(
         existing_refs.add(ref)
         existing_questions.add(question.strip().casefold())
         created_ids.append(check_id)
+        if private:
+            asked_ids.append(check_id)
 
     if not created_ids:
         return [], None
+    if len(asked_ids) == len(created_ids):
+        return created_ids, (f"{len(created_ids)} note(s) only the user can settle ({asked_ids[0]}): commit's second_part.ask words the question; "
+                             "do not call them unchecked." if language == "en" else
+                             f"{len(created_ids)} 处只有用户自己知道（{asked_ids[0]}）：commit 的 second_part.ask 会给问法，正文别写成“没核”。")
     shown = ",".join(created_ids[:2]) + (f"+{len(created_ids) - 2}" if len(created_ids) > 2 else "")
     if language == "en":
         triage = (

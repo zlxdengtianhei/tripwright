@@ -234,22 +234,33 @@ _QUOTE_TOKEN_RE = re.compile(r"\b\d{1,2}[:.]\d{2}\b|\b\d+\b|[^\W\d_]{2,}", re.UN
 
 
 _CLAUSE_BREAK_RE = re.compile(r"(?:(?<!\d)\.(?!\d)|(?<=:\d\d)\.(?=\s|$)|[;!?\n|。；！？,，])")
-_NEG_OR_CLOSED = {
-    "not", "no", "never", "closed", "except", "without", "unavailable", "suspended",
-    "nicht", "kein", "keine", "keinen", "keinem", "keiner", "keines",
-    "geschlossen", "ruhetag", "ruhetage", "ausser",
-    "ferme", "fermee", "fermes", "fermees", "sauf", "pas", "non",
-    "chiuso", "chiusa", "chiusi", "chiuse", "stangt", "stangd", "stangda", "inte", "ej",
+_CLOSED = {
+    "closed", "suspended", "geschlossen", "ruhetag", "ruhetage", "ferme", "fermee", "fermes", "fermees",
+    "chiuso", "chiusa", "chiusi", "chiuse", "stangt", "stangd", "stangda",
     "lukket", "stengt", "cerrado", "cerrada", "cerrados", "cerradas", "gesloten",
 }
+_NEG_OR_CLOSED = _CLOSED | {
+    "not", "no", "never", "except", "without", "unavailable",
+    "nicht", "kein", "keine", "keinen", "keinem", "keiner", "keines", "ausser",
+    "sauf", "pas", "non", "inte", "ej",
+}
 _CJK_CLOSURES = ("闭馆", "休馆", "不开放", "不营业", "停业", "暂停开放", "暂停营业",
-                 "定休", "休業", "休館", "閉館", "公休", "闭园", "歇业")
+                 "定休", "休業", "休館", "閉館", "公休", "闭园", "歇业", "停运")
+
+
+def _in_words(token: str, words: set[str]) -> bool:
+    """Match whole words, except where a single token can contain a whole CJK phrase."""
+    folded = "".join(c for c in unicodedata.normalize("NFKD", token) if not unicodedata.combining(c)).casefold()
+    return folded in words or any(word in token for word in _CJK_CLOSURES)
 
 
 def _is_neg_or_closed(token: str) -> bool:
-    """Match whole words, except where a single token can contain a whole CJK phrase."""
-    folded = "".join(c for c in unicodedata.normalize("NFKD", token) if not unicodedata.combining(c)).casefold()
-    return folded in _NEG_OR_CLOSED or any(word in token for word in _CJK_CLOSURES)
+    return _in_words(token, _NEG_OR_CLOSED)
+
+
+def closure_notice(quote: str) -> bool:
+    """Whether a page's sentence announces a closure and gives no opening times: a fact of its own, never opening hours."""
+    return not find_time_ranges(quote or "") and any(_in_words(token, _CLOSED) for token in _QUOTE_TOKEN_RE.findall(quote or ""))
 
 
 def _elided_from(wanted: list[str], tokens: list[str], start: int) -> bool:
