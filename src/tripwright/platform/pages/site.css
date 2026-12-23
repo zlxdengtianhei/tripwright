@@ -63,6 +63,7 @@ textarea{resize:vertical}
 .door h2{margin-top:var(--step-6)}
 .door .choices{display:grid;gap:var(--step-3);margin:var(--step-5) 0}
 .door .choices form{margin:0}
+.door .code{font-family:var(--time-font);font-size:40px;font-weight:var(--heading-1-weight);letter-spacing:.06em;margin:var(--step-5) 0;user-select:all}
 .consent .choices{grid-template-columns:repeat(2,minmax(0,1fr))}
 
 /* trips */

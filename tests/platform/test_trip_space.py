@@ -96,14 +96,12 @@ class Traveler:
         draft = self.call("propose", {"ctx_id": turn["ctx_id"], "base_version": turn["base_version"], "plan": plan}, **where)
         return self.call("commit", {"draft_id": draft["draft_id"], "accept_unverified": True}, **where)
 
-    def join_code(self) -> str:
-        """What this account shows, for another one to be joined into it."""
-        issued = self.browser.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {self.token}"})
-        assert issued.status_code == 201, issued.text
-        return issued.json()["code"]
-
-    def join(self, code: str):
-        return self.browser.post("/api/v1/auth/link-claim", headers={"Authorization": f"Bearer {self.token}"}, json={"code": code})
+    def join(self, owner: Traveler):
+        """This account becomes part of ``owner``'s: the owner shows a code, this one enters it, the owner agrees."""
+        auth = self.browser.app.state.cloud_auth
+        code = auth.issue_link_code(owner.user_id).code
+        auth.claim_link_code(code, user_id=self.user_id, provider="dev_local")
+        return owner.browser.post("/auth/link", data={"code": code, "act": "confirm"}, follow_redirects=False)
 
 
 def plan_of(trip_id: str, title: str, *, day: str = "2030-06-01", text: str = "Walk along the beach") -> dict:
@@ -324,13 +322,11 @@ def test_joining_two_accounts_keeps_every_trip_and_renames_the_second_of_a_pair(
     nora.make("lake", title="Nora's lake"), omar.make("lake", title="Omar's lake"), omar.make("city", title="Omar's city")
     draft_turn = omar.call("turn", {"text": "Sail on the lake", "trip": "lake"}, chat="omar-1")
     held = omar.browser.post("/api/v1/copy-bridge/lake/import", json={"raw_text": "Bring a warm jacket"}).json()["import_id"]
-    joined = omar.join(nora.join_code())
-    assert joined.status_code == 200, joined.text
-    assert joined.json()["merge_result"]["migrated_resources"] == 3
+    joined = omar.join(nora)
+    assert joined.status_code == 303, joined.text
     assert {name: trip["title"] for name, trip in nora.trips().items()} == {
         "lake": "Nora's lake", "lake-2": "Omar's lake", "city": "Omar's city"}
 
-    omar.token = joined.json()["access_token"]
     assert current(omar, chat="omar-1") == "lake-2"  # the conversation is still on its trip
     day = omar.call("state", {"view": "day", "date": "2030-05-01"}, chat="omar-1")["json"] | {"title": "Sailing"}
     draft = omar.call("propose", {"ctx_id": draft_turn["ctx_id"], "days": [day]}, chat="omar-1")
@@ -349,10 +345,10 @@ def test_a_join_that_breaks_off_can_be_done_again(site, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(index, "move", lambda *_: (_ for _ in ()).throw(RuntimeError("disk full")))
         with pytest.raises(RuntimeError):
-            omar.join(nora.join_code())
+            omar.join(nora)
     assert [trip["title"] for trip in omar.trips().values()] == ["Omar's lake"]  # still there for the one who tries again
     assert omar.make("lake")["version"] == 1  # and goes on being used meanwhile
-    assert omar.join(nora.join_code()).status_code == 200
+    assert omar.join(nora).status_code == 303
     assert {name: trip["title"] for name, trip in nora.trips().items()} == {"lake": "Nora's lake", "lake-2": "Omar's lake", "lake-3": "Lake"}
     assert {name: nora.browser.get(f"/api/v1/trips/{name}").json()["plan"]["id"] for name in nora.trips()} == {
         name: name for name in nora.trips()}

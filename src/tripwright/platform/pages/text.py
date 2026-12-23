@@ -31,9 +31,13 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.account": ("账号", "Your account"),
     "privacy.account.note": (
         "用 GitHub 或 Google 登录时，我们存那个账号的编号和显示名（Google 没给名字时存邮箱）。我们拿不到你的密码，"
-        "也不保存 GitHub 或 Google 发来的令牌。Cookie 只用来保持登录、完成登录和记住你选的语言。",
+        "也不保存 GitHub 或 Google 发来的令牌。从 Telegram 打开时，我们存你的 Telegram 编号和显示名，不存用户名、头像和聊天。"
+        "你发给机器人的话，看完就回，不保存。从微信小程序打开时，我们只存微信给这个小程序的你的编号，拿不到昵称和手机号。Cookie 只用来保持登录、完成登录和记住你选的语言。",
         "When you sign in with GitHub or Google, we store that account's id and display name (your email address when Google "
-        "gives no name). We never see your password and do not keep the tokens GitHub or Google send. Cookies only keep you "
+        "gives no name). We never see your password and do not keep the tokens GitHub or Google send. When you open the site "
+        "from Telegram, we store your Telegram id and display name, not your username, photo or chats. Messages to the bot are "
+        "answered and not kept. From the WeChat mini program we store only the id WeChat gives it for you; it tells us no name or "
+        "phone number. Cookies only keep you "
         "signed in, complete a sign-in, and remember your language."),
     "privacy.trips": ("行程", "Your trips"),
     "privacy.trips.note": (
@@ -278,6 +282,73 @@ TEXT: dict[str, tuple[str, str]] = {
     "trips.sign_in": ("再加一种登录方式", "Add another way to sign in"),
     "trips.sign_in.why": ("加上以后，用哪一种登录都能看到同样的行程。", "After that, either way of signing in opens the same trips."),
     "trips.sign_in.add": ("加上 {provider}", "Add {provider}"),
+    "trips.link.telegram": ("加上 Telegram", "Add Telegram"),
+    "trips.link.wechat": ("加上微信小程序", "Add the WeChat mini program"),
+    "trips.link.enter": ("用过网站？", "Used the website before?"),
+    "trips.link.enter.note": (
+        '网站上的行程还没有出现在这里。<a href="/auth/link">把网站账号接上</a>，两边就是同一批行程。',
+        'Trips from the website do not show here yet. <a href="/auth/link">Connect your website account</a> and both have the same trips.'),
+    # Joining two accounts: one side shows a code, the other enters it, the first agrees
+    "link.enter.title": ("把网站账号接上", "Connect your website account"),
+    "link.enter.how": (
+        "在浏览器里登录这个网站，到“我的行程”最下面的“再加一种登录方式”，点这个应用的名字，会看到 8 位连接码。填在这里。",
+        "Sign in to this website in a browser. At the bottom of “My trips”, under “Add another way to sign in”, choose this app. "
+        "Enter the 8-character code shown there."),
+    "link.enter.code": ("连接码", "Code"),
+    "link.enter.go": ("继续", "Continue"),
+    "link.offer.title": ("接到「{owner}」的账号？", "Connect to {owner}’s account?"),
+    "link.offer.what": (
+        "这个连接码来自「{owner}」的账号（登录方式：{ways}）。接上以后，你现在这个账号的行程会并到那边，两边都能看、能改。",
+        "This code comes from {owner}’s account (signs in with {ways}). Once connected, the trips of the account you are using now move "
+        "there, and both sides can read and change them."),
+    "link.offer.care": (
+        "只有这个码是你自己刚在网站上拿到的，才点“接上”。别人发给你的码，不要用。",
+        "Choose “Connect” only if you just got this code on the website yourself. Never use a code someone sent you."),
+    "link.offer.go": ("接上", "Connect"),
+    "link.offer.no": ("不接", "Do not connect"),
+    "link.sent.title": ("还差一步", "One more step"),
+    "link.sent.what": ("回到「{owner}」登录着的那个网页，确认是你本人。确认以后，这里会自动打开你的行程。",
+                       "Go back to the web page where {owner} is signed in and confirm that it is you. Your trips then open here."),
+    "link.code.title": ("连接码", "Your code"),
+    "link.code.telegram": ("在 Telegram 里打开这个网站的机器人，发送 /link，再填这个码。", "In Telegram, open this site’s bot, send /link and enter this code."),
+    "link.code.telegram.open": (
+        '在手机或电脑的 Telegram 里<a href="{url}">打开 @{bot}</a>，点“开始”，再点它回的按钮。要自己填的话，就填这个码。',
+        '<a href="{url}">Open @{bot}</a> in Telegram, press Start, then the button it answers with. If it asks for a code, enter this one.'),
+    "link.code.wechat": ("在微信里打开 TripWright 小程序，点“接上网站账号”，填这个码。", "Open the TripWright mini program in WeChat, choose “Connect your website account” and enter this code."),
+    "link.code.then": ("填好以后，这一页会问你是不是本人。码 10 分钟内有效，只能用一次。不要发给别人。",
+                       "This page then asks you to confirm. The code works once, for 10 minutes. Do not send it to anyone."),
+    "link.confirm.title": ("是你本人吗？", "Is this you?"),
+    "link.confirm.what": (
+        "{app} 账号「{name}」填了你的连接码。确认以后，它能打开你这个账号，它的行程也会并进来。",
+        "The {app} account “{name}” entered your code. If you confirm, it can open this account, and its trips move here."),
+    "link.confirm.care": ("不是你的账号，就点“不是我”，什么都不会变。", "If it is not yours, choose “Not me” and nothing changes."),
+    "link.confirm.go": ("是我，接上", "Yes, connect it"),
+    "link.confirm.no": ("不是我", "Not me"),
+    "link.way.github": ("GitHub", "GitHub"),
+    "link.way.google": ("Google", "Google"),
+    "link.way.telegram": ("Telegram", "Telegram"),
+    "link.way.wechat": ("微信", "WeChat"),
+    "link.way.other": ("网站", "website"),
+    "link.error.invalid_link_code": ("没有这个连接码。请对照网站上显示的再填一次。", "There is no such code. Check it against the one on the website."),
+    "link.error.expired_link_code": ("这个连接码过期了。请在网站上重新拿一个。", "This code has expired. Get a new one on the website."),
+    "link.error.link_code_consumed": ("这个连接码已经用过了。请在网站上重新拿一个。", "This code was already used. Get a new one on the website."),
+    "link.error.link_same_account": ("这个码就是你现在这个账号的，不用再接。", "This code belongs to the account you are using now. There is nothing to connect."),
+    "link.error.other": ("没有接上，两边都没有变。请重新拿一个连接码再试。", "Nothing was connected and nothing changed. Get a new code and try again."),
+    # The bot in Telegram
+    "bot.about": ("记得住你要求的旅行规划：打开就能看行程、改行程。", "Trip planning that keeps what you asked for. Open it to read and change your trips."),
+    "bot.description": (
+        "TripWright 替你保管一趟行程：提过的要求、定下的安排、还没核的事。\n\n点左下角的按钮就能看、能改，不用另外登录。"
+        "在网站上用过的，发送 /link 把两边接起来。",
+        "TripWright keeps a trip for you: what you asked for, what is planned and what is still to check.\n\n"
+        "Use the button at the bottom left to read and change it. There is no separate sign-in. If you already use the website, send "
+        "/link to connect the two."),
+    "bot.command.trips": ("打开我的行程", "Open my trips"),
+    "bot.command.link": ("接上网站账号", "Connect my website account"),
+    "bot.trips": ("你的行程在这里，点开就能看、能改。要和 AI 商量安排，请用网站上“连接 AI 应用”的办法；这里不聊天。",
+                  "Your trips are here. Open them to read and change. To plan with an AI, see “Connect an AI app” on the website; this bot does not chat."),
+    "bot.trips.open": ("打开我的行程", "Open my trips"),
+    "bot.link": ("点下面的按钮，把网站账号接上。", "Use the button below to connect your website account."),
+    "bot.link.open": ("接上网站账号", "Connect my account"),
     "trip.days": ("{n} 天", "{n} days"),
     "trip.day": ("1 天", "1 day"),
     "trip.version": ("第 {n} 版", "Version {n}"),

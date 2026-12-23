@@ -1,8 +1,10 @@
-"""Stand-ins for GitHub and Google, and a small browser. All accounts are made up."""
+"""Stand-ins for GitHub, Google, Telegram and WeChat, and a small browser. All accounts are made up."""
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import json
 import re
 import secrets
 import socket
@@ -21,8 +23,22 @@ from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import Route
 
 from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider
+from tripwright.platform.telegram import TelegramBot
+from tripwright.platform.wechat import WeChatMiniProgram
 
 CLIENT_ID, CLIENT_SECRET = "fake-client-id", "fake-client-secret"
+
+
+BOT_TOKEN = "123456:made-up-bot-token"
+
+
+def telegram_launch(account_id: int, name: str, *, age: int = 5, token: str = BOT_TOKEN) -> str:
+    """The launch data Telegram's servers would sign for this person (core.telegram.org/bots/webapps)."""
+    fields = {"auth_date": str(int(time.time()) - age), "query_id": "AAE_example", "signature": "third-party-use",
+              "user": json.dumps({"id": account_id, "first_name": name, "language_code": "en"}, separators=(",", ":"))}
+    signed = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+    key = hmac.digest(b"WebAppData", token.encode(), "sha256")
+    return urlencode({**fields, "hash": hmac.digest(key, signed.encode(), "sha256").hex()})
 
 
 def free_port() -> int:
@@ -103,6 +119,60 @@ class FakeVendor:
             monkeypatch.setenv(f"TRIPWRIGHT_{provider.name.upper()}_CLIENT_SECRET", CLIENT_SECRET)
         monkeypatch.setattr(GitHubProvider, "user_url", f"{base}/github/user")
         monkeypatch.setattr(GoogleProvider, "jwks_url", f"{base}/google/certs")
+
+
+class FakeTelegram:
+    """The Bot API for one bot. Keeps what was set, as Telegram does."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.app = Starlette(routes=[Route("/bot{token}/{method}", self._method, methods=["POST"])])
+
+    async def _method(self, request):
+        if request.path_params["token"] != BOT_TOKEN:
+            return JSONResponse({"ok": False, "description": "Unauthorized"}, 401)
+        method, body = request.path_params["method"], await request.json()
+        self.calls.append((method, body))
+        return JSONResponse({"ok": True, "result": {"username": "example_trip_bot"} if method == "getMe" else True})
+
+    def install(self, monkeypatch, base: str) -> None:
+        monkeypatch.setattr(TelegramBot, "api", base)
+        monkeypatch.setenv("TRIPWRIGHT_TG_BOT_TOKEN", BOT_TOKEN)
+
+
+class FakeWeChat:
+    """code2Session with the answers its documentation gives: always HTTP 200, the outcome in errcode."""
+
+    def __init__(self) -> None:
+        self.people = {"code-1": "oFakeOpenId_1"}  # wx.login code -> the person's id; a code works once
+        self.problem = 0
+        self.app = Starlette(routes=[Route("/sns/jscode2session", self._session)])
+
+    async def _session(self, request):
+        query = dict(request.query_params)
+        assert query["grant_type"] == "authorization_code"
+        if (query["appid"], query["secret"]) != (CLIENT_ID, CLIENT_SECRET):
+            return JSONResponse({"errcode": 40125, "errmsg": "invalid appsecret"})
+        if self.problem:
+            return JSONResponse({"errcode": self.problem, "errmsg": "system error"})
+        openid = self.people.pop(query["js_code"], None)
+        if openid is None:
+            return JSONResponse({"errcode": 40029, "errmsg": "invalid code"})
+        return JSONResponse({"openid": openid, "session_key": "c2VjcmV0LXNlc3Npb24=", "errcode": 0, "errmsg": "ok"})
+
+    def install(self, monkeypatch, base: str) -> None:
+        monkeypatch.setattr(WeChatMiniProgram, "api", base)
+        monkeypatch.setenv("TRIPWRIGHT_WECHAT_APP_ID", CLIENT_ID)
+        monkeypatch.setenv("TRIPWRIGHT_WECHAT_APP_SECRET", CLIENT_SECRET)
+
+
+def configure(monkeypatch, directory, origin: str) -> None:
+    for name in ("WORKSPACE_TRIP_DIR", "SITE_PASSCODE_FILE", "SITE_PASSCODE", "ENABLE_LOCAL_TEST_AUTH", "DATABASE_URL"):
+        monkeypatch.delenv(f"TRIPWRIGHT_{name}", raising=False)
+    monkeypatch.setenv("TRIPWRIGHT_HOST", "127.0.0.1")
+    monkeypatch.setenv("TRIPWRIGHT_PUBLIC_ORIGIN", origin)
+    monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(directory))
+    monkeypatch.setenv("TRIPWRIGHT_UNIFIED_WORKSPACE", "1")
 
 
 class Browser(httpx.Client):

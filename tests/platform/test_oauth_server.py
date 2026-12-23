@@ -14,7 +14,7 @@ from mcp import ClientSession
 from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
-from oauth_fakes import CLIENT_ID, Browser, FakeVendor, free_port, serve
+from oauth_fakes import CLIENT_ID, Browser, FakeVendor, configure, free_port, serve
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.testclient import TestClient
 
@@ -36,15 +36,6 @@ SEVEN_TOOLS = {"turn", "query", "propose", "commit", "result", "state", "explain
 APP_CALLBACK = "http://127.0.0.1:43117/callback"
 APP_DOCUMENT_URL = "https://app.example.com/oauth/client.json"
 VERIFIER = "v" * 64
-
-
-def configure(monkeypatch, directory, origin: str) -> None:
-    for name in ("WORKSPACE_TRIP_DIR", "SITE_PASSCODE_FILE", "SITE_PASSCODE", "ENABLE_LOCAL_TEST_AUTH", "DATABASE_URL"):
-        monkeypatch.delenv(f"TRIPWRIGHT_{name}", raising=False)
-    monkeypatch.setenv("TRIPWRIGHT_HOST", "127.0.0.1")
-    monkeypatch.setenv("TRIPWRIGHT_PUBLIC_ORIGIN", origin)
-    monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(directory))
-    monkeypatch.setenv("TRIPWRIGHT_UNIFIED_WORKSPACE", "1")
 
 
 @pytest.fixture(scope="module")
@@ -369,7 +360,7 @@ def test_code_is_useless_to_another_app_and_app_token_cannot_change_the_account(
     assert issued.status_code == 200
     bearer = {"Authorization": f"Bearer {issued.json()['access_token']}"}
     assert httpx.get(f"{base}/api/v1/trips", headers=bearer).status_code == 200
-    for path, body in (("link-code", {}), ("link-claim", {"code": "ABCD2345"}), ("merge", {"anon_user_id": "anon_x"})):
+    for path, body in (("link-claim", {"code": "ABCD2345", "agree": True}), ("merge", {"anon_user_id": "anon_x"})):
         assert httpx.post(f"{base}/api/v1/auth/{path}", headers=bearer, json=body).status_code == 403
 
 

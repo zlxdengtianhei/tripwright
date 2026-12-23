@@ -1,0 +1,49 @@
+<view wx:if="{{state === 'loading'}}" class="note">{{t.loading}}</view>
+<block wx:elif="{{state === 'failed'}}">
+  <view class="alert" role="alert">{{message}}</view>
+  <button class="action" bindtap="retry">{{t.retry}}</button>
+</block>
+<block wx:else>
+  <view class="title">{{title}}</view>
+  <view class="note">{{version}}</view>
+  <view class="section">
+    <view class="heading">{{t.trip_days}}</view>
+    <view wx:for="{{days}}" wx:key="date" wx:for-item="day" class="item">
+      <view class="note">{{day.label}}</view>
+      <view wx:if="{{day.title}}" class="strong">{{day.title}}</view>
+      <view wx:for="{{day.lines}}" wx:key="key" wx:for-item="line" class="line">
+        <text class="time">{{line.time}}</text>
+        <view class="what">{{line.what}}<view wx:if="{{line.note}}" class="note">{{line.note}}</view></view>
+      </view>
+      <view wx:if="{{!day.lines.length}}" class="note">{{t.trip_empty}}</view>
+    </view>
+  </view>
+  <view class="section">
+    <view class="heading">{{t.trip_change}}</view>
+    <view wx:if="{{days.length}}" class="choices">
+      <button class="choice {{kind === 'plan' ? 'on' : ''}}" data-kind="plan" bindtap="choose">{{t.trip_kind_plan}}</button>
+      <button class="choice {{kind === 'want' ? 'on' : ''}}" data-kind="want" bindtap="choose">{{t.trip_kind_want}}</button>
+    </view>
+    <view wx:if="{{kind === 'plan'}}" class="choices">
+      <picker mode="selector" range="{{days}}" range-key="label" value="{{day}}" bindchange="onDay">
+        <view class="note">{{t.trip_day}}</view><view class="field">{{days[day].label}}</view>
+      </picker>
+      <picker mode="time" value="{{time}}" bindchange="onTime">
+        <view class="note">{{t.trip_time}}</view><view class="field">{{time}}</view>
+      </picker>
+    </view>
+    <textarea class="field" auto-height maxlength="300" placeholder="{{hint}}" value="{{text}}" disabled="{{busy}}" bindinput="onText" />
+    <button class="action" disabled="{{busy || !text}}" loading="{{busy}}" bindtap="save">{{t.trip_save}}</button>
+    <view wx:if="{{note}}" class="{{failed ? 'alert' : 'notice'}}" role="alert">{{note}}</view>
+  </view>
+  <view class="section">
+    <view class="heading">{{t.trip_wants}}</view>
+    <view wx:for="{{wants}}" wx:key="*this" class="item">{{item}}</view>
+    <view wx:if="{{!wants.length}}" class="note">{{t.trip_wants_none}}</view>
+  </view>
+  <view wx:if="{{checks.length}}" class="section">
+    <view class="heading">{{t.trip_checks}}</view>
+    <view wx:for="{{checks}}" wx:key="*this" class="item">{{item}}</view>
+  </view>
+  <navigator class="action plain" url="/pages/bridge/index?id={{id}}">{{t.trip_bridge}}</navigator>
+</block>
