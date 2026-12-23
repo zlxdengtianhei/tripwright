@@ -20,6 +20,11 @@ Every value can come from a file instead: append `_FILE` to the name and give th
 
 Do not set `TRIPWRIGHT_SITE_PASSCODE` on this site. The passcode page stands in front of `/mcp` and `/oauth/*` too, and an AI app cannot fill it in.
 
+## Before you open it to others
+
+- **Back up every night, encrypted, to another machine.** The site does not do this itself, and its privacy page (`/privacy`) tells people that it happens. Copy the databases with SQLite's `.backup` while the site runs, then restore a copy into an empty directory once and check that the trips are there. The files are listed under [When SQLite stops being enough](#when-sqlite-stops-being-enough).
+- **Read `/privacy` as your own statement.** It describes this software and the site at trip.guiming.net. Change what differs on yours in `src/tripwright/platform/pages/text.py`, such as how long backups are kept and how people reach you.
+
 ## Connect an AI app
 
 Give the app `<origin>/mcp` and choose OAuth if it asks. The app opens a browser, the person signs in and allows it, and the app keeps the connection until 30 days pass without use. Someone who has no trip yet can start in the AI app; the first saved plan then appears on the website.
