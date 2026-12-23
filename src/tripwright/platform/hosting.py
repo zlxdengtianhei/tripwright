@@ -52,6 +52,7 @@ from tripwright.platform.auth import (
     verify_telegram_init_data,
 )
 from tripwright.platform.copy_bridge import BridgePrivacyBlockedError, CopyBridge
+from tripwright.platform.usage import WEB, UsageLog
 from tripwright.site.islands import with_language
 from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, PrivacyError, scan_text
 
@@ -588,7 +589,10 @@ def _hosted_page_headers(visibility: Visibility, html_content: str = "") -> dict
 
 
 def public_page(content: str) -> HTMLResponse:
-    return HTMLResponse(content, headers=_hosted_page_headers("public", content))
+    """A page about the site itself, the only kind search engines may list."""
+    headers = _hosted_page_headers("public", content)
+    del headers["X-Robots-Tag"]
+    return HTMLResponse(content, headers=headers)
 
 
 def private_page(content: str, status_code: int = 200) -> HTMLResponse:
@@ -629,6 +633,7 @@ def build_cloud_routes(
     oauth_login: Any | None = None,
     trip_workspace: Any | None = None,
     require_login: bool = False,
+    usage: UsageLog | None = None,
 ) -> list[Route]:
     """Build the cloud web and API routes. The app factory adds the managed MCP transport."""
     cfg = config or CloudHostingConfig()
@@ -636,6 +641,8 @@ def build_cloud_routes(
     link_registry = registry or ShortLinkRegistry()
     copy_bridge = bridge or CopyBridge()
     _ensure_merge_hooks(auth_service, link_registry, copy_bridge)
+    if usage is not None:
+        auth_service.register_merge_hook(usage.reassign)
 
     catalog = canvas_catalog if canvas_catalog is not None else {}
     monitor = db_monitor or (DatabaseMonitor(storage_port) if storage_port is not None else None)
@@ -707,6 +714,8 @@ def build_cloud_routes(
                 status_code=401,
                 headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"},
             )
+        if usage is not None:
+            usage.note(WEB, claims.user_id)
         return claims, None
 
     def dashboard(request: Request, user, trips, **kept) -> str:
@@ -724,7 +733,10 @@ def build_cloud_routes(
             if err is not None and err.status_code != 401:
                 return readable(request, err)
         if landing_html is not None:
-            return public_page(landing_html[negotiate(request)])
+            landing = landing_html[negotiate(request)]
+            return HTMLResponse(landing, headers=_hosted_page_headers("public", landing))
+        if usage is not None:
+            usage.note_visit(request.query_params.get("ref"))
         demos = [("/t/" + page.slug, page.title) for page in published()]
         demos += [("/t/" + page.slug, page.title) for page in catalog.values() if _needs_passcode(page, link_registry)]
         return public_page(pages.render_home(frame(request), mcp_url=mcp_url, demos=demos))
@@ -734,6 +746,9 @@ def build_cloud_routes(
 
     async def connect(request):
         return public_page(pages.render_connect(frame(request, user_name=signed_in_name(request)), mcp_url=mcp_url))
+
+    async def privacy(request):
+        return public_page(pages.render_privacy(frame(request, user_name=signed_in_name(request))))
 
     async def shell(request):
         if require_login and oauth_login is not None:
@@ -1360,6 +1375,7 @@ def build_cloud_routes(
         Route("/", limited(root)),
         Route("/example", limited(example)),
         Route("/connect", limited(connect)),
+        Route("/privacy", limited(privacy)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),
         Route("/t/{slug:str}", serve_short_link, methods=["GET", "POST"] if passcode_form else ["GET"]),
         Route("/api/v1/auth/magic/start", limited(magic_start, 5), methods=["POST"]),
@@ -1568,6 +1584,7 @@ def create_cloud_app(
     oauth_login: Any | None = None,
     trip_workspace: Any | None = None,
     require_login: bool = False,
+    usage: UsageLog | None = None,
 ) -> ASGIApp:
     """Create a standalone Starlette app serving official cloud routes (optionally delegating fallback to legacy remote)."""
     cfg = config or CloudHostingConfig()
@@ -1589,7 +1606,7 @@ def create_cloud_app(
             model_router=model_router, rate_limiter=limiter, daily_cap_usd=daily_cap_usd,
             web_shell_dist=web_shell_dist, canvas_catalog=catalog, passcode_form=passcode_form,
             require_anonymous_proof=require_anonymous_proof, landing_html=landing_html, trip_meta=trip_meta,
-            oauth_login=oauth_login, trip_workspace=trip_workspace, require_login=require_login,
+            oauth_login=oauth_login, trip_workspace=trip_workspace, require_login=require_login, usage=usage,
         )
     )
     if trip_workspace is not None and oauth_login is not None:

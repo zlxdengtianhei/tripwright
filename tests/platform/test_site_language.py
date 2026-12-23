@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 
 import pytest
 from starlette.testclient import TestClient
@@ -51,7 +52,7 @@ def sign_in(client: TestClient) -> None:
 
 @pytest.mark.parametrize("accept,lang", BROWSERS)
 def test_every_page_follows_the_browser_and_one_switch_holds(app, accept, lang):
-    visitor_pages = {"/": 200, "/example": 200, "/connect": 200, "/auth/login": 200, "/no-such-page": 404}
+    visitor_pages = {"/": 200, "/example": 200, "/connect": 200, "/privacy": 200, "/auth/login": 200, "/no-such-page": 404}
     with TestClient(app, base_url=ORIGIN, headers={**HTML, "Accept-Language": accept}) as client:
         for path, status in visitor_pages.items():
             response = client.get(path)
@@ -96,6 +97,27 @@ def test_switch_never_links_to_another_host(app):
     with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
         page = client.get("//evil.example/x").text
     assert not re.search(r'href="(//|https?://)evil', page)
+
+
+def test_search_engines_may_list_only_the_pages_about_the_site(app):
+    with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
+        for path in ("/", "/example", "/connect", "/privacy"):
+            assert "x-robots-tag" not in client.get(path).headers, path
+        assert "noindex" in client.get("/auth/login").headers["x-robots-tag"]
+        sign_in(client)
+        trip = client.post("/trips/new", data={"title": "Vienna", "start": "2027-02-10", "end": "2027-02-12"}).url.path
+        for path in ("/", trip, "/no-such-page"):
+            assert "noindex" in client.get(path).headers["x-robots-tag"], path
+
+
+def test_visits_sign_ins_and_site_use_are_counted(app, tmp_path):
+    with TestClient(app, base_url=ORIGIN, headers=HTML) as client:
+        client.get("/?ref=share")
+        sign_in(client)
+        client.get("/")
+        counted = sqlite3.connect(tmp_path / "usage.sqlite").execute("SELECT action, account, times FROM usage_days").fetchall()
+        user = client.get("/api/v1/auth/me", headers={"Accept": "application/json"}).json()["user"]["user_id"]
+    assert sorted(counted) == [("sign_in", user, 1), ("visit", "", 1), ("visit:share", "", 1), ("web", user, 1)]
 
 
 def test_programs_still_get_json_errors(app):

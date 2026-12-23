@@ -36,6 +36,12 @@ def _login_local(client: TestClient, account_id: str, display_name: str, *, next
     return cb
 
 
+def _app_token(client: TestClient) -> str:
+    """The access token an AI app holds after this signed-in person approved it."""
+    user_id = client.get("/api/v1/auth/me").json()["user"]["user_id"]
+    return client.app.state.cloud_auth.issue_access_token(user_id, provider="dev_local", scopes=("trip:read", "trip:write"))
+
+
 def _mcp_call(client: TestClient, token: str, payload: dict, *, trip_id: str | None = None):
     path = f"/mcp?trip={trip_id}" if trip_id else "/mcp"
     return client.post(
@@ -186,9 +192,7 @@ def test_full_e2e_login_create_ai_edit_7tool_mcp_web_isolation_and_restart(tmp_p
         assert any(c["slug"] == topic_slug for c in v2["canvases"])
 
         # 4. Real 7-tool official /mcp endpoint on the SAME backend -> edits to next version!
-        tok_resp = alice_client.post("/api/v1/auth/mcp-token")
-        assert tok_resp.status_code == 200
-        alice_token = tok_resp.json()["access_token"]
+        alice_token = _app_token(alice_client)
 
         init_resp = _mcp_call(
             alice_client,
@@ -339,7 +343,7 @@ def test_full_e2e_login_create_ai_edit_7tool_mcp_web_isolation_and_restart(tmp_p
         # 6. Strict cross-user owner_id isolation (Bob sees ZERO of Alice's data).
         bob_client = TestClient(alice_client.app, base_url="http://127.0.0.1:18790")
         _login_local(bob_client, "bob", "Bob Outsider")
-        bob_tok = bob_client.post("/api/v1/auth/mcp-token").json()["access_token"]
+        bob_tok = _app_token(bob_client)
         assert bob_client.get("/api/v1/trips").json()["trips"] == []
         assert "云端抱石三日测试行" not in bob_client.get("/").text
         for forbidden in [

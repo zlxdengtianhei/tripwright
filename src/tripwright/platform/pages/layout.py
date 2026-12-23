@@ -12,6 +12,7 @@ from tripwright.platform.pages.text import Say, speaker
 from tripwright.site import theme
 
 SOURCE_URL = "https://github.com/zlxdengtianhei/tripwright"
+ISSUES_URL = SOURCE_URL + "/issues"
 SETUP_URL = SOURCE_URL + "/blob/main/deploy/SETUP.md"
 
 _MARK = (
@@ -103,7 +104,7 @@ def document(frame: Frame, title: str, body: str, *, current: str = "", door: bo
         bar, footer, icon = f'<span class="brand">{brand}</span>{_switch(frame)}', "", ""
     else:
         bar = f'<a class="brand" href="/">{brand}</a>{_navigation(frame, current)}{_switch(frame)}{_account(frame, current)}'
-        footer = f'<footer class="wrap">TripWright · <a href="{SOURCE_URL}">{say("foot.source")}</a></footer>'
+        footer = f'<footer class="wrap">TripWright · <a href="{SOURCE_URL}">{say("foot.source")}</a> · <a href="/privacy">{say("foot.privacy")}</a></footer>'
         icon = _ICON
     script = f"<script>{_COPY_SCRIPT}</script>" if "data-copy" in body else ""
     return (
