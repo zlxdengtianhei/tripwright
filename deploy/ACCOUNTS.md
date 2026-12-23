@@ -16,6 +16,10 @@
 | `TRIPWRIGHT_ANTHROPIC_API_KEY` | Optional. An Anthropic API key; people can then change a trip on its page by writing one sentence. See [docs/WEBSITE_CHANGES.md](../docs/WEBSITE_CHANGES.md). |
 | `TRIPWRIGHT_MODEL_DAILY_USD`, `TRIPWRIGHT_MODEL_DAILY_ASKS` | Optional limits on that key: `2` US dollars a day for the whole site and `15` sentences a day for one person. Set a limit at Anthropic too. |
 
+The image built from `deploy/Dockerfile.cloud` contains the interactive trip view that `/app/` and the Telegram button open. Without the image, build `apps/web-shell` (`pnpm install && pnpm run build`) and set `TRIPWRIGHT_WEB_SHELL_DIST` to its `dist` directory; otherwise `/app/` answers 404 and nobody can sign in from Telegram.
+
+[`site/compose.yaml`](site/compose.yaml) runs that image behind a Cloudflare Tunnel. The comments at its top say how to prepare its directory.
+
 Every value can come from a file instead: append `_FILE` to the name and give the path. A sign-in button appears only when both of its values are set; one without the other stops the start.
 
 Do not set `TRIPWRIGHT_SITE_PASSCODE` on this site. The passcode page stands in front of `/mcp` and `/oauth/*` too, and an AI app cannot fill it in.

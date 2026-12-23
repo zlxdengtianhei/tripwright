@@ -57,7 +57,7 @@ class TelegramBot:
         if type(account_id) is not int:
             raise _refuse("Telegram launch data names no user", "invalid_init_data")
         names = [str(user.get(part) or "").strip() for part in ("first_name", "last_name")]
-        return VerifiedExternalAccount("telegram", str(account_id), " ".join(filter(None, names)) or str(user.get("username") or ""))
+        return VerifiedExternalAccount("telegram", str(account_id), " ".join(filter(None, names)))
 
     def call(self, method: str, **params: Any) -> Any:
         """Call the Bot API. Raises RuntimeError with Telegram's own words when it refuses."""
