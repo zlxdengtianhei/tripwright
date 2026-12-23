@@ -1,8 +1,10 @@
-"""Stand-ins for GitHub and Google, and a small browser. All accounts are made up."""
+"""Stand-ins for GitHub, Google and Telegram, and a small browser. All accounts are made up."""
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import json
 import re
 import secrets
 import socket
@@ -21,8 +23,21 @@ from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import Route
 
 from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider
+from tripwright.platform.telegram import TelegramBot
 
 CLIENT_ID, CLIENT_SECRET = "fake-client-id", "fake-client-secret"
+
+
+BOT_TOKEN = "123456:made-up-bot-token"
+
+
+def telegram_launch(account_id: int, name: str, *, age: int = 5, token: str = BOT_TOKEN) -> str:
+    """The launch data Telegram's servers would sign for this person (core.telegram.org/bots/webapps)."""
+    fields = {"auth_date": str(int(time.time()) - age), "query_id": "AAE_example", "signature": "third-party-use",
+              "user": json.dumps({"id": account_id, "first_name": name, "language_code": "en"}, separators=(",", ":"))}
+    signed = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+    key = hmac.digest(b"WebAppData", token.encode(), "sha256")
+    return urlencode({**fields, "hash": hmac.digest(key, signed.encode(), "sha256").hex()})
 
 
 def free_port() -> int:
@@ -103,6 +118,25 @@ class FakeVendor:
             monkeypatch.setenv(f"TRIPWRIGHT_{provider.name.upper()}_CLIENT_SECRET", CLIENT_SECRET)
         monkeypatch.setattr(GitHubProvider, "user_url", f"{base}/github/user")
         monkeypatch.setattr(GoogleProvider, "jwks_url", f"{base}/google/certs")
+
+
+class FakeTelegram:
+    """The Bot API for one bot. Keeps what was set, as Telegram does."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.app = Starlette(routes=[Route("/bot{token}/{method}", self._method, methods=["POST"])])
+
+    async def _method(self, request):
+        if request.path_params["token"] != BOT_TOKEN:
+            return JSONResponse({"ok": False, "description": "Unauthorized"}, 401)
+        method, body = request.path_params["method"], await request.json()
+        self.calls.append((method, body))
+        return JSONResponse({"ok": True, "result": {"username": "example_trip_bot"} if method == "getMe" else True})
+
+    def install(self, monkeypatch, base: str) -> None:
+        monkeypatch.setattr(TelegramBot, "api", base)
+        monkeypatch.setenv("TRIPWRIGHT_TG_BOT_TOKEN", BOT_TOKEN)
 
 
 class Browser(httpx.Client):

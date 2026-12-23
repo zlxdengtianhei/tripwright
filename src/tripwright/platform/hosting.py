@@ -35,9 +35,11 @@ from tripwright.guidance import GuidanceRouter, TopicTracker
 from tripwright.platform import pages
 from tripwright.platform.db_monitor import DatabaseMonitor
 from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
+from tripwright.platform.mini_apps import build_mini_app_routes
 from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDelivery
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter
 from tripwright.platform.oauth_server import build_oauth_server_routes
+from tripwright.platform.telegram import WEB_CLIENT, TelegramBot
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, RateLimiterPort
 from tripwright.ports.storage import ALL_TABLES, StoragePort
 from tripwright.platform.auth import (
@@ -49,7 +51,6 @@ from tripwright.platform.auth import (
     extract_bearer_token,
     refuse_app_token,
     unauthorized_response,
-    verify_telegram_init_data,
 )
 from tripwright.platform.copy_bridge import BridgePrivacyBlockedError, CopyBridge
 from tripwright.platform.usage import WEB, UsageLog
@@ -468,28 +469,18 @@ TripSummaryProvider = Callable[[str, str], dict[str, Any] | None]
 OpsHealthProvider = Callable[[], dict[str, Any]]
 
 
-WeChatCodeVerifier = Callable[[str], str]
-
-
 @dataclass(frozen=True)
 class CloudHostingConfig:
     """Configuration for official cloud routes mounted alongside self-hosted Starlette routes."""
 
     oauth: OAuthConfig = field(default_factory=OAuthConfig)
-    telegram_bot_token: str | None = field(default=None, repr=False)
-    telegram_max_age_s: int = 300
+    telegram: TelegramBot | None = None
     admin_token: str | None = field(default=None, repr=False)
-    wechat_code_verifier: WeChatCodeVerifier | None = None
 
     def resolve_admin_token(self) -> str | None:
         if self.admin_token is not None:
             return self.admin_token or None
         return os.environ.get("TRIPWRIGHT_ADMIN_TOKEN") or None
-
-    def resolve_telegram_bot_token(self) -> str | None:
-        if self.telegram_bot_token is not None:
-            return self.telegram_bot_token or None
-        return os.environ.get("TRIPWRIGHT_TELEGRAM_BOT_TOKEN") or None
 
 
 _SENSITIVE = re.compile(r"twm_|(?:postgres(?:ql)?|rediss?)://|\b\d{6,}:[\w-]{25,}", re.I)
@@ -596,8 +587,11 @@ def public_page(content: str) -> HTMLResponse:
 
 
 def private_page(content: str, status_code: int = 200) -> HTMLResponse:
+    headers = _hosted_page_headers("passcode", content)
+    # Telegram's web client shows the mini app, which is these same pages, in a frame. Nobody else may.
+    headers["Content-Security-Policy"] = headers["Content-Security-Policy"].replace("frame-ancestors 'none'", f"frame-ancestors {WEB_CLIENT}")
     # same-origin, not no-referrer: a form post from a no-referrer page carries "Origin: null" and would be refused.
-    return HTMLResponse(content, status_code, headers={**_hosted_page_headers("passcode", content), "Referrer-Policy": "same-origin"})
+    return HTMLResponse(content, status_code, headers={**headers, "Referrer-Policy": "same-origin"})
 
 
 def _ensure_merge_hooks(auth: UnifiedAuthService, registry: ShortLinkRegistry, bridge: CopyBridge) -> None:
@@ -719,9 +713,18 @@ def build_cloud_routes(
         return claims, None
 
     def dashboard(request: Request, user, trips, **kept) -> str:
+        """Offer what this account cannot be opened with yet. Inside Telegram that is the website account: Google refuses
+        to sign people in there."""
         linked = {identity.provider for identity in auth_service.list_identities(user.user_id)}
-        more = [provider for provider in oauth_login.outside_providers() if provider[0] not in linked]
-        return pages.render_dashboard(frame(request, user_name=user.display_name, path="/"), trips, more_sign_ins=more, **kept)
+        session = oauth_login.browser_session(request)
+        more, mini_apps, enter_code = [], [], False
+        if session is not None and session.provider == "telegram":
+            enter_code = linked == {"telegram"}
+        else:
+            more = [provider for provider in oauth_login.outside_providers() if provider[0] not in linked]
+            mini_apps = [name for name, app in (("telegram", cfg.telegram),) if app is not None and name not in linked]
+        return pages.render_dashboard(frame(request, user_name=user.display_name, path="/"), trips, more_sign_ins=more,
+                                      mini_apps=mini_apps, enter_code=enter_code, **kept)
 
     async def root(request):
         if require_login and trip_workspace is not None:
@@ -755,14 +758,13 @@ def build_cloud_routes(
         return about(request, pages.render_privacy)
 
     async def shell(request):
-        if require_login and oauth_login is not None:
-            claims, err = _require_workspace_user(request, required_scopes=("trip:read",), html_redirect=True)
-            if err is not None:
-                return err
-            requested_trip = request.query_params.get("trip")
-            if trip_workspace is not None and requested_trip:
-                if trip_workspace.index.get(claims.user_id, requested_trip) is not None:
-                    await run_in_threadpool(trip_workspace.index.set_active, claims.user_id, requested_trip)
+        """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to
+        open first, because Telegram puts who is asking after the ``#``, which never reaches the server."""
+        requested_trip = request.query_params.get("trip")
+        session = oauth_login.browser_session(request) if oauth_login is not None else None
+        if trip_workspace is not None and session is not None and requested_trip:
+            if trip_workspace.index.get(session.user_id, requested_trip) is not None:
+                await run_in_threadpool(trip_workspace.index.set_active, session.user_id, requested_trip)
         base = web_shell_dist.resolve()
         path = (base / request.path_params.get("path", "")).resolve()
         if not path.is_relative_to(base):
@@ -773,7 +775,8 @@ def build_cloud_routes(
             return PlainTextResponse("Not found", 404)
         headers = {"X-Content-Type-Options": "nosniff"}
         if require_login:
-            headers.update({"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow"})
+            headers.update({"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow",
+                            "Content-Security-Policy": f"frame-ancestors {WEB_CLIENT}"})
         return FileResponse(path, headers=headers)
 
     async def magic_start(request):
@@ -998,182 +1001,6 @@ def build_cloud_routes(
         content = with_language(page.html_content, negotiate(request))
         return HTMLResponse(content, status_code=200, headers=_hosted_page_headers(page.visibility, content))
 
-    async def auth_telegram(request: Request) -> Response:
-        bot_token = cfg.resolve_telegram_bot_token()
-        if not bot_token:
-            return JSONResponse({"error": "telegram_auth_not_configured"}, status_code=503)
-        try:
-            body = await _read_json_object(request)
-            init_data = str(body.get("init_data") or "")
-            anon_user_id = str(body["anon_user_id"]) if body.get("anon_user_id") else None
-            anon_session_token = str(body["anon_session_token"]) if body.get("anon_session_token") else None
-            user, verified = auth_service.authenticate_telegram(
-                init_data,
-                bot_token,
-                max_age_s=cfg.telegram_max_age_s,
-                anon_user_id=anon_user_id,
-                anon_session_token=anon_session_token,
-                require_proof=require_anonymous_proof,
-            )
-            access_token = auth_service.issue_access_token(
-                user.user_id,
-                provider="telegram",
-                scopes=auth_service.oauth_config.scopes_supported,
-            )
-        except AuthError as exc:
-            return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
-        return JSONResponse(
-            {
-                "user": user.to_dict(),
-                "access_token": access_token,
-                "token_type": "Bearer",
-                "expires_in": auth_service.token_ttl_s,
-                "merge_result": verified.get("merge_result"),
-            },
-            status_code=200,
-            headers={"Cache-Control": "no-store"},
-        )
-
-    async def auth_issue_link_code(request: Request) -> Response:
-        claims, error_response = _authenticate_request(request, auth_service, required_scopes=("trip:write",))
-        if error_response is not None:
-            return error_response
-        assert claims is not None
-        try:
-            refuse_app_token(claims)
-            record = auth_service.issue_link_code(claims.user_id, issuer_scopes=claims.scopes)
-        except AuthError as exc:
-            return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
-        return JSONResponse(
-            {
-                "code": record.code,
-                "user_id": record.user_id,
-                "expires_at": int(record.expires_at),
-                "ttl_s": int(record.expires_at - record.created_at),
-            },
-            status_code=201,
-            headers={"Cache-Control": "no-store"},
-        )
-
-    async def auth_claim_link_code(request: Request) -> Response:
-        try:
-            body = await _read_json_object(request)
-            code = str(body.get("code") or "")
-            requested_provider = str(body.get("provider") or "").strip()
-            bearer = extract_bearer_token(request)
-
-            provider = ""
-            external_id = ""
-            caller_scopes: tuple[str, ...] | None = None
-
-            if bearer:
-                secondary_claims = auth_service.verify_access_token(
-                    bearer,
-                    expected_resource=auth_service.oauth_config.normalized_resource,
-                    required_scopes=("trip:write",),
-                )
-                refuse_app_token(secondary_claims)
-                caller_scopes = secondary_claims.scopes
-                identities = auth_service.list_identities(secondary_claims.user_id)
-                if requested_provider:
-                    matched = [ident for ident in identities if ident.provider == requested_provider]
-                    if not matched:
-                        raise AuthError(
-                            "Authenticated caller does not hold the requested provider identity",
-                            code="identity_proof_required",
-                            status_code=401,
-                        )
-                    provider, external_id = matched[0].provider, matched[0].external_id
-                else:
-                    if not identities:
-                        raise AuthError("No identity attached to caller token", code="invalid_identity", status_code=400)
-                    provider, external_id = identities[0].provider, identities[0].external_id
-            elif requested_provider == "telegram":
-                bot_token = cfg.resolve_telegram_bot_token()
-                if not bot_token:
-                    return JSONResponse({"error": "telegram_auth_not_configured"}, status_code=503)
-                if not body.get("init_data"):
-                    raise AuthError(
-                        "Telegram link claim requires signed init_data",
-                        code="invalid_init_data",
-                        status_code=401,
-                    )
-                verified = verify_telegram_init_data(
-                    str(body["init_data"]),
-                    bot_token,
-                    max_age_s=cfg.telegram_max_age_s,
-                    now_ts=int(auth_service.now()),
-                )
-                external_id = str(verified.get("telegram_user_id") or "")
-                if not external_id:
-                    raise AuthError("Telegram init_data missing user.id", code="invalid_init_data", status_code=401)
-                provider = "telegram"
-            elif requested_provider == "wechat":
-                js_code = str(body.get("js_code") or "").strip()
-                if not js_code:
-                    raise AuthError(
-                        "WeChat link claim requires verified js_code or an authenticated Bearer token",
-                        code="identity_proof_required",
-                        status_code=401,
-                    )
-                if cfg.wechat_code_verifier is None:
-                    return JSONResponse({"error": "wechat_auth_not_configured"}, status_code=503)
-                verified_openid = str(cfg.wechat_code_verifier(js_code) or "").strip()
-                if not verified_openid:
-                    raise AuthError("Invalid WeChat js_code", code="invalid_wechat_code", status_code=401)
-                provider = "wechat"
-                external_id = verified_openid
-            elif requested_provider == "web_magic":
-                magic_token = str(body.get("magic_token") or "").strip()
-                if not magic_token:
-                    raise AuthError(
-                        "web_magic link claim requires a verified magic_token or Bearer token",
-                        code="identity_proof_required",
-                        status_code=401,
-                    )
-                provider = "web_magic"
-                external_id = auth_service.consume_magic_token(magic_token)
-            else:
-                raise AuthError(
-                    "Link claim requires cryptographic ownership proof (Bearer token, signed Telegram init_data, verified WeChat js_code, or magic_token)",
-                    code="identity_proof_required",
-                    status_code=401,
-                )
-
-            normalized_code = re.sub(r"[\s-]+", "", code or "").upper()
-            link_preview = auth_service.store.get_link_code(normalized_code) if normalized_code else None
-            issuer_scope_cap = (
-                link_preview.issuer_scopes
-                if link_preview is not None
-                else auth_service.oauth_config.scopes_supported
-            )
-            granted_scopes = (
-                auth_service.intersect_scopes(issuer_scope_cap, caller_scopes)
-                if caller_scopes is not None
-                else auth_service.intersect_scopes(issuer_scope_cap)
-            )
-            user, merge_result = auth_service.claim_link_code(code, provider=provider, external_id=external_id)
-            access_token = auth_service.issue_access_token(
-                user.user_id,
-                provider=provider,
-                scopes=granted_scopes,
-            )
-        except AuthError as exc:
-            return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
-
-        return JSONResponse(
-            {
-                "user": user.to_dict(),
-                "access_token": access_token,
-                "token_type": "Bearer",
-                "expires_in": auth_service.token_ttl_s,
-                "identities": [ident.to_dict() for ident in auth_service.list_identities(user.user_id)],
-                "merge_result": merge_result.to_dict() if merge_result else None,
-            },
-            status_code=200,
-            headers={"Cache-Control": "no-store"},
-        )
-
     async def auth_anonymous(request: Request) -> Response:
         try:
             raw = await request.body()
@@ -1394,9 +1221,8 @@ def build_cloud_routes(
         Route("/api/v1/copy-bridge/{trip_id:str}/pending", limited(bridge_pending)),
         Route("/api/v1/copy-bridge/{trip_id:str}/history", limited(bridge_history)),
         Route("/api/v1/copy-bridge/{trip_id:str}/pending/{import_id:str}/review", limited(bridge_review), methods=["POST"]),
-        Route("/api/v1/auth/telegram", auth_telegram, methods=["POST"]),
-        Route("/api/v1/auth/link-code", auth_issue_link_code, methods=["POST"]),
-        Route("/api/v1/auth/link-claim", auth_claim_link_code, methods=["POST"]),
+        *build_mini_app_routes(auth_service, oauth_login, telegram=cfg.telegram, limited=limited,
+                               require_user=_require_workspace_user, frame=frame, show=private_page),
         Route("/api/v1/auth/anonymous", limited(auth_anonymous, 20), methods=["POST"]),
         Route("/api/v1/auth/merge", auth_merge_anonymous, methods=["POST"]),
         Route("/api/v1/trips/{trip_id:str}/bridge/export", bridge_export, methods=["GET"]),

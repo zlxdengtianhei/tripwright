@@ -26,6 +26,7 @@ from tripwright.platform.oauth_grants import OAuthGrantStore
 from tripwright.platform.oauth_login import OAuthLoginService
 from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
+from tripwright.platform.telegram import TelegramBot
 from tripwright.platform.trip_workspace import CloudTripIndex, CloudTripWorkspace
 from tripwright.platform.usage import UsageLog
 from tripwright.platform.valkey_limiter import create_rate_limiter
@@ -106,9 +107,10 @@ def build_staging_app_from_env():
     origin = RemoteConfig(public_url=origin, data_dir=directory).public_url
     if enable_local_test_auth and (host_bind not in ("127.0.0.1", "::1", "localhost") or not is_loopback_origin(origin)):
         raise ValueError("TRIPWRIGHT_ENABLE_LOCAL_TEST_AUTH is only permitted on loopback host and origin")
+    bot_token = read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN")
     cfg = CloudHostingConfig(oauth=OAuthConfig(issuer=origin, resource_url=origin + "/mcp"),
                              admin_token=_persistent_secret(directory, "admin_token"),
-                             telegram_bot_token=read_secret_env("TRIPWRIGHT_TG_BOT_TOKEN"))
+                             telegram=TelegramBot(bot_token) if bot_token else None)
     db = read_secret_env("TRIPWRIGHT_DATABASE_URL")
     if db and not db.startswith(("postgres://", "postgresql://")):
         raise ValueError("Expected a PostgreSQL database URL")

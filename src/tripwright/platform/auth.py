@@ -1,4 +1,4 @@
-"""Unified cross-channel identity, Telegram Mini App HMAC verification, Account Linking, Merge-on-Auth,
+"""Unified cross-channel identity, Account Linking, Merge-on-Auth,
 and MCP OAuth 2.1 (2026-07-28) metadata & token guardrails."""
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import urlparse
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -32,7 +32,6 @@ SUPPORTED_PROVIDERS: frozenset[str] = frozenset({
 # Unambiguous uppercase alphabet for human-typed cross-channel linking codes (omits 0/O/1/I).
 _LINK_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
-_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _DEFAULT_READ_SCOPES = ("trip:read",)
 _DEFAULT_SCOPES: tuple[str, ...] = ("trip:read", "trip:write")
 
@@ -91,7 +90,6 @@ class LinkCodeRecord:
     user_id: str
     created_at: float
     expires_at: float
-    issuer_scopes: tuple[str, ...] = _DEFAULT_SCOPES
     consumed_at: float | None = None
     consumed_by_provider: str | None = None
     consumed_by_external_id: str | None = None
@@ -240,7 +238,6 @@ class MemoryIdentityStore:
                 user_id=record.user_id,
                 created_at=record.created_at,
                 expires_at=record.expires_at,
-                issuer_scopes=record.issuer_scopes,
                 consumed_at=now_ts,
                 consumed_by_provider=provider,
                 consumed_by_external_id=external_id,
@@ -305,7 +302,6 @@ class SQLiteIdentityStore:
                     user_id TEXT NOT NULL,
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL,
-                    issuer_scopes TEXT,
                     consumed_at REAL,
                     consumed_by_provider TEXT,
                     consumed_by_external_id TEXT,
@@ -318,9 +314,6 @@ class SQLiteIdentityStore:
                 );
                 """
             )
-            cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(auth_link_codes)").fetchall()}
-            if "issuer_scopes" not in cols:
-                self._conn.execute("ALTER TABLE auth_link_codes ADD COLUMN issuer_scopes TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -389,15 +382,14 @@ class SQLiteIdentityStore:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO auth_link_codes (code, user_id, created_at, expires_at, issuer_scopes, consumed_at, consumed_by_provider, consumed_by_external_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO auth_link_codes (code, user_id, created_at, expires_at, consumed_at, consumed_by_provider, consumed_by_external_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.code,
                     record.user_id,
                     record.created_at,
                     record.expires_at,
-                    " ".join(record.issuer_scopes),
                     record.consumed_at,
                     record.consumed_by_provider,
                     record.consumed_by_external_id,
@@ -408,21 +400,18 @@ class SQLiteIdentityStore:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT code, user_id, created_at, expires_at, issuer_scopes, consumed_at, consumed_by_provider, consumed_by_external_id
+                SELECT code, user_id, created_at, expires_at, consumed_at, consumed_by_provider, consumed_by_external_id
                 FROM auth_link_codes WHERE code = ?
                 """,
                 (code,),
             ).fetchone()
             if not row:
                 return None
-            raw_scopes = row["issuer_scopes"]
-            parsed_scopes = tuple(s for s in str(raw_scopes).split() if s) if raw_scopes is not None else _DEFAULT_SCOPES
             return LinkCodeRecord(
                 code=row["code"],
                 user_id=row["user_id"],
                 created_at=float(row["created_at"]),
                 expires_at=float(row["expires_at"]),
-                issuer_scopes=parsed_scopes,
                 consumed_at=float(row["consumed_at"]) if row["consumed_at"] is not None else None,
                 consumed_by_provider=row["consumed_by_provider"],
                 consumed_by_external_id=row["consumed_by_external_id"],
@@ -459,7 +448,6 @@ class SQLiteIdentityStore:
                 user_id=record.user_id,
                 created_at=record.created_at,
                 expires_at=record.expires_at,
-                issuer_scopes=record.issuer_scopes,
                 consumed_at=now_ts,
                 consumed_by_provider=provider,
                 consumed_by_external_id=external_id,
@@ -499,79 +487,6 @@ class SQLiteIdentityStore:
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
                 raise
-
-
-# --- Telegram Mini App HMAC-SHA256 verification ------------------------------------------
-
-
-def verify_telegram_init_data(
-    init_data: str,
-    bot_token: str,
-    *,
-    max_age_s: int = 300,
-    now_ts: int | None = None,
-) -> dict[str, Any]:
-    """Verify Telegram WebApp initData HMAC-SHA256 signature and auth_date freshness.
-
-    Follows the official Telegram Mini Apps WebAppData derivation:
-    secret_key = HMAC_SHA256("WebAppData", bot_token), compared in constant time.
-    """
-    if not isinstance(init_data, str) or not init_data.strip():
-        raise AuthError("Missing Telegram initData", code="invalid_init_data", status_code=401)
-    if not isinstance(bot_token, str) or not bot_token.strip():
-        raise AuthError("Telegram bot token is not configured", code="missing_bot_token", status_code=503)
-    if max_age_s <= 0:
-        raise ValueError("max_age_s must be positive")
-
-    raw_pairs = parse_qsl(init_data, keep_blank_values=True, strict_parsing=False)
-    if not raw_pairs:
-        raise AuthError("Malformed Telegram initData", code="invalid_init_data", status_code=401)
-
-    fields: dict[str, str] = {}
-    for key, value in raw_pairs:
-        if key in fields:
-            raise AuthError("Duplicate field in Telegram initData", code="invalid_init_data", status_code=401)
-        fields[key] = value
-
-    received_hash = fields.pop("hash", "")
-    if not _HEX_RE.match(received_hash):
-        raise AuthError("Missing or malformed Telegram signature hash", code="invalid_signature", status_code=401)
-
-    data_check_string = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
-    secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
-    expected_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected_hash.lower(), received_hash.lower()):
-        raise AuthError("Invalid Telegram initData signature", code="invalid_signature", status_code=401)
-
-    raw_auth_date = fields.get("auth_date")
-    if raw_auth_date is None or not raw_auth_date.isdigit():
-        raise AuthError("Missing or invalid Telegram auth_date", code="invalid_init_data", status_code=401)
-    auth_date = int(raw_auth_date)
-    current_ts = int(time.time()) if now_ts is None else int(now_ts)
-    age_s = current_ts - auth_date
-    if age_s > max_age_s:
-        raise AuthError("Telegram initData has expired", code="expired_init_data", status_code=401)
-    if age_s < -60:
-        raise AuthError("Telegram initData auth_date is too far in the future", code="expired_init_data", status_code=401)
-
-    parsed_user: dict[str, Any] | None = None
-    if "user" in fields and fields["user"]:
-        try:
-            candidate = json.loads(fields["user"])
-        except json.JSONDecodeError as exc:
-            raise AuthError("Malformed Telegram user payload", code="invalid_init_data", status_code=401) from exc
-        if not isinstance(candidate, dict):
-            raise AuthError("Telegram user payload must be a JSON object", code="invalid_init_data", status_code=401)
-        parsed_user = candidate
-
-    telegram_user_id = str(parsed_user["id"]) if parsed_user and parsed_user.get("id") is not None else None
-    return {
-        "auth_date": auth_date,
-        "user": parsed_user,
-        "telegram_user_id": telegram_user_id,
-        "query_id": fields.get("query_id"),
-        "fields": fields,
-    }
 
 
 # --- MCP OAuth 2.1 (2026-07-28) 5-pitfall guardrails -------------------------------------
@@ -799,36 +714,6 @@ class _MagicTokenRecord:
     consumed: bool = False
 
 
-class AuthPort(Protocol):
-    """Port implemented by UnifiedAuthService for cross-channel identity and token verification."""
-
-    @property
-    def oauth_config(self) -> OAuthConfig: ...
-    def authenticate_identity(self, provider: str, external_id: str, *, display_name: str = "") -> User: ...
-    def authenticate_telegram(
-        self, init_data: str, bot_token: str, *, max_age_s: int = 300, now_ts: int | None = None,
-        anon_user_id: str | None = None, anon_session_token: str | None = None, require_proof: bool = False,
-    ) -> tuple[User, dict[str, Any]]: ...
-    def issue_link_code(self, user_id: str, *, now_ts: float | None = None, ttl_s: int | None = None) -> LinkCodeRecord: ...
-    def claim_link_code(
-        self, code: str, *, provider: str, external_id: str, now_ts: float | None = None, merge_existing: bool = True
-    ) -> tuple[User, MergeResult | None]: ...
-    def merge_anonymous(
-        self, anon_user_id: str, target_user_id: str, *, anon_session_token: str | None = None, require_proof: bool = False
-    ) -> MergeResult: ...
-    def create_anonymous_session(self, *, display_name: str = "Guest") -> dict[str, Any]: ...
-    def merge_anonymous_user(
-        self, anon_user_id: str, target_user_id: str, *, anon_session_token: str | None = None, require_proof: bool = False
-    ) -> MergeResult: ...
-    def issue_access_token(
-        self, user_id: str, *, provider: str = "oauth_mcp", resource: str | None = None, scopes: Sequence[str] | None = None,
-        ttl_s: int | None = None, now_ts: int | None = None
-    ) -> str: ...
-    def verify_access_token(
-        self, token: str, *, expected_resource: str | None = None, required_scopes: Iterable[str] = (), now_ts: int | None = None
-    ) -> TokenClaims: ...
-
-
 class UnifiedAuthService:
     """Cross-channel unified account engine with HMAC JWT tokens, PKCE S256, linking codes, and Merge-on-Auth."""
 
@@ -928,34 +813,6 @@ class UnifiedAuthService:
         ext = external_id or secrets.token_hex(12)
         return self.authenticate_identity("anonymous", ext, display_name=display_name)
 
-    def authenticate_telegram(
-        self,
-        init_data: str,
-        bot_token: str,
-        *,
-        max_age_s: int = 300,
-        now_ts: int | None = None,
-        anon_user_id: str | None = None,
-        anon_session_token: str | None = None,
-        require_proof: bool = False,
-    ) -> tuple[User, dict[str, Any]]:
-        """Verify Telegram initData, resolve unified User, and optionally run Merge-on-Auth."""
-        effective_now = int(self._clock()) if now_ts is None else int(now_ts)
-        verified = verify_telegram_init_data(init_data, bot_token, max_age_s=max_age_s, now_ts=effective_now)
-        tg_user = verified.get("user")
-        tg_user_id = verified.get("telegram_user_id")
-        if not tg_user_id or not isinstance(tg_user, dict):
-            raise AuthError("Telegram initData missing user.id", code="invalid_init_data", status_code=401)
-        display_parts = [str(tg_user.get("first_name") or "").strip(), str(tg_user.get("last_name") or "").strip()]
-        display_name = " ".join(part for part in display_parts if part) or str(tg_user.get("username") or "").strip()
-        user = self.authenticate_identity("telegram", tg_user_id, display_name=display_name)
-        merge_result: MergeResult | None = None
-        if anon_user_id and self._resolve_canonical_user_id(anon_user_id) != user.user_id:
-            merge_result = self.merge_anonymous(
-                anon_user_id, user.user_id, anon_session_token=anon_session_token, require_proof=require_proof,
-            )
-        return user, {**verified, "merge_result": merge_result.to_dict() if merge_result else None}
-
     def derive_scopes(
         self,
         parent_scopes: Sequence[str],
@@ -994,98 +851,67 @@ class UnifiedAuthService:
             allowed &= set(scopes)
         return tuple(s for s in supported if s in allowed)
 
-    def issue_link_code(
-        self,
-        user_id: str,
-        *,
-        issuer_scopes: Sequence[str] | None = None,
-        now_ts: float | None = None,
-        ttl_s: int | None = None,
-    ) -> LinkCodeRecord:
-        """Issue an 8-character single-use cross-channel account linking code carrying the issuer's scope ceiling."""
-        canonical_id = self._resolve_canonical_user_id(user_id)
-        if self.store.get_user(canonical_id) is None:
+    def issue_link_code(self, user_id: str) -> LinkCodeRecord:
+        """A code this person types into their other account to join the two. It works once, for ten minutes."""
+        owner = self.get_user(user_id)
+        if owner is None:
             raise AuthError("Unknown user", code="user_not_found", status_code=404)
-        now = self._clock() if now_ts is None else float(now_ts)
-        effective_ttl = self.link_code_ttl_s if ttl_s is None else int(ttl_s)
-        if effective_ttl <= 0:
-            raise ValueError("ttl_s must be positive")
-        resolved_issuer_scopes = (
-            self.intersect_scopes(issuer_scopes)
-            if issuer_scopes is not None
-            else self._oauth_config.scopes_supported
-        )
+        now = self._clock()
         for _ in range(16):
             code = "".join(secrets.choice(_LINK_ALPHABET) for _ in range(8))
             if self.store.get_link_code(code) is None:
-                record = LinkCodeRecord(
-                    code=code,
-                    user_id=canonical_id,
-                    created_at=now,
-                    expires_at=now + effective_ttl,
-                    issuer_scopes=resolved_issuer_scopes,
-                )
+                record = LinkCodeRecord(code=code, user_id=owner.user_id, created_at=now, expires_at=now + self.link_code_ttl_s)
                 self.store.save_link_code(record)
                 return record
         raise RuntimeError("Failed to allocate unique link code")
 
-    def claim_link_code(
-        self,
-        code: str,
-        *,
-        provider: str,
-        external_id: str,
-        now_ts: float | None = None,
-        merge_existing: bool = True,
-    ) -> tuple[User, MergeResult | None]:
-        """Consume a one-time linking code and bind (provider, external_id) to the code issuer's user_id."""
-        if provider not in SUPPORTED_PROVIDERS:
-            raise AuthError(f"Unsupported identity provider: {provider}", code="unsupported_provider", status_code=400)
-        ext = external_id.strip()
-        if not ext:
-            raise AuthError("external_id must not be empty", code="invalid_identity", status_code=400)
-        normalized_code = re.sub(r"[\s-]+", "", code or "").upper()
-        if not normalized_code:
-            raise AuthError("Link code is required", code="invalid_link_code", status_code=400)
-
-        now = self._clock() if now_ts is None else float(now_ts)
-        preview = self.store.get_link_code(normalized_code)
-        if preview is None:
+    def read_link_code(self, code: str) -> LinkCodeRecord:
+        """What is known about a typed code, claimed or not, while it is still valid."""
+        record = self.store.get_link_code(re.sub(r"[\s-]+", "", code or "").upper())
+        if record is None:
             raise AuthError("Unknown link code", code="invalid_link_code", status_code=404)
-        if preview.consumed_at is not None:
-            raise AuthError("Link code has already been used", code="link_code_consumed", status_code=409)
-        if now > preview.expires_at:
+        if self._clock() > record.expires_at:
             raise AuthError("Link code has expired", code="expired_link_code", status_code=410)
+        return record
 
-        target_user_id = self._resolve_canonical_user_id(preview.user_id)
-        existing_identity = self.store.get_identity(provider, ext)
-        existing_user_id = (
-            self._resolve_canonical_user_id(existing_identity.user_id) if existing_identity is not None else None
-        )
-        if existing_user_id is not None and existing_user_id != target_user_id and not merge_existing:
-            raise AuthError(
-                "Identity is already linked to a different user",
-                code="identity_conflict",
-                status_code=409,
-            )
+    def link_code_owner(self, code: str, *, asked_by: str) -> User:
+        """Whose account a code would join. The person must be signed in to a different one."""
+        owner = self.get_user(self.read_link_code(code).user_id)
+        asker = self.get_user(asked_by)
+        if owner is None or asker is None:
+            raise AuthError("Unknown user", code="user_not_found", status_code=404)
+        if owner.user_id == asker.user_id:
+            raise AuthError("This code is from the same account", code="link_same_account", status_code=409)
+        return owner
 
-        self.store.consume_link_code(normalized_code, now_ts=now, provider=provider, external_id=ext)
+    def claim_link_code(self, code: str, *, user_id: str, provider: str) -> User:
+        """Say that the code's account is also mine, from the sign-in ``provider``. Its owner still has to agree.
 
-        merge_result: MergeResult | None = None
-        if existing_user_id is not None and existing_user_id != target_user_id:
-            merge_result = self._merge_users(existing_user_id, target_user_id, allow_non_anonymous=True)
-        else:
-            self.store.save_identity(
-                UserIdentity(
-                    provider=provider,
-                    external_id=ext,
-                    user_id=target_user_id,
-                    verified_at=_utc_now(now),
-                )
-            )
-        target_user = self.store.get_user(target_user_id)
-        assert target_user is not None
-        return target_user, merge_result
+        A code can be overheard or asked for by a stranger, so typing one joins nothing.
+        """
+        owner = self.link_code_owner(code, asked_by=user_id)
+        mine = next((identity for identity in self.list_identities(user_id) if identity.provider == provider), None)
+        if mine is None:
+            raise AuthError("The caller does not hold this sign-in", code="identity_proof_required", status_code=401)
+        record = self.read_link_code(code)
+        self.store.consume_link_code(record.code, now_ts=self._clock(), provider=mine.provider, external_id=mine.external_id)
+        return owner
+
+    def link_claimant(self, record: LinkCodeRecord) -> tuple[str, User] | None:
+        """The sign-in and the person that claimed a code, or None while nobody has."""
+        identity = self.store.get_identity(record.consumed_by_provider or "", record.consumed_by_external_id or "")
+        user = self.get_user(identity.user_id) if identity else None
+        return (identity.provider, user) if identity and user else None
+
+    def confirm_link(self, code: str, *, user_id: str) -> MergeResult:
+        """The code's owner agrees: the account that claimed the code becomes part of the owner's."""
+        record, owner = self.read_link_code(code), self.get_user(user_id)
+        if owner is None or self._resolve_canonical_user_id(record.user_id) != owner.user_id:
+            raise AuthError("Unknown link code", code="invalid_link_code", status_code=404)
+        claimed = self.link_claimant(record)
+        if claimed is None:
+            raise AuthError("Nobody has entered this code yet", code="link_not_claimed", status_code=409)
+        return self._merge_users(claimed[1].user_id, owner.user_id, allow_non_anonymous=True)
 
     def create_anonymous_session(self, *, display_name: str = "Guest") -> dict[str, Any]:
         """Always provision a fresh principal. A caller-supplied ID cannot recover a guest session."""
