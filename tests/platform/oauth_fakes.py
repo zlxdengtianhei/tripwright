@@ -158,7 +158,7 @@ class FakeWeChat:
         openid = self.people.pop(query["js_code"], None)
         if openid is None:
             return JSONResponse({"errcode": 40029, "errmsg": "invalid code"})
-        return JSONResponse({"openid": openid, "session_key": "c2VjcmV0LXNlc3Npb24=", "errcode": 0, "errmsg": "ok"})
+        return JSONResponse({"openid": openid, "session_key": "not a key", "errcode": 0, "errmsg": "ok"})
 
     def install(self, monkeypatch, base: str) -> None:
         monkeypatch.setattr(WeChatMiniProgram, "api", base)
