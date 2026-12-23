@@ -104,9 +104,10 @@ class MemoryTokens:
         self.client = client
 
 
-async def connect_ai_app(base: str, provider: str, work, *, document_url: str | None = None):
-    """What a connector does with only the /mcp address; ``provider`` is the button the person presses."""
-    browser, tokens, landed = Browser(base), MemoryTokens(), {}
+async def connect_ai_app(base: str, provider: str, work, *, document_url: str | None = None, tokens: MemoryTokens | None = None):
+    """What a connector does with only the /mcp address; ``provider`` is the button the person presses. An app that already
+    holds ``tokens`` connects without asking the person."""
+    browser, tokens, landed = Browser(base), tokens or MemoryTokens(), {}
 
     def person(url: str) -> None:
         login = browser.get(url)

@@ -26,12 +26,14 @@ from tripwright.platform.oauth_grants import OAuthGrantStore
 from tripwright.platform.oauth_login import OAuthLoginService
 from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
-from tripwright.platform.trip_workspace import CloudTripIndex, CloudTripWorkspace
+from tripwright.platform.trip_index import CloudTripIndex
+from tripwright.platform.trip_workspace import CloudTripWorkspace
 from tripwright.platform.usage import UsageLog
 from tripwright.platform.valkey_limiter import create_rate_limiter
 from tripwright.platform.workspace_preview import load_workspace_preview
 from tripwright.ports.storage import open_store
 from tripwright.remote.config import RemoteConfig
+from tripwright.remote.tenants import served_router
 
 
 def read_secret_env(name: str) -> str | None:
@@ -165,7 +167,7 @@ def build_staging_app_from_env():
         if unified_workspace:
             trip_index = CloudTripIndex(directory / "trips_index.sqlite")
             initializing.callback(trip_index.close)
-            trip_ws = CloudTripWorkspace(store, trip_index)
+            trip_ws = CloudTripWorkspace(store, trip_index, query_router=served_router(store, directory))
             usage = UsageLog(directory / "usage.sqlite")
             initializing.callback(usage.close)
             oauth_login = OAuthLoginService(

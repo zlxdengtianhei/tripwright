@@ -275,7 +275,7 @@ def test_oauth_pkce_s256_and_resource_binding_enforced():
 
     # Issued token works on protected endpoint.
     export_ok = client.get(
-        "/api/v1/trips/2030-07-vienna-climb/bridge/export",
+        "/api/v1/copy-bridge/2030-07-vienna-climb/export",
         headers={"Authorization": f"Bearer {access_token}"},
     )
     assert export_ok.status_code == 200
@@ -287,7 +287,7 @@ def test_oauth_pkce_s256_and_resource_binding_enforced():
         resource="https://foreign-mcp.fiktiv.example/mcp",
     )
     rejected = client.get(
-        "/api/v1/trips/2030-07-vienna-climb/bridge/export",
+        "/api/v1/copy-bridge/2030-07-vienna-climb/export",
         headers={"Authorization": f"Bearer {wrong_aud_token}"},
     )
     assert rejected.status_code == 401
@@ -626,7 +626,7 @@ def test_copy_bridge_full_cycle_structured_fallback_sanitization_and_privacy():
 
     # Export works and embeds copy-friendly markers.
     exp = client.get(
-        f"/api/v1/trips/{trip_id}/bridge/export",
+        f"/api/v1/copy-bridge/{trip_id}/export",
         params={"question": "请推荐维也纳两家周日开门的抱石馆并对比交通", "lang": "zh"},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -639,7 +639,7 @@ def test_copy_bridge_full_cycle_structured_fallback_sanitization_and_privacy():
 
     # Cross-user access rejected with 404.
     assert client.get(
-        f"/api/v1/trips/{trip_id}/bridge/export",
+        f"/api/v1/copy-bridge/{trip_id}/export",
         headers={"Authorization": f"Bearer {other_token}"},
     ).status_code == 404
 
@@ -668,7 +668,7 @@ def test_copy_bridge_full_cycle_structured_fallback_sanitization_and_privacy():
 {REPLY_END_MARKER}
 """
     imp1 = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {token}"},
         json={"raw_text": structured_reply},
     )
@@ -692,7 +692,7 @@ schedule_suggestions:
 ```
 {REPLY_END_MARKER}"""
     imp2 = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {token}"},
         json={"raw_text": yaml_reply},
     )
@@ -705,7 +705,7 @@ schedule_suggestions:
     # Import 3: Plain natural language (no markers) -> graceful fallback to raw_note_requirement.
     natural_reply = "我查了一下，周日下午抱石馆人偏多，建议早上 10 点去，顺便在附近喝手冲咖啡。"
     imp3 = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {token}"},
         json={"raw_text": natural_reply},
     )
@@ -725,7 +725,7 @@ schedule_suggestions:
         f"{REPLY_END_MARKER}"
     )
     imp4 = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {token}"},
         json={"raw_text": xss_reply},
     )
@@ -740,7 +740,7 @@ schedule_suggestions:
     # Import 5: Pasted sensitive data (fake bank card / passport / API key / booking ref) blocked with 422.
     for sensitive in (FAKE_LUHN_CARD, FAKE_PASSPORT, FAKE_API_KEY, FAKE_BOOKING_REF):
         blocked = client.post(
-            f"/api/v1/trips/{trip_id}/bridge/import",
+            f"/api/v1/copy-bridge/{trip_id}/import",
             headers={"Authorization": f"Bearer {token}"},
             json={"raw_text": f"AI 回复顺带贴了：{sensitive}，请帮忙记下。"},
         )
@@ -754,7 +754,7 @@ schedule_suggestions:
 
     # Pending queue only contains the 4 safe imports (never the 4 blocked ones).
     pending = client.get(
-        f"/api/v1/trips/{trip_id}/bridge/pending",
+        f"/api/v1/copy-bridge/{trip_id}/pending",
         headers={"Authorization": f"Bearer {token}"},
     )
     assert pending.status_code == 200
@@ -853,9 +853,9 @@ def test_token_forgery_expiry_scope_and_unsigned_telegram_claim_rejected():
 
     # Read-only scoped token can export but is blocked (403) from writing bridge imports.
     ro_token = auth.issue_access_token(user.user_id, scopes=("trip:read",))
-    assert client.get(f"/api/v1/trips/{trip_id}/bridge/export", headers={"Authorization": f"Bearer {ro_token}"}).status_code == 200
+    assert client.get(f"/api/v1/copy-bridge/{trip_id}/export", headers={"Authorization": f"Bearer {ro_token}"}).status_code == 200
     ro_write = client.post(
-        f"/api/v1/trips/{trip_id}/bridge/import",
+        f"/api/v1/copy-bridge/{trip_id}/import",
         headers={"Authorization": f"Bearer {ro_token}"},
         json={"raw_text": "新增偏好"},
     )
@@ -923,7 +923,7 @@ def test_copy_bridge_and_slug_adversarial_edge_cases():
 
     # HTTP export blocks leaky summary with 422 and omits secret value.
     exp_blocked = client.get(
-        f"/api/v1/trips/{trip_id}/bridge/export",
+        f"/api/v1/copy-bridge/{trip_id}/export",
         headers={"Authorization": f"Bearer {token}"},
     )
     assert exp_blocked.status_code == 422
@@ -1013,7 +1013,7 @@ def test_g1_account_takeover_via_unverified_link_claim_is_blocked_for_all_provid
             assert resp.status_code in (401, 503), f"Expected rejection for {prov} (bot={bot_tok}), got {resp.status_code}"
             assert reg.get(page.slug).owner_user_id == victim.user_id
             assert auth.authenticate_identity(prov, ext).user_id == victim.user_id
-            assert client.get("/api/v1/trips/vt/bridge/pending", headers={"Authorization": f"Bearer {att_tok}"}).json()["pending"] == []
+            assert client.get("/api/v1/copy-bridge/vt/pending", headers={"Authorization": f"Bearer {att_tok}"}).json()["pending"] == []
 
 
 def test_g2_hosted_inline_script_uses_exact_sha256_csp_without_unsafe_inline():
@@ -1151,7 +1151,7 @@ def test_unlisted_entropy_passcode_rate_limit_legacy_lifespan_review_and_shared_
     _, rec = bridge.record_import(owner.user_id, "t", "想加一天去逛博物馆")
     assert rec is not None
     rev = client.post(
-        f"/api/v1/trips/t/bridge/pending/{rec.import_id}/review",
+        f"/api/v1/copy-bridge/t/pending/{rec.import_id}/review",
         headers={"Authorization": f"Bearer {tok}"},
         json={"decision": "approve"},
     )
@@ -1222,7 +1222,7 @@ def test_r2_confidential_client_refresh_reuse_passcode_and_unlisted_entropy():
     assert tok.status_code == 200
     at, rt1 = tok.json()["access_token"], tok.json()["refresh_token"]
     trips[(u_browser.user_id, "t1")] = sample_trip_summary("t1")
-    assert client.post("/api/v1/trips/t1/bridge/import", headers={"Authorization": f"Bearer {at}"}, json={"raw_text": "加一天看展"}).status_code == 201
+    assert client.post("/api/v1/copy-bridge/t1/import", headers={"Authorization": f"Bearer {at}"}, json={"raw_text": "加一天看展"}).status_code == 201
 
     # Refresh token reuse revokes whole family
     r2 = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": cid, "client_secret": csec, "resource": RESOURCE})
@@ -1252,7 +1252,7 @@ def test_r4_all_token_issuing_routes_enforce_privilege_attenuation():
     ro_tok = auth.issue_access_token(u.user_id, scopes=("trip:read",))
 
     # Baseline: read-only token cannot write, issue link-code, or merge anonymous accounts
-    assert client.post("/api/v1/trips/t1/bridge/import", headers={"Authorization": f"Bearer {ro_tok}"}, json={"raw_text": "x"}).status_code == 403
+    assert client.post("/api/v1/copy-bridge/t1/import", headers={"Authorization": f"Bearer {ro_tok}"}, json={"raw_text": "x"}).status_code == 403
 
     # 1. Account-mutation guard: read-only token CANNOT mint link-code (blocks Bearer-merge & Telegram re-login escalation)
     lc_ro = client.post("/api/v1/auth/link-code", headers={"Authorization": f"Bearer {ro_tok}"})
@@ -1273,7 +1273,7 @@ def test_r4_all_token_issuing_routes_enforce_privilege_attenuation():
     # Victim identity & pending resource remain completely isolated from attacker
     assert auth.authenticate_identity("wechat", "ro-attenuation-user").user_id == u.user_id
     assert client.post(
-        f"/api/v1/trips/t1/bridge/pending/{victim_rec.import_id}/review",
+        f"/api/v1/copy-bridge/t1/pending/{victim_rec.import_id}/review",
         headers={"Authorization": f"Bearer {att_rw}"},
         json={"decision": "reject"},
     ).status_code == 404
@@ -1286,7 +1286,7 @@ def test_r4_all_token_issuing_routes_enforce_privilege_attenuation():
     assert cl2.status_code == 200
     tok2 = cl2.json()["access_token"]
     assert auth.verify_access_token(tok2).scopes == ("trip:read",)
-    assert client.post("/api/v1/trips/t1/bridge/import", headers={"Authorization": f"Bearer {tok2}"}, json={"raw_text": "x"}).status_code == 403
+    assert client.post("/api/v1/copy-bridge/t1/import", headers={"Authorization": f"Bearer {tok2}"}, json={"raw_text": "x"}).status_code == 403
 
     # 3. SQLiteIdentityStore persists issuer_scopes on LinkCodeRecord cleanly
     sql_store = SQLiteIdentityStore(":memory:")

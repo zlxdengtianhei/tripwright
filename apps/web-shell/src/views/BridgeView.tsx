@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLang } from '../i18n'
 import { copyText } from '../hostAdapter'
-import { bridgePack, bridgeIngest, bridgePending, bridgeReview, type ApiResult, type BridgePending } from '../api'
+import { bridgePack, bridgeIngest, bridgePending, bridgeReview, type ApiResult, type BridgeApplied, type BridgePending } from '../api'
 
 export function BridgeView({ tripId }: { tripId?: string } = {}) {
   const { lang, t } = useLang()
@@ -105,18 +105,32 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
     setSubmitting(false)
   }
 
+  function adopted(applied: BridgeApplied | null) {
+    if (!applied) return t('已标为采纳。这里只能看，行程没有变。', 'Marked as accepted. This copy is read-only, so the trip did not change.')
+    const saved = applied.version
+      ? t(`已经存进行程（第 ${applied.version} 版）。`, `Saved to the trip (version ${applied.version}).`)
+      : t('已经记进行程。', 'Recorded in the trip.')
+    if (!applied.left_to_plan.length) return saved
+    return saved + t(
+      `其中 ${applied.left_to_plan.length} 条想改日程，先记成了要求，每天的安排还没有动。回到行程页或在连好的 AI 应用里说一句，再让它改。`,
+      ` ${applied.left_to_plan.length} of them would change the schedule. They are kept as requests and the days are unchanged so far: ask for the change on the trip page or in your connected AI app.`,
+    )
+  }
+
   const doReview = async (id: string, action: 'accept' | 'reject') => {
+    let applied: BridgeApplied | null = null
     if (!id.startsWith('local-')) {
       const result = await bridgeReview(id, action, tripId)
       if (!result.data) {
         setNotice({ kind: 'err', text: errorMessage(result) ?? t('没有网络，这个决定还没有存下。请再试一次。', 'You are offline and the decision was not saved. Please try again.') })
         return
       }
+      applied = result.data.applied
     }
     setPending((prev) => prev.filter((p) => p.id !== id))
     setNotice({
       kind: 'ok',
-      text: action === 'accept' ? t('已采纳。', 'Accepted.') : t('没有采用。', 'Rejected.'),
+      text: action === 'accept' ? adopted(applied) : t('没有采用。', 'Rejected.'),
     })
   }
 
@@ -194,6 +208,12 @@ export function BridgeView({ tripId }: { tripId?: string } = {}) {
       <div className="section-head">
         <h2>{t('3. 逐条决定', '3. Decide on each one')}</h2>
       </div>
+      <p className="muted small">
+        {t(
+          '采纳后，要求、想去的地方和要核实的事会存进这趟行程。想改日程的建议先记成要求，不会自动改每天的安排。',
+          'Accepting saves requests, places to see and things to check to this trip. Suggestions that change the schedule are kept as requests; they do not change the days by themselves.',
+        )}
+      </p>
       {queueError && (
         <div role="alert" className="note err">
           {queueError}{' '}

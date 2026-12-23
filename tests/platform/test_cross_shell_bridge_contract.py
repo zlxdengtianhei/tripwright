@@ -165,6 +165,7 @@ def test_web_shell_live_copy_bridge_contract(live_cloud_server: str):
           return realFetch(url, init)
         }
         globalThis.window = Object.assign(new EventTarget(), {
+          location: { search: '' },
           Telegram: { WebApp: { initData: INIT_DATA, ready() {}, expand() {} } },
         })
 

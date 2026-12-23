@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -98,6 +99,7 @@ class CopyBridgeStorePort(Protocol):
         self, user_id: str, trip_id: str | None = None, *, status: ReviewStatus | None = None,
     ) -> list[ReviewedImportRecord]: ...
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int: ...
+    def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int: ...
     def close(self) -> None: ...
 
 
@@ -154,12 +156,18 @@ class InMemoryCopyBridgeStore:
             ]
 
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int:
+        return self._change(lambda row: row.user_id == from_user_id, user_id=to_user_id)
+
+    def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int:
+        return self._change(lambda row: (row.user_id, row.trip_id) == (user_id, trip_id), trip_id=new_trip_id)
+
+    def _change(self, chosen: Callable[[PendingImportRecord], bool], **fields: str) -> int:
         with self._lock:
             moved = 0
             for records in (self._pending, self._history):
                 for key, row in records.items():
-                    if row.user_id == from_user_id:
-                        records[key] = replace(row, user_id=to_user_id)
+                    if chosen(row):
+                        records[key] = replace(row, **fields)
                         moved += 1
             return moved
 
@@ -284,6 +292,9 @@ class _SqlCopyBridgeStore:
 
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int:
         return self._execute("UPDATE copy_bridge_imports SET user_id = ? WHERE user_id = ?", (to_user_id, from_user_id))
+
+    def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int:
+        return self._execute("UPDATE copy_bridge_imports SET trip_id = ? WHERE user_id = ? AND trip_id = ?", (new_trip_id, user_id, trip_id))
 
 
 class SqliteCopyBridgeStore(_SqlCopyBridgeStore):
