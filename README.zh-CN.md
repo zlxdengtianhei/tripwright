@@ -27,7 +27,7 @@
 ```mermaid
 flowchart LR
     U(["你"]) -->|"每条消息"| M["主 agent<br/>先调 turn，写回答，<br/>提出并提交计划的改动"]
-    M <-->|"7 个 MCP 工具"| S["tripwright 服务<br/>每次 turn 返回眼下适用的内容<br/>和 flow.dispatch：下一步派谁"]
+    M <-->|"7 个 MCP 工具"| S["tripwright 服务<br/>每次 turn 返回眼下适用的内容<br/>和 second_part：接着查什么"]
     M -->|"有事实要核"| Q["查证员<br/>交通、天气、营业时间，<br/>每条带出处"]
     M -->|"草稿改了计划"| V["核对员<br/>拿你提过的全部要求<br/>核这份草稿"]
     S <-->|"主副本（可选）"| G[("你的私有<br/>Git 仓")]

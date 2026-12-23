@@ -7,7 +7,7 @@ Read this from `SKILL.md` when the user's own preferences compete, before `propo
 
 Each collection takes an array. Use `subject: [person_id|"*"]` and `source: {event}` (`"this"` for this message, optional `nature` and `basis` except as noted below). None of these entries or their sources accepts `quote`.
 - `facts` — key, value, text, subject, true_from, invalidated_by, source.
-- `pending_checks` — question, due_at, responsible, subject, source, consequence, alternative. Use `question` in place of `text`.
+- `pending_checks` — one sentence each: what is still open (“shuttle times on Sunday”). The service adds responsible, due_at, subject, source, consequence and alternative. An object {question, …} only to set recheck_on, deadline, resolver, urgency, cost_of_delay or default_choice.
 - `decisions` — question, options (nonempty array), choice, decided_by (`"user"` or `"agent"`), subject, source (set `source.basis: "user_explicit"` when `decided_by` is `"user"`). Omit `key`. Send via `propose`, never `turn.record`.
 
 Give `true_from` and `due_at` an ISO time with offset (`YYYY-MM-DDTHH:MM:SS+HH:MM`). Omit `turn.speaker` unless state identifies the person. Never send `"user"` or `"我"` as the speaker.

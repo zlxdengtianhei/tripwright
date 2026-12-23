@@ -470,9 +470,10 @@ class Changes(Model):
 _CHANGE_HINTS = {
     "facts": 'Hint facts shape: {key, value, text, subject:[person_id|"*"], true_from:"YYYY-MM-DDTHH:MM:SS+HH:MM", '
              'invalidated_by, source:{event}} (omit quote from both fact and source)',
-    "pending_checks": 'Hint pending_checks shape: {question, due_at:"YYYY-MM-DDTHH:MM:SS+HH:MM", responsible, '
-                      'subject:[person_id|"*"], source:{event}, consequence, alternative} (use question, not text; '
-                      'optional: resolver, recheck_on, urgency, cost_of_delay)',
+    "pending_checks": 'Hint pending_checks shape: "what is not checked yet", or {question} with any of: '
+                      'recheck_on, deadline, resolver ("agent"|"user"|"unreleased"), urgency, cost_of_delay, default_choice, '
+                      'due_at:"YYYY-MM-DDTHH:MM:SS+HH:MM", scope, subject:[person_id|"*"], source:{event}; the service fills in '
+                      'these and responsible, consequence, alternative',
     "decisions": 'Hint decisions shape: {question, options:[...], choice, decided_by:"user"|"agent", '
                  'subject:[person_id|"*"], source:{event}} '
                  '(set source.basis:"user_explicit" when decided_by:"user"; no key or quote)',

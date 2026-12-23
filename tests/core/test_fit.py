@@ -212,6 +212,9 @@ def test_through_the_mcp_server_a_long_turn_comes_back_trimmed_and_a_short_one_a
         blocks = result[0] if isinstance(result, tuple) else getattr(result, "content", result)
         return blocks[0].text
 
+    def second_part(turn):
+        return call("result", dict(job_id=pydantic_core.from_json(turn)["second_part"]["job_id"]))
+
     first = call("turn", dict(text="创建示例行程。", request_id="seed"))
     ctx = pydantic_core.from_json(first)["ctx_id"]
     draft = service.propose("local", ctx_id=ctx, base_version=0, plan=plan, idempotency_key="seed")
@@ -220,14 +223,20 @@ def test_through_the_mcp_server_a_long_turn_comes_back_trimmed_and_a_short_one_a
         call("query", dict(kind="web_evidence", arguments=dict(
             url=f"https://example.org/london-{n}", quote="Open 10-18", type="place",
             claim=f"伦敦虚构第 {n} 号画廊：周一至周五 10:00–18:00，学生票 6 英镑，从示例酒店步行十二分钟，馆内有咖啡角")))
+    # a later minute: what was recorded in the second a message arrives counts as looked up for that message
+    monkeypatch.setenv("TRIPWRIGHT_NOW", "2030-06-10T09:05:00+02:00")
+    monkeypatch.setenv("TRIPWRIGHT_NOW_SET_AT", str(time.time()))
     call("turn", dict(text="伦敦虚构画廊几点关门？", request_id="fit-1"))  # the first ask of a question carries more
     whole = call("turn", dict(text="伦敦虚构画廊几点关门？", request_id="fit-2"))
     assert '"trimmed"' not in whole[:20]
+    whole = second_part(whole)  # the catalog waits with the lookups
+    assert '"trimmed"' not in whole
     budget = len(whole) - 1_500
+    turn = call("turn", dict(text="伦敦虚构画廊几点关门？", request_id="fit-3"))
     monkeypatch.setenv("TRIPWRIGHT_TOOL_TEXT_LIMIT", str(budget))
-    shown = call("turn", dict(text="伦敦虚构画廊几点关门？", request_id="fit-3"))
-    assert shown.startswith('{"trimmed":') and len(shown) <= budget, (len(whole), len(shown), budget)
-    rows = pydantic_core.from_json(shown)["recall"]["catalog"]["lines"]
+    shown = second_part(turn)
+    assert '"result":{"trimmed":' in shown and len(shown) <= budget, (len(whole), len(shown), budget)
+    rows = pydantic_core.from_json(shown)["result"]["recall"]["catalog"]["lines"]
     assert sum("伦敦虚构第" in row for row in rows) >= 60  # the catalog keeps its rows (shorter)
 
 
