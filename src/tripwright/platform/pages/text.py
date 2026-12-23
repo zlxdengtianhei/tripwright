@@ -56,13 +56,13 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.model.note": (
         "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的安排和备注、存下的地点、"
         "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
-        "行程里哪段文字像是有密码、卡号、证件号、门禁码或订单号，那一段不发；你写的那句话照原样发。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
+        "行程里哪段文字像是有密码、卡号、证件号、门禁码或订单号，那一段不发；你写的那句话里有这些，就整句不发。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
         "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 怎样处理，由它的商业条款决定。",
         "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
         "and time zone, the stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
         "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. A text "
-        "in the trip that looks like it holds a password, a card, an ID, a door code or a booking number is left out; your sentence is sent as "
-        "you wrote it. When the model needs weather or a "
+        "in the trip that looks like it holds a password, a card, an ID, a door code or a booking number is left out; a sentence of "
+        "yours that holds one is not sent at all. When the model needs weather or a "
         "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
         "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
         "that within days. Anthropic handles what it receives under its commercial terms."),
@@ -447,6 +447,11 @@ TEXT: dict[str, tuple[str, str]] = {
     "change.error.ask_limit": ("你今天在这里能用的次数用完了，行程没有变。明天（UTC 零点以后）再来。", "You have used today’s number of sentences here; the trip is unchanged. It starts again at midnight UTC."),
     "change.error.too_fast": ("太快了，请过一分钟再试。行程没有变。", "Too fast. Please try again in a minute. The trip is unchanged."),
     "change.error.model_unavailable": ("模型这会儿没有给出能用的回答，行程没有变。请稍后再试。", "The model did not give a usable answer just now; the trip is unchanged. Please try again later."),
+    "change.error.kept_from_model": (
+        "没有发出去，行程没有变：这句话里像是有门禁码或订单号。这里的句子要发给外面的模型，所以不收它们；用“自己动手改”写进行程就可以，"
+        "那里不经过模型。",
+        "Not sent; the trip is unchanged. This sentence looks like it holds a door code or a booking number. Sentences here go to an outside "
+        "model, so these are not taken. Add them under “Edit it yourself” instead: no model reads that."),
     "change.error.too_long": ("这趟行程太长，这里的模型读不下。行程没有变。", "This trip is too long for the model here. The trip is unchanged."),
     "change.error.trip_moved": ("行程在这之后又改过，所以没有存。看一眼现在的样子，再说一遍。", "The trip was changed after this, so nothing was saved. Look at it as it is now and say it again."),
     "change.error.draft_gone": ("这份改动已经不在了，行程没有变。请再说一遍。", "This change is no longer here; the trip is unchanged. Please say it again."),

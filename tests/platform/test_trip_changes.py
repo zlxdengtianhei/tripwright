@@ -266,6 +266,10 @@ def test_a_trip_stays_open_after_a_change_that_names_an_amount(site, claude, amo
     assert nora.browser.get("/api/v1/trips/sea").status_code == 200 and nora.browser.get("/api/v1/canvases").status_code == 200
     views = [canvas["hosted_path"] for canvas in saved.json()["trip"]["canvases"]]
     assert views and all(nora.browser.get(view).status_code == 200 for view in views)
+    schedule = next(view for view in views if "schedule" in view)
+    assert f"18:00 Dinner, {amount}" in nora.browser.get(schedule).text  # drawn from the version just saved
+    decide(nora, "undo", version=saved.json()["trip"]["version"])
+    assert "Dinner" not in nora.browser.get(schedule).text
 
 
 def test_without_the_model_no_sentence_reaches_the_trip(site, claude):
@@ -396,9 +400,19 @@ def test_what_the_model_is_not_shown_is_not_lost_either(site, claude):
     decide(nora, "adopt", draft=draft["id"])
     plan = nora.browser.get("/api/v1/trips/sea").json()["plan"]
     assert plan["days"][1]["plans"][0]["tracks"][0]["blocks"][0]["note"] == "The door code is 4711"
-    # Written by the traveler for this trip, a door code is taken, as in the forms.
-    claude.script = [answer(edit("edit", "b1", "2030-06-02", note="The door code is 0815"))]
-    assert ask(nora, "Note there: the door code is 0815").json()["draft"]["outcome"] == "change"
+
+
+def test_a_door_code_in_the_sentence_is_not_sent_and_the_form_that_takes_it_is_named(site, claude):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    before = everything(site, nora)
+    sentence = "Note for the walk: the door code is 0815"
+    assert (ask(nora, sentence).status_code, ask(nora, sentence).json()["error"]) == (422, "kept_from_model")
+    for lang, words, form in (("en", "looks like it holds a door code or a booking number", "Edit it yourself"), ("zh", "像是有门禁码或订单号", "自己动手改")):
+        page = nora.browser.post("/trips/sea/changes", data={"sentence": sentence}, headers={**HTML, "Accept-Language": lang}).text
+        assert words in page and page.count(form) == 2 and f"{sentence}</textarea>" in page
+    assert claude.requests == [] and everything(site, nora) == before
+    assert nora.browser.post("/api/v1/trips/sea/ai-edit", json={"add_block_text": sentence, "block_start": "15:00"}).status_code == 200
 
 
 def test_nobody_asks_or_decides_on_another_persons_trip(site, claude):
