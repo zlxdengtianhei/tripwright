@@ -34,6 +34,7 @@ from tripwright.ports.storage import StoragePort
 from tripwright.query import QueryRouter
 from tripwright.site.islands import render_canvas_pages
 from tripwright.site.privacy import OWN_TRIP_BLOCKS, PUBLIC_BLOCKS, Policy, scan_text
+from tripwright.storage import Erased
 
 log = logging.getLogger("tripwright.trip_workspace")
 LINE, LINES = 1000, 20  # characters in one line of text, requests with a new trip
@@ -100,6 +101,8 @@ def all_or_nothing(store: StoragePort) -> Iterator[None]:
             yield
     except WorkspaceError:
         raise
+    except Erased as error:
+        raise WorkspaceError("Trip not found", code="trip_not_found", status_code=404) from error
     except ValueError as error:
         if "chain:" in str(error):  # the engine's name for lines of one day that do not fit after each other
             raise WorkspaceError("Something is already planned at that time. Nothing was changed.", code="time_taken",

@@ -302,6 +302,9 @@ class OAuthLoginService:
             name, header = response.raw_headers.pop()
             response.raw_headers.append((name, header + b"; Partitioned"))
 
+    def forget_browser(self, response: Response) -> None:
+        response.delete_cookie(SESSION_COOKIE_NAME, path="/", httponly=True, secure=self.secure_cookies, samesite="lax")
+
     def browser_session(self, request: Request) -> TokenClaims | None:
         claims = self.cookies.verify(request.cookies.get(SESSION_COOKIE_NAME))
         user = self.auth.get_user(claims.user_id) if claims else None
@@ -374,9 +377,10 @@ class OAuthLoginService:
                     status_code=403,
                     headers=private_headers(),
                 )
-        elif (not fetch_site and request.method not in ("GET", "HEAD")
+        elif (fetch_site != "same-origin" and request.method not in ("GET", "HEAD")
               and SESSION_COOKIE_NAME in request.cookies and extract_bearer_token(request) is None):
-            # Every browser says where a POST comes from. Without that, nothing shows that this site asked for it.
+            # Every browser says where a POST comes from. Without that, nothing shows that this site asked for it. "same-site"
+            # is not enough: another product on a neighbouring subdomain is the same site.
             return JSONResponse(
                 {"error": "csrf_origin_mismatch", "detail": "Send the Origin header with a request that uses the session cookie"},
                 status_code=403,
@@ -397,13 +401,12 @@ def _render_login_html(service: OAuthLoginService, request: Request, *, next_pat
     )
 
 
-def build_browser_auth_routes(service: OAuthLoginService, *, limited: Callable[..., Any]) -> list[Route]:
+def build_browser_auth_routes(
+    service: OAuthLoginService, *, limited: Callable[..., Any], show: Callable[[str, int], Response]
+) -> list[Route]:
     def show_login(request: Request, next_path: str, exc: AuthError | None = None) -> Response:
-        return HTMLResponse(
-            _render_login_html(service, request, next_path=next_path, error=exc.code if exc else ""),
-            status_code=exc.status_code if exc else 200,
-            headers=private_headers(),
-        )
+        return show(_render_login_html(service, request, next_path=next_path, error=exc.code if exc else ""),
+                    exc.status_code if exc else 200)
 
     def set_cookie(response: Response, name: str, value: str, max_age: int) -> None:
         response.set_cookie(name, value, max_age=max_age, path="/", httponly=True,
@@ -475,7 +478,7 @@ def build_browser_auth_routes(service: OAuthLoginService, *, limited: Callable[.
             resp: Response = JSONResponse({"ok": True}, status_code=200, headers=private_headers())
         else:
             resp = RedirectResponse("/auth/login", status_code=303, headers=private_headers())
-        resp.delete_cookie(SESSION_COOKIE_NAME, path="/", httponly=True, secure=service.secure_cookies, samesite="lax")
+        service.forget_browser(resp)
         return resp
 
     async def auth_me(request: Request) -> Response:

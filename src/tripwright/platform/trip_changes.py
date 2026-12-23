@@ -29,6 +29,7 @@ from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceErro
 from tripwright.platform.typed_requests import as_items
 from tripwright.repo import snapshot
 from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
+from tripwright.storage import Erased
 
 log = logging.getLogger("tripwright.trip_changes")
 SENTENCE_LIMIT = 600
@@ -106,13 +107,21 @@ class TripChanges:
             raise WorkspaceError(f"No model use left: {error.kind}", code=code, status_code=429) from error
         except HaikuInputLimitError as error:
             raise WorkspaceError("The trip is too long for the model of this site", code="too_long", status_code=422) from error
+        except Erased as error:
+            raise WorkspaceError("Trip not found", code="trip_not_found", status_code=404) from error
         except (ProviderError, UnusableAnswer, TimeoutError) as error:
             log.warning("no answer for a sentence: %s", type(error).__name__ if isinstance(error, TimeoutError) else error)
             raise WorkspaceError("The model gave no usable answer; the trip is unchanged", code="model_unavailable", status_code=503) from error
         with self._guard:
+            self.workspace.require_trip(user_id, trip_id)  # it may have been deleted while the model was answering
             self._drafts = {key: kept for key, kept in self._drafts.items() if time.monotonic() - kept.made_at < KEPT_FOR_S}
             self._drafts[ledger] = draft
         return draft.view
+
+    def drop(self, ledger: str) -> None:
+        """The trip was deleted."""
+        with self._guard:
+            self._drafts.pop(ledger, None)
 
     def adopt(self, user_id: str, trip_id: str, draft_id: str) -> dict[str, Any]:
         ledger = self.workspace.require_trip(user_id, trip_id).ledger_key

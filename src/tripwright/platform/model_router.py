@@ -477,6 +477,7 @@ class OpenAICompatibleProvider:
 class SpendBackend(Protocol):
     def get(self, key: str) -> float: ...
     def increment(self, key: str, amount: float) -> float: ...
+    def erase(self, prefix: str) -> None: ...
 
 
 class MemorySpendBackend:
@@ -490,6 +491,9 @@ class MemorySpendBackend:
         self.values[key] = self.values.get(key, 0.0) + amount
         return self.values[key]
 
+    def erase(self, prefix: str) -> None:
+        self.values = {key: amount for key, amount in self.values.items() if not key.startswith(prefix)}
+
 
 class SqliteSpendBackend:
     """Totals in a file, so a restart does not hand out the day's money again. Only the limits of the day read them, so
@@ -500,6 +504,7 @@ class SqliteSpendBackend:
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.execute("PRAGMA busy_timeout=2000")
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA secure_delete=ON")
         self._conn.execute("CREATE TABLE IF NOT EXISTS totals (key TEXT PRIMARY KEY, amount REAL NOT NULL, "
                            "day TEXT NOT NULL DEFAULT CURRENT_DATE) WITHOUT ROWID")
 
@@ -515,12 +520,17 @@ class SqliteSpendBackend:
                 "INSERT INTO totals (key, amount) VALUES (?, ?) ON CONFLICT DO UPDATE SET amount = amount + excluded.amount "
                 "RETURNING amount", (key, amount)).fetchone()[0]
 
+    def erase(self, prefix: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM totals WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def close(self) -> None:
         self._conn.close()
 
 
 class RedisSpendBackend:
-    """Redis/Valkey adapter for SpendLedger; the client only needs GET and INCRBYFLOAT."""
+    """Redis/Valkey adapter for SpendLedger; the client only needs GET, INCRBYFLOAT, SCAN and DEL."""
 
     def __init__(self, client: Any, *, prefix: str = "tripwright:spend:"):
         self.client = client
@@ -543,6 +553,10 @@ class RedisSpendBackend:
             value = value.decode("utf-8")
         return float(value)
 
+    def erase(self, prefix: str) -> None:
+        for key in list(self.client.scan_iter(match=self._key(prefix) + "*")):
+            self.client.delete(key)
+
 
 class SpendLedger:
     """User rate/day limits plus the site-wide hard daily circuit breaker."""
@@ -561,6 +575,16 @@ class SpendLedger:
         self.site_daily_limit_usd = site_daily_limit_usd
         self.user_daily_limit_usd = user_daily_limit_usd
         self.user_rate_per_minute = user_rate_per_minute
+        self._erased: set[str] = set()
+
+    def erase(self, user_id: str) -> None:
+        """Forget what one account used. A sentence of it that the model is still answering is not written down again;
+        the site's own total keeps the money, without saying whose it was."""
+        self._erased.add(user_id)
+        self.backend.erase(f"user:{user_id}:")
+
+    def _add(self, user_id: str, key: str, amount: float) -> float:
+        return 0.0 if user_id in self._erased else self.backend.increment(key, amount)
 
     def keys(self, user_id: str, now: datetime | None = None) -> tuple[str, str, str]:
         moment = now or datetime.now(timezone.utc)
@@ -570,7 +594,7 @@ class SpendLedger:
 
     def check_and_reserve(self, user_id: str, estimated_cost_usd: float, *, now: datetime | None = None) -> float:
         user_key, site_key, rate_key = self.keys(user_id, now)
-        rate = self.backend.increment(rate_key, 1)
+        rate = self._add(user_id, rate_key, 1)
         if rate > self.user_rate_per_minute:
             raise BudgetExceededError(kind="user_rate", user_id=user_id, limit=self.user_rate_per_minute, current=rate, unit="requests/minute")
         user_total = self.backend.get(user_key)
@@ -579,7 +603,7 @@ class SpendLedger:
             raise BudgetExceededError(kind="user_daily_cost", user_id=user_id, limit=self.user_daily_limit_usd, current=user_total, unit="USD/day")
         if site_total + estimated_cost_usd > self.site_daily_limit_usd:
             raise BudgetExceededError(kind="site_daily_cost", user_id=user_id, limit=self.site_daily_limit_usd, current=site_total, unit="USD/day")
-        self.backend.increment(user_key, estimated_cost_usd)
+        self._add(user_id, user_key, estimated_cost_usd)
         self.backend.increment(site_key, estimated_cost_usd)
         return estimated_cost_usd
 
@@ -595,16 +619,16 @@ class SpendLedger:
             yield
         except BaseException:
             if self.user_daily_asks is not None and self.backend.get(spent) - before < 1e-9:  # sums of floats
-                self.backend.increment(self._asks_key(user_id, now), -1)
+                self._add(user_id, self._asks_key(user_id, now), -1)
             raise
 
     def _take_ask(self, user_id: str, now: datetime) -> None:
         if self.user_daily_asks is None:
             return
         key = self._asks_key(user_id, now)
-        used = self.backend.increment(key, 1)
+        used = self._add(user_id, key, 1)
         if used > self.user_daily_asks:
-            self.backend.increment(key, -1)
+            self._add(user_id, key, -1)
             raise BudgetExceededError(kind="user_daily_asks", user_id=user_id, limit=self.user_daily_asks, current=used - 1, unit="asks/day")
 
     def _asks_key(self, user_id: str, now: datetime | None) -> str:
@@ -614,7 +638,7 @@ class SpendLedger:
         user_key, site_key, _ = self.keys(user_id, now)
         delta = actual_cost_usd - reserved_cost_usd
         if delta:
-            self.backend.increment(user_key, delta)
+            self._add(user_id, user_key, delta)
             self.backend.increment(site_key, delta)
 
     def refund(self, user_id: str, reserved_cost_usd: float, *, now: datetime | None = None) -> None:

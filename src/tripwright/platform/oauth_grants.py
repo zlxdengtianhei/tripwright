@@ -81,6 +81,7 @@ class OAuthGrantStore:
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, isolation_level=None)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute("PRAGMA secure_delete=ON")
         self._conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS oauth_clients (
@@ -225,6 +226,12 @@ class OAuthGrantStore:
             ended = self._conn.execute(
                 f"DELETE FROM oauth_refresh_tokens WHERE client_id = ? AND user_id IN ({_marks(user_ids)})", (client_id, *user_ids))
             return ended.rowcount > 0
+
+    def erase(self, user_ids: Sequence[str]) -> None:
+        """Remove every connection of one person. The apps' own registrations stay: they name nobody."""
+        with self._lock:
+            self._conn.execute(f"DELETE FROM oauth_refresh_tokens WHERE user_id IN ({_marks(user_ids)})", tuple(user_ids))
+            self._conn.execute("DELETE FROM oauth_connections WHERE family_id NOT IN (SELECT family_id FROM oauth_refresh_tokens)")
 
     def redeem_refresh_token(
         self, token: str, *, now: float, check: Callable[[RefreshGrant], None]

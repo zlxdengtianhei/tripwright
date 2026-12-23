@@ -34,6 +34,7 @@ from tripwright.genui.directives import parse_markdown_directives
 from tripwright.guidance import GuidanceRouter, TopicTracker
 from tripwright.platform import pages
 from tripwright.platform.db_monitor import DatabaseMonitor
+from tripwright.platform.erasure import Erasure
 from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
 from tripwright.platform.mini_apps import build_mini_app_routes
 from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDelivery
@@ -633,6 +634,7 @@ def build_cloud_routes(
     trip_workspace: Any | None = None,
     require_login: bool = False,
     usage: UsageLog | None = None,
+    erasure: Erasure | None = None,
 ) -> list[Route]:
     """Build the cloud web and API routes. The app factory adds the managed MCP transport."""
     cfg = config or CloudHostingConfig()
@@ -722,7 +724,8 @@ def build_cloud_routes(
         apps = pages.render_connected_apps(view, auth_service.connected_apps(user.user_id),
                                            just_ended=request.query_params.get("disconnected") == "1")
         return pages.render_dashboard(view, trips, connected_apps=apps, more_sign_ins=more,
-                                      mini_apps=mini_apps, enter_code=enter_code, **kept)
+                                      mini_apps=mini_apps, enter_code=enter_code,
+                                      just_deleted=request.query_params.get("deleted") == "1", **kept)
 
     async def root(request):
         if require_login and trip_workspace is not None:
@@ -1245,7 +1248,7 @@ def build_cloud_routes(
     if oauth_login is not None:
         from tripwright.platform.oauth_login import build_browser_auth_routes
 
-        routes += build_browser_auth_routes(oauth_login, limited=limited)
+        routes += build_browser_auth_routes(oauth_login, limited=limited, show=private_page)
     if trip_workspace is not None:
         from tripwright.platform.oauth_login import private_headers
         from tripwright.platform.trip_changes import TripChanges
@@ -1253,6 +1256,8 @@ def build_cloud_routes(
 
         asks_model = model_router is not None and any(p.configured() for p in model_router.providers.values())
         changes = TripChanges(trip_workspace, model_router) if asks_model else None
+        if erasure is not None and changes is not None:
+            erasure.on_trip_gone.append(changes.drop)
 
         async def api_list_trips(request: Request) -> Response:
             claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
@@ -1450,6 +1455,61 @@ def build_cloud_routes(
                 return await trip_page(request, user, tid, error=exc.code, facts=exc.facts, values=fields, status=exc.status_code)
             return RedirectResponse(f"/trips/{tid}", status_code=303, headers=private_headers())
 
+        def own_page(action):
+            """A page only the person at the website may use. A token does not count: an AI app may change trips, not delete."""
+
+            @wraps(action)
+            async def handler(request: Request) -> Response:
+                if extract_bearer_token(request) is not None:
+                    return JSONResponse({"error": "account_session_required", "detail": "Sign in on the website to delete"}, 403,
+                                        headers=private_headers())
+                refused = oauth_login.check_same_origin(request)
+                if refused is not None:
+                    return readable(request, refused)
+                session = oauth_login.browser_session(request)
+                user = auth_service.store.get_user(session.user_id) if session else None
+                if user is None:
+                    return _login_redirect(request)
+                view = frame(request, user_name=user.display_name)
+                fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace"))) if request.method == "POST" else None
+                try:
+                    return await run_in_threadpool(action, view, user, fields, request)
+                except WorkspaceError as exc:
+                    return private_page(pages.render_error(view, exc.status_code), exc.status_code)
+            return handler
+
+        def web_delete_trip(view: pages.Frame, user, fields: dict[str, str] | None, request: Request) -> Response:
+            record = trip_workspace.require_trip(user.user_id, request.path_params["trip_id"])
+            meant = fields is None or fields.get("which") == record.created_at
+            if fields is None or not meant:
+                detail = trip_workspace.get_trip_detail(user.user_id, record.trip_id)
+                return private_page(pages.render_delete_trip(view, detail, which=record.created_at, changed=not meant), 200 if meant else 409)
+            erasure.trip(record)
+            return RedirectResponse("/?deleted=1", status_code=303, headers=private_headers())
+
+        def web_delete_account(view: pages.Frame, user, fields: dict[str, str] | None, _request: Request) -> Response:
+            problem = ""
+            if fields is not None:
+                problem = "changed" if fields.get("account") != user.user_id else "" if pages.is_confirmed(fields.get("words", "")) else "words"
+            if fields is None or problem:
+                return private_page(pages.render_delete_account(
+                    view, account=user.user_id, trips=[trip["title"] for trip in trip_workspace.list_trips(user.user_id)],
+                    ways=[identity.provider for identity in auth_service.list_identities(user.user_id)],
+                    apps=[app.name for app in auth_service.connected_apps(user.user_id)], problem=problem), 409 if problem else 200)
+            erasure.account(user.user_id)
+            done = RedirectResponse("/account/deleted", status_code=303, headers=private_headers())
+            oauth_login.forget_browser(done)
+            return done
+
+        async def account_deleted(request: Request) -> Response:
+            return private_page(pages.render_account_deleted(frame(request)))
+
+        if erasure is not None:
+            routes += [
+                Route("/trips/{trip_id:str}/delete", limited(own_page(web_delete_trip)), methods=["GET", "POST"]),
+                Route("/account/delete", limited(own_page(web_delete_account), 20), methods=["GET", "POST"]),
+                Route("/account/deleted", limited(account_deleted), methods=["GET"]),
+            ]
         routes += [
             Route("/api/v1/trips", limited(api_list_trips), methods=["GET"]),
             Route("/api/v1/trips", limited(api_create_trip, 30), methods=["POST"]),
@@ -1503,6 +1563,8 @@ def create_cloud_app(
     copy_bridge = bridge or CopyBridge()
     catalog = canvas_catalog if canvas_catalog is not None else {}
     limiter = rate_limiter or InMemoryRateLimiter()
+    erasure = Erasure(auth_service, trip_workspace, copy_bridge, usage=usage,
+                      spend=model_router.ledger if model_router is not None else None) if trip_workspace is not None and oauth_login is not None else None
     routes: list[BaseRoute] = list(
         build_cloud_routes(
             cfg,
@@ -1517,6 +1579,7 @@ def create_cloud_app(
             web_shell_dist=web_shell_dist, canvas_catalog=catalog, passcode_form=passcode_form,
             require_anonymous_proof=require_anonymous_proof, landing_html=landing_html, trip_meta=trip_meta,
             oauth_login=oauth_login, trip_workspace=trip_workspace, require_login=require_login, usage=usage,
+            erasure=erasure,
         )
     )
     if trip_workspace is not None and oauth_login is not None:
@@ -1541,6 +1604,8 @@ def create_cloud_app(
 
     @asynccontextmanager
     async def lifespan(_app):
+        if erasure is not None:  # before anybody is answered: a deletion the last run did not complete
+            await run_in_threadpool(erasure.finish)
         async with AsyncExitStack() as stack:
             legacy = getattr(getattr(legacy_remote_app, "router", None), "lifespan_context", None)
             if callable(legacy):

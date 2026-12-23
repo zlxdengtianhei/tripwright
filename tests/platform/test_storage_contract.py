@@ -14,7 +14,7 @@ from tripwright.demo import example
 from tripwright.genui.bridge import handle_commit, handle_propose, handle_state, handle_turn
 from tripwright.ports.storage import StoragePort, open_store
 from tripwright.service import Tripwright
-from tripwright.storage import Store
+from tripwright.storage import Erased, Store
 
 DSN = os.getenv("TRIPWRIGHT_TEST_STORE_DSN")
 postgres = pytest.param("postgres", marks=pytest.mark.skipif(not DSN, reason="TRIPWRIGHT_TEST_STORE_DSN is not set"))
@@ -155,3 +155,25 @@ def test_a_site_with_accounts_refuses_a_database_that_would_hold_only_the_trips(
     assert not list((tmp_path / "data").glob("*.sqlite"))
     monkeypatch.delenv("TRIPWRIGHT_DATABASE_URL")
     assert build_staging_app_from_env() is not None
+
+
+def test_erasing_one_owner_leaves_the_others_and_takes_nothing_more_for_it(store, owner, tmp_path):
+    other = uuid4().hex
+    for who in (owner, other):
+        store.put("events", who, {"id": "E-1", "text": "Said once"}, insert=True)  # messages are append-only for everybody else
+        store.put("items", who, {"id": "I-1", "text": f"Asked for by {who}"})
+        store.put("short_links", who, {"id": "S-1"})
+    store.erase(owner)
+    store.erase(owner)
+    if store.backend_name == "sqlite":  # the text is not left in unused pages or in the write-ahead log either
+        content = b"".join(path.read_bytes() for path in tmp_path.glob("trip.sqlite*"))
+        assert other.encode() in content and owner.encode() not in content
+    for table in ("events", "items", "short_links"):
+        assert store.all(table, owner) == [] and len(store.all(table, other)) == 1
+    with pytest.raises(Erased):
+        store.put("items", owner, {"id": "I-2"})
+    with pytest.raises(Erased):
+        store.replace(owner, {"items": [{"id": "I-2"}]})
+    store.put("items", other, {"id": "I-2"})
+    with pytest.raises(Exception, match="append-only"), store.transaction():
+        store.connection.execute("DELETE FROM events") if store.backend_name == "sqlite" else store._execute("DELETE FROM events")

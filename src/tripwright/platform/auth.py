@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -181,6 +181,10 @@ class IdentityStore(Protocol):
     def list_merged_sources(self, target_user_id: str) -> list[str]: ...
     def record_merge(self, source_user_id: str, target_user_id: str, merged_at: str) -> bool: ...
 
+    def erase_users(self, user_ids: Sequence[str]) -> None: ...
+    def list_erased(self) -> list[str]: ...
+    def forget_erased(self, user_ids: Sequence[str]) -> None: ...
+
 
 class MemoryIdentityStore:
     """Thread-safe in-memory IdentityStore for tests and lightweight single-process runs."""
@@ -191,6 +195,7 @@ class MemoryIdentityStore:
         self._identities: dict[tuple[str, str], UserIdentity] = {}
         self._link_codes: dict[str, LinkCodeRecord] = {}
         self._merges: dict[str, str] = {}
+        self._erased: set[str] = set()
 
     def get_user(self, user_id: str) -> User | None:
         with self._lock:
@@ -282,6 +287,27 @@ class MemoryIdentityStore:
             self._merges[source_user_id] = target_user_id
             return True
 
+    def erase_users(self, user_ids: Sequence[str]) -> None:
+        with self._lock:
+            gone = {key for key, identity in self._identities.items() if identity.user_id in user_ids}
+            self._identities = {key: identity for key, identity in self._identities.items() if key not in gone}
+            self._link_codes = {
+                code: replace(record, consumed_by_provider=None, consumed_by_external_id=None)
+                if (record.consumed_by_provider, record.consumed_by_external_id) in gone else record
+                for code, record in self._link_codes.items() if record.user_id not in user_ids
+            }
+            self._merges = {source: target for source, target in self._merges.items() if not {source, target} & set(user_ids)}
+            self._users = {user_id: user for user_id, user in self._users.items() if user_id not in user_ids}
+            self._erased.update(user_ids)
+
+    def list_erased(self) -> list[str]:
+        with self._lock:
+            return sorted(self._erased)
+
+    def forget_erased(self, user_ids: Sequence[str]) -> None:
+        with self._lock:
+            self._erased.difference_update(user_ids)
+
 
 class SQLiteIdentityStore:
     """SQLite-backed IdentityStore with atomic single-use link code consumption and merge tracking."""
@@ -295,6 +321,7 @@ class SQLiteIdentityStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.execute("PRAGMA secure_delete=ON")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -330,6 +357,7 @@ class SQLiteIdentityStore:
                     target_user_id TEXT NOT NULL,
                     merged_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS auth_erased_users (user_id TEXT PRIMARY KEY);
                 """
             )
 
@@ -511,6 +539,38 @@ class SQLiteIdentityStore:
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
                 raise
+
+    def erase_users(self, user_ids: Sequence[str]) -> None:
+        """Remove a person's accounts and every way to sign in to them, and write down whose data elsewhere has to follow,
+        all or nothing. ``forget_erased`` takes that note away once it has."""
+        ids, marks = tuple(user_ids), ", ".join("?" * len(user_ids))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.executemany("INSERT OR IGNORE INTO auth_erased_users VALUES (?)", [(user_id,) for user_id in ids])
+                # Someone else's code this person typed in stays used, but no longer says by whom.
+                self._conn.execute(
+                    "UPDATE auth_link_codes SET consumed_by_provider = NULL, consumed_by_external_id = NULL WHERE EXISTS "
+                    "(SELECT 1 FROM auth_user_identities i WHERE i.provider = consumed_by_provider "
+                    f"AND i.external_id = consumed_by_external_id AND i.user_id IN ({marks}))", ids)
+                self._conn.execute(f"DELETE FROM auth_link_codes WHERE user_id IN ({marks})", ids)
+                self._conn.execute(f"DELETE FROM auth_user_identities WHERE user_id IN ({marks})", ids)
+                self._conn.execute(f"DELETE FROM auth_merged_users WHERE source_user_id IN ({marks}) OR target_user_id IN ({marks})", ids * 2)
+                self._conn.execute(f"DELETE FROM auth_users WHERE user_id IN ({marks})", ids)
+                self._conn.execute("COMMIT")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+
+    def list_erased(self) -> list[str]:
+        with self._lock:
+            return [str(row["user_id"]) for row in self._conn.execute("SELECT user_id FROM auth_erased_users ORDER BY user_id")]
+
+    def forget_erased(self, user_ids: Sequence[str]) -> None:
+        with self._lock:
+            self._conn.executemany("DELETE FROM auth_erased_users WHERE user_id = ?", [(user_id,) for user_id in user_ids])
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 # --- MCP OAuth 2.1 (2026-07-28) 5-pitfall guardrails -------------------------------------
@@ -1234,6 +1294,24 @@ class UnifiedAuthService:
         else:
             self._grants.end_app(self._every_user_id(claims.user_id), owner)
 
+    def erase_account(self, user_id: str) -> list[str]:
+        """End the account and those joined into it: nobody can sign in to them, and no token of them works any more.
+        Returns their ids, under which other stores still keep data. A merge that is under way finishes first."""
+        with self._merge_lock, self._auth_codes_lock:
+            everyone = self._every_user_id(user_id)
+            self.store.erase_users(everyone)
+            self._auth_codes = {code: entry for code, entry in self._auth_codes.items() if entry.user_id not in everyone}
+        return everyone
+
+    def erased_accounts(self) -> list[str]:
+        """The accounts that ended and may still have data somewhere."""
+        return self.store.list_erased()
+
+    def finish_erasing(self, user_ids: Sequence[str]) -> None:
+        """Every other store has let go of these accounts."""
+        self._grants.erase(user_ids)
+        self.store.forget_erased(user_ids)
+
     # --- OAuth 2.1 PKCE S256 Authorization Code + HS256 JWT tokens -----------------------
 
     def create_authorization_code(
@@ -1426,6 +1504,8 @@ class UnifiedAuthService:
             )
 
         canonical_user_id = self._resolve_canonical_user_id(sub)
+        if self.store.get_user(canonical_user_id) is None:
+            raise AuthError("The account was deleted", code="invalid_token", status_code=401)
         if sub.startswith("anon_") and sub != canonical_user_id:
             raise AuthError("Guest session has ended", code="invalid_token", status_code=401)
         client_id, connection = str(payload.get("client_id") or ""), str(payload.get("connection") or "")

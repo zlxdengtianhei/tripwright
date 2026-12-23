@@ -91,10 +91,17 @@ TEXT: dict[str, tuple[str, str]] = {
         "older backups, which currently have no end date."),
     "privacy.delete": ("删除与联系", "Deletion and contact"),
     "privacy.delete.note": (
-        '网页上还没有自助删除账号。要删除账号和行程，请在 <a href="{url}">GitHub 上提一条</a>，不要写私人内容，'
-        "我们会回复怎样确认是你本人。",
-        'You cannot delete an account on the site yet. To have your account and trips deleted, <a href="{url}">open an issue '
-        "on GitHub</a> without private details. We will reply with how to confirm that it is you."),
+        '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在“我的行程”页最下面点“删掉我的账号”。都是当场删，删了找不回来。'
+        "删行程，会删掉它的所有版本、你说过的话、要求、页面和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
+        "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。"
+        '有别的问题，请在 <a href="{url}">GitHub 上提一条</a>，不要写私人内容。',
+        "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
+        "“Delete my account” at the bottom of “My trips”. Both happen at once and cannot be undone. Deleting a trip removes all its "
+        "versions, what you said, requests, pages and pasted replies. Deleting your account removes all trips, ways to sign in, "
+        "connections to AI apps, usage counts and what the model cost that day; those apps can no longer read your trips. Requests "
+        "already carried from one trip into another stay with the other one. Older backups "
+        "keep a copy and currently have no end date. What an AI app has already read must be deleted in that app. For anything else, "
+        '<a href="{url}">open an issue on GitHub</a> without private details.'),
     "copy": ("复制", "Copy"),
     "copied": ("已复制", "Copied"),
     "address": ("连接网址", "Connection address"),
@@ -313,6 +320,48 @@ TEXT: dict[str, tuple[str, str]] = {
     "apps.end": ("断开", "Disconnect"),
     "apps.end.which": ("断开 {app}", "Disconnect {app}"),
     "apps.ended": ("已断开。它现在读不到、也改不了你的行程。", "Disconnected. It can no longer read or change your trips."),
+    # Deleting
+    "delete.trip.link": ("删掉这趟行程", "Delete this trip"),
+    "delete.trip.title": ("删掉这趟行程？", "Delete this trip?"),
+    "delete.trip.what": (
+        "会删掉它的所有版本、你说过的话、要求、页面，和从别的 AI 贴进来的回复。连着的 AI 应用也再读不到它。别的行程不变。",
+        "This deletes all its versions, what you said, requests, pages, and replies pasted from other AIs. Connected AI apps can no "
+        "longer read it. Your other trips stay as they are."),
+    "delete.trip.kept": (
+        "已经从它带到别的行程里的要求，留在那些行程里。旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。",
+        "Requests already carried from it into another trip stay there. Older backups keep a copy and currently have no end date. What an AI app has "
+        "already read must be deleted in that app."),
+    "delete.forever": ("删了找不回来。", "This cannot be undone."),
+    "delete.trip.no": ("不删，回到行程", "Keep it"),
+    "delete.trip.go": ("永久删掉", "Delete for good"),
+    "delete.trip.changed": (
+        "没有删：你打开那一页以后，这个名字换成了另一趟行程。要删的是下面这一趟，就再点一次。",
+        "Nothing was deleted: since you opened that page, another trip has taken this name. If you mean the one below, choose again."),
+    "delete.trip.done": ("已经删掉那趟行程。", "The trip was deleted."),
+    "account.title": ("账号", "Your account"),
+    "account.note": ("不想用了，可以把账号和里面的全部行程一起删掉。", "If you no longer want it, you can delete the account with all its trips."),
+    "delete.account.link": ("删掉我的账号", "Delete my account"),
+    "delete.account.title": ("删掉你的账号？", "Delete your account?"),
+    "delete.account.what": ("这些会一起删掉，还有使用次数和当天的花费：", "All of this is deleted, with usage counts and what the model cost today:"),
+    "delete.account.trips": ("{n} 趟行程", "Trips ({n})"),
+    "delete.account.ways": ("{n} 种登录方式", "Ways to sign in ({n})"),
+    "delete.account.apps": ("{n} 个连着的 AI 应用，马上断开", "Connected AI apps, disconnected at once ({n})"),
+    "delete.account.again": ("以后用同样的方式登录，会是一个全新的空账号。", "Signing in the same way later starts a new, empty account."),
+    "delete.account.kept": (
+        "旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。",
+        "Older backups keep a copy and currently have no end date. What an AI app has already read must be deleted in that app."),
+    "delete.account.words": ("删掉我的账号", "delete my account"),
+    "delete.account.type": ("要删，就在这里输入“{words}”", "To delete it, type “{words}” here"),
+    "delete.account.no": ("不删，回到我的行程", "Keep my account"),
+    "delete.account.go": ("永久删掉账号和全部行程", "Delete my account and all trips"),
+    "delete.account.words.wrong": ("没有删：输入的字对不上。", "Nothing was deleted: the words do not match."),
+    "delete.account.changed.wrong": (
+        "没有删：你打开那一页以后，换了登录的账号。要删的是现在这个账号，就重新输入。",
+        "Nothing was deleted: you have signed in to a different account since you opened that page. If you mean this one, type the words again."),
+    "delete.account.done": ("账号已经删掉", "Your account was deleted"),
+    "delete.account.done.note": (
+        "你的行程、登录方式和 AI 应用的连接都没了。AI 应用已经读走的内容，要在那个应用里删。",
+        "Your trips, ways to sign in and connections to AI apps are gone. What an AI app has already read must be deleted in that app."),
     "trips.sign_in": ("再加一种登录方式", "Add another way to sign in"),
     "trips.sign_in.why": ("加上以后，用哪一种登录都能看到同样的行程。", "After that, either way of signing in opens the same trips."),
     "trips.sign_in.add": ("加上 {provider}", "Add {provider}"),

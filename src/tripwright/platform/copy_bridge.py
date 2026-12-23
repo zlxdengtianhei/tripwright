@@ -549,6 +549,9 @@ class CopyBridge:
     def rename_trip(self, user_id: str, trip_id: str, new_trip_id: str) -> int:
         return self._store.rename_trip(user_id, trip_id, new_trip_id)
 
+    def erase(self, user_id: str, trip_id: str | None = None, **limits: str) -> None:
+        self._store.erase(user_id, trip_id, **limits)
+
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int:
         """Move both pending and reviewed imports and report their combined count."""
         return self._store.reassign_owner(from_user_id, to_user_id)

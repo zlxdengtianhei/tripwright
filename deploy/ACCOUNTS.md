@@ -16,6 +16,10 @@
 | `TRIPWRIGHT_ANTHROPIC_API_KEY` | Optional. An Anthropic API key; people can then change a trip on its page by writing one sentence. See [docs/WEBSITE_CHANGES.md](../docs/WEBSITE_CHANGES.md). |
 | `TRIPWRIGHT_MODEL_DAILY_USD`, `TRIPWRIGHT_MODEL_DAILY_ASKS` | Optional limits on that key: `2` US dollars a day for the whole site and `15` sentences a day for one person. Set a limit at Anthropic too. |
 
+The image built from `deploy/Dockerfile.cloud` contains the interactive trip view that `/app/` and the Telegram button open. Without the image, build `apps/web-shell` (`pnpm install && pnpm run build`) and set `TRIPWRIGHT_WEB_SHELL_DIST` to its `dist` directory; otherwise `/app/` answers 404 and nobody can sign in from Telegram.
+
+[`site/compose.yaml`](site/compose.yaml) runs that image behind a Cloudflare Tunnel. The comments at its top say how to prepare its directory.
+
 Every value can come from a file instead: append `_FILE` to the name and give the path. A sign-in button appears only when both of its values are set; one without the other stops the start.
 
 Do not set `TRIPWRIGHT_SITE_PASSCODE` on this site. The passcode page stands in front of `/mcp` and `/oauth/*` too, and an AI app cannot fill it in.
@@ -51,6 +55,14 @@ A person who already uses the website joins the two under **My trips → Add ano
 A person sees the apps they connected under **My trips → Connected AI apps**. **Disconnect** ends the app's access and refresh tokens at once, on every device where it is connected to that account; signing out of the website does not. An app can also end its own connection at `/oauth/revoke` (RFC 7009).
 
 Connections are part of `identities.sqlite`. Restoring an older copy brings back apps that were disconnected after it was made, so tell people to check the list, or empty the table `oauth_refresh_tokens` so that every app has to ask again.
+
+## Deleting a trip or an account
+
+A person deletes a trip at the bottom of its page, and the account at the bottom of **My trips**. Both ask first; the account also asks to type a sentence. Only the website session can do it: an AI app's token is refused, and there is no tool for it.
+
+The rows are removed from every database file, and their text is overwritten in the file and in its write-ahead log. The first commit takes the trip or the sign-ins away and notes what else has to go (`erased_trips` in `trips_index.sqlite`, `auth_erased_users` in `identities.sqlite`); the note is struck when everything is gone. If the server stops in between, the next start completes the deletion before it answers anyone. The log line `a deletion is not complete yet` means that a step failed; it is tried again at the next deletion and the next start. Rows left in those two tables after a start mean that it still fails.
+
+Restoring an older backup brings deleted trips and accounts back. After a restore, delete them again. An account that is deleted and signed in to again starts a new daily allowance for the model; the site's own daily limit still holds.
 
 ## Limits
 
