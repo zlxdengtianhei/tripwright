@@ -1,6 +1,7 @@
 name: Publish
-# Runs when a version tag (v0.1.0) is pushed: build once, check the build, publish to PyPI, then list the
-# server in the official MCP Registry. Both sides trust this workflow through OpenID Connect, so no token is stored.
+# Runs when a version tag (v0.1.0) is pushed: build once, check the build, publish to PyPI and, only when the
+# repository variable LIST_IN_MCP_REGISTRY is "true", list the server in the public MCP Registry. Both sides trust this
+# workflow through OpenID Connect, so no token is stored.
 # One-time setup on pypi.org: a trusted publisher with workflow "publish.yml" and environment "pypi".
 on:
   push:
@@ -52,6 +53,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
   mcp-registry:
     needs: pypi
+    if: vars.LIST_IN_MCP_REGISTRY == 'true'
     runs-on: ubuntu-latest
     permissions:
       id-token: write

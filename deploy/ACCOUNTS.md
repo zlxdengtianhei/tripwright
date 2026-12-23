@@ -11,6 +11,7 @@
 | `TRIPWRIGHT_DATA_DIR` | A persistent directory. It holds the signing key, accounts, app connections and trips; losing it signs everyone out and loses their trips. |
 | `TRIPWRIGHT_GITHUB_CLIENT_ID`, `TRIPWRIGHT_GITHUB_CLIENT_SECRET` | From a GitHub OAuth App with callback `<origin>/auth/oauth/github/callback`. |
 | `TRIPWRIGHT_GOOGLE_CLIENT_ID`, `TRIPWRIGHT_GOOGLE_CLIENT_SECRET` | From a Google OAuth web client with redirect URI `<origin>/auth/oauth/google/callback`. |
+| `TRIPWRIGHT_CONTACT_EMAIL` | Optional. Where people can write to you; the privacy page shows it. Without it, that page points to this project's GitHub issues. |
 | `TRIPWRIGHT_TG_BOT_TOKEN` | Optional. The token @BotFather gave for your bot; it opens the site inside Telegram. |
 | `TRIPWRIGHT_WECHAT_APP_ID`, `TRIPWRIGHT_WECHAT_APP_SECRET` | Optional. From your WeChat mini program or test account; people then sign in from the mini program. See [docs/WECHAT.md](../docs/WECHAT.md). |
 | `TRIPWRIGHT_ANTHROPIC_API_KEY` | Optional. An Anthropic API key; people can then change a trip on its page by writing one sentence. See [docs/WEBSITE_CHANGES.md](../docs/WEBSITE_CHANGES.md). |

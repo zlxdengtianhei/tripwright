@@ -119,7 +119,8 @@ def build_staging_app_from_env():
     cfg = CloudHostingConfig(oauth=OAuthConfig(issuer=origin, resource_url=origin + "/mcp"),
                              admin_token=_persistent_secret(directory, "admin_token"),
                              telegram=TelegramBot(bot_token) if bot_token else None,
-                             wechat=WeChatMiniProgram(*wechat_app) if wechat_app else None)
+                             wechat=WeChatMiniProgram(*wechat_app) if wechat_app else None,
+                             contact_email=(os.getenv("TRIPWRIGHT_CONTACT_EMAIL") or "").strip() or None)
     db = read_secret_env("TRIPWRIGHT_DATABASE_URL")
     if db and not db.startswith(("postgres://", "postgresql://")):
         raise ValueError("Expected a PostgreSQL database URL")

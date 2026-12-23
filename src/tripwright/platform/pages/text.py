@@ -96,15 +96,19 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.delete.note": (
         '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在“我的行程”页最下面点“删掉我的账号”。都是当场删，删了找不回来。'
         "删行程，会删掉它的所有版本、你说过的话、要求、页面和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
-        "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。"
-        '有别的问题，请在 <a href="{url}">GitHub 上提一条</a>，不要写私人内容。',
+        "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。",
         "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
         "“Delete my account” at the bottom of “My trips”. Both happen at once and cannot be undone. Deleting a trip removes all its "
         "versions, what you said, requests, pages and pasted replies. Deleting your account removes all trips, ways to sign in, "
         "connections to AI apps, usage counts and what the model cost that day; those apps can no longer read your trips. Requests "
         "already carried from one trip into another stay with the other one. Older backups "
-        "keep a copy and currently have no end date. What an AI app has already read must be deleted in that app. For anything else, "
-        '<a href="{url}">open an issue on GitHub</a> without private details.'),
+        "keep a copy and currently have no end date. What an AI app has already read must be deleted in that app."),
+    "privacy.contact.email": (
+        '有别的问题，写信到 <a href="mailto:{email}">{email}</a>。',
+        'For anything else, write to <a href="mailto:{email}">{email}</a>.'),
+    "privacy.contact.issue": (
+        '有别的问题，请在 <a href="{url}">GitHub 上提一条</a>，不要写私人内容。',
+        'For anything else, <a href="{url}">open an issue on GitHub</a> without private details.'),
     "copy": ("复制", "Copy"),
     "copied": ("已复制", "Copied"),
     "address": ("连接网址", "Connection address"),

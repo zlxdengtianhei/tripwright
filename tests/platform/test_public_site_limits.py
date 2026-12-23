@@ -145,3 +145,17 @@ def test_a_write_with_the_session_cookie_must_say_where_it_comes_from(tmp_path, 
             assert nora.post("/api/v1/trips", json=trip, headers=token).status_code == 201
             assert nora.post("/trips/new", data=trip, headers={"Origin": base}).status_code == 200
             assert nora.post("/auth/logout", headers={"Sec-Fetch-Site": "same-origin"}).url.path == "/auth/login"
+
+
+def test_the_privacy_page_gives_the_contact_address_the_operator_set(tmp_path, monkeypatch):
+    configure(monkeypatch, tmp_path, "https://trip.example.com")
+    with TestClient(build_staging_app_from_env(), base_url="https://trip.example.com") as client:
+        assert "/issues" in client.get("/privacy?lang=en").text
+    monkeypatch.setenv("TRIPWRIGHT_CONTACT_EMAIL", "support@example.com")
+    with TestClient(build_staging_app_from_env(), base_url="https://trip.example.com") as client:
+        for lang in ("zh", "en"):
+            page = client.get(f"/privacy?lang={lang}").text
+            assert page.count("mailto:support@example.com") == 1 and "/issues" not in page
+    monkeypatch.setenv("TRIPWRIGHT_CONTACT_EMAIL", '"><script>@example.com')
+    with pytest.raises(ValueError, match="not an email address"):
+        build_staging_app_from_env()

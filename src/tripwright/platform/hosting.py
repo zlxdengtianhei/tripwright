@@ -480,6 +480,11 @@ class CloudHostingConfig:
     telegram: TelegramBot | None = None
     wechat: WeChatMiniProgram | None = None
     admin_token: str | None = field(default=None, repr=False)
+    contact_email: str | None = None
+
+    def __post_init__(self):
+        if self.contact_email and not re.fullmatch(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", self.contact_email, re.ASCII):
+            raise ValueError("The contact address is not an email address")
 
     def resolve_admin_token(self) -> str | None:
         if self.admin_token is not None:
@@ -756,7 +761,7 @@ def build_cloud_routes(
         return about(request, pages.render_connect, mcp_url=mcp_url)
 
     async def privacy(request):
-        return about(request, pages.render_privacy)
+        return about(request, pages.render_privacy, contact_email=cfg.contact_email)
 
     async def shell(request):
         """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to

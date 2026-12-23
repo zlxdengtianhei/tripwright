@@ -65,10 +65,13 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
     return document(frame, f'{say("connect.title")} · TripWright', body, current="/connect")
 
 
-def render_privacy(frame: Frame) -> str:
+def render_privacy(frame: Frame, *, contact_email: str | None = None) -> str:
     say = frame.say
+    contact = (say("privacy.contact.email", email=escape(contact_email)) if contact_email
+               else say("privacy.contact.issue", url=ISSUES_URL))
     parts = "".join(
-        f'<section class="part" id="{part}"><h2>{say(f"privacy.{part}")}</h2><p>{say(f"privacy.{part}.note", url=ISSUES_URL)}</p></section>'
+        f'<section class="part" id="{part}"><h2>{say(f"privacy.{part}")}</h2><p>{say(f"privacy.{part}.note")}</p>'
+        + (f"<p>{contact}</p>" if part == "delete" else "") + "</section>"
         for part in ("account", "trips", "model", "ai", "chat", "lookup", "count", "backup", "delete")
     )
     return document(frame, f'{say("privacy.title")} · TripWright',
