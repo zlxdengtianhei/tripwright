@@ -7,7 +7,7 @@
 <p align="center"><img src="docs/assets/hero.png" alt="Three phone screens of a real 8-day trip page made by TripWright: the route and the list of days; one day's key times and places to go; the same day's transport legs with a map" width="100%"></p>
 <p align="center"><sub>A real 8-day trip (Budapest, Vienna and the Salzkammergut, October 2026), as the page TripWright makes. Names are replaced with codes, and places to stay show only the district.</sub></p>
 
-[Use the hosted site](#use-the-hosted-site), [run your own copy](#run-your-own-copy), or [look at an example trip first](#see-an-example). It also remembers your preferences across chats and records every change. It works with Claude, ChatGPT, Claude Code, Codex and other apps that support MCP (the Model Context Protocol, the open standard that lets AI apps call outside tools). The hosted site is at [trip.guiming.net](https://trip.guiming.net): sign in with GitHub or Google, and each person sees only their own trips. It is new and small; run your own copy if you want your trips on your own server and in your own Git repository.
+[Use the hosted site](#use-the-hosted-site), [run your own copy](#run-your-own-copy), or [look at an example trip first](#see-an-example). It also remembers your preferences across chats and records every change. It works with Claude, ChatGPT, Claude Code, Codex and other apps that support MCP (the Model Context Protocol, the open standard that lets AI apps call outside tools). The hosted site is at [trip.guiming.net](https://trip.guiming.net): sign in with GitHub, and each person sees only their own trips. It is new and small; run your own copy if you want your trips on your own server and in your own Git repository.
 
 ## What you get
 
@@ -76,8 +76,8 @@ sequenceDiagram
 
 ## Use the hosted site
 
-1. Open [trip.guiming.net](https://trip.guiming.net) and sign in with GitHub or Google. The pages follow your browser's language (Chinese or English), and you can switch.
-2. Start a trip on the page, or add `https://trip.guiming.net/mcp` to your assistant as a custom connector (Claude), a custom MCP server (ChatGPT), or with `claude mcp add --transport http tripwright https://trip.guiming.net/mcp` (Claude Code). The assistant opens a page where you sign in and choose **Allow**; there is no key to copy.
+1. Open [trip.guiming.net](https://trip.guiming.net) and sign in with GitHub. The pages follow your browser's language (Chinese or English), and you can switch.
+2. Start a trip on the page. To use the same trip from Claude, ChatGPT, Claude Code or Codex, follow [the steps on the site](https://trip.guiming.net/connect). The assistant opens a page where you sign in and choose **Allow**; there is no key to copy.
 3. Ask it: “Use TripWright: which trips are stored?” The site and the assistant read and change the same trip.
 
 ## Run your own copy
