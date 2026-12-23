@@ -66,8 +66,8 @@ class TravelerTrips(Tripwright):
         here = self.index.by_ledger(owner)
         if here is None:
             return []
-        return trips.in_order(trips.entry(record.trip_id, self.plan_of(record), current=record.ledger_key == owner)
-                              for record in self.listed(here.user_id))
+        return trips.in_order([trips.entry(record.trip_id, self.plan_of(record), current=record.ledger_key == owner)
+                               for record in self.listed(here.user_id)])
 
     def earlier_trips(self, owner: str) -> dict | None:
         """The lasting entries and companions of the traveler's other trips, for a trip that receives its first message."""

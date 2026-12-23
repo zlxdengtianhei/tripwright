@@ -16,7 +16,6 @@ at a time. Trip ownership belongs to the host agent (D-35, principle 8):
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 from datetime import date as Date
 from pathlib import Path
 from typing import Any
@@ -144,7 +143,7 @@ def catalog(repository, *, current_trip: str | None = None, current_plan: dict |
         entries[current_trip] = existing
     for trip_id, listed in entries.items():
         listed["current"] = (trip_id == current_trip)
-    return in_order(entries.values())
+    return in_order(list(entries.values()))
 
 
 def entry(trip_id: str, plan: dict[str, Any] | None, *, current: bool) -> dict[str, Any]:
@@ -161,7 +160,7 @@ def entry(trip_id: str, plan: dict[str, Any] | None, *, current: bool) -> dict[s
     )
 
 
-def in_order(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+def in_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(entries, key=lambda item: (item["start"] or item["id"], item["id"]))
 
 
