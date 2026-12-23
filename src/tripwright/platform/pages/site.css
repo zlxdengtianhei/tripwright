@@ -91,6 +91,18 @@ textarea{resize:vertical}
 .aside summary::after{content:"+";margin-left:auto;font-size:var(--heading-2-size);font-weight:var(--body-weight)}
 .aside details[open]>summary::after{content:"\2212"}
 .aside details>form{padding:var(--step-2) 0 var(--step-5)}
+.asking{max-width:none}
+.asking h4{margin:var(--step-4) 0 var(--step-1);font-size:var(--body-size)}
+.answer{margin-bottom:var(--step-5);padding-bottom:var(--step-2);border-bottom:1px solid var(--line)}
+.answer h3{margin:0}
+.ask-go{display:flex;flex-wrap:wrap;align-items:center;gap:var(--step-2) var(--step-4)}
+.revisions{list-style:none;margin:0;padding:0}
+.revisions li{display:grid;grid-template-columns:4.5em minmax(0,1fr);gap:var(--step-1) var(--step-3);padding:var(--step-2) 0;border-bottom:1px solid var(--line)}
+.revisions .where{font-size:var(--label-size);color:var(--ink-2)}
+.marks{display:grid;gap:var(--step-1);justify-items:start}
+.marks small,.answer .wants small{display:block;color:var(--ink-2);font-size:var(--label-size)}
+.saved{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--step-2) var(--step-4)}
+.saved form{margin:0}
 .views{display:flex;flex-wrap:wrap;gap:var(--step-2) var(--step-4)}
 .views a{display:inline-flex;align-items:center;min-height:44px}
 

@@ -172,24 +172,22 @@ def test_full_e2e_login_create_ai_edit_7tool_mcp_web_isolation_and_restart(tmp_p
         detail_html = alice_client.get(f"/trips/{trip_id}").text
         assert "云端抱石三日测试行" in detail_html and "data-trip-version=\"V1\"" in detail_html
 
-        # 3. AI Edit via Web API -> commits real V2 in core Tripwright engine + topic canvas.
+        # 3. An edit through the web API -> commits a real V2 in the core engine.
         edited = alice_client.post(
             f"/api/v1/trips/{trip_id}/ai-edit",
             json={
-                "instruction": "把第 2 天改成室内抱石馆对比，并生成抱石专题页",
+                "day_date": "2027-02-09",
+                "add_block_text": "室内抱石馆对比",
+                "block_start": "14:00",
                 "add_requirement": "优先选地铁直达的室内抱石馆",
-                "topic_title": "维也纳抱石馆对比",
-                "topic_body": "对比三家地铁直达抱石馆的难度路线与租鞋服务。",
             },
         )
         assert edited.status_code == 200, edited.text
         v2 = edited.json()
         web_edit_ver = v2["version"]
         assert v2["previous_version"] == 1 and web_edit_ver >= 2
-        assert "室内抱石馆对比" in v2["plan"]["days"][1]["title"]
+        assert "室内抱石馆对比" in v2["plan"]["days"][1]["plans"][0]["tracks"][0]["blocks"][0]["text"]
         assert any("地铁直达" in i["text"] for i in v2["items"])
-        topic_slug = f"{trip_id}-ai-topic"
-        assert any(c["slug"] == topic_slug for c in v2["canvases"])
 
         # 4. Real 7-tool official /mcp endpoint on the SAME backend -> edits to next version!
         alice_token = _app_token(alice_client)
@@ -315,7 +313,7 @@ def test_full_e2e_login_create_ai_edit_7tool_mcp_web_isolation_and_restart(tmp_p
         canvases_api = alice_client.get(f"/api/v1/canvases?trip={trip_id}").json()
         assert canvases_api["trip_meta"]["version"] == mcp_ver
         slugs = {c["slug"] for c in canvases_api["canvases"]}
-        assert {f"{trip_id}-schedule", topic_slug, mcp_canvas_slug}.issubset(slugs)
+        assert {f"{trip_id}-schedule", mcp_canvas_slug}.issubset(slugs)
 
         hosted_mcp_html = alice_client.get(f"/t/{mcp_canvas_slug}?trip={trip_id}")
         assert hosted_mcp_html.status_code == 200
@@ -348,7 +346,7 @@ def test_full_e2e_login_create_ai_edit_7tool_mcp_web_isolation_and_restart(tmp_p
         assert "云端抱石三日测试行" not in bob_client.get("/").text
         for forbidden in [
             bob_client.get(f"/api/v1/trips/{trip_id}"),
-            bob_client.post(f"/api/v1/trips/{trip_id}/ai-edit", json={"instruction": "偷改"}),
+            bob_client.post(f"/api/v1/trips/{trip_id}/ai-edit", json={"add_block_text": "偷改"}),
             bob_client.get(f"/trips/{trip_id}"),
             bob_client.get(f"/api/v1/canvases/{mcp_canvas_slug}"),
             bob_client.get(f"/t/{mcp_canvas_slug}?trip={trip_id}", headers={"Accept": "application/json"}),

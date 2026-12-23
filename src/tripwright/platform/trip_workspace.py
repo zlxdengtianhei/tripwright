@@ -1,6 +1,6 @@
 """A signed-in traveler's trips as the website and its API use them: make one, read it, change it, show its pages.
 
-Every trip belongs to one account (``_require_trip`` is the only way in) and lives in the same engine an AI app reaches
+Every trip belongs to one account (``require_trip`` is the only way in) and lives in the same engine an AI app reaches
 through ``trip_mcp``, so both see the same versions and the same history. ``trip_index`` knows who owns which trip,
 ``trip_engine`` runs the engine for many travelers.
 """
@@ -49,6 +49,7 @@ _WORDS = {
     "keep": ("这一趟也照用：{what}", "This holds on this trip too: {what}"),
     "leave": ("这一趟先不用：{what}", "Not on this trip: {what}"),
     "removed": ("去掉这条安排：{what}", "Remove this from the plan: {what}"),
+    "undo": ("撤回刚才在网站上采用的改动，回到第 {n} 版。", "Take back the change just accepted on the website: return to version {n}."),
     "schedule": ("每日行程", "Day by day"),
     "schedule.summary": ("和当前这一版行程一致。", "Matches the current version of the trip."),
     "column.area": ("地区", "Area"),
@@ -61,7 +62,7 @@ _WORDS = {
 }
 
 
-def _word(key: str, lang: str, **values: Any) -> str:
+def word(key: str, lang: str, **values: Any) -> str:
     return _WORDS[key][0 if lang == "zh" else 1].format(**values)
 
 
@@ -145,7 +146,7 @@ def _build_initial_plan(
             "title": day,
             "area": clean_areas[0],
             "notes": None,
-            "plans": [{"id": f"P{number}", "name": _word("plan", lang), "note": None,
+            "plans": [{"id": f"P{number}", "name": word("plan", lang), "note": None,
                        "tracks": [{"subject": ["p1"], "blocks": first if number == 1 else []}]}],
             "anchors": [],
         }
@@ -158,7 +159,7 @@ def _build_initial_plan(
         "end": end,
         "timezone": timezone,
         "areas": clean_areas,
-        "people": [{"id": "p1", "name": traveler_name.strip() or _word("traveler", lang)}],
+        "people": [{"id": "p1", "name": traveler_name.strip() or word("traveler", lang)}],
         "default_pace": "relaxed",
         "budgets": {},
         "places": [],
@@ -167,7 +168,7 @@ def _build_initial_plan(
     }
 
 
-def _schedule_canvas_doc(trip_id: str, plan: dict[str, Any]) -> dict[str, Any]:
+def schedule_page(trip_id: str, plan: dict[str, Any]) -> dict[str, Any]:
     def given(value: Any, placeholder: Any) -> str:
         return "—" if not value or value == placeholder else _clean_text_for_canvas(str(value))
 
@@ -219,7 +220,7 @@ def _minutes(clock: str) -> int:
     return int(match[1]) * 60 + int(match[2])
 
 
-def _target_day(plan: dict[str, Any], day_date: str | None, instruction: str) -> dict[str, Any]:
+def _target_day(plan: dict[str, Any], day_date: str | None) -> dict[str, Any]:
     days = plan.get("days") or []
     if not days:
         raise WorkspaceError("Trip has no days to edit", code="empty_plan", status_code=400)
@@ -228,22 +229,14 @@ def _target_day(plan: dict[str, Any], day_date: str | None, instruction: str) ->
             if day.get("date") == day_date:
                 return day
         raise WorkspaceError(f"Unknown day_date: {day_date}", code="invalid_day", status_code=400)
-    named = re.search(r"第\s*(\d+)\s*天|day\s*(\d+)", instruction, re.I)
-    index = int(named[1] or named[2]) - 1 if named else 0
-    return days[index] if 0 <= index < len(days) else days[0]
+    return days[0]
 
 
-def _with_block(
-    day: dict[str, Any], *, instruction: str, new_title: str | None, text: str | None, start: str | None, lang: str,
-) -> dict[str, Any]:
+def _with_block(day: dict[str, Any], *, text: str, start: str | None, lang: str) -> dict[str, Any]:
     """The day with the traveler's sentence added as written, in time order. No model reads it."""
     day = copy.deepcopy(day)
-    if new_title and new_title.strip():
-        day["title"] = new_title.strip()[:90]
-    elif not text and (named := re.search(r"(?:改成|改为|调整为|换成)\s*([^，。；\n]{2,40})", instruction)):
-        day["title"] = named[1].strip()
     if not day.get("plans"):
-        day["plans"] = [{"id": "P1", "name": _word("plan", lang), "note": None, "tracks": []}]
+        day["plans"] = [{"id": "P1", "name": word("plan", lang), "note": None, "tracks": []}]
     tracks = day["plans"][0].get("tracks") or [{"subject": ["p1"], "blocks": []}]
     day["plans"][0]["tracks"] = tracks
     begins = _minutes(start or "14:00")
@@ -253,7 +246,7 @@ def _with_block(
     tracks[0]["blocks"] = sorted(
         [*(tracks[0].get("blocks") or []), {
             "id": f"add{secrets.token_hex(3)}", "start": f"{begins // 60:02}:{begins % 60:02}", "end": f"{ends // 60:02}:{ends % 60:02}",
-            "kind": "visit", "text": (text or instruction).strip()[:300],
+            "kind": "visit", "text": text[:300],
         }],
         key=lambda block: str(block.get("start") or ""),
     )
@@ -272,16 +265,6 @@ def _without_block(plan: dict[str, Any], block_id: str) -> tuple[dict[str, Any],
     raise WorkspaceError("Unknown block", code="invalid_block", status_code=400)
 
 
-def _topic_canvas(plan: dict[str, Any], title: str, body: str) -> dict[str, Any]:
-    return {
-        "slug": _page_slug(str(plan.get("id") or "trip"), "ai-topic"),
-        "kind": "topic",
-        "title": title,
-        "pin_nav": True,
-        "blocks": [{"type": "markdown_note", "title": title, "body": _clean_text_for_canvas(body)}],
-    }
-
-
 class CloudTripWorkspace:
     """Owner-isolated cloud workspace backed directly by the core 7-tool Tripwright engine."""
 
@@ -289,13 +272,13 @@ class CloudTripWorkspace:
         self.store = store
         self.index = index
         self.service = TravelerTrips(store, index, query_router=query_router)
-        self._lock = threading.RLock()
+        self.writing = threading.RLock()
 
     def _tenant_key(self, user_id: str, trip_id: str) -> str:
         """The ledger key of a trip this account owns."""
-        return self._require_trip(user_id, trip_id).ledger_key
+        return self.require_trip(user_id, trip_id).ledger_key
 
-    def _require_trip(self, user_id: str, trip_id: str) -> TripRecord:
+    def require_trip(self, user_id: str, trip_id: str) -> TripRecord:
         if not TRIP_ID.fullmatch(trip_id or ""):
             raise WorkspaceError("Invalid trip_id", code="invalid_trip_id", status_code=400)
         rec = self.index.get(user_id, trip_id)
@@ -305,7 +288,7 @@ class CloudTripWorkspace:
 
     def _resolve_active_trip(self, user_id: str, trip_id: str | None = None) -> TripRecord | None:
         if trip_id:
-            return self._require_trip(user_id, trip_id)
+            return self.require_trip(user_id, trip_id)
         return next(iter(self.service.listed(user_id)), None)
 
     def list_trips(self, user_id: str) -> list[dict[str, Any]]:
@@ -371,7 +354,7 @@ class CloudTripWorkspace:
             raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409) from None
         owner = record.ledger_key
         try:
-            t = handle_turn(self.service, owner, "\n".join([_word("created", lang, title=clean_title, start=start, end=end), *wants]))
+            t = handle_turn(self.service, owner, "\n".join([word("created", lang, title=clean_title, start=start, end=end), *wants]))
             p = handle_propose(
                 self.service,
                 owner,
@@ -379,7 +362,7 @@ class CloudTripWorkspace:
                 base_version=t.get("base_version", 0),
                 plan=plan,
                 changes=recorded(wants, t),
-                canvases=[_schedule_canvas_doc(tid, plan)],
+                canvases=[schedule_page(tid, plan)],
             )
             if not p.get("draft_id") or p.get("refusals"):
                 raise WorkspaceError(f"Trip creation refused: {p.get('refusals')}", code="proposal_refused", status_code=422)
@@ -395,29 +378,25 @@ class CloudTripWorkspace:
         user_id: str,
         trip_id: str,
         *,
-        instruction: str | None = None,
         day_date: str | None = None,
-        new_title: str | None = None,
         add_block_text: str | None = None,
         block_start: str | None = None,
         add_requirement: str | None = None,
-        topic_title: str | None = None,
-        topic_body: str | None = None,
         remove_block: str | None = None,
         lang: str = "zh",
     ) -> dict[str, Any]:
-        """Add one line to a day, record a request, or remove a line, and commit that as a new version."""
-        rec = self._require_trip(user_id, trip_id)
+        """The forms: add one line to a day, record a request, or remove a line, and commit that as a new version. No model
+        reads it; a sentence for the model goes to ``trip_changes``."""
+        rec = self.require_trip(user_id, trip_id)
         want = (add_requirement or "").strip()
-        sentence = (instruction or "").strip() or (add_block_text or "").strip()
+        sentence = (add_block_text or "").strip()
         if not (sentence or want or remove_block) or len(sentence) > 1000:
-            raise WorkspaceError("instruction must be 1..1000 chars", code="invalid_instruction", status_code=400)
-        joined = "\n".join(filter(None, [sentence, new_title, add_block_text, want, topic_title, topic_body]))
-        if scan_text(joined, Policy(blocks=PUBLIC_BLOCKS)):
+            raise WorkspaceError("Send add_block_text (at most 1000 characters), add_requirement or remove_block", code="invalid_instruction", status_code=400)
+        if scan_text(f"{sentence}\n{want}", Policy(blocks=PUBLIC_BLOCKS)):
             raise WorkspaceError("Edit blocked by privacy policy", code="privacy_blocked", status_code=422)
 
         owner = self._tenant_key(user_id, rec.trip_id)
-        with self._lock:
+        with self.writing:
             before = self.service.versions.current(owner)
             plan = before.get("plan")
             if not plan:
@@ -427,16 +406,13 @@ class CloudTripWorkspace:
             said = "\n".join(filter(None, [sentence, want if want not in sentence else ""]))
             if remove_block:
                 day, removed = _without_block(plan, remove_block)
-                said = _word("removed", lang, what=removed)
+                said = word("removed", lang, what=removed)
             elif sentence:
-                day = _with_block(_target_day(plan, day_date, sentence), instruction=sentence, new_title=new_title,
-                                  text=add_block_text, start=block_start, lang=lang)
+                day = _with_block(_target_day(plan, day_date), text=sentence, start=block_start, lang=lang)
             canvases = None
             if day is not None:
                 next_plan = {**plan, "days": [day if d.get("date") == day["date"] else d for d in plan["days"]]}
-                canvases = [_schedule_canvas_doc(str(plan.get("id") or "trip"), next_plan)]
-                if topic_title and topic_title.strip():
-                    canvases.append(_topic_canvas(plan, topic_title.strip(), (topic_body or "").strip() or sentence))
+                canvases = [schedule_page(str(plan.get("id") or "trip"), next_plan)]
             t = handle_turn(self.service, owner, said)
             p = handle_propose(
                 self.service,
@@ -466,8 +442,8 @@ class CloudTripWorkspace:
         """Move everything one account has to the other. A trip whose ID the other account already uses gets the next free
         one; nothing is overwritten. The trips move last, so an interrupted join is finished by joining again."""
         for old, new in self.index.names_in(from_user_id, to_user_id).items():
-            pages = {_page_slug(old, page): _page_slug(new, page) for page in ("schedule", "evidence", "ai-topic")}
-            record = self._require_trip(from_user_id, old)
+            pages = {_page_slug(old, page): _page_slug(new, page) for page in ("schedule", "evidence")}
+            record = self.require_trip(from_user_id, old)
             self.service.rename_stored(record, new, pages)
             bridge.rename_trip(from_user_id, old, new)
             self.index.rename(record, new)
@@ -477,21 +453,21 @@ class CloudTripWorkspace:
     @_readable_refusals
     def adopt_reply(self, user_id: str, reply: PendingImportRecord, *, lang: str = "zh") -> dict[str, Any]:
         """Save an approved reply from another AI into the trip it was asked about."""
-        with self._lock:
+        with self.writing:
             return adopt_reply(self.service, self._tenant_key(user_id, reply.trip_id), reply, lang=lang)
 
     @_readable_refusals
     def answer_carried(self, user_id: str, trip_id: str, item_id: str, *, keep: bool, lang: str = "zh") -> None:
         """Whether a request brought from an earlier trip holds on this one too."""
         owner = self._tenant_key(user_id, trip_id)
-        item = next((item for item in self._requests_in_force(owner) if item["id"] == item_id and "carried" in item), None)
+        item = next((item for item in self.requests_in_force(owner) if item["id"] == item_id and "carried" in item), None)
         if item is None:
             raise WorkspaceError("Unknown request", code="invalid_request", status_code=400)
         answer = {"id": item_id, "status": "confirmed" if keep else "not_used", "source": {"event": "this", "basis": "user_explicit"}}
-        said = _word("keep" if keep else "leave", lang, what=item["text"])
+        said = word("keep" if keep else "leave", lang, what=item["text"])
         handle_turn(self.service, owner, said, scenario="requirements", record={"carry": [answer]})
 
-    def _requests_in_force(self, owner: str) -> list[dict[str, Any]]:
+    def requests_in_force(self, owner: str) -> list[dict[str, Any]]:
         """The trip's requests. One brought from an earlier trip carries the traveler's answer to "does it still hold":
         ``pending`` until there is one; what they said not to use here is left out."""
         answers = {entry["id"]: entry["status"] for entry in self.store.all("carry", owner)}
@@ -553,7 +529,7 @@ class CloudTripWorkspace:
         by_slug = {r["slug"]: r for r in live}
         # Always keep schedule canvas fresh with the latest committed plan (including MCP-only day edits).
         if plan:
-            sched_doc = _schedule_canvas_doc(trip_id, plan)
+            sched_doc = schedule_page(trip_id, plan)
             sched_slug = sched_doc["slug"]
             existing = by_slug.get(sched_slug)
             if existing is None or int(existing.get("version_id") or 0) < int(cur.get("number") or 0):
@@ -575,11 +551,11 @@ class CloudTripWorkspace:
         return list(by_slug.values())
 
     def get_trip_detail(self, user_id: str, trip_id: str) -> dict[str, Any]:
-        rec = self._require_trip(user_id, trip_id)
+        rec = self.require_trip(user_id, trip_id)
         owner = self._tenant_key(user_id, rec.trip_id)
         cur = self.service.versions.current(owner)
         plan = cur.get("plan") or {}
-        items = self._requests_in_force(owner)
+        items = self.requests_in_force(owner)
         canvases = self._canvas_records_with_live_schedule(user_id, rec.trip_id)
         return {
             "trip_id": rec.trip_id,
@@ -642,7 +618,7 @@ class CloudTripWorkspace:
     def _find_user_canvas(self, user_id: str, slug: str, trip_id: str | None = None) -> tuple[TripRecord, dict[str, Any]] | None:
         if not _SLUG_RE.fullmatch(slug or ""):
             return None
-        candidates = [self._require_trip(user_id, trip_id)] if trip_id else self.index.list_for(user_id)
+        candidates = [self.require_trip(user_id, trip_id)] if trip_id else self.index.list_for(user_id)
         for rec in candidates:
             for cv in self._canvas_records_with_live_schedule(user_id, rec.trip_id):
                 if cv["slug"] == slug:
@@ -718,7 +694,7 @@ class CloudTripWorkspace:
         owner = self._tenant_key(user_id, rec.trip_id)
         cur = self.service.versions.current(owner)
         plan = cur.get("plan") or {}
-        items = [i["text"] for i in self._requests_in_force(owner) if i.get("text")]
+        items = [i["text"] for i in self.requests_in_force(owner) if i.get("text")]
         return {
             "trip_id": rec.trip_id,
             "title": plan.get("title") or rec.title,
