@@ -23,6 +23,46 @@ TEXT: dict[str, tuple[str, str]] = {
     "nav.skip": ("跳到正文", "Skip to content"),
     "lang.label": ("语言", "Language"),
     "foot.source": ("开源代码", "Source code"),
+    "foot.privacy": ("隐私说明", "Privacy"),
+    # Privacy: every sentence states what the code does. Change it together with the code.
+    "privacy.title": ("隐私说明", "Privacy"),
+    "privacy.lede": ("这个网站存什么、发给谁、怎样删。没有广告，也没有第三方统计。",
+                     "What this site stores, who receives it, and how to delete it. No ads and no third-party analytics."),
+    "privacy.account": ("账号", "Your account"),
+    "privacy.account.note": (
+        "用 GitHub 或 Google 登录时，我们存那个账号的编号和显示名（Google 没给名字时存邮箱）。我们拿不到你的密码，"
+        "也不保存 GitHub 或 Google 发来的令牌。Cookie 只用来保持登录、完成登录和记住你选的语言。",
+        "When you sign in with GitHub or Google, we store that account's id and display name (your email address when Google "
+        "gives no name). We never see your password and do not keep the tokens GitHub or Google send. Cookies only keep you "
+        "signed in, complete a sign-in, and remember your language."),
+    "privacy.trips": ("行程", "Your trips"),
+    "privacy.trips.note": (
+        "你和你连接的 AI 应用写进来的行程、要求和攻略，存在我们的服务器上，每次修改都留旧版本。只有你的账号，"
+        "和你授权过的 AI 应用能读。",
+        "The trips, requests and guides that you and your connected AI apps write are stored on our server, and every change "
+        "keeps the earlier version. Only your account and the AI apps you approved can read them."),
+    "privacy.ai": ("AI 应用与模型", "AI apps and models"),
+    "privacy.ai.note": (
+        "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。在本站用一句话让模型帮忙时，"
+        "那句话和用得上的行程内容会发给 Anthropic 的模型服务。",
+        "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms. When you ask "
+        "the model on this site for help, your sentence and the parts of the trip it needs are sent to Anthropic's model service."),
+    "privacy.count": ("使用次数", "Usage counts"),
+    "privacy.count.note": (
+        "我们按天数每个账号用了几次，用来知道有多少人在用。不记网络地址、浏览器型号和内容，13 个月后不再保留。",
+        "We count how often each account uses the site per day, to know how many people use it. We do not record network "
+        "addresses, browser models or content in these counts, and drop them after 13 months."),
+    "privacy.backup": ("备份", "Backups"),
+    "privacy.backup.note": (
+        "每晚做一次加密备份，只用来恢复网站。从网站上删掉的内容，旧备份里还会留着。",
+        "An encrypted backup is made every night and used only to restore the site. Content deleted from the site remains in "
+        "older backups."),
+    "privacy.delete": ("删除与联系", "Deletion and contact"),
+    "privacy.delete.note": (
+        '网页上还没有自助删除账号。要删除账号和行程，请在 <a href="{url}">GitHub 上提一条</a>，不要写私人内容，'
+        "我们会回复怎样确认是你本人。",
+        'You cannot delete an account on the site yet. To have your account and trips deleted, <a href="{url}">open an issue '
+        "on GitHub</a> without private details. We will reply with how to confirm that it is you."),
     "copy": ("复制", "Copy"),
     "copied": ("已复制", "Copied"),
     "address": ("连接网址", "Connection address"),

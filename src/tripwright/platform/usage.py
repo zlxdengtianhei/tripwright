@@ -52,14 +52,18 @@ class UsageLog:
         if source in SOURCES:
             self.note(f"{VISIT}:{source}")
 
-    def reassign(self, source_account: str, target_account: str) -> None:
-        """Two accounts became one: the same person must not count twice."""
+    def close(self) -> None:
+        self._conn.close()
+
+    def reassign(self, source_account: str, target_account: str) -> int:
+        """Two accounts became one: the same person must not count twice. No trip moves here, so it reports none."""
         with self._lock:
             self._conn.execute(
                 "INSERT INTO usage_days SELECT day, action, ?, times FROM usage_days WHERE account = ? "
                 "ON CONFLICT DO UPDATE SET times = times + excluded.times", (target_account, source_account),
             )
             self._conn.execute("DELETE FROM usage_days WHERE account = ?", (source_account,))
+        return 0
 
     def people(self, first_day: str, last_day: str, *actions: str) -> int:
         marks = ",".join("?" * len(actions))

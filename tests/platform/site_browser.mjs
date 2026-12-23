@@ -117,7 +117,7 @@ try {
   await width(1440)
   for (const [tag, lang] of [['zh-CN,zh;q=0.9,en;q=0.8', 'zh'], ['en-US,en;q=0.9', 'en'], ['sv-SE,sv;q=0.9', 'en']]) {
     await browserLanguage(tag)
-    for (const [path, name] of [['/', 'home'], ['/example', 'example'], ['/connect', 'connect'], ['/auth/login', 'login'], ['/no-such-page', 'missing']]) {
+    for (const [path, name] of [['/', 'home'], ['/example', 'example'], ['/connect', 'connect'], ['/privacy', 'privacy'], ['/auth/login', 'login'], ['/no-such-page', 'missing']]) {
       await open(path)
       await speaks(lang, `${tag} ${path}`)
       if (!tag.startsWith('sv')) await look(`${name}-${lang}`)
