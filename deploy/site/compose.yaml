@@ -1,5 +1,6 @@
 # The hosted site behind a Cloudflare Tunnel: no open ports, one process, one data directory.
-#   SITE_HOME   directory with site.env, data/ (owned by 10001), secrets/site/ (files readable by 10001) and secrets/tunnel/
+#   SITE_HOME   directory with site.env, data/ (owned by 10001), secrets/site/ (files readable by 10001; in the
+#               container they are under /secrets/, so site.env says TRIPWRIGHT_..._FILE=/secrets/<name>) and secrets/tunnel/
 #   SITE_IMAGE  image tag to run; roll back by setting the previous tag and running `up -d` again
 # Start with `up -d site`; it answers on 127.0.0.1:SITE_PORT. To go public, put the tunnel's token in secrets/tunnel/tunnel_token
 # (readable by 65532, the user cloudflared runs as), point its public hostname at http://site:8080, and run

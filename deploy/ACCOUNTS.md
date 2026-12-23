@@ -26,7 +26,7 @@ Do not set `TRIPWRIGHT_SITE_PASSCODE` on this site. The passcode page stands in 
 
 ## Before you open it to others
 
-- **Back up every night, encrypted, to another machine.** The site does not do this itself, and its privacy page (`/privacy`) tells people that it happens. Copy the databases with SQLite's `.backup` while the site runs, then restore a copy into an empty directory once and check that the trips are there. The files are listed under [When SQLite stops being enough](#when-sqlite-stops-being-enough).
+- **Back up every night, encrypted, to another machine.** The site does not do this itself, and its privacy page (`/privacy`) tells people that it happens. [Nightly backup](#nightly-backup) below sets it up in four steps; the last one, restoring once, shows that it works.
 - **Read `/privacy` as your own statement.** It describes this software and the site at trip.guiming.net. Change what differs on yours in `src/tripwright/platform/pages/text.py`, such as how long backups are kept and how people reach you.
 
 ## Connect an AI app
@@ -63,6 +63,34 @@ A person deletes a trip at the bottom of its page, and the account at the bottom
 The rows are removed from every database file, and their text is overwritten in the file and in its write-ahead log. The first commit takes the trip or the sign-ins away and notes what else has to go (`erased_trips` in `trips_index.sqlite`, `auth_erased_users` in `identities.sqlite`); the note is struck when everything is gone. If the server stops in between, the next start completes the deletion before it answers anyone. The log line `a deletion is not complete yet` means that a step failed; it is tried again at the next deletion and the next start. Rows left in those two tables after a start mean that it still fails.
 
 Restoring an older backup brings deleted trips and accounts back. After a restore, delete them again. An account that is deleted and signed in to again starts a new daily allowance for the model; the site's own daily limit still holds.
+
+## Nightly backup
+
+[`site/backup.sh`](site/backup.sh) copies every database while the site runs, checks each copy, and stores them encrypted with [restic](https://restic.net) on another machine. Run it as root on the server; it needs `sqlite3` and `restic`.
+
+1. Put the settings in `/etc/tripwright-backup.env`, readable by root only. `RESTIC_REPOSITORY` is a place on another machine, over SFTP or in a bucket ([formats and their credentials](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html)). Keep the password somewhere else too: without it the backups cannot be opened.
+
+   ```sh
+   umask 077
+   openssl rand -base64 32 > /etc/tripwright-backup.password
+   cat > /etc/tripwright-backup.env <<'END'
+   DATA=/srv/tripwright/data
+   RESTIC_REPOSITORY=sftp:backup@other.example:/tripwright
+   RESTIC_PASSWORD_FILE=/etc/tripwright-backup.password
+   KEEP_DAYS=30
+   END
+   ```
+
+2. Create the repository and make the first backup: `set -a; . /etc/tripwright-backup.env; set +a; restic init && sh deploy/site/backup.sh`
+3. Run it every night, with the full path of your copy of the script: `echo '30 1 * * * root set -a; . /etc/tripwright-backup.env; sh /srv/tripwright/deploy/site/backup.sh || logger -p user.err "tripwright backup failed"' > /etc/cron.d/tripwright-backup`
+4. Restore once into an empty directory, start a second copy of the site on it, and open a trip:
+
+   ```sh
+   restic restore latest:/var/lib/tripwright-backup --tag tripwright --target /srv/tripwright/restored
+   chown -R 10001:10001 /srv/tripwright/restored
+   ```
+
+A backup does not hold `signing_secret`: after a restore everybody signs in again. `KEEP_DAYS` is how long deleted trips and accounts stay in older backups, so write that number on your `/privacy` page.
 
 ## Limits
 

@@ -9,12 +9,12 @@ import copy
 import json
 import secrets
 from datetime import date
-from itertools import combinations
+from itertools import pairwise, permutations
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
+from tripwright.site.privacy import MODEL_BLOCKS, Policy, scan_text
 
 SYSTEM = """\
 You change one traveler's trip from one sentence they typed on the TripWright website. You propose; they see the change \
@@ -185,17 +185,24 @@ HIDDEN = "(kept private)"
 _NOT_WORDS = {"id", "date", "start", "end", "kind", "strength", "status", "weekday", "timezone", "day"}
 
 
+def is_private(text: str) -> bool:
+    """Whether text looks like it holds a secret, read as one line, line by line, and with a word and its value on two lines."""
+    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    views = [" ".join(lines), *lines, *(f"{one} {next_one}" for one, next_one in pairwise(lines))]
+    return bool(scan_text("\n".join(views), Policy(blocks=MODEL_BLOCKS)))
+
+
 def outgoing(value: Any) -> Any:
     """``value`` as it may leave this server. Text that looks like it holds a password, a card, an identity document, a door
     code or a booking number stays here, also when its words are spread over the fields of one entry ("Door code", "4711")."""
     if isinstance(value, str):
-        return HIDDEN if scan_text(" ".join(value.split()), Policy(blocks=PUBLIC_BLOCKS)) else value
+        return HIDDEN if is_private(value) else value
     if isinstance(value, (list, tuple)):
         return [outgoing(entry) for entry in value]
     if isinstance(value, dict):
         sent = {key: outgoing(entry) for key, entry in value.items()}
         words = [key for key, entry in sent.items() if isinstance(entry, str) and key not in _NOT_WORDS]
-        for one, other in combinations(words, 2):
+        for one, other in permutations(words, 2):
             if HIDDEN not in (sent[one], sent[other]) and outgoing(f"{sent[one]} {sent[other]}") == HIDDEN:
                 sent |= {one: HIDDEN, other: HIDDEN}
         return sent

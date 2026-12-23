@@ -28,7 +28,6 @@ from tripwright.platform.model_router import BudgetExceededError, HaikuInputLimi
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, acceptable, all_or_nothing, word
 from tripwright.platform.typed_requests import as_items, receive
 from tripwright.repo import snapshot
-from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
 from tripwright.storage import Erased
 
 log = logging.getLogger("tripwright.trip_changes")
@@ -92,8 +91,8 @@ class TripChanges:
         if not sentence or len(sentence) > SENTENCE_LIMIT:
             raise WorkspaceError(f"Write one sentence of at most {SENTENCE_LIMIT} characters", code="invalid_sentence", status_code=400)
         acceptable([sentence])
-        if scan_text(sentence, Policy(blocks=PUBLIC_BLOCKS)):  # fine in the trip, but this would leave for the model
-            raise WorkspaceError("A door code or a booking number is not sent to the model", code="kept_from_model", status_code=422)
+        if change_model.is_private(sentence):  # fine in the trip, but this would leave for the model
+            raise WorkspaceError("A password, a door code or a booking number is not sent to the model", code="kept_from_model", status_code=422)
         ledger, plan, requests, seen = await run_in_threadpool(self._read, user_id, trip_id)
         asked = self._open(ledger)
         earlier = {"sentence": asked.sentence, "question": asked.say} if asked and asked.view["outcome"] == "question" else None

@@ -14,7 +14,7 @@ import pytest
 from test_trip_space import Traveler, boot, lasting, plan_of  # noqa: F401  (boot is a fixture)
 
 from tripwright.platform import model_router as routing, trip_changes
-from tripwright.platform.change_model import ANSWER_SCHEMA, TOOLS
+from tripwright.platform.change_model import ANSWER_SCHEMA, HIDDEN, TOOLS, outgoing
 from tripwright.site.privacy import PUBLIC_BLOCKS, Policy, scan_text
 
 HTML = {"Accept": "text/html", "Accept-Language": "en"}
@@ -331,7 +331,7 @@ def test_a_time_that_stays_taken_is_explained_as_for_a_line_added_by_hand(site, 
     assert everything(site, nora) == before
 
 
-@pytest.mark.parametrize("amount", ["$500", "500 欧元", "2块巧克力", "门禁 4711#"])
+@pytest.mark.parametrize("amount", ["$500", "500 欧元", "2块巧克力", "4711#"])
 def test_a_trip_stays_open_after_a_change_that_names_an_amount(site, claude, amount):
     nora = Traveler(site, "nora")
     sea(nora)
@@ -615,13 +615,32 @@ def test_no_text_of_a_trip_leaves_without_the_same_check(site, claude, monkeypat
         assert "4711" not in text and not scan_text(text, Policy(blocks=PUBLIC_BLOCKS)), text
 
 
+@pytest.mark.parametrize("text", [
+    "Hotel password: P@ssw0rd!", "password: letmein", "密码是letmein", "The wifi password is sunshine", "Wifi password\nsunshine\nBreakfast from 8",
+    "Check-in 门禁 4711#", "entry code 4711", "PIN 4711", "Lockbox by the door: 4711", "开门 *4711#",
+    "Booking confirmation: 4123.456.789", "确认号是 X7Y8Z9", "PNR ABCDEF", "ticket no. 220-1234567890",
+    "Amex 3782 822463 10005", "4242.4242.4242.4242", "护照是 E12345678", "passport is C01X00T47",
+])
+def test_the_ways_people_write_a_secret_are_known(text):
+    assert outgoing({"note": text}) == {"note": HIDDEN}
+
+
+@pytest.mark.parametrize("text", [
+    "Breakfast 09:00", "Tickets from 2027-02-11", "Entry 2500 yen", "票价 1200 元", "Flight SK1429 to Vienna", "Order the fish, it takes 45 minutes",
+    "Ask for the wifi password tomorrow", "Passport control can take 60 minutes", "Reservation at 19:30 on 2027-02-11", "护照 2027 年到期",
+    "Postal code 10115 Berlin", "两个人不超过 500 欧元，记住这个预算", "取票要提前 15 分钟", "Buy the ticket online by 2027-02-01",
+])
+def test_everyday_lines_are_not_taken_for_secrets(text):
+    assert outgoing({"note": text}) == {"note": text}
+
+
 def test_a_door_code_in_the_sentence_is_not_sent_and_the_form_that_takes_it_is_named(site, claude):
     nora = Traveler(site, "nora")
     sea(nora)
     before = everything(site, nora)
     sentence = "Note for the walk: the door code is 0815"
     assert (ask(nora, sentence).status_code, ask(nora, sentence).json()["error"]) == (422, "kept_from_model")
-    for lang, words, form in (("en", "looks like it holds a door code or a booking number", "Edit it yourself"), ("zh", "像是有门禁码或订单号", "自己动手改")):
+    for lang, words, form in (("en", "looks like it holds a password, a door code", "Edit it yourself"), ("zh", "像是有密码、门禁码", "自己动手改")):
         page = nora.browser.post("/trips/sea/changes", data={"sentence": sentence}, headers={**HTML, "Accept-Language": lang}).text
         assert words in page and page.count(form) == 2 and f"{sentence}</textarea>" in page
     assert claude.requests == [] and everything(site, nora) == before
