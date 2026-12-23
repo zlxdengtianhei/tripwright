@@ -447,12 +447,13 @@ def test_what_a_deleted_account_used_is_forgotten_and_its_last_answer_is_not_wri
     backend = {"memory": MemorySpendBackend, "sqlite": lambda: SqliteSpendBackend(tmp_path / "spend.sqlite"),
                "redis": lambda: RedisSpendBackend(FakeRedis())}[kind]()
     ledger = SpendLedger(backend, user_daily_asks=1)
-    for user in ("usr_a", "usr_ab"):
-        ledger.take_ask(user)
-        ledger.check_and_reserve(user, 0.5)
-    ledger.erase("usr_a")
-    ledger.settle("usr_a", 0.5, 0.2)
-    ledger.give_back_ask("usr_a")
+    with ledger.one_ask("usr_ab"):
+        ledger.check_and_reserve("usr_ab", 0.5)
+    with pytest.raises(ConnectionError), ledger.one_ask("usr_a"):
+        ledger.check_and_reserve("usr_a", 0.5)
+        ledger.erase("usr_a")
+        ledger.settle("usr_a", 0.5, 0.2)
+        raise ConnectionError
     day = ledger.keys("usr_a")[0].rsplit(":", 1)[1]
     assert [backend.get(f"user:usr_a:{what}:{day}") for what in ("cost", "asks")] == [0, 0]
     assert [backend.get(f"user:usr_ab:{what}:{day}") for what in ("cost", "asks")] == [0.5, 1]

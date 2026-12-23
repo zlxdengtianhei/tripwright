@@ -15,6 +15,8 @@ from tripwright.platform.copy_bridge_store import BridgeProposalItem, PendingImp
 from tripwright.platform.typed_requests import recorded
 from tripwright.service import Tripwright
 
+KEY = "adopt"  # opens the idempotency key of a version made here
+
 _WORDS = {
     "adopted": ("采用了另一个 AI 回复里的这几条：", "Adopted from another AI's reply:"),
     "consequence": ("没核实之前，靠它的安排可能不成立。", "Until it is checked, plans that rely on it may not hold."),
@@ -40,13 +42,19 @@ def _before_departure(plan: dict[str, Any]) -> str:
     return soon.isoformat(timespec="seconds")
 
 
+def adopted_requests(service: Tripwright, ledger: str) -> set[str]:
+    """The messages through which approved replies came into this trip; a request names its message as its source."""
+    return {version["source_event"] for version in service.store.all("versions", ledger)
+            if str(version.get("idempotency_key") or "").startswith(f"{KEY}:")}
+
+
 def adopt_reply(service: Tripwright, ledger: str, reply: PendingImportRecord, *, lang: str) -> dict[str, Any]:
     """Save the reply's lines as one new version. Approving the same reply again finds that version and adds nothing."""
     column = 0 if lang == "zh" else 1
     lines = [(item, _line(item)) for item in reply.parsed.items]
     lines = [(item, line) for item, line in lines if line]
     moves = [{"summary": line, "day": item.day} for item, line in lines if item.kind == "schedule_suggestion"]
-    key = f"adopt:{reply.import_id}"
+    key = f"{KEY}:{reply.import_id}"
     done = next((version["number"] for version in service.store.all("versions", ledger) if version.get("idempotency_key") == key), None)
     if done is not None or not lines:
         return {"version": done, "saved": len(lines) if done else 0, "left_to_plan": moves}

@@ -9,6 +9,7 @@ import copy
 import json
 import secrets
 from datetime import date
+from itertools import combinations
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -42,13 +43,14 @@ sentence asks to change one, answer `no_change`, name it, and say that the booki
 make it indoors" asks for that change now, as something to look at; do not make it wait for a forecast.
 
 What they asked for before (`trip.requests`, oldest first)
-- A suggestion they accepted elsewhere on the site is one of these: "the suggestion I just accepted" is the latest that fits.
+- `accepted_suggestion: true` marks what another AI suggested and they accepted on this site, `day` the day it is about. "The \
+suggestion I just accepted" means these; if several fit, the last. Carry it out, do not ask which one.
 - In `requests`, list each one your change touches: `kept`, `given_up` or `exception`, with the stops concerned and a \
 reason the traveler can read.
 - `must` and `forbid` are never given up. If the sentence cannot be done without breaking one, answer `no_change` and name \
 the request in `say` and in `requests`. The one way around it is the traveler saying in this sentence that it does not \
-apply this time: then use `exception` and quote those words in `reason`. Wanting something that breaks the request is not \
-yet saying so.
+apply this time: then use `exception` and copy those words exactly from `sentence` into `quote`. Wanting something that breaks \
+the request is not yet saying so. `quote` is null for everything else.
 - `unconfirmed: true` comes from an earlier trip, and they have not said yet whether it holds here. Follow it; when it is in \
 the way, say that they can answer that on this page.
 - `prefer` and `optional` may be given up for what the sentence asks; say why.
@@ -76,7 +78,8 @@ Fields of an edit
 - `add`: a new stop. Give `stop` a new name such as "new1", with date, start, end, kind and text.
 - `edit`: `stop` is an existing ID and `date` the day it is on afterwards. Null start, end or note keeps the old value. Null \
 text keeps text and place. With a text, `place` is the ID of a saved place or null.
-- "(kept private)" stands for text you are not shown. To keep it, leave that field null.
+- "(kept private)" stands for text you are not shown. Never write those words. Leave the field null to keep it; what you \
+write instead is put before it.
 - `remove`: `stop` and its `date`; everything else null.
 - `rename_day`: `date` and the new title in `text`.
 """
@@ -102,7 +105,7 @@ ANSWER_SCHEMA = _object(
         note=_nullable(type="string"), why=_TEXT)},
     requests={"type": "array", "items": _object(
         id=_TEXT, status={"type": "string", "enum": ["kept", "given_up", "exception"]},
-        stops={"type": "array", "items": _TEXT}, reason=_TEXT)},
+        stops={"type": "array", "items": _TEXT}, reason=_TEXT, quote=_nullable(type="string"))},
     new_requests={"type": "array", "items": _TEXT},
     unchecked={"type": "array", "items": _TEXT},
 )
@@ -139,6 +142,7 @@ class RequestUse(_Read):
     status: Literal["kept", "given_up", "exception"]
     stops: list[str] = []
     reason: str = Field(default="", max_length=600)
+    quote: str | None = Field(default=None, max_length=600)
 
 
 class Answer(_Read):
@@ -178,12 +182,35 @@ def read_answer(text: str) -> Answer:
 HIDDEN = "(kept private)"
 
 
-def _shown(text: Any) -> str | None:
-    """Stored text as it may leave this server: a line that looks like it holds a password, a card, an identity document
-    a door code or a booking number stays here."""
-    if not text:
-        return None
-    return HIDDEN if scan_text(str(text), Policy(blocks=PUBLIC_BLOCKS)) else str(text)
+_NOT_WORDS = {"id", "date", "start", "end", "kind", "strength", "status", "weekday", "timezone", "day"}
+
+
+def outgoing(value: Any) -> Any:
+    """``value`` as it may leave this server. Text that looks like it holds a password, a card, an identity document, a door
+    code or a booking number stays here, also when its words are spread over the fields of one entry ("Door code", "4711")."""
+    if isinstance(value, str):
+        return HIDDEN if scan_text(" ".join(value.split()), Policy(blocks=PUBLIC_BLOCKS)) else value
+    if isinstance(value, (list, tuple)):
+        return [outgoing(entry) for entry in value]
+    if isinstance(value, dict):
+        sent = {key: outgoing(entry) for key, entry in value.items()}
+        words = [key for key, entry in sent.items() if isinstance(entry, str) and key not in _NOT_WORDS]
+        for one, other in combinations(words, 2):
+            if HIDDEN not in (sent[one], sent[other]) and outgoing(f"{sent[one]} {sent[other]}") == HIDDEN:
+                sent |= {one: HIDDEN, other: HIDDEN}
+        return sent
+    return value
+
+
+def message(body: Any) -> str:
+    """What the site says to the model. Everything it sends goes through here, except the model's own words."""
+    return json.dumps(outgoing(body), ensure_ascii=False, default=str)
+
+
+def unseen(entry: dict[str, Any], places: dict[str, str]) -> dict[str, str]:
+    """The text and note of a stop that the model was not shown."""
+    texts = _some(text=entry.get("text"), place=places.get(entry.get("place") or ""), note=entry.get("note"))
+    return {name: texts[name] for name, sent in outgoing(texts).items() if sent == HIDDEN and name != "place"}
 
 
 def _held(plan: dict[str, Any]) -> set[str]:
@@ -198,8 +225,12 @@ def _some(**values: Any) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value not in (None, "", [])}
 
 
+def _one_day(scope: dict[str, Any]) -> str | None:
+    return scope.get("start") if scope.get("start") == scope.get("end") else None
+
+
 def trip_for_model(plan: dict[str, Any], requests: list[dict[str, Any]]) -> dict[str, Any]:
-    """What is sent: names, dates, stops with their notes, what is booked, and the requests in force. Prices, contacts,
+    """What is sent of a trip: names, dates, stops with their notes, what is booked, and the requests in force. Prices, contacts,
     links and account details are not. The privacy page describes this; change both together."""
     people = {person["id"]: person["name"] for person in plan.get("people") or []}
     places = {place["id"]: place.get("name") for place in plan.get("places") or []}
@@ -208,7 +239,7 @@ def trip_for_model(plan: dict[str, Any], requests: list[dict[str, Any]]) -> dict
     def stop(entry: dict[str, Any], subject: list[str], *, fixed: bool) -> dict[str, Any]:
         named = [places.get(option) for option in entry.get("options") or []]
         return _some(id=entry["id"], start=entry.get("start") or entry.get("time"), end=entry.get("end"), kind=entry.get("kind"),
-                     text=_shown(entry.get("text")), place=places.get(entry.get("place")), choices=named, note=_shown(entry.get("note")),
+                     text=entry.get("text"), place=places.get(entry.get("place")), choices=named, note=entry.get("note"),
                      fixed=fixed or None, who=[people.get(person, person) for person in subject] if 0 < len(subject) < len(people) else None)
 
     days = []
@@ -218,26 +249,27 @@ def trip_for_model(plan: dict[str, Any], requests: list[dict[str, Any]]) -> dict
         stops += [stop(block, track.get("subject") or [], fixed=_is_fixed(block, held))
                   for option in options[:1] for track in option.get("tracks") or [] for block in track.get("blocks") or []]
         others = [_some(name=option.get("name"), stops=[
-            _some(start=block.get("start"), end=block.get("end"), text=_shown(block.get("text")), place=places.get(block.get("place")))
+            _some(start=block.get("start"), end=block.get("end"), text=block.get("text"), place=places.get(block.get("place")))
             for track in option.get("tracks") or [] for block in track.get("blocks") or []]) for option in options[1:]]
-        days.append(_some(date=day["date"], weekday=date.fromisoformat(day["date"]).strftime("%A"), title=_shown(day.get("title")),
-                          area=day.get("area"), notes=_shown(day.get("notes")), rain_plan=_shown(day.get("rain_plan")), other_plans=others)
+        days.append(_some(date=day["date"], weekday=date.fromisoformat(day["date"]).strftime("%A"), title=day.get("title"),
+                          area=day.get("area"), notes=day.get("notes"), rain_plan=day.get("rain_plan"), other_plans=others)
                     | {"stops": sorted(stops, key=lambda entry: entry.get("start") or "")})
-    return _some(
-        title=_shown(plan.get("title")), start=plan.get("start"), end=plan.get("end"), timezone=plan.get("timezone"),
+    return outgoing(_some(
+        title=plan.get("title"), start=plan.get("start"), end=plan.get("end"), timezone=plan.get("timezone"),
         people=list(people.values()) if len(people) > 1 else None,
         saved_places=[_some(id=place["id"], name=place.get("name"), area=place.get("area"), rain_ok=place.get("rain_ok"))
                       for place in plan.get("places") or []],
-        bookings=[_some(what=_shown(booking.get("what")), date=booking.get("date"), status=booking.get("status"))
+        bookings=[_some(what=booking.get("what"), date=booking.get("date"), status=booking.get("status"))
                   for booking in plan.get("bookings") or []],
-        requests=[_some(id=item["id"], strength=item.get("strength"), text=_shown(item.get("text")),
+        requests=[_some(id=item["id"], strength=item.get("strength"), text=item.get("text"),
+                        day=_one_day(item.get("scope") or {}), accepted_suggestion=item.get("suggested") or None,
                         unconfirmed=item.get("carried") == "pending" or None) for item in requests],
-    ) | {"days": days}
+    ) | {"days": days})
 
 
 def first_message(sentence: str, trip: dict[str, Any], earlier: dict[str, str] | None) -> dict[str, Any]:
     body = {"trip": trip, **({"earlier": earlier} if earlier else {}), "sentence": sentence}
-    return {"role": "user", "content": json.dumps(body, ensure_ascii=False)}
+    return {"role": "user", "content": message(body)}
 
 
 # --- its edits, as whole days ----------------------------------------------------------------------------------------
@@ -247,8 +279,11 @@ def edited_days(plan: dict[str, Any], answer: Answer, *, plan_name: str) -> tupl
     """The days the edits change, complete, and the stored ID of each stop the model named itself."""
     days = {day["date"]: copy.deepcopy(day) for day in plan.get("days") or []}
     places, held = {place["id"] for place in plan.get("places") or []}, _held(plan)
+    place_names = {place["id"]: place.get("name") or "" for place in plan.get("places") or []}
     changed: set[str] = set()
     names: dict[str, str] = {}
+    added: list[tuple[str, dict[str, Any]]] = []
+    removed: list[tuple[str, dict[str, Any]]] = []
 
     def tracks(day_date: str) -> list[dict[str, Any]]:
         if day_date not in days:
@@ -280,12 +315,16 @@ def edited_days(plan: dict[str, Any], answer: Answer, *, plan_name: str) -> tupl
             tracks(edit.date)
             if not (edit.text or "").strip():
                 raise RefusedEdit("rename_day needs the new title in text")
-            days[edit.date]["title"] = edit.text.strip()[:90]
+            day = days[edit.date]
+            if outgoing(day.get("title")) == HIDDEN:
+                day["notes"] = _joined(day.get("notes"), [day["title"]])
+            day["title"] = edit.text.strip()[:90]
             continue
         if edit.action == "remove":
             track, block, day_date = find(edit.stop)
             track["blocks"].remove(block)
             changed.add(day_date)
+            removed.append((day_date, block))
             continue
         if edit.place is not None and edit.place not in places:
             raise RefusedEdit(f"{edit.place!r} is not the ID of a saved place; put the name in text")
@@ -293,11 +332,14 @@ def edited_days(plan: dict[str, Any], answer: Answer, *, plan_name: str) -> tupl
             if not (edit.text and edit.start and edit.end):
                 raise RefusedEdit("A new stop needs start, end and text")
             block = {"id": f"s{secrets.token_hex(4)}", "kind": edit.kind or "visit"}
+            hidden = {}
+            added.append((edit.date, block))
             names[edit.stop or block["id"]] = block["id"]
             widest = max(tracks(edit.date), key=lambda track: len(track["subject"]))
             widest["blocks"] = [*(widest.get("blocks") or []), block]
         else:
             track, block, day_date = find(edit.stop)
+            hidden = unseen(block, place_names)
             changed.add(day_date)
             if edit.date != day_date:
                 same = [there for there in tracks(edit.date) if set(there["subject"]) == set(track["subject"])]
@@ -314,10 +356,26 @@ def edited_days(plan: dict[str, Any], answer: Answer, *, plan_name: str) -> tupl
         for name in ("start", "end", "kind", "note"):
             if getattr(edit, name) is not None:
                 block[name] = getattr(edit, name)
+        _keep(block, hidden)
+    for day_date, old in removed:  # taken out with something else in its place is a stop replaced, not dropped
+        for new_date, new in added:
+            if new_date == day_date and str(new["start"]) < str(old.get("end") or old["start"]) and str(old["start"]) < str(new["end"]):
+                _keep(new, unseen(old, place_names))
     for day_date in changed:
         for track in tracks(day_date):
             track["blocks"] = sorted(track.get("blocks") or [], key=lambda block: str(block.get("start") or ""))
     return [days[day_date] for day_date in sorted(changed)], names
+
+
+def _joined(note: str | None, more: list[str]) -> str:
+    return " · ".join(dict.fromkeys(part for part in [note, *more] if part))
+
+
+def _keep(block: dict[str, Any], hidden: dict[str, str]) -> None:
+    """The model cannot know what it replaces here, so what it was not shown goes on in the note."""
+    here = f"{block.get('text') or ''}\n{block.get('note') or ''}"
+    if lost := [text for text in hidden.values() if text not in here]:
+        block["note"] = _joined(block.get("note"), lost)
 
 
 def _what(entries: list[dict[str, Any]], stop: str | None) -> str:

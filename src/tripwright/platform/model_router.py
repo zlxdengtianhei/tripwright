@@ -14,6 +14,8 @@ import socket
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -88,8 +90,8 @@ class ProviderUnavailable(ProviderError):
     pass
 
 
-class AnswerTimeout(ProviderUnavailable):
-    """The request was sent and no answer came in time. The vendor may still charge for it."""
+class AnswerLost(ProviderUnavailable):
+    """The request was sent and no readable answer came back. The vendor may still charge for it."""
 
 
 class HaikuInputLimitError(ValueError):
@@ -301,8 +303,10 @@ class AnthropicMessagesProvider:
         client = self.client or httpx.AsyncClient()
         try:
             response = await client.post(f"{self.base_url}/v1/messages", json=payload, headers=headers, timeout=request.timeout_s)
-        except httpx.ReadTimeout:
-            raise AnswerTimeout(self.name, "no answer in time", retryable=True) from None
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise ProviderUnavailable(self.name, _redact(str(exc), [self.api_key]), retryable=True, secrets=[self.api_key]) from None
+        except httpx.TransportError as exc:
+            raise AnswerLost(self.name, type(exc).__name__, retryable=True) from None
         except Exception as exc:
             raise ProviderUnavailable(self.name, _redact(str(exc), [self.api_key]), retryable=True, secrets=[self.api_key]) from None
         finally:
@@ -316,23 +320,26 @@ class AnthropicMessagesProvider:
                 or _is_anthropic_billing_exhausted(response.status_code, body_preview)
             )
             raise ProviderError(self.name, body_preview, status_code=response.status_code, retryable=retryable, secrets=[self.api_key]) from None
-        data = response.json()
-        content = data.get("content") or []
-        text = "".join(block.get("text", "") for block in content if block.get("type") == "text")
-        usage = data.get("usage", {})
-        return ModelResponse(
-            provider=self.name,
-            model=request.model,
-            text=text,
-            input_tokens=int(usage.get("input_tokens", request.input_tokens)),
-            output_tokens=int(usage.get("output_tokens", 0)),
-            cost_usd=0.0,
-            cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens", 0) or 0),
-            cache_read_input_tokens=int(usage.get("cache_read_input_tokens", 0) or 0),
-            raw=data,
-            stop_reason=data.get("stop_reason"),
-            content=content,
-        )
+        try:
+            data = response.json()
+            content = data.get("content") or []
+            text = "".join(block.get("text", "") for block in content if block.get("type") == "text")
+            usage = data.get("usage", {})
+            return ModelResponse(
+                provider=self.name,
+                model=request.model,
+                text=text,
+                input_tokens=int(usage.get("input_tokens", request.input_tokens)),
+                output_tokens=int(usage.get("output_tokens", 0)),
+                cost_usd=0.0,
+                cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens", 0) or 0),
+                cache_read_input_tokens=int(usage.get("cache_read_input_tokens", 0) or 0),
+                raw=data,
+                stop_reason=data.get("stop_reason"),
+                content=content,
+            )
+        except (ValueError, TypeError, AttributeError):
+            raise AnswerLost(self.name, "the answer cannot be read", retryable=True) from None
 
 
 class VertexAIProvider:
@@ -600,8 +607,22 @@ class SpendLedger:
         self.backend.increment(site_key, estimated_cost_usd)
         return estimated_cost_usd
 
-    def take_ask(self, user_id: str, *, now: datetime | None = None) -> None:
-        """Count one thing a person asked for, however many requests it takes. ``cost`` limits are checked per request."""
+    @contextmanager
+    def one_ask(self, user_id: str, *, now: datetime | None = None) -> Iterator[None]:
+        """Count one thing a person asked for, however many requests it takes. It is not counted when it fails without having
+        cost anything; an answer that was no use costs the site the same as a good one."""
+        now = now or datetime.now(timezone.utc)
+        spent = self.keys(user_id, now)[0]
+        before = self.backend.get(spent)
+        self._take_ask(user_id, now)
+        try:
+            yield
+        except BaseException:
+            if self.user_daily_asks is not None and self.backend.get(spent) - before < 1e-9:  # sums of floats
+                self._add(user_id, self._asks_key(user_id, now), -1)
+            raise
+
+    def _take_ask(self, user_id: str, now: datetime) -> None:
         if self.user_daily_asks is None:
             return
         key = self._asks_key(user_id, now)
@@ -609,10 +630,6 @@ class SpendLedger:
         if used > self.user_daily_asks:
             self._add(user_id, key, -1)
             raise BudgetExceededError(kind="user_daily_asks", user_id=user_id, limit=self.user_daily_asks, current=used - 1, unit="asks/day")
-
-    def give_back_ask(self, user_id: str, *, now: datetime | None = None) -> None:
-        if self.user_daily_asks is not None:
-            self._add(user_id, self._asks_key(user_id, now), -1)
 
     def _asks_key(self, user_id: str, now: datetime | None) -> str:
         return f"user:{user_id}:asks:{(now or datetime.now(timezone.utc)).strftime('%Y-%m-%d')}"
@@ -756,6 +773,7 @@ class ModelRouter:
         asked_at = datetime.now(timezone.utc)  # an answer after midnight settles the day it was reserved on
         reserved = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at)
         errors: list[str] = []
+        sent = False  # a request is out, or was answered: from there on the vendor may charge
         try:
             for index, name in enumerate(candidates):
                 provider = self.providers[name]
@@ -777,8 +795,12 @@ class ModelRouter:
                     continue
                 request = self._request(name, tier, model, messages, system_prefix, max_output_tokens, tokens, **shape)
                 try:
+                    sent = True
                     response = await self._call(provider, request)
+                except AnswerLost:
+                    raise
                 except ProviderError as exc:
+                    sent = False  # refused or never reached: no charge
                     errors.append(str(exc))
                     retryable = exc.retryable or exc.status_code == 429 or (exc.status_code is not None and exc.status_code >= 500)
                     self._telemetry("fallback", request, None, provider=name, reason="retryable_error" if retryable else "provider_error", status_code=exc.status_code)
@@ -800,10 +822,9 @@ class ModelRouter:
                 self.ledger.settle(user_id, reserved, actual, now=asked_at)
                 self._telemetry("success", request, response)
                 return response
-        except AnswerTimeout:
-            raise  # what was reserved stays spent: the vendor may charge for the answer nobody waited for
-        except BaseException:
-            self.ledger.refund(user_id, reserved, now=asked_at)
+        except BaseException:  # also when the caller stopped waiting
+            if not sent:
+                self.ledger.refund(user_id, reserved, now=asked_at)
             raise
         self.ledger.refund(user_id, reserved, now=asked_at)
         raise ProviderUnavailable("model_router", "; ".join(errors) or "no configured provider", retryable=True)
@@ -874,7 +895,7 @@ class ModelRouter:
                     secrets.append(v)
         try:
             return await provider.complete(request)
-        except AnswerTimeout:
+        except AnswerLost:
             raise
         except ProviderError as exc:
             redacted = _redact(str(exc), secrets)
