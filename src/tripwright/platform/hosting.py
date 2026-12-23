@@ -589,7 +589,7 @@ def _hosted_page_headers(visibility: Visibility, html_content: str = "") -> dict
 
 
 def public_page(content: str) -> HTMLResponse:
-    """A page about the site itself, the only kind search engines may list."""
+    """A page about TripWright itself: the only kind search engines may list. A shared trip is public but not listed."""
     headers = _hosted_page_headers("public", content)
     del headers["X-Robots-Tag"]
     return HTMLResponse(content, headers=headers)
@@ -733,22 +733,26 @@ def build_cloud_routes(
             if err is not None and err.status_code != 401:
                 return readable(request, err)
         if landing_html is not None:
-            landing = landing_html[negotiate(request)]
-            return HTMLResponse(landing, headers=_hosted_page_headers("public", landing))
+            return private_page(landing_html[negotiate(request)])
         if usage is not None:
             usage.note_visit(request.query_params.get("ref"))
         demos = [("/t/" + page.slug, page.title) for page in published()]
         demos += [("/t/" + page.slug, page.title) for page in catalog.values() if _needs_passcode(page, link_registry)]
         return public_page(pages.render_home(frame(request), mcp_url=mcp_url, demos=demos))
 
+    def about(request: Request, render: Callable[..., str], **values) -> HTMLResponse:
+        """A page about the site. Once it carries a person's name it is theirs: not stored, not listed."""
+        name = signed_in_name(request)
+        return (private_page if name else public_page)(render(frame(request, user_name=name), **values))
+
     async def example(request):
-        return public_page(pages.render_example(frame(request, user_name=signed_in_name(request))))
+        return about(request, pages.render_example)
 
     async def connect(request):
-        return public_page(pages.render_connect(frame(request, user_name=signed_in_name(request)), mcp_url=mcp_url))
+        return about(request, pages.render_connect, mcp_url=mcp_url)
 
     async def privacy(request):
-        return public_page(pages.render_privacy(frame(request, user_name=signed_in_name(request))))
+        return about(request, pages.render_privacy)
 
     async def shell(request):
         if require_login and oauth_login is not None:
