@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from oauth_fakes import CLIENT_SECRET, Browser, FakeVendor, FakeWeChat, configure_site, free_port, serve
+from oauth_fakes import CLIENT_SECRET, Browser, FakeVendor, FakeWeChat, configure, free_port, serve
 from starlette.testclient import TestClient
 
 from tripwright.platform.cloud_server import build_staging_app_from_env
@@ -59,7 +59,7 @@ def wechat(monkeypatch):
 def test_a_wx_login_code_opens_the_same_account_each_time(tmp_path, monkeypatch, wechat, caplog):
     caplog.set_level("DEBUG")
     wechat.people |= {"code-2": "oFakeOpenId_1", "code-3": "oFakeOpenId_3"}
-    configure_site(monkeypatch, tmp_path / "data", "http://127.0.0.1:18790")
+    configure(monkeypatch, tmp_path / "data", "http://127.0.0.1:18790")
     with TestClient(build_staging_app_from_env(), base_url="http://127.0.0.1:18790") as client:
         def sign_in(code: str):
             return client.post("/api/v1/auth/wechat", json={"code": code})
@@ -82,7 +82,7 @@ def test_a_wx_login_code_opens_the_same_account_each_time(tmp_path, monkeypatch,
 
 def test_sign_in_is_off_without_credentials_and_half_of_them_stop_the_start(tmp_path, monkeypatch):
     assert TestClient(create_cloud_app()).post("/api/v1/auth/wechat", json={"code": "x"}).status_code == 503
-    configure_site(monkeypatch, tmp_path / "data", "http://127.0.0.1:18790")
+    configure(monkeypatch, tmp_path / "data", "http://127.0.0.1:18790")
     monkeypatch.setenv("TRIPWRIGHT_WECHAT_APP_ID", "wx0123456789abcdef")
     monkeypatch.delenv("TRIPWRIGHT_WECHAT_APP_SECRET", raising=False)
     with pytest.raises(ValueError, match="TRIPWRIGHT_WECHAT_APP_SECRET"):
@@ -97,7 +97,7 @@ def test_built_pages_sign_in_read_change_and_connect(tmp_path, monkeypatch, wech
     with serve(vendor.app, free_port()) as vendor_base:
         vendor.install(monkeypatch, vendor_base)
         port = free_port()
-        configure_site(monkeypatch, tmp_path / "data", f"http://127.0.0.1:{port}")
+        configure(monkeypatch, tmp_path / "data", f"http://127.0.0.1:{port}")
         with serve(build_staging_app_from_env(), port) as base:
             web = Browser(base)
             web.sign_in("github")

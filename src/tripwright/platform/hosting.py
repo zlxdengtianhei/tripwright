@@ -40,8 +40,8 @@ from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDe
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter
 from tripwright.platform.oauth_server import build_oauth_server_routes
 from tripwright.platform.telegram import WEB_CLIENT, TelegramBot
-from tripwright.platform.wechat import WeChatMiniProgram
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, RateLimiterPort
+from tripwright.platform.wechat import WeChatMiniProgram
 from tripwright.ports.storage import ALL_TABLES, StoragePort
 from tripwright.platform.auth import (
     AuthError,

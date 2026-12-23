@@ -166,7 +166,7 @@ class FakeWeChat:
         monkeypatch.setenv("TRIPWRIGHT_WECHAT_APP_SECRET", CLIENT_SECRET)
 
 
-def configure_site(monkeypatch, directory, origin: str) -> None:
+def configure(monkeypatch, directory, origin: str) -> None:
     for name in ("WORKSPACE_TRIP_DIR", "SITE_PASSCODE_FILE", "SITE_PASSCODE", "ENABLE_LOCAL_TEST_AUTH", "DATABASE_URL"):
         monkeypatch.delenv(f"TRIPWRIGHT_{name}", raising=False)
     monkeypatch.setenv("TRIPWRIGHT_HOST", "127.0.0.1")

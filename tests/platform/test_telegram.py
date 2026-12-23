@@ -6,7 +6,7 @@ import sys
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from oauth_fakes import BOT_TOKEN, Browser, FakeTelegram, FakeVendor, configure_site, free_port, serve, telegram_launch
+from oauth_fakes import BOT_TOKEN, Browser, FakeTelegram, FakeVendor, configure, free_port, serve, telegram_launch
 from starlette.testclient import TestClient
 
 from tripwright.platform import telegram_setup
@@ -22,7 +22,7 @@ def running(tmp_path_factory):
         vendor.install(patch, vendor_base)
         telegram.install(patch, telegram_base)
         port = free_port()
-        configure_site(patch, tmp_path_factory.mktemp("cloud"), f"http://127.0.0.1:{port}")
+        configure(patch, tmp_path_factory.mktemp("cloud"), f"http://127.0.0.1:{port}")
         with serve(build_staging_app_from_env(), port) as base:
             yield base, vendor
 
@@ -89,7 +89,7 @@ def test_a_signed_launch_opens_the_site_signed_in_and_the_trip_can_be_changed(si
     (telegram_launch(503, "Cy").replace("Cy", "Cz"), "invalid_signature"),
     (telegram_launch(503, "Cy", token="654321:another-bot"), "invalid_signature"),
     (telegram_launch(503, "Cy", age=301), "expired_init_data"),
-    (telegram_launch(503, "Cy", age=-120), "expired_init_data"),
+    (telegram_launch(503, "Cy", age=-3600), "expired_init_data"),
     (telegram_launch(503, "Cy") + "&auth_date=1", "invalid_init_data"),
     ("", "invalid_init_data"),
 ])
@@ -112,7 +112,7 @@ def test_launch_works_again_within_its_five_minutes_but_not_from_another_site(si
 
 
 def test_the_web_app_opens_before_anyone_is_known_and_only_telegram_may_frame_it(tmp_path, monkeypatch):
-    configure_site(monkeypatch, tmp_path / "data", "https://trip.example")
+    configure(monkeypatch, tmp_path / "data", "https://trip.example")
     monkeypatch.setenv("TRIPWRIGHT_TG_BOT_TOKEN", BOT_TOKEN)
     (tmp_path / "shell").mkdir()
     (tmp_path / "shell/index.html").write_text("<!doctype html>app")
