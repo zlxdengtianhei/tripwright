@@ -96,6 +96,8 @@ A backup does not hold `signing_secret`: after a restore everybody signs in agai
 
 One account's AI apps may send 300 messages a minute together; `/oauth/token` and `/oauth/revoke` take 600 a minute from one address. Both numbers and their reasons are in `platform/quota.py`. A call over the limit gets 429 with `Retry-After`. App registrations that nobody approved are dropped after 30 days, and only the newest 5,000 are kept.
 
+When the public address is https, a visitor whom the proxy reports as using plain http is sent to the https page; a write, or a call that carries a token, is refused.
+
 Addresses are those the proxy reports, so set `FORWARDED_ALLOW_IPS` to the proxy's own address; otherwise all visitors count as one.
 
 ## When SQLite stops being enough

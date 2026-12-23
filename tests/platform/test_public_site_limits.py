@@ -38,6 +38,30 @@ def test_a_site_with_accounts_gives_nothing_to_someone_not_signed_in(site, path)
     assert client.post(path, json={"message": "hello", "use_live_llm": True}, headers=as_app(auth, "1")).status_code == 404
 
 
+def test_plain_http_is_sent_to_https_and_never_takes_a_token(site):
+    client, auth = site
+    plain = {"X-Forwarded-Proto": "http"}
+    page = client.get("/privacy?lang=en", headers=plain, follow_redirects=False)
+    assert (page.status_code, page.headers["location"]) == (308, "https://trip.example.com/privacy?lang=en")
+    elsewhere = client.get("https://trip.example.com//evil.example/x", headers=plain, follow_redirects=False)
+    assert elsewhere.headers["location"].startswith("https://trip.example.com/")
+    call = {**as_app(auth, "1"), **plain}
+    for refused in (client.post("/mcp", json=LIST_TOOLS, headers=call), client.get("/mcp", headers=call),
+                    client.post("/auth/oauth/github/start", headers=plain)):
+        assert refused.status_code == 403 and "location" not in refused.headers and "set-cookie" not in refused.headers
+    secure = client.get("/privacy", headers={"X-Forwarded-Proto": "https"})
+    assert secure.status_code == 200 and secure.headers["strict-transport-security"] == "max-age=2592000"
+    assert client.get("/healthz").status_code == 200  # a check from inside the machine sends no such header
+
+
+def test_the_passcode_page_is_not_shown_over_plain_http(tmp_path, monkeypatch):
+    configure(monkeypatch, tmp_path, "https://trip.example.com")
+    monkeypatch.setenv("TRIPWRIGHT_SITE_PASSCODE", "a fictional passcode")
+    with TestClient(build_staging_app_from_env(), base_url="https://trip.example.com") as client:
+        answer = client.get("/", headers={"X-Forwarded-Proto": "http"}, follow_redirects=False)
+        assert (answer.status_code, answer.headers["location"]) == (308, "https://trip.example.com/")
+
+
 def test_a_real_account_joined_into_a_guest_account_is_not_a_guest():
     auth = UnifiedAuthService()
     guest, other = auth.create_anonymous_user(), auth.authenticate_identity("github", "2")

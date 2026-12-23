@@ -19,6 +19,7 @@ from tripwright.platform.auth import OAuthConfig, SQLiteIdentityStore, UnifiedAu
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import open_copy_bridge_store
 from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
+from tripwright.platform.https_only import HttpsOnlyMiddleware
 from tripwright.platform.magic_delivery import StagingInboxDelivery
 from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter, SpendLedger, SqliteSpendBackend
 from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider, OAuthProvider, is_loopback_origin
@@ -219,8 +220,15 @@ def build_staging_app_from_env():
             require_login=bool(trip_ws is not None),
             usage=usage,
         )
-        outer = (SitePasscodeGateMiddleware(app, passcode=passcode, signing_secret=signing_secret)
-                 if passcode is not None else app)
+        https = origin.lower().startswith("https://")
+        if passcode is None:
+            outer = app
+            if https:
+                app.add_middleware(HttpsOnlyMiddleware, public_origin=origin)
+        else:
+            outer = SitePasscodeGateMiddleware(app, passcode=passcode, signing_secret=signing_secret)
+            if https:  # outside the gate, so the passcode is not typed into a plain page
+                outer = HttpsOnlyMiddleware(outer, public_origin=origin)
         resources = initializing.pop_all()
 
     @asynccontextmanager
