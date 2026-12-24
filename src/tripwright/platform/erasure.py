@@ -44,16 +44,17 @@ class Erasure:
         self._one_at_a_time = threading.Lock()
 
     def trip(self, record: TripRecord) -> bool:
-        """True when nothing is left; False when its owner can no longer reach it but the server still has to clear some."""
+        """True when nothing is left; False when its owner can no longer reach it but the server may still have to clear some."""
         with self.workspace.writing:  # a change that is being saved is saved first, and then deleted with the rest
             self.workspace.index.erase(record)
         self.finish()
-        return all(trip.ledger_key != record.ledger_key for trip in self.workspace.index.erased())
+        return self._try(lambda: all(trip.ledger_key != record.ledger_key for trip in self.workspace.index.erased())) is True
 
     def account(self, user_id: str) -> bool:
         gone = set(self.auth.erase_account(user_id))
         self.finish()
-        return gone.isdisjoint(self.auth.erased_accounts()) and gone.isdisjoint(trip.user_id for trip in self.workspace.index.erased())
+        return self._try(lambda: gone.isdisjoint(self.auth.erased_accounts())
+                         and gone.isdisjoint(trip.user_id for trip in self.workspace.index.erased())) is True
 
     async def every_hour(self, stopping: asyncio.Event) -> None:
         """Until the server stops; it then waits for the round under way, which still needs the databases."""

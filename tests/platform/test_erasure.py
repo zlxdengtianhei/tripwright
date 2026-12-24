@@ -302,6 +302,28 @@ def test_an_account_that_cannot_be_cleared_does_not_keep_other_people_waiting(bo
         assert holding(tmp_path / "site", SAID, nora.user_id) == set()
 
 
+@pytest.mark.parametrize("what", ["trip", "account"])
+def test_a_deletion_whose_rest_cannot_be_looked_up_is_not_called_complete(boot, tmp_path, monkeypatch, what):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.make("sea", requirements=[SAID])
+        state = client.app.state
+
+        def unreadable():
+            raise sqlite3.OperationalError(SAID)
+
+        with monkeypatch.context() as patch:
+            for where, name in ((state.cloud_auth, "erased_accounts"), (state.trip_workspace.index, "erased")):
+                real, calls = getattr(where, name), []  # the list of trips is read once in the deletion itself
+                patch.setattr(where, name, lambda real=real, calls=calls, name=name: (
+                    real() if name == "erased" and not calls.append(1) and len(calls) == 1 else unreadable()))
+            address, typed = ("/trips/sea/delete", {}) if what == "trip" else ("/account/delete", {"words": "delete my account"})
+            told = press(nora.browser, address, **typed)
+        assert told.status_code == 200 and "tries again every hour until all is gone" in told.text
+        state.erasure.expire()
+        assert holding(tmp_path / "site", SAID) == set()
+
+
 def test_the_server_waits_for_the_round_under_way_before_it_closes_the_databases(boot, monkeypatch):  # noqa: F811
     monkeypatch.setattr("tripwright.platform.erasure.HOUR_S", 0.05)
     begun, read = threading.Event(), []
