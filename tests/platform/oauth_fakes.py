@@ -101,6 +101,7 @@ class FakeVendor:
         now = int(time.time())
         claims = {"iss": "https://accounts.google.com", "aud": CLIENT_ID, "iat": now, "exp": now + 600,
                   "nonce": asked["nonce"], **self.google_claims, **self.override}
+        assert asked["scope"] == "openid"  # with more, Google would send a name and an address
         return JSONResponse({"id_token": jwt.encode(claims, self.signing_key, "RS256", headers={"kid": "k1"})})
 
     async def _user(self, request):

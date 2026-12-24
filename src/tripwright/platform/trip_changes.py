@@ -109,7 +109,7 @@ class TripChanges:
         except Erased as error:
             raise WorkspaceError("Trip not found", code="trip_not_found", status_code=404) from error
         except (ProviderError, UnusableAnswer, TimeoutError) as error:
-            log.warning("no answer for a sentence: %s", type(error).__name__ if isinstance(error, TimeoutError) else error)
+            log.warning("no answer for a sentence: %s %s", type(error).__name__, getattr(error, "status_code", None) or "")  # the message may quote the trip
             raise WorkspaceError("The model gave no usable answer; the trip is unchanged", code="model_unavailable", status_code=503) from error
         with self._guard:
             self.workspace.require_trip(user_id, trip_id)  # it may have been deleted while the model was answering

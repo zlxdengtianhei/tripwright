@@ -694,7 +694,7 @@ class CloudTripWorkspace:
                     render([page])
                     sound.append(page)
                 except Exception as error:
-                    log.warning("page left out: %s page in trip %s: %s", page.kind, rec.ledger_key.rsplit(":", 1)[-1], _where(error))
+                    log.warning("page left out: %s page: %s", page.kind, _where(error))
             rendered = render(sound) if any(page.slug == cv["slug"] for page in sound) else {}
         body = rendered.get(cv["slug"] + ".html")
         if body is None:

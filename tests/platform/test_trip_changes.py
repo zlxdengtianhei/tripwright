@@ -371,7 +371,7 @@ def test_without_the_model_no_sentence_reaches_the_trip(site, claude):
 
 @pytest.mark.parametrize("script", [[529], ["max_tokens", "schema_enforcement_failed"], ["refusal"], [{"outcome": "change"}, {"say": 1}],
                                     [answer(say="I changed it"), answer(say="I changed it")]])
-def test_no_usable_answer_leaves_the_trip_alone_and_says_so(site, claude, script):
+def test_no_usable_answer_leaves_the_trip_alone_and_says_so(site, claude, script, caplog):
     nora = Traveler(site, "nora")
     sea(nora)
     before = everything(site, nora)
@@ -379,6 +379,8 @@ def test_no_usable_answer_leaves_the_trip_alone_and_says_so(site, claude, script
     response = ask(nora)
     assert (response.status_code, response.json()["error"]) == (503, "model_unavailable") and "unchanged" in response.json()["detail"]
     assert everything(site, nora) == before and claude.script == []
+    notes = [record.getMessage() for record in caplog.records if "no answer for a sentence" in record.getMessage()]
+    assert len(notes) == 1 and notes[0].split(": ", 1)[1].split()[0] in ("ProviderError", "UnusableAnswer")
     claude.script = [529]
     page = nora.browser.post("/trips/sea/changes", data={"sentence": "Swim <b>later</b>"}, headers=HTML)
     assert page.status_code == 503 and 'role="alert"' in page.text and "Swim &lt;b&gt;later&lt;/b&gt;</textarea>" in page.text

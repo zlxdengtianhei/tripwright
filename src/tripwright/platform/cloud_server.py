@@ -1,7 +1,6 @@
 """Run an isolated TripWright Cloud instance with python -m tripwright.platform.cloud_server."""
 from __future__ import annotations
 
-import logging
 import os
 import re
 import secrets
@@ -26,6 +25,7 @@ from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRou
 from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider, OAuthProvider, is_loopback_origin
 from tripwright.platform.oauth_grants import OAuthGrantStore
 from tripwright.platform.oauth_login import OAuthLoginService
+from tripwright.platform.server_log import write_kinds_and_places_only
 from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
 from tripwright.platform.telegram import TelegramBot
@@ -268,10 +268,10 @@ def build_staging_app_from_env():
 
 
 def main():
-    # Driver connection diagnostics may include DSNs. Only expose sanitized readiness.
-    logging.getLogger("psycopg.pool").disabled = True
-    uvicorn.run(build_staging_app_from_env(), host=os.getenv("TRIPWRIGHT_HOST", "127.0.0.1"),
-                port=_port(), access_log=False,
+    app = build_staging_app_from_env()
+    write_kinds_and_places_only()
+    uvicorn.run(app, host=os.getenv("TRIPWRIGHT_HOST", "127.0.0.1"),
+                port=_port(), access_log=False, log_config=None,
                 timeout_graceful_shutdown=5)  # an AI app may hold a listening request open for hours
 
 

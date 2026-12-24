@@ -1,0 +1,71 @@
+"""The hosted site's log names the kind and place of a failure. /privacy says so; what a traveler wrote stays out."""
+from __future__ import annotations
+
+import io
+import logging
+
+import httpx
+import pytest
+
+from tripwright.platform import cloud_server
+from tripwright.platform.server_log import write_kinds_and_places_only
+
+WORDS = "Surprise party for Omar"
+
+
+@pytest.fixture
+def log(monkeypatch):
+    """What has been written since the last look."""
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(logging, "raiseExceptions", True)
+    levels = {logger: logger.level for logger in (root, logging.getLogger("uvicorn"), logging.getLogger("httpx"))}
+    write_kinds_and_places_only()
+    seen = io.StringIO()
+    root.handlers[0].setStream(seen)
+
+    def look():
+        said = seen.getvalue()
+        seen.seek(0)
+        seen.truncate()
+        return said
+
+    yield look
+    for logger, level in levels.items():
+        logger.setLevel(level)
+
+
+def test_a_lookup_leaves_no_address(log):
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200))) as client:
+        client.get("https://places.example/search", params={"q": WORDS})
+    assert log() == ""
+    logging.getLogger("httpx").warning("slow answer from https://places.example/search?q=%s", WORDS)
+    written = log()
+    assert "WARNING httpx: test_server_log.py:" in written and "Surprise" not in written
+
+
+def test_an_unexpected_error_leaves_its_kind_and_place(log):
+    def draw():
+        try:
+            raise KeyError(WORDS)
+        except KeyError as error:
+            raise ValueError(f"cannot draw: {WORDS}") from error
+
+    for name in ("uvicorn.error", "mcp.server.mcpserver.server"):
+        try:
+            draw()
+        except ValueError:
+            logging.getLogger(name).exception("Exception in ASGI application" if name.startswith("uvicorn") else f"Tool failed: {WORDS}")
+        written = log()
+        assert "ValueError at test_server_log.py:" in written and "KeyError at test_server_log.py:" in written
+        assert "Surprise" not in written and "Omar" not in written and written.count("\n") == 1
+
+
+def test_the_server_starts_with_this_log(monkeypatch):
+    order = []
+    monkeypatch.setattr(cloud_server, "build_staging_app_from_env", lambda: order.append("built") or "app")
+    monkeypatch.setattr(cloud_server, "write_kinds_and_places_only", lambda: order.append("log"))
+    monkeypatch.setattr(cloud_server.uvicorn, "run", lambda app, **kept: order.append((app, kept["log_config"], kept["access_log"])))
+    cloud_server.main()
+    assert order == ["built", "log", ("app", None, False)]

@@ -30,11 +30,12 @@ TEXT: dict[str, tuple[str, str]] = {
                      "What this site stores, who receives it, and how to delete it. No ads and no third-party analytics."),
     "privacy.account": ("账号", "Your account"),
     "privacy.account.note": (
-        "用 GitHub 或 Google 登录时，我们存那个账号的编号和显示名（Google 没给名字时存邮箱）。我们拿不到你的密码，"
-        "也不保存 GitHub 或 Google 发来的令牌。从 Telegram 打开时，我们存你的 Telegram 编号和显示名，不存用户名、头像和聊天。"
+        "用 Google 登录时，我们只向 Google 要那个账号的编号，存的也只有它，拿不到你的名字和邮箱。用 GitHub 登录时，我们存那个账号的编号和显示名。"
+        "我们拿不到你的密码，也不保存 GitHub 或 Google 发来的令牌。从 Telegram 打开时，我们存你的 Telegram 编号和显示名，不存用户名、头像和聊天。"
         "你发给机器人的话，看完就回，不保存。从微信小程序打开时，我们只存微信给这个小程序的你的编号，拿不到昵称和手机号。Cookie 只用来保持登录、完成登录和记住你选的语言。",
-        "When you sign in with GitHub or Google, we store that account's id and display name (your email address when Google "
-        "gives no name). We never see your password and do not keep the tokens GitHub or Google send. When you open the site "
+        "When you sign in with Google, we ask Google only for that account's id and store only that; we do not get your name or "
+        "email address. When you sign in with GitHub, we store that account's id and display name. We never see your password and "
+        "do not keep the tokens GitHub or Google send. When you open the site "
         "from Telegram, we store your Telegram id and display name, not your username, photo or chats. Messages to the bot are "
         "answered and not kept. From the WeChat mini program we store only the id WeChat gives it for you; it tells us no name or "
         "phone number. Cookies only keep you "
@@ -59,7 +60,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
         "程序会找像密码、卡号、证件号、门禁码和订单号的文字：行程里的，那一段不发；你那句话里的，整句不发。它认不全，常见的写法也可能漏掉。"
         "所以请当作你写进行程的文字都会发给 Anthropic，密码、卡号和证件号不要写进来。不想发，就不用这一栏，行程照样可以自己动手改。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
-        "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 怎样处理，由它的商业条款决定。",
+        "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 说明，它在 30 天内自动删掉收到的内容和回答；被它的安全系统判为违反使用政策的，最长留 2 年；法律要求留的除外。<a href=\"https://privacy.claude.com/zh-CN/articles/7996866\">它的说明</a>",
         "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
         "and time zone, the area, stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
         "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. The site "
@@ -69,7 +70,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "leave this box unused; you can still edit the trip yourself. When the model needs weather or a "
         "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
         "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
-        "that within days. Anthropic handles what it receives under its commercial terms."),
+        "that within days. Anthropic states that it deletes what it receives and its answers within 30 days, keeps what its safety "
+        "systems flag as breaking its usage policy for up to 2 years, and keeps longer what the law requires. "
+        "<a href=\"https://privacy.claude.com/en/articles/7996866\">Its statement</a>"),
     "privacy.chat": ("对话", "Conversations"),
     "privacy.chat.note": (
         "为了让一段对话一直用同一趟行程，我们记下它用的是哪一趟。对话的编号只存散列值，180 天没用就删。",
@@ -87,22 +90,29 @@ TEXT: dict[str, tuple[str, str]] = {
         "我们按天数每个账号用了几次，用来知道有多少人在用。不记网络地址、浏览器型号和内容，13 个月后不再保留。",
         "We count how often each account uses the site per day, to know how many people use it. We do not record network "
         "addresses, browser models or content in these counts, and drop them after 13 months."),
+    "privacy.log": ("服务器日志", "Server logs"),
+    "privacy.log.note": (
+        "网站不记谁在什么时候打开了哪一页。出错时只记错误的种类，不记你写的内容。请求先经过 Cloudflare 再到我们的服务器，"
+        "它会看到你的网络地址和请求内容，照它自己的<a href=\"https://www.cloudflare.com/privacypolicy/\">隐私政策</a>处理。",
+        "The site does not record who opened which page and when. When something fails, we log the kind of error, not what you wrote. "
+        "Requests pass through Cloudflare on the way to our server; it sees your network address and the request, and handles them under its "
+        "own <a href=\"https://www.cloudflare.com/privacypolicy/\">privacy policy</a>."),
     "privacy.backup": ("备份", "Backups"),
     "privacy.backup.note": (
-        "每晚做一次加密备份，只用来恢复网站。从网站上删掉的内容，旧备份里还会留着；旧备份现在没有清理期限。",
+        "每晚做一次加密备份，只用来恢复网站。从网站上删掉的内容，旧备份里还会留着，30 天内清掉。",
         "An encrypted backup is made every night and used only to restore the site. Content deleted from the site remains in "
-        "older backups, which currently have no end date."),
+        "older backups and is gone from them within 30 days."),
     "privacy.delete": ("删除与联系", "Deletion and contact"),
     "privacy.delete.note": (
         '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在“我的行程”页最下面点“删掉我的账号”。都是当场删，删了找不回来。'
         "删行程，会删掉它的所有版本、你说过的话、要求、页面和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
-        "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。",
+        "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
         "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
         "“Delete my account” at the bottom of “My trips”. Both happen at once and cannot be undone. Deleting a trip removes all its "
         "versions, what you said, requests, pages and pasted replies. Deleting your account removes all trips, ways to sign in, "
         "connections to AI apps, usage counts and what the model cost that day; those apps can no longer read your trips. Requests "
         "already carried from one trip into another stay with the other one. Older backups "
-        "keep a copy and currently have no end date. What an AI app has already read must be deleted in that app."),
+        "keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
     "privacy.contact.email": (
         '有别的问题，写信到 <a href="mailto:{email}">{email}</a>。',
         'For anything else, write to <a href="mailto:{email}">{email}</a>.'),
@@ -268,10 +278,6 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     "login.error.provider_unavailable": ("对方的登录服务暂时没有回应，请稍后再试。", "The sign-in service is not responding. Please try again shortly."),
     "login.error.invalid_id_token": ("对方返回的身份信息没通过核验，请重试。", "The identity that came back could not be verified. Please try again."),
-    "login.error.email_unverified": (
-        "这个账号的邮箱还没验证。请先去验证邮箱，再回来登录。",
-        "The email on that account is not verified. Verify it there first, then sign in.",
-    ),
     "login.error.identity_conflict": (
         "你选的那个账号已经能登录另一个 TripWright 账号，所以没有绑定，两边的行程都没有变。"
         "要用那边的行程：先退出，再用它登录。要绑到现在这个账号：换一个没在这里用过的账号。",
@@ -362,8 +368,8 @@ TEXT: dict[str, tuple[str, str]] = {
         "This deletes all its versions, what you said, requests, pages, and replies pasted from other AIs. Connected AI apps can no "
         "longer read it. Your other trips stay as they are."),
     "delete.trip.kept": (
-        "已经从它带到别的行程里的要求，留在那些行程里。旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。",
-        "Requests already carried from it into another trip stay there. Older backups keep a copy and currently have no end date. What an AI app has "
+        "已经从它带到别的行程里的要求，留在那些行程里。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
+        "Requests already carried from it into another trip stay there. Older backups keep a copy for up to 30 days. What an AI app has "
         "already read must be deleted in that app."),
     "delete.forever": ("删了找不回来。", "This cannot be undone."),
     "delete.trip.no": ("不删，回到行程", "Keep it"),
@@ -382,8 +388,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "delete.account.apps": ("{n} 个连着的 AI 应用，马上断开", "Connected AI apps, disconnected at once ({n})"),
     "delete.account.again": ("以后用同样的方式登录，会是一个全新的空账号。", "Signing in the same way later starts a new, empty account."),
     "delete.account.kept": (
-        "旧备份里还会留着，那里现在没有清理期限。AI 应用已经读走的内容，要在那个应用里删。",
-        "Older backups keep a copy and currently have no end date. What an AI app has already read must be deleted in that app."),
+        "旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
+        "Older backups keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
     "delete.account.words": ("删掉我的账号", "delete my account"),
     "delete.account.type": ("要删，就在这里输入“{words}”", "To delete it, type “{words}” here"),
     "delete.account.no": ("不删，回到我的行程", "Keep my account"),
