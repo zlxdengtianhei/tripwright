@@ -784,6 +784,11 @@ class ModelRouter:
         self._circuit_open_until: dict[str, float] = {}
         self.telemetry: list[dict[str, Any]] = []
 
+    @property
+    def vendor(self) -> str:
+        """The vendor that is asked first, and so the one that reads what a traveler writes."""
+        return self.providers[self._candidates("fast")[0]].vendor
+
     def register_provider(self, name: str, provider: ModelProvider, *, first: bool = False) -> None:
         self.providers[name] = provider
         if name in self.provider_order:

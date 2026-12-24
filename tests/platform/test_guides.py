@@ -468,10 +468,13 @@ def test_after_a_day_nothing_but_the_small_picture_is_left(nora, gemini, monkeyp
 
 
 def test_without_a_key_or_with_the_switch_off_nothing_can_be_uploaded(gemini, boot, monkeypatch):  # noqa: F811
+    with boot() as client:
+        assert 'id="guides"' in client.get("/privacy").text
     monkeypatch.setenv("TRIPWRIGHT_GUIDES", "0")
     with boot() as client:
         nora = Traveler(client, "nora")
         nora.make("sea")
+        assert 'id="guides"' not in client.get("/privacy").text
         assert announce(nora, 5).status_code == 404 and nora.browser.get("/api/v1/trips/sea/guides").status_code == 404
         assert client.get("/healthz").status_code == 200
 

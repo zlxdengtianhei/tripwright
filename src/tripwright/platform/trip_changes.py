@@ -24,7 +24,7 @@ from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
 from tripwright.platform import change_model, day_slots
 from tripwright.platform.adopted_replies import adopted_requests
 from tripwright.platform.change_model import Answer, RefusedEdit, UnusableAnswer
-from tripwright.platform.model_router import BudgetExceededError, HaikuInputLimitError, ModelRouter, ProviderError
+from tripwright.platform.model_router import AnswerLost, BudgetExceededError, HaikuInputLimitError, ModelRouter, ProviderError
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, acceptable, all_or_nothing, word
 from tripwright.platform.typed_requests import as_items, receive
 from tripwright.repo import snapshot
@@ -35,9 +35,10 @@ SENTENCE_LIMIT = 600
 ROUNDS = 5  # answers per sentence: lookups, and what the engine refused, each take one
 LOOKUPS = 3
 PATIENCE_S = 85.0  # the proxy in front of the site gives up at 100
+ANSWER_S = 40.0  # for one answer: the slowest of 42 test sentences took 23, and now and then Gemini never answers
 MAX_OUTPUT_TOKENS = 8_000
-TIER = "fast"  # Claude Haiku: on 20 test sentences it did as well as Sonnet and Opus, for a tenth of the money or less
-EFFORT = "medium"
+# For each vendor the cheapest model and effort that pass docs/WEBSITE_CHANGES.md's test sentences: Claude Haiku 5.5, Gemini 3.8 Flash.
+ASKED = {"anthropic": ("fast", "medium"), "vertex": ("reasoning", "low")}
 KEPT_FOR_S = 23 * 3600  # /privacy says a day; old ones are cleared once an hour
 KEY = "website-change"  # opens a version's idempotency key: made here, from which version
 
@@ -71,7 +72,7 @@ class _Refused(Exception):
 
 class TripChanges:
     def __init__(self, workspace: CloudTripWorkspace, router: ModelRouter) -> None:
-        self.workspace, self.router = workspace, router
+        self.workspace, self.router, self.vendor = workspace, router, router.vendor
         self.service, self.store = workspace.service, workspace.store
         self._drafts: dict[str, Draft] = {}  # by ledger: a trip has one open draft, the latest
         self._guard = threading.Lock()
@@ -172,12 +173,19 @@ class TripChanges:
     async def _ask(self, user_id: str, ledger: str, plan: dict[str, Any], requests: list[dict[str, Any]], seen: dict[str, Any],
                    sentence: str, message: dict[str, Any], lang: str) -> Draft:
         deadline = time.monotonic() + PATIENCE_S - 2  # the request ends first, so what it may cost stays counted
-        messages, looked_up, unusable, refused = [message], 0, 0, None
+        tier, effort = ASKED[self.vendor]
+        messages, looked_up, unusable, lost, refused = [message], 0, 0, False, None
         for _ in range(ROUNDS):
-            response = await self.router.complete(
-                TIER, messages, system_prefix=change_model.SYSTEM, tools=change_model.TOOLS,
-                output_schema=change_model.ANSWER_SCHEMA, effort=EFFORT, max_output_tokens=MAX_OUTPUT_TOKENS, user_id=user_id,
-                timeout_s=max(1.0, deadline - time.monotonic()))
+            try:
+                response = await self.router.complete(
+                    tier, messages, system_prefix=change_model.SYSTEM, tools=change_model.TOOLS,
+                    output_schema=change_model.ANSWER_SCHEMA, effort=effort, max_output_tokens=MAX_OUTPUT_TOKENS, user_id=user_id,
+                    timeout_s=max(1.0, min(ANSWER_S, deadline - time.monotonic())))
+            except AnswerLost:
+                if lost:
+                    raise
+                lost = True
+                continue
             if response.stop_reason == "tool_use":
                 results = []
                 for call in (block for block in response.content if block.get("type") == "tool_use"):

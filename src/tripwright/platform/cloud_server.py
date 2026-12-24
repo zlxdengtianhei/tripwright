@@ -159,8 +159,7 @@ def build_staging_app_from_env():
             "persistent disk: trips, accounts and ownership are then kept and backed up together (deploy/ACCOUNTS.md).")
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
-    # Pictures are read by Gemini, on a router of their own: what a person writes in a trip still goes to Anthropic only.
-    vertex = read_secret_env("TRIPWRIGHT_VERTEX_API_KEY") if unified_workspace and os.getenv("TRIPWRIGHT_GUIDES", "1") != "0" else None
+    vertex = read_secret_env("TRIPWRIGHT_VERTEX_API_KEY") if unified_workspace else None
     models = guide_models = spend = None
     daily_usd = float(os.getenv("TRIPWRIGHT_MODEL_DAILY_USD") or 2)
     daily_asks = int(os.getenv("TRIPWRIGHT_MODEL_DAILY_ASKS") or 15)
@@ -194,9 +193,12 @@ def build_staging_app_from_env():
                 backend = SqliteSpendBackend(directory / "spend.sqlite")
                 initializing.callback(backend.close)
                 spend = SpendLedger(backend, site_daily_limit_usd=daily_usd, user_daily_asks=daily_asks)
+                # One vendor each, never a second one to fall back on: the pages name who reads what a traveler writes.
                 if key:
                     models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}, ledger=spend)
-                if vertex:
+                elif vertex:
+                    models = ModelRouter({"gcp_vertex": VertexAIProvider(vertex, access_token="")}, ledger=spend)
+                if vertex and os.getenv("TRIPWRIGHT_GUIDES", "1") != "0":
                     guide_models = ModelRouter({"gcp_vertex": VertexAIProvider(vertex, access_token="")}, ledger=spend)
         except Exception:
             raise RuntimeError("Cloud storage initialization failed") from None

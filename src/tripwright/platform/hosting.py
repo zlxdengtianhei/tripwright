@@ -787,7 +787,8 @@ def build_cloud_routes(
         return about(request, pages.render_connect, mcp_url=mcp_url)
 
     async def privacy(request):
-        return about(request, pages.render_privacy, contact_email=cfg.contact_email)
+        return about(request, pages.render_privacy, contact_email=cfg.contact_email, asks=model_router.vendor if asks_model else None,
+                     guides=guides is not None)
 
     async def shell(request):
         """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to
@@ -1380,7 +1381,7 @@ def build_cloud_routes(
                                         headers=private_headers())
                 detail = await run_in_threadpool(decide_change, claims.user_id, tid, body, lang)
             except (AuthError, WorkspaceError) as exc:
-                return JSONResponse({"error": exc.code, "detail": pages.change_error(lang, exc.code) or str(exc)},
+                return JSONResponse({"error": exc.code, "detail": pages.change_error(lang, exc.code, changes.vendor if changes else "") or str(exc)},
                                     status_code=exc.status_code, headers=private_headers())
             return JSONResponse({"trip": detail, "undo": await run_in_threadpool(changes.undoable, claims.user_id, tid) is not None},
                                 headers=private_headers())
@@ -1443,7 +1444,7 @@ def build_cloud_routes(
             detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
             asked = None
             if changes is not None:
-                asked = pages.Asked(draft=changes.waiting(user.user_id, tid),
+                asked = pages.Asked(changes.vendor, draft=changes.waiting(user.user_id, tid),
                                     undo=await run_in_threadpool(changes.undoable, user.user_id, tid) is not None)
             view = frame(request, user_name=user.display_name, path=f"/trips/{tid}")
             return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked), status)

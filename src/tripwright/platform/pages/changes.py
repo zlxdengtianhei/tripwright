@@ -6,7 +6,7 @@ from html import escape
 from typing import Any
 
 from tripwright.platform.pages.layout import Frame
-from tripwright.platform.pages.text import TEXT, Say, day_label, refusal, speaker
+from tripwright.platform.pages.text import COMPANIES, TEXT, Say, day_label, refusal, speaker
 
 # The button says what is happening while the model reads; without scripts the page simply takes a while.
 WAIT_SCRIPT = """document.querySelectorAll("form[data-wait]").forEach(function(f){f.addEventListener("submit",function(){
@@ -18,23 +18,25 @@ _GO_ON_ELSEWHERE = ("budget_spent", "ask_limit", "too_long")
 
 @dataclass(frozen=True)
 class Asked:
-    """What a trip page knows about sentences: the answer that waits for a decision, and whether the last one can be undone."""
+    """What a trip page knows about sentences: the vendor whose model answers, the answer that waits for a decision, and
+    whether the last one can be undone."""
 
+    vendor: str
     draft: dict[str, Any] | None = None
     undo: bool = False
 
 
-def change_error(lang: str, code: str) -> str:
+def change_error(lang: str, code: str, vendor: str) -> str:
     """Why a sentence or a decision led to nothing; what the forms refuse too is said in the forms' words."""
     key = next((key for key in (f"change.error.{code}", f"form.error.{code}") if key in TEXT), None)
-    return speaker(lang)(key) if key else ""
+    return speaker(lang)(key, company=COMPANIES.get(vendor, "")) if key else ""
 
 
 def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error: str, sentence: str) -> str:
     say, draft = frame.say, asked.draft
     action = f'<form class="fields" method="post" action="/trips/{escape(trip_id)}/changes"'
     alert = ""
-    if message := change_error(frame.lang, error):
+    if message := change_error(frame.lang, error, asked.vendor):
         alert = f'<p class="alert" role="alert">{message}{" " + say("ask.connect") if frame.apps and error in _GO_ON_ELSEWHERE else ""}</p>'
     saved = ""
     if asked.undo and not draft and not alert:
@@ -44,7 +46,7 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
     ask = (
         f'{action} data-wait="{say("ask.wait")}"><label>{say(label)}<textarea name="sentence" rows="2" maxlength="600" '
         f'placeholder="{say("ask.eg")}" required>{escape(sentence)}</textarea></label>'
-        f'<p class="muted small">{say("ask.sends")}</p>'
+        f'<p class="muted small">{say("ask.sends", company=COMPANIES[asked.vendor])}</p>'
         f'<div class="ask-go"><button class="btn{"" if draft and draft["outcome"] == "change" else " primary"}">{say("ask.go")}</button>'
         f'<span class="muted small" role="status">{say("ask.note")}</span></div></form>'
     )

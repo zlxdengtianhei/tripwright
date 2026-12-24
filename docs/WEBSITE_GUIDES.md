@@ -62,7 +62,7 @@ A refused call answers `{"error": code, "detail": sentence}`. The same codes sta
 
 ## Running it
 
-The site offers this when `TRIPWRIGHT_VERTEX_API_KEY` (or `…_FILE`) and `TRIPWRIGHT_GCP_PROJECT` are set. `TRIPWRIGHT_GUIDES=0` switches it off: the addresses answer 404 and nothing is read, while deleting a trip still deletes its guides. What it spends counts into `TRIPWRIGHT_MODEL_DAILY_USD`; a screenshot costs between a tenth and a quarter of a cent. Pictures and texts are sent to Google's Gemini on Vertex AI.
+The site offers this when `TRIPWRIGHT_VERTEX_API_KEY` (or `…_FILE`) and `TRIPWRIGHT_GCP_PROJECT` are set. `TRIPWRIGHT_GUIDES=0` switches it off: the addresses answer 404 and nothing is read, while deleting a trip still deletes its guides. Without an Anthropic key the same key also answers [sentences that change a trip](WEBSITE_CHANGES.md), with or without guides. What it spends counts into `TRIPWRIGHT_MODEL_DAILY_USD`; a screenshot costs between a tenth and a quarter of a cent. Pictures and texts are sent to Google's Gemini on Vertex AI.
 
 | Variable | Default |
 | --- | --- |

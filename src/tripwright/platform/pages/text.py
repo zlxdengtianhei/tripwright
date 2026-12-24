@@ -57,24 +57,47 @@ TEXT: dict[str, tuple[str, str]] = {
         "under “Connected AI apps”; this takes effect at once. What the app has already read must be deleted in that app."),
     "privacy.model": ("在本站用一句话改行程", "Changing a trip in one sentence here"),
     "privacy.model.note": (
-        "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的地区、安排和备注、存下的地点、"
+        "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 {company}：名称、日期、时区、每天的地区、安排和备注、存下的地点、"
         "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
         "程序会找像密码、卡号、证件号、门禁码和订单号的文字：行程里的，那一段不发；你那句话里的，整句不发。它认不全，常见的写法也可能漏掉。"
-        "所以请当作你写进行程的文字都会发给 Anthropic，密码、卡号和证件号不要写进来。不想发，就不用这一栏，行程照样可以自己动手改。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
-        "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 说明，它在 30 天内自动删掉收到的内容和回答；被它的安全系统判为违反使用政策的，内容最长留 2 年，判定的分数最长留 7 年；为执行这项政策或法律要求的，可能更久。<a href=\"https://privacy.claude.com/zh-CN/articles/7996866\">它的说明</a>",
-        "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
+        "所以请当作你写进行程的文字都会发给 {company}，密码、卡号和证件号不要写进来。不想发，就不用这一栏，行程照样可以自己动手改。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
+        "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、用模型花了多少，之后几天内删掉。",
+        "When you write a sentence on a trip page for the model, we send that sentence and this trip to {company}: its name, dates "
         "and time zone, the area, stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
         "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. The site "
         "looks for text that resembles a password, a card, ID or booking number, or a door code. In the trip, that piece is left out; in your "
         "sentence, the whole sentence is not sent. It does not catch everything, and can miss common ways of writing them. So assume that "
-        "whatever you write in a trip is sent to Anthropic, and keep passwords, card numbers and ID numbers out of it. If you do not want this, "
+        "whatever you write in a trip is sent to {company}, and keep passwords, card numbers and ID numbers out of it. If you do not want this, "
         "leave this box unused; you can still edit the trip yourself. When the model needs weather or a "
         "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
-        "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
-        "that within days. Anthropic states that it deletes what it receives and its answers within 30 days. What its safety "
+        "only, for at most a day. To keep to the daily limits we count your sentences of the day and what the model cost, and "
+        "delete that within days. "),
+    "privacy.guides": ("上传的攻略", "Uploaded guides"),
+    "privacy.guides.note": (
+        "你上传的图片、文件和贴的文字，会发给 Google 的 Gemini，由它抄下文字、认出地点；不带你的账号。你贴一个链接，我们的服务器会打开那个网页，也不带你的账号。"
+        "程序会找像密码、卡号、证件号的文字，存下的文字里去掉那一行。它认不全，图片也照样发出，缩小图里还看得见，所以截图里有这些的，先裁掉再传。"
+        "原文件拆开后就删，最多留一天。缩小图和抄下的文字留到你删掉那一页、那趟行程或账号；照片里的拍摄地点和时间不留。缩小图不进备份。"
+        "单独删一页后，AI 应用以前查过的引文还在这趟行程的记录里，删行程时一起清掉。",
+        "The pictures, files and text you upload are sent to Google’s Gemini, which copies the words and marks the places. Your account is not "
+        "sent. When you paste a link, our server opens that page, also without your account. The site looks for text that resembles a password, "
+        "a card or an ID number and leaves that line out of the words it stores. It does not catch everything, and the picture is sent and kept "
+        "as it is, so crop such things before you upload. The original is deleted once it is unpacked, after a day at the latest. A smaller "
+        "copy of each picture and the copied words stay until you delete that page, the trip or your account; the place and time a phone writes "
+        "into a photo are not kept. The smaller copies are not in the backups. After you delete a single page, what an AI app looked up from it "
+        "before stays in the records of the trip and goes with the trip. "),
+    "privacy.kept.anthropic": (
+        "Anthropic 说明，它在 30 天内自动删掉收到的内容和回答；被它的安全系统判为违反使用政策的，内容最长留 2 年，判定的分数最长留 7 年；为执行这项政策或法律要求的，可能更久。<a href=\"https://privacy.claude.com/zh-CN/articles/7996866\">它的说明</a>",
+        "Anthropic states that it deletes what it receives and its answers within 30 days. What its safety "
         "systems flag as breaking its usage policy it keeps for up to 2 years, and the scores of that check for up to 7; it may keep "
         "longer what enforcing that policy or the law requires. "
         "<a href=\"https://privacy.claude.com/en/articles/7996866\">Its statement</a>"),
+    "privacy.kept.vertex": (
+        "Google 说明，它不用这些内容训练模型；为了答得快，可能<a href=\"https://docs.cloud.google.com/gemini/platform/resources/zero-data-retention\">缓存</a>最长 24 小时；"
+        "自动检查觉得可疑的，可能留最长 90 天，用来<a href=\"https://docs.cloud.google.com/gemini/platform/models/safety/abuse-monitoring\">查是否违规</a>，它授权的员工可能会看。",
+        "Google states that it does not train models on this content and that it may "
+        "<a href=\"https://docs.cloud.google.com/gemini/platform/resources/zero-data-retention\">cache</a> it for up to 24 hours to answer faster. "
+        "What its automated checks find suspicious it may keep for up to 90 days "
+        "<a href=\"https://docs.cloud.google.com/gemini/platform/models/safety/abuse-monitoring\">to look into abuse</a>, and employees it authorizes may read that."),
     "privacy.chat": ("对话", "Conversations"),
     "privacy.chat.note": (
         "为了让一段对话一直用同一趟行程，我们记下它用的是哪一趟。对话的编号只存散列值，180 天没用就删。",
@@ -108,12 +131,12 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.delete.note": (
         '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在账号页（点页面上方你的名字）最下面点“删掉我的账号”。都是当场删，删了找不回来。'
         "万一有内容没清掉，页面会告诉你，服务器每小时再清一次，直到清完。"
-        "删行程，会删掉它的所有版本、你说过的话、要求、页面和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
+        "删行程，会删掉它的所有版本、你说过的话、要求、页面、上传的攻略和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
         "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
         "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
         "“Delete my account” at the bottom of your account page (your name at the top). Both happen at once and cannot be undone. If something could not "
         "be cleared, the page says so and the server tries again every hour until all is gone. Deleting a trip removes all its "
-        "versions, what you said, requests, pages and pasted replies. Deleting your account removes all trips, ways to sign in, "
+        "versions, what you said, requests, pages, uploaded guides and pasted replies. Deleting your account removes all trips, ways to sign in, "
         "connections to AI apps, usage counts and what the model cost that day; those apps can no longer read your trips. Requests "
         "already carried from one trip into another stay with the other one. Older backups "
         "keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
@@ -524,8 +547,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.what": ("想怎么改", "What should change"),
     "ask.eg": ("例如：第二天下雨，换成室内的；午饭早一点", "For example: it rains on day two, make it indoors; lunch a bit earlier"),
     "ask.sends": (
-        "点“看看怎么改”，这句话和这趟行程会发给 Anthropic 的模型。密码、卡号和证件号别写在这里，也别写进行程。<a href=\"/privacy#model\">发什么、不发什么</a>",
-        "When you choose “Show me the change”, this sentence and this trip are sent to Anthropic’s model. Keep passwords, card numbers and ID "
+        "点“看看怎么改”，这句话和这趟行程会发给 {company} 的模型。密码、卡号和证件号别写在这里，也别写进行程。<a href=\"/privacy#model\">发什么、不发什么</a>",
+        "When you choose “Show me the change”, this sentence and this trip are sent to {company}’s model. Keep passwords, card numbers and ID "
         "numbers out of both. <a href=\"/privacy#model\">What is sent and what is not</a>"),
     "ask.go": ("看看怎么改", "Show me the change"),
     "ask.wait": ("正在读行程、想怎么改，通常 5 到 20 秒", "Reading the trip and working out the change, usually 5 to 20 seconds"),
@@ -608,10 +631,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "change.error.too_fast": ("太快了，请过一分钟再试。行程没有变。", "Too fast. Please try again in a minute. The trip is unchanged."),
     "change.error.model_unavailable": ("模型这会儿没有给出能用的回答，行程没有变。请稍后再试。", "The model did not give a usable answer just now; the trip is unchanged. Please try again later."),
     "change.error.kept_from_model": (
-        "没有发出去，行程没有变：这句话里像是有密码、门禁码、订单号、卡号或证件号，而这里的句子会发给 Anthropic 的模型。去掉那一段再说一遍；要是认错了，换个说法。"
+        "没有发出去，行程没有变：这句话里像是有密码、门禁码、订单号、卡号或证件号，而这里的句子会发给 {company} 的模型。去掉那一段再说一遍；要是认错了，换个说法。"
         "门禁码和订单号可以用“自己动手改”记进行程，以后在这里提问时，程序会尽量不发它们，但可能漏掉。密码、卡号和证件号请不要写进行程。",
         "Not sent; the trip is unchanged. This sentence looks like it holds a password, a door code, or a booking, card or ID number, and sentences "
-        "here go to Anthropic’s model. Remove that part and try again, or reword it if this is a mistake. You can add door codes and booking "
+        "here go to {company}’s model. Remove that part and try again, or reword it if this is a mistake. You can add door codes and booking "
         "numbers under “Edit it yourself”; when you ask here later, the site tries to leave them out but can miss some. Please keep passwords, "
         "card numbers and ID numbers out of the trip."),
     "change.error.too_long": ("这趟行程太长，这里的模型读不下。行程没有变。", "This trip is too long for the model here. The trip is unchanged."),
@@ -669,6 +692,10 @@ TEXT: dict[str, tuple[str, str]] = {
 
 _WEEKDAYS = {"zh": "周一 周二 周三 周四 周五 周六 周日".split(), "en": "Mon Tue Wed Thu Fri Sat Sun".split()}
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
+# Whose model it is, by the name of the vendor in ``model_router``.
+COMPANIES = {"anthropic": "Anthropic", "vertex": "Google"}
 
 
 def speaker(lang: str, *, apps: bool = True) -> Say:

@@ -4,6 +4,7 @@ from __future__ import annotations
 from html import escape
 
 from tripwright.platform.pages.layout import ISSUES_URL, SETUP_URL, Frame, copy_line, document
+from tripwright.platform.pages.text import COMPANIES
 from tripwright.platform.pages.trips import example_excerpt
 
 _CLAUDE_HELP = "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp"
@@ -72,14 +73,20 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
     return document(frame, f'{say("connect.title")} · TripWright', body, current="/connect", narrow=True)
 
 
-def render_privacy(frame: Frame, *, contact_email: str | None = None) -> str:
+def render_privacy(frame: Frame, *, contact_email: str | None = None, asks: str | None = None, guides: bool = False) -> str:
+    """``asks``: the vendor whose model answers sentences on a trip page. ``guides``: guides can be uploaded here."""
     say = frame.say
     contact = (say("privacy.contact.email", email=escape(contact_email)) if contact_email
                else say("privacy.contact.issue", url=ISSUES_URL))
+    notes = {}
+    if asks:
+        notes["model"] = f'{say("privacy.model.note", company=COMPANIES[asks])}{say(f"privacy.kept.{asks}")}'
+    if guides:
+        notes["guides"] = f'{say("privacy.guides.note")}{say("privacy.kept.vertex")}'
     parts = "".join(
-        f'<section class="part" id="{part}"><h2>{say(f"privacy.{part}")}</h2><p>{say(f"privacy.{part}.note")}</p>'
+        f'<section class="part" id="{part}"><h2>{say(f"privacy.{part}")}</h2><p>{notes.get(part) or say(f"privacy.{part}.note")}</p>'
         + (f"<p>{contact}</p>" if part == "delete" else "") + "</section>"
-        for part in ("account", "trips", "model", "ai", "chat", "lookup", "count", "log", "backup", "delete")
+        for part in ("account", "trips", *notes, "ai", "chat", "lookup", "count", "log", "backup", "delete")
     )
     return document(frame, f'{say("privacy.title")} · TripWright',
                     f'<h1>{say("privacy.title")}</h1><p class="lede">{say("privacy.lede")}</p>{parts}', current="/privacy", narrow=True)
