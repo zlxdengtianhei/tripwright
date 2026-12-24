@@ -654,18 +654,24 @@ def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monk
             patch.setattr(sqlite3, "connect", powered(power, opened))
             client = boot()
             client.__enter__()
-            client.app.state.trip_workspace.service.jobs.stop()  # its own writes would move the count
-            client.cookies.update(cookies)
-            page = client.get(address, headers={"Origin": ORIGIN})
-            fields = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', page.text))
-            power.left = step
             try:
-                client.post(address, data={**fields, **typed}, headers={"Origin": ORIGIN}, follow_redirects=False)
-            except PowerCut:
-                pass
-            complete = power.used < step
-            for connection in opened:
-                sqlite3.Connection.close(connection)
+                client.app.state.trip_workspace.service.jobs.stop()  # its own writes would move the count
+                client.cookies.update(cookies)
+                page = client.get(address, headers={"Origin": ORIGIN})
+                fields = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', page.text))
+                power.left = step
+                try:
+                    client.post(address, data={**fields, **typed}, headers={"Origin": ORIGIN}, follow_redirects=False)
+                except PowerCut:
+                    pass
+                complete = power.used < step
+            finally:
+                for connection in opened:
+                    sqlite3.Connection.close(connection)
+                try:
+                    client.__exit__(None, None, None)
+                except Exception:
+                    pass
         with boot() as client:  # the machine is back
             client.cookies.update(cookies)
             account = client.get("/api/v1/auth/me").status_code
