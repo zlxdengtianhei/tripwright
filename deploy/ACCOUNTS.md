@@ -79,7 +79,7 @@ Restoring an older backup brings deleted trips and accounts back. After a restor
    DATA=/srv/tripwright/data
    RESTIC_REPOSITORY=sftp:backup@other.example:/tripwright
    RESTIC_PASSWORD_FILE=/etc/tripwright-backup.password
-   KEEP_DAYS=29
+   KEEP_DAYS=28
    END
    ```
 
@@ -92,7 +92,7 @@ Restoring an older backup brings deleted trips and accounts back. After a restor
    chown -R 10001:10001 /srv/tripwright/restored
    ```
 
-A backup does not hold `signing_secret`: after a restore everybody signs in again. Deleted trips and accounts stay in older backups for up to one day more than `KEEP_DAYS`: with a backup every night, 29 keeps the 30 days that `/privacy` states. If you choose another number, or none, change that page.
+A backup does not hold `signing_secret`: after a restore everybody signs in again. A backup leaves on the first night after it is `KEEP_DAYS` old. With 28, what a person deletes is gone within the 30 days that `/privacy` states, even when a run starts late or one night is missed. If you choose another number, or none, change that page.
 
 ## What the logs hold
 

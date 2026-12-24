@@ -1,32 +1,42 @@
 """What the hosted site writes to its log: the kind and place of a failure, never what a traveler wrote.
 
-Libraries put request addresses, arguments and exception messages in their records. A trip's name, a place that was
-looked up or a sentence can be in any of them, so none of that text is written.
+Libraries, and the parts shared with a personal server whose owner reads the log, put request addresses, arguments and
+exception messages in their records. A trip's name, a place that was looked up or a sentence can be in any of them. So
+a record is written without its message, unless it comes from a logger named here.
 """
 from __future__ import annotations
 
 import logging
+import sys
+import threading
 import traceback
 from pathlib import Path
 
-_OWN = ("tripwright", "uvicorn")  # their messages are written here or by the server, and quote nobody
+# Every message of these was read: they hold kinds, counts and version numbers. Read a new message before it goes in.
+_QUOTE_NOBODY = {"uvicorn.error", "tripwright.erasure", "tripwright.place_time", "tripwright.platform.wechat",
+                 "tripwright.trip_changes", "tripwright.trip_workspace"}
 
 
-def kind_and_place(error: BaseException) -> str:
-    frames = traceback.extract_tb(error.__traceback__)[-3:]
-    return f"{type(error).__name__} at " + " > ".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in frames)
+def kinds_and_places(error: BaseException | None) -> list[str]:
+    """The error, those it came from, and those inside a group."""
+    said: list[str] = []
+    while error is not None:
+        frames = traceback.extract_tb(error.__traceback__)[-3:]
+        said.append(" > ".join([type(error).__name__] + [f"{Path(frame.filename).name}:{frame.lineno}" for frame in frames]))
+        for inner in getattr(error, "exceptions", ()):
+            said += kinds_and_places(inner)
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return said
 
 
 class KindAndPlace(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        own = record.name.split(".", 1)[0] in _OWN
-        said = record.getMessage() if own else f"{Path(record.pathname).name}:{record.lineno}"
-        line = f"{self.formatTime(record)} {record.levelname} {record.name}: {said.strip()}"
-        error = record.exc_info[1] if record.exc_info else None
-        while error is not None:
-            line += f"; {kind_and_place(error)}"
-            error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
-        return line
+        place = f"{Path(record.pathname).name}:{record.lineno}"
+        line = f"{self.formatTime(record)} {record.levelname} {record.name}: "
+        line += record.getMessage().strip() if record.name in _QUOTE_NOBODY else place
+        errors = [record.exc_info[1]] if record.exc_info else []
+        errors += [part for part in record.args or () if isinstance(part, BaseException)]
+        return "; ".join([line, *(said for error in errors for said in kinds_and_places(error))])
 
 
 def write_kinds_and_places_only() -> None:
@@ -36,3 +46,9 @@ def write_kinds_and_places_only() -> None:
     logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
     logging.getLogger("uvicorn").setLevel(logging.INFO)  # started, stopped
     logging.raiseExceptions = False  # a record that cannot be written would otherwise be printed with its message
+    # Python prints these itself, message included, unless they are taken over.
+    logging.captureWarnings(True)
+    stray = logging.getLogger("tripwright.stray")
+    sys.excepthook = lambda *error: stray.critical("the server stopped", exc_info=error)
+    sys.unraisablehook = threading.excepthook = lambda lost: stray.error(
+        "nobody caught this", exc_info=(lost.exc_type, lost.exc_value, lost.exc_traceback))

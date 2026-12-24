@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import io
 import logging
+import sys
+import threading
+import warnings
 
 import httpx
 import pytest
@@ -19,6 +22,9 @@ def log(monkeypatch):
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", [])
     monkeypatch.setattr(logging, "raiseExceptions", True)
+    for hook in ("excepthook", "unraisablehook"):
+        monkeypatch.setattr(sys, hook, getattr(sys, hook))
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     levels = {logger: logger.level for logger in (root, logging.getLogger("uvicorn"), logging.getLogger("httpx"))}
     write_kinds_and_places_only()
     seen = io.StringIO()
@@ -31,6 +37,7 @@ def log(monkeypatch):
         return said
 
     yield look
+    logging.captureWarnings(False)
     for logger, level in levels.items():
         logger.setLevel(level)
 
@@ -58,8 +65,44 @@ def test_an_unexpected_error_leaves_its_kind_and_place(log):
         except ValueError:
             logging.getLogger(name).exception("Exception in ASGI application" if name.startswith("uvicorn") else f"Tool failed: {WORDS}")
         written = log()
-        assert "ValueError at test_server_log.py:" in written and "KeyError at test_server_log.py:" in written
+        assert "ValueError > test_server_log.py:" in written and "KeyError > test_server_log.py:" in written
         assert "Surprise" not in written and "Omar" not in written and written.count("\n") == 1
+
+
+def test_parts_shared_with_a_personal_server_are_not_quoted_either(log, monkeypatch):
+    from tripwright.adapters.mcp import unexpected
+    from tripwright.jobs import Jobs
+
+    try:
+        raise LookupError(WORDS)
+    except LookupError as error:
+        unexpected("turn", error)
+    assert "ERROR tripwright.tools: mcp.py:" in (written := log()) and "LookupError > test_server_log.py:" in written
+    assert "Surprise" not in written
+
+    jobs = Jobs(store=None)
+
+    def step():
+        jobs.stopping.set()
+        raise RuntimeError(WORDS)
+
+    monkeypatch.setattr(jobs, "background_step", step)
+    jobs.start()
+    jobs.thread.join(10)
+    assert "jobs.py:" in (written := log()) and "RuntimeError > jobs.py:" in written and "Surprise" not in written
+
+
+def test_what_nobody_caught_and_what_failed_together_is_written_by_kind(log):
+    def lost():
+        raise ExceptionGroup(WORDS, [ValueError(WORDS), OSError(WORDS)])
+
+    thread = threading.Thread(target=lost)
+    thread.start()
+    thread.join(10)
+    warnings.warn(WORDS, stacklevel=1)
+    written = log()
+    assert all(kind in written for kind in ("ExceptionGroup > ", "ValueError", "OSError", "WARNING py.warnings"))
+    assert "Surprise" not in written
 
 
 def test_the_server_starts_with_this_log(monkeypatch):
