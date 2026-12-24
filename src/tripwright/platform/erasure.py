@@ -18,6 +18,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable
+from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
@@ -46,11 +47,13 @@ class Erasure:
         """True when nothing is left; False when its owner can no longer reach it but the server still has to clear some."""
         with self.workspace.writing:  # a change that is being saved is saved first, and then deleted with the rest
             self.workspace.index.erase(record)
-        return self.finish()
+        self.finish()
+        return all(trip.ledger_key != record.ledger_key for trip in self.workspace.index.erased())
 
     def account(self, user_id: str) -> bool:
-        self.auth.erase_account(user_id)
-        return self.finish()
+        gone = set(self.auth.erase_account(user_id))
+        self.finish()
+        return gone.isdisjoint(self.auth.erased_accounts()) and gone.isdisjoint(trip.user_id for trip in self.workspace.index.erased())
 
     async def every_hour(self, stopping: asyncio.Event) -> None:
         """Until the server stops; it then waits for the round under way, which still needs the databases."""
@@ -63,30 +66,21 @@ class Erasure:
     def expire(self) -> None:
         self.finish()
         for clear in self.on_expire:
-            self._done(clear)
+            self._try(clear)
 
-    def finish(self) -> bool:
-        """Clear what earlier deletions left. False when something is still in the way; it stays noted for the next time,
-        and does not keep the rest waiting."""
-        cleared: list[bool] = []
+    def finish(self) -> None:
+        """Clear what earlier deletions left. What cannot be cleared stays noted for the next time and keeps nobody else's
+        waiting."""
         with self._one_at_a_time:
-            return self._done(self._finish, cleared) and all(cleared)
+            for noted, clear in ((self.auth.erased_accounts, self._clear_account), (self.workspace.index.erased, self._clear_trip)):
+                for one in self._try(noted) or ():
+                    self._try(clear, one)
 
-    def _done(self, step: Callable[..., None], *what: object) -> bool:
+    def _try(self, step: Callable[..., Any], *what: object) -> Any:
         try:
-            step(*what)
-            return True
+            return step(*what)
         except Exception as error:
             log.error("not cleared yet: %s", type(error).__name__)
-            return False
-
-    def _finish(self, cleared: list[bool]) -> None:
-        index, accounts = self.workspace.index, self.auth.erased_accounts()
-        if accounts:
-            with self.workspace.writing:
-                index.erase_users(accounts)
-        cleared += [self._done(self._clear_trip, trip) for trip in index.erased()]
-        cleared += [self._done(self._clear_account, user_id) for user_id in accounts]
 
     def _clear_trip(self, trip: ErasedTrip) -> None:
         self.workspace.store.erase(trip.ledger_key)
@@ -96,6 +90,8 @@ class Erasure:
         self.workspace.index.forget_erased(trip.ledger_key)
 
     def _clear_account(self, user_id: str) -> None:
+        with self.workspace.writing:
+            self.workspace.index.erase_users([user_id])  # notes each trip
         for ledger in self._without_a_trip(user_id):
             self.workspace.store.erase(ledger)
         self.bridge.erase(user_id)

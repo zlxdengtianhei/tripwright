@@ -264,12 +264,42 @@ def test_a_trip_that_cannot_be_cleared_does_not_keep_the_next_one_waiting(boot, 
             return erase(owner)
 
         monkeypatch.setattr(store, "erase", failing)
-        for name in ("sea", "hills"):
-            assert "tries again every hour" in press(nora.browser, f"/trips/{name}/delete").text
+        for name, told in (("sea", "tries again every hour"), ("hills", "The trip was deleted.")):
+            assert told in press(nora.browser, f"/trips/{name}/delete").text
         assert holding(tmp_path / "site", SAID) and holding(tmp_path / "site", OTHERS) == set()
         monkeypatch.setattr(store, "erase", erase)
         state.erasure.expire()
         assert holding(tmp_path / "site", SAID) == set()
+
+
+@pytest.mark.parametrize("broken", ["the list of trips", "the trips themselves", "the list of accounts"])
+def test_an_account_that_cannot_be_cleared_does_not_keep_other_people_waiting(boot, tmp_path, monkeypatch, broken):  # noqa: F811
+    with boot() as client:
+        nora, omar = Traveler(client, "nora"), Traveler(client, "omar")
+        nora.make("sea", requirements=[SAID])
+        for name in ("sea", "hills"):
+            omar.make(name, requirements=[OTHERS])
+        state = client.app.state
+        where, name = {"the list of trips": (state.trip_workspace.index, "erase_users"),
+                       "the trips themselves": (state.trip_workspace.store, "erase"),
+                       "the list of accounts": (state.cloud_auth, "finish_erasing")}[broken]
+        of_nora = (nora.user_id, state.trip_workspace.index.get(nora.user_id, "sea").ledger_key)
+        real = getattr(where, name)
+
+        def failing(what):
+            if any(one in what for one in of_nora):
+                raise OSError(SAID)
+            return real(what)
+
+        monkeypatch.setattr(where, name, failing)
+        words = {"words": "delete my account"}
+        assert "tries again every hour" in press(nora.browser, "/account/delete", **words).text
+        assert "The trip was deleted." in press(omar.browser, "/trips/sea/delete").text
+        assert "tries again every hour" not in press(omar.browser, "/account/delete", **words).text
+        assert holding(tmp_path / "site", OTHERS, omar.user_id) == set() != holding(tmp_path / "site", nora.user_id)
+        monkeypatch.setattr(where, name, real)
+        state.erasure.expire()
+        assert holding(tmp_path / "site", SAID, nora.user_id) == set()
 
 
 def test_the_server_waits_for_the_round_under_way_before_it_closes_the_databases(boot, monkeypatch):  # noqa: F811
