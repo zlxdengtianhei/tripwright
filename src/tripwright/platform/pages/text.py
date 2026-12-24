@@ -382,8 +382,8 @@ TEXT: dict[str, tuple[str, str]] = {
         "Nothing was deleted: since you opened that page, another trip has taken this name. If you mean the one below, choose again."),
     "delete.trip.done": ("已经删掉那趟行程。", "The trip was deleted."),
     "delete.trip.later": (
-        "那趟行程谁也打不开了。服务器上的内容这次没有全部清掉，会每小时自动再清，直到清完。",
-        "Nobody can open that trip any more. Some of it could not be cleared from the server just now; the server tries again every hour until all is gone."),
+        "那趟行程谁也打不开了。服务器上可能还有没清掉的内容，会每小时自动再清，直到清完。",
+        "Nobody can open that trip any more. Some of it may still be on the server, which tries again every hour until all is gone."),
     "account.title": ("账号", "Your account"),
     "account.note": ("不想用了，可以把账号和里面的全部行程一起删掉。", "If you no longer want it, you can delete the account with all its trips."),
     "delete.account.link": ("删掉我的账号", "Delete my account"),
@@ -406,8 +406,8 @@ TEXT: dict[str, tuple[str, str]] = {
         "Nothing was deleted: you have signed in to a different account since you opened that page. If you mean this one, type the words again."),
     "delete.account.done": ("账号已经删掉", "Your account was deleted"),
     "delete.account.later": (
-        "服务器上的内容这次没有全部清掉，会每小时自动再清，直到清完。",
-        "Some of it could not be cleared from the server just now; the server tries again every hour until all is gone."),
+        "服务器上可能还有没清掉的内容，会每小时自动再清，直到清完。",
+        "Some of your data may still be on the server, which tries again every hour until all is gone."),
     "delete.account.done.note": (
         "你的行程、登录方式和 AI 应用的连接都没了。AI 应用已经读走的内容，要在那个应用里删。",
         "Your trips, ways to sign in and connections to AI apps are gone. What an AI app has already read must be deleted in that app."),
