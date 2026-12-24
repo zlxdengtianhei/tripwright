@@ -253,13 +253,15 @@ def test_google_identity_that_does_not_check_out_is_refused(site, claims):
 
 def test_nothing_google_says_about_a_person_is_kept_but_the_id(site, tmp_path_factory):
     base, vendor = site
-    vendor.google_claims |= {"sub": "g-2700"}  # the stand-in also sends a name and an address, which Google would not
+    # Google would not send these two. They are long, because a short name turns up by chance among random ids.
+    vendor.google_claims |= {"sub": "g-2700", "name": "Wilhelmina Example", "email": "wilhelmina@example.com"}
     browser = Browser(base)
     browser.sign_in("google")
     me = browser.get("/api/v1/auth/me").json()
     assert me["user"]["display_name"] == "Google" and [i["external_id"] for i in me["identities"]] == ["g-2700"]
     stored = b"".join(path.read_bytes() for path in tmp_path_factory.getbasetemp().rglob("*.sqlite*"))
-    assert b"g-2700" in stored and b"Gus" not in stored and b"gus@" not in stored
+    assert b"g-2700" in stored
+    assert b"wilhelmina" not in stored.lower()
 
 
 def test_a_name_kept_by_an_earlier_version_goes_at_the_next_google_sign_in(tmp_path):
