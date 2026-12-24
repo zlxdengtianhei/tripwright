@@ -351,8 +351,13 @@ def _remove(folder: Path) -> None:
     for left in range(4, -1, -1):
         try:
             shutil.rmtree(folder)
-        except FileNotFoundError:
             return
+        except FileNotFoundError:
+            if not folder.exists():
+                return
+            if not left:
+                raise
+            time.sleep(0.2)
         except OSError:
             if not left:
                 raise

@@ -224,3 +224,25 @@ def test_a_bad_file_in_an_archive_does_not_keep_the_others(unpack):
     pages, error = unpack(zipped({"a.jpg": whole[:200], "b.zip": deep, "c.zip": _locked_zip(), "d.exe": b"MZ\0\0", "e.pdf": LOCKED_PDF, "f.png": drawn(COLORS, "two")}))
     assert not error and errors(pages) == {"a.jpg": "unreadable", "deeper.zip": "unsupported", "c.zip": "encrypted", "d.exe": "unsupported",
                                            "e.pdf": "encrypted", "f.png": ""}
+
+
+def test_removing_a_trip_folder_retries_when_a_file_vanishes_during_the_walk(tmp_path, monkeypatch):
+    import shutil
+    from tripwright.platform.guides import store as guides_store
+
+    folder = tmp_path / "trip"
+    (folder / "file").mkdir(parents=True)
+    (folder / "file" / "one").write_text("one")
+    (folder / "file" / "two").write_text("two")
+    real, calls = shutil.rmtree, []
+
+    def racing(path):
+        calls.append(path)
+        if len(calls) == 1:
+            (folder / "file" / "one").unlink()
+            raise FileNotFoundError("one vanished while the folder was being removed")
+        return real(path)
+
+    monkeypatch.setattr(guides_store.shutil, "rmtree", racing)
+    guides_store._remove(folder)
+    assert not folder.exists() and len(calls) == 2
