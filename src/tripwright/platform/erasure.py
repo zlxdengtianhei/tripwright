@@ -53,10 +53,12 @@ class Erasure:
         return self._try(lambda: all(trip.ledger_key != record.ledger_key for trip in self.workspace.index.erased())) is True
 
     def account(self, user_id: str) -> bool:
-        for prepare in self.on_leaving:
-            prepare(user_id)
+        with self.workspace.writing:  # the count of what was used is finished before the account's ways to sign in go
+            for prepare in self.on_leaving:
+                prepare(user_id)
         gone = set(self.auth.erase_account(user_id))
-        self.finish()
+        with self.workspace.writing:  # and no plan is saved while the account's trips are being cleared
+            self.finish()
         return self._try(lambda: gone.isdisjoint(self.auth.erased_accounts())
                          and gone.isdisjoint(trip.user_id for trip in self.workspace.index.erased())) is True
 

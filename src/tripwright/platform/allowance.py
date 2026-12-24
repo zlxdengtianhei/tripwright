@@ -26,7 +26,8 @@ DAY_S = 24 * 3600
 MONTH_S = 30 * DAY_S  # how long the count of a deleted account and of a browser is kept; /privacy says so
 _WINDOWS = {"browser": MONTH_S, "network": DAY_S}
 # A row holds the work that was counted and when, by kind. ``until``: when the row goes; None while its account is there.
-_NOTHING: dict[str, Any] = {"id": TABLE, PLAN: {}, CHANGE: {}, "until": None}
+# ``window``: for a browser or network row, how long each counted plan stays from its own time.
+_NOTHING: dict[str, Any] = {"id": TABLE, PLAN: {}, CHANGE: {}, "until": None, "window": None}
 
 
 @dataclass(frozen=True)
@@ -91,7 +92,8 @@ class Allowance:
                 raise WorkspaceError(f"This {name} has had its free plans", code=f"{name}_full", status_code=429, facts={"n": limit})
 
     def take(self, user_id: str, kind: str, work: str, origin: Origin | None = None) -> None:
-        """Count one use, inside the transaction that saves it. The same work a second time changes nothing."""
+        """Count one use, inside the transaction that saves it. The same work a second time changes nothing. A count that
+        already has an end keeps it, so a count being kept after an account is deleted still expires."""
         if self.is_unlimited(user_id):
             return
         with self.store.transaction():
@@ -99,24 +101,48 @@ class Allowance:
             if any(work in row[kind] for row in before.values()):
                 return
             self.check(user_id, kind)
-            after = {owner: {**row, kind: {**row[kind], work: now}, "until": None} for owner, row in before.items()}
+            after = {owner: {**row, kind: {**row[kind], work: now}, "until": row.get("until") or now + MONTH_S}
+                     for owner, row in before.items()}
             for name, window in _WINDOWS.items() if origin else ():
                 if owner := getattr(origin, name):
-                    after[owner] = {**_NOTHING, kind: {**self._recent(owner, name), work: now}, "until": now + window}
+                    after[owner] = {**_NOTHING, kind: {**self._recent(owner, name), work: now}, "until": now + window, "window": window}
             for owner, row in after.items():
                 self.store.put(TABLE, owner, row)
 
     def leaving(self, user_id: str) -> None:
-        """The account is about to be deleted. Each of its sign-ins now remembers the most that any of them used."""
+        """The account is about to be deleted. Each of its sign-ins now remembers the most that any of them used, and
+        every row it leaves has a time after which it goes."""
         with self.store.transaction():
             rows = {owner: self._row(owner) for owner in self._sign_ins(user_id)}
             most = {kind: max((row[kind] for row in rows.values()), key=len, default={}) for kind in (PLAN, CHANGE)}
+            until = self._clock() + MONTH_S
             for owner in rows if any(most.values()) else ():
-                self.store.put(TABLE, owner, {**_NOTHING, **most, "until": self._clock() + MONTH_S})
+                self.store.put(TABLE, owner, {**rows[owner], **_NOTHING, **most, "until": until})
 
     def expire(self) -> None:
+        now = self._clock()
         for owner in self.store.owners(TABLE):
-            if (until := self._row(owner).get("until")) and until <= self._clock():
+            row = self._row(owner)
+            window = row.get("window")
+            until = row.get("until")
+            if window is None and until is not None:  # a row from before windows were written
+                latest = max((at for kind in (PLAN, CHANGE) for at in row.get(kind, {}).values()), default=None)
+                if latest is not None:
+                    if abs(until - latest - DAY_S) < 60:
+                        window = DAY_S
+                    elif abs(until - latest - MONTH_S) < 60:
+                        window = MONTH_S
+            if window is not None:
+                since, cleaned = now - window, {}
+                for kind in (PLAN, CHANGE):
+                    cleaned[kind] = {work: at for work, at in row.get(kind, {}).items() if at > since}
+                ats = [at for entries in cleaned.values() for at in entries.values()]
+                if ats:
+                    self.store.put(TABLE, owner, {**row, **cleaned, "until": max(ats) + window, "window": window})
+                else:
+                    self.store.replace(owner, {TABLE: []})
+                continue
+            if until is not None and until <= now:
                 self.store.replace(owner, {TABLE: []})
 
     def _used(self, user_id: str, kind: str) -> int:
