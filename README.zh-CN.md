@@ -7,7 +7,7 @@
 <p align="center"><img src="docs/assets/hero.zh-CN.png" alt="tripwright 生成的一趟真实 8 天行程页，三屏手机画面：路线与逐天列表；某一天的关键时刻和要去的地方；同一天的交通与地图" width="100%"></p>
 <p align="center"><sub>一趟真实的 8 天行程（布达佩斯、维也纳、萨尔茨卡默古特，2026 年 10 月）和 TripWright 生成的中文页面。人名已换成代号，住处只写到城区。</sub></p>
 
-可以[直接用网站](#直接用网站)，可以[自己部署一份](#自己部署一份)，也可以[先看一趟示例行程](#看示例)。它也会跨对话记住你的偏好，记下每一次改动。它通过 MCP（模型上下文协议，让 AI App 调用外部工具的开放标准）接进 Claude、ChatGPT、Claude Code、Codex 等支持 MCP 的客户端。网站在 [trip.guiming.net](https://trip.guiming.net)：用 GitHub 登录，每个人只看得到自己的行程。它刚上线，规模很小；想把行程放在自己的服务器和自己的 Git 仓里，就自己部署一份。
+可以[直接用网站](#直接用网站)，可以[自己部署一份](#自己部署一份)，也可以[先看一趟示例行程](#看示例)。它也会跨对话记住你的偏好，记下每一次改动。它通过 MCP（模型上下文协议，让 AI App 调用外部工具的开放标准）接进 Claude、ChatGPT、Claude Code、Codex 等支持 MCP 的客户端。网站在 [trip.guiming.net](https://trip.guiming.net)：用 Google 或 GitHub 登录，每个人只看得到自己的行程。它刚上线，规模很小；想把行程放在自己的服务器和自己的 Git 仓里，就自己部署一份。
 
 ## 能给到什么
 
@@ -76,7 +76,7 @@ sequenceDiagram
 
 ## 直接用网站
 
-1. 打开 [trip.guiming.net](https://trip.guiming.net)，用 GitHub 登录。页面按浏览器语言显示中文或英文，也能自己切换。
+1. 打开 [trip.guiming.net](https://trip.guiming.net)，用 Google 或 GitHub 登录。页面按浏览器语言显示中文或英文，也能自己切换。
 2. 建一趟行程：写下去哪里、哪几天，再写几条要求。想改，就在行程页上写一句话。先看改前改后，点“采用”才存。
 3. 在 Claude、ChatGPT、Claude Code 或 Codex 里用同一趟行程，这个网站上现在只对受邀的账号开放。想现在就用，照下面自己部署一份。
 
