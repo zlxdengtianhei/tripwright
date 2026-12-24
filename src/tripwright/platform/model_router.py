@@ -15,7 +15,7 @@ import sqlite3
 import threading
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -617,35 +617,66 @@ class RedisSpendBackend:
 
 
 class SpendLedger:
-    """User rate/day limits plus the site-wide hard daily circuit breaker."""
+    """Account and site daily limits, request rate, and an optional legacy per-account dollar limit."""
 
     def __init__(
         self,
         backend: SpendBackend | None = None,
         *,
         site_daily_limit_usd: float = DEFAULT_SITE_DAILY_LIMIT_USD,
+        account_daily_limit_usd: float | None = None,
         user_daily_limit_usd: float | None = None,
         user_rate_per_minute: int = 30,
         user_daily_asks: int | None = None,
+        auth: Any | None = None,
+        unlimited: Iterable[str] = frozenset(),
     ):
         self.user_daily_asks = user_daily_asks
         self.backend = backend or MemorySpendBackend()
         self.site_daily_limit_usd = site_daily_limit_usd
+        self.account_daily_limit_usd = account_daily_limit_usd
         self.user_daily_limit_usd = user_daily_limit_usd
         self.user_rate_per_minute = user_rate_per_minute
+        self._auth = auth
+        self._unlimited = frozenset(unlimited)
         self._erased: set[str] = set()
+        self._lock = threading.RLock()
 
     def erase(self, user_id: str) -> None:
-        """Forget what one account used. A sentence of it that the model is still answering is not written down again;
-        the site's own total keeps the money, without saying whose it was."""
-        self._erased.add(user_id)
-        self.backend.erase(f"user:{user_id}:")
+        """Forget what one account used under its account id. A sentence of it that the model is still answering is not
+        written down again; the site's own total keeps the money, without saying whose it was. The account-level daily
+        count is kept under a sign-in digest, so signing in again the same day does not get another share; it goes with
+        the daily keys."""
+        with self._lock:
+            self._erased.add(user_id)
+            self.backend.erase(f"user:{user_id}:")
 
     def expire(self) -> None:
         self.backend.expire()
 
     def _add(self, user_id: str, key: str, amount: float) -> float:
         return 0.0 if user_id in self._erased else self.backend.increment(key, amount)
+
+    def _identities(self, user_id: str) -> list[Any]:
+        return list(self._auth.list_identities(user_id)) if self._auth is not None else []
+
+    def _account_keys(self, user_id: str, now: datetime | None = None) -> list[str]:
+        """Daily spend keys for the ways this person signs in, as allowance.py names them; no account id is kept."""
+        identities = self._identities(user_id)
+        if not identities:
+            names = [user_id]
+        else:
+            from tripwright.platform.allowance import sign_in_digest
+
+            key = self._auth.derive_key("allowance/v1")
+            names = [sign_in_digest(key, one.provider, one.external_id) for one in identities]
+        day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+        return [f"account:{name}:cost:{day}" for name in names]
+
+    def _is_unlimited(self, user_id: str) -> bool:
+        if user_id in self._unlimited:
+            return True
+        return any(f"{one.provider}:{one.external_id}" in self._unlimited for one in self._identities(user_id))
 
     def keys(self, user_id: str, now: datetime | None = None) -> tuple[str, str, str]:
         moment = now or datetime.now(timezone.utc)
@@ -657,18 +688,27 @@ class SpendLedger:
         """``own_pace``: work the site does for a person in the background. It is paid like the rest but does not use up the
         requests a minute that person has for themselves."""
         user_key, site_key, rate_key = self.keys(user_id, now)
-        rate = 0 if own_pace else self._add(user_id, rate_key, 1)
-        if rate > self.user_rate_per_minute:
-            raise BudgetExceededError(kind="user_rate", user_id=user_id, limit=self.user_rate_per_minute, current=rate, unit="requests/minute")
-        user_total = self.backend.get(user_key)
-        site_total = self.backend.get(site_key)
-        if self.user_daily_limit_usd is not None and user_total + estimated_cost_usd > self.user_daily_limit_usd:
-            raise BudgetExceededError(kind="user_daily_cost", user_id=user_id, limit=self.user_daily_limit_usd, current=user_total, unit="USD/day")
-        if site_total + estimated_cost_usd > self.site_daily_limit_usd:
-            raise BudgetExceededError(kind="site_daily_cost", user_id=user_id, limit=self.site_daily_limit_usd, current=site_total, unit="USD/day")
-        self._add(user_id, user_key, estimated_cost_usd)
-        self.backend.increment(site_key, estimated_cost_usd)
-        return estimated_cost_usd
+        with self._lock:
+            rate = 0 if own_pace else self._add(user_id, rate_key, 1)
+            if rate > self.user_rate_per_minute:
+                raise BudgetExceededError(kind="user_rate", user_id=user_id, limit=self.user_rate_per_minute, current=rate, unit="requests/minute")
+            user_total = self.backend.get(user_key)
+            site_total = self.backend.get(site_key)
+            if site_total + estimated_cost_usd > self.site_daily_limit_usd:
+                raise BudgetExceededError(kind="site_daily_cost", user_id=user_id, limit=self.site_daily_limit_usd, current=site_total, unit="USD/day")
+            account_keys = self._account_keys(user_id, now) if self.account_daily_limit_usd is not None else []
+            if self.account_daily_limit_usd is not None and not self._is_unlimited(user_id):
+                account_total = max((self.backend.get(key) for key in account_keys), default=0.0)
+                if account_total + estimated_cost_usd > self.account_daily_limit_usd:
+                    raise BudgetExceededError(kind="account_daily_cost", user_id=user_id, limit=self.account_daily_limit_usd,
+                                              current=account_total, unit="USD/day")
+            if self.user_daily_limit_usd is not None and user_total + estimated_cost_usd > self.user_daily_limit_usd:
+                raise BudgetExceededError(kind="user_daily_cost", user_id=user_id, limit=self.user_daily_limit_usd, current=user_total, unit="USD/day")
+            self._add(user_id, user_key, estimated_cost_usd)
+            for key in account_keys:
+                self._add(user_id, key, estimated_cost_usd)
+            self.backend.increment(site_key, estimated_cost_usd)
+            return estimated_cost_usd
 
     @contextmanager
     def one_ask(self, user_id: str, *, now: datetime | None = None) -> Iterator[None]:
@@ -701,8 +741,12 @@ class SpendLedger:
         user_key, site_key, _ = self.keys(user_id, now)
         delta = actual_cost_usd - reserved_cost_usd
         if delta:
-            self._add(user_id, user_key, delta)
-            self.backend.increment(site_key, delta)
+            with self._lock:
+                self._add(user_id, user_key, delta)
+                if self.account_daily_limit_usd is not None:
+                    for key in self._account_keys(user_id, now):
+                        self._add(user_id, key, delta)
+                self.backend.increment(site_key, delta)
 
     def refund(self, user_id: str, reserved_cost_usd: float, *, now: datetime | None = None) -> None:
         self.settle(user_id, reserved_cost_usd, 0.0, now=now)

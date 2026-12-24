@@ -198,12 +198,13 @@ class GuideWorker:
                 await run_in_threadpool(self.guides.keep, page, text, finds)
         except FileNotFoundError:  # its trip or file was deleted, or the day was over
             await run_in_threadpool(self.store.change_page, page, state="failed", error="picture_gone", slices=0)
-        except BudgetExceededError:
+        except BudgetExceededError as error:
             if not self._no_money:
                 log.warning("guides: the money of the day is spent; pages wait")
             self._no_money = True
             self._pause_until = time.monotonic() + NO_MONEY_S
-            await run_in_threadpool(self.store.change_page, page, state="waiting", error="budget_spent")
+            why = "your_day_spent" if error.kind == "account_daily_cost" else "budget_spent"
+            await run_in_threadpool(self.store.change_page, page, state="waiting", error=why)
         except ProviderError as error:
             never_sent = error.status_code is None and error.retryable and not isinstance(error, AnswerLost)
             if never_sent or error.status_code in (401, 403, 404, 429, 503):

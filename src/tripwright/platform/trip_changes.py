@@ -109,7 +109,7 @@ class TripChanges:
                 async with asyncio.timeout(PATIENCE_S):
                     draft = await self._ask(user_id, ledger, plan, requests, seen, sentence, message, lang)
         except BudgetExceededError as error:
-            code = {"user_daily_asks": "ask_limit", "user_rate": "too_fast"}.get(error.kind, "budget_spent")
+            code = {"user_daily_asks": "ask_limit", "user_rate": "too_fast", "account_daily_cost": "your_day_spent"}.get(error.kind, "budget_spent")
             raise WorkspaceError(f"No model use left: {error.kind}", code=code, status_code=429) from error
         except HaikuInputLimitError as error:
             raise WorkspaceError("The trip is too long for the model of this site", code="too_long", status_code=422) from error

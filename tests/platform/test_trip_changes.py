@@ -405,6 +405,7 @@ def test_no_usable_answer_leaves_the_trip_alone_and_says_so(site, claude, script
 
 def test_the_day_has_a_budget_that_a_restart_does_not_reset(claude, boot, monkeypatch):  # noqa: F811
     monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD", "0.007")
+    monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD_ACCOUNT", "0.007")  # one person's share is not what this test checks
     with boot() as site:
         nora = Traveler(site, "nora")
         sea(nora)

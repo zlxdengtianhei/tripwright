@@ -48,6 +48,11 @@ class Origin:
     network: str
 
 
+def sign_in_digest(key: bytes, provider: str, external_id: str) -> str:
+    """The name one way of signing in goes by in stores that hold no account id."""
+    return hmac.digest(key, "\0".join(("sign-in", provider, external_id)).encode(), "sha256").hex()
+
+
 class Allowance:
     def __init__(self, store: StoragePort, auth: UnifiedAuthService, limits: FreeUse = FreeUse(), *,
                  clock: Callable[[], float] = time.time) -> None:
@@ -118,7 +123,7 @@ class Allowance:
         return max((len(self._row(owner)[kind]) for owner in self._sign_ins(user_id)), default=0)
 
     def _sign_ins(self, user_id: str) -> list[str]:
-        return [self._digest("sign-in", one.provider, one.external_id) for one in self.auth.list_identities(user_id)]
+        return [sign_in_digest(self._key, one.provider, one.external_id) for one in self.auth.list_identities(user_id)]
 
     def _recent(self, owner: str, name: str) -> dict[str, float]:
         since = self._clock() - _WINDOWS[name]

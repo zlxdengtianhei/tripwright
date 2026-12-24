@@ -200,6 +200,8 @@ def build_staging_app_from_env():
     vertex = read_secret_env("TRIPWRIGHT_VERTEX_API_KEY") if unified_workspace else None
     models = guide_models = plan_models = spend = None
     daily_usd = float(os.getenv("TRIPWRIGHT_MODEL_DAILY_USD") or 2)
+    account_usd = float(os.getenv("TRIPWRIGHT_MODEL_DAILY_USD_ACCOUNT") or daily_usd / 2)
+    account_usd = min(account_usd, daily_usd)
     daily_asks = int(os.getenv("TRIPWRIGHT_MODEL_DAILY_ASKS") or 15)
     providers = read_identity_providers()
     mailer = read_mailer()
@@ -230,7 +232,9 @@ def build_staging_app_from_env():
             if key or unified_workspace:  # also without a key: a deleted account leaves the counts of earlier days too
                 backend = SqliteSpendBackend(directory / "spend.sqlite")
                 initializing.callback(backend.close)
-                spend = SpendLedger(backend, site_daily_limit_usd=daily_usd, user_daily_asks=daily_asks)
+                spend = SpendLedger(backend, site_daily_limit_usd=daily_usd, account_daily_limit_usd=account_usd,
+                                    user_daily_asks=daily_asks, auth=auth,
+                                    unlimited=_accounts("UNLIMITED_ACCOUNTS") or frozenset())
                 # One vendor each, never a second one to fall back on: the pages name who reads what a traveler writes.
                 if key:
                     models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}, ledger=spend)

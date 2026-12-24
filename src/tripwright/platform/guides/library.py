@@ -203,7 +203,7 @@ class Guides:
     def unread(self, ledger: str) -> int:
         """How many files and pages are still being read. Those that wait for the money of the next day do not count."""
         files = sum(file.state == "unpacking" for file in self.store.files(ledger))
-        return files + sum(page.state in ("waiting", "reading") and page.error != "budget_spent" for page in self.store.pages(ledger))
+        return files + sum(page.state in ("waiting", "reading") and page.error not in ("budget_spent", "your_day_spent") for page in self.store.pages(ledger))
 
     def lookup(self, user_id: str, trip_id: str, text: str = "", *, limit: int | None = None, language: str = "zh") -> list[dict[str, str]]:
         """What the guides of a trip say about ``text``, the best match first; without ``text`` everything, in the order of

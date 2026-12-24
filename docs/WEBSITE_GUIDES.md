@@ -52,6 +52,7 @@ A refused call answers `{"error": code, "detail": sentence}`. The same codes sta
 | --- | --- |
 | `upload_unfinished` | with `waiting`: not all of the file is here; choosing the same file again goes on |
 | `budget_spent` | with `waiting`: the site's money for the day is spent; reading goes on by itself the next day |
+| `your_day_spent` | with `waiting`: this account's part of the day's money is spent; reading goes on by itself the next day |
 | `file_too_large`, `unpacks_too_large`, `image_too_large`, `text_too_long` | too large for one file, one archive, one picture (50 million pixels), one text |
 | `trip_full`, `account_full`, `site_full` | no room; for a file, the pages before that were kept |
 | `unsupported`, `encrypted`, `unreadable`, `empty`, `blurred` | what is in the file |
@@ -62,7 +63,7 @@ A refused call answers `{"error": code, "detail": sentence}`. The same codes sta
 
 ## Running it
 
-The site offers this when `TRIPWRIGHT_VERTEX_API_KEY` (or `…_FILE`) and `TRIPWRIGHT_GCP_PROJECT` are set. `TRIPWRIGHT_GUIDES=0` switches it off: the addresses answer 404 and nothing is read, while deleting a trip still deletes its guides. Without an Anthropic key the same key also answers [sentences that change a trip](WEBSITE_CHANGES.md), with or without guides. What it spends counts into `TRIPWRIGHT_MODEL_DAILY_USD`; a screenshot costs between a tenth and a quarter of a cent. Pictures and texts are sent to Google's Gemini on Vertex AI.
+The site offers this when `TRIPWRIGHT_VERTEX_API_KEY` (or `…_FILE`) and `TRIPWRIGHT_GCP_PROJECT` are set. `TRIPWRIGHT_GUIDES=0` switches it off: the addresses answer 404 and nothing is read, while deleting a trip still deletes its guides. Without an Anthropic key the same key also answers [sentences that change a trip](WEBSITE_CHANGES.md), with or without guides. What it spends counts into `TRIPWRIGHT_MODEL_DAILY_USD` and, for one account in a UTC day, into `TRIPWRIGHT_MODEL_DAILY_USD_ACCOUNT` (half the site limit by default, never more than the site limit; `TRIPWRIGHT_UNLIMITED_ACCOUNTS` are not held by it); a screenshot costs between a tenth and a quarter of a cent. Pictures and texts are sent to Google's Gemini on Vertex AI.
 
 | Variable | Default |
 | --- | --- |

@@ -13,7 +13,7 @@ WAIT_SCRIPT = """document.querySelectorAll("form[data-wait]").forEach(function(f
 var b=f.querySelector("button");b.disabled=true;f.querySelector("[role=status]").textContent=f.dataset.wait;});});
 window.addEventListener("pageshow",function(e){if(e.persisted)location.reload();});"""
 # These end where a connected AI app goes on.
-_GO_ON_ELSEWHERE = ("budget_spent", "ask_limit", "too_long", "no_changes_left")
+_GO_ON_ELSEWHERE = ("budget_spent", "your_day_spent", "ask_limit", "too_long", "no_changes_left")
 
 
 @dataclass(frozen=True)
