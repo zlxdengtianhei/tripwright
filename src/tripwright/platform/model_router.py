@@ -803,20 +803,21 @@ def estimate_input_tokens(messages: list[dict[str, Any]], system_prefix: str = "
 
 def input_token_bound(messages: list[dict[str, Any]], system_prefix: str = "", tools: list[dict[str, Any]] | None = None,
                       output_schema: dict[str, Any] | None = None) -> int:
-    """A guaranteed upper bound on the input tokens of one request: a tokenizer cannot make more tokens than the UTF-8
-    bytes of the text it reads (images count as ``IMAGE_TOKENS``). Used to reserve the highest possible cost before sending."""
-    def bytes_of(value: Any) -> int:
+    """A close upper bound on the input tokens of one request: one token cannot stand for more than one character of the
+    serialized text (non-ASCII text is not counted as three bytes here; images count as ``IMAGE_TOKENS``). Used to reserve
+    the highest possible cost before sending without blocking a normal Chinese trip on three times its size."""
+    def chars_of(value: Any) -> int:
         if isinstance(value, str):
-            return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+            return len(json.dumps(value, ensure_ascii=False))
         if isinstance(value, dict):
             if value.get("type") == "image":
                 return IMAGE_TOKENS
-            return 2 + sum(bytes_of(str(key)) + bytes_of(item) + 1 for key, item in value.items())
+            return 2 + sum(chars_of(str(key)) + chars_of(item) + 1 for key, item in value.items())
         if isinstance(value, (list, tuple)):
-            return 2 + sum(bytes_of(item) + 1 for item in value)
-        return len(str(value).encode("utf-8")) if value is not None else 0
+            return 2 + sum(chars_of(item) + 1 for item in value)
+        return len(str(value)) if value is not None else 0
 
-    return max(1, bytes_of(system_prefix) + bytes_of(messages) + bytes_of(tools) + bytes_of(output_schema))
+    return max(1, chars_of(system_prefix) + chars_of(messages) + chars_of(tools) + chars_of(output_schema))
 
 
 def cost_for(
