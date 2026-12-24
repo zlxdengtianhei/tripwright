@@ -321,6 +321,7 @@ class CloudTripWorkspace:
         # Two changes of one trip must wait for each other. One lock per trip was measured and saves no time: the store
         # has one connection, and a change holds its transaction from the message to the saved version.
         self.writing = threading.RLock()
+        self.deleting_accounts: set[str] = set()  # set under writing while an account is being deleted
 
     def _tenant_key(self, user_id: str, trip_id: str) -> str:
         """The ledger key of a trip this account owns."""

@@ -211,6 +211,10 @@ class TripPlanner:
         with self.workspace.writing:
             if (now := self.runs.last(run.ledger)) is None or now.id != run.id or not now.is_open:
                 raise Stopped
+            record = self.workspace.index.by_ledger(run.ledger)
+            if record is not None and record.user_id in self.workspace.deleting_accounts:
+                self.runs.end(run, "done")  # the account is being deleted: save nothing and count nothing
+                return
             if not self._is_saved(run):
                 trip = self.read(run, items)
                 composed = self._composed(trip, needs, plan)

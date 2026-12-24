@@ -59,6 +59,7 @@ class Allowance:
                  clock: Callable[[], float] = time.time) -> None:
         self.store, self.auth, self.limits, self._clock = store, auth, limits, clock
         self._key = auth.derive_key("allowance/v1")
+        self._leaving: set[str] = set()  # accounts whose deletion has begun in this process
 
     def origin(self, browser: str, network: str) -> Origin:
         return Origin(self._digest("browser", browser) if browser else "", self._digest("network", network))
@@ -101,8 +102,8 @@ class Allowance:
             if any(work in row[kind] for row in before.values()):
                 return
             self.check(user_id, kind)
-            after = {owner: {**row, kind: {**row[kind], work: now}, "until": row.get("until") or now + MONTH_S}
-                     for owner, row in before.items()}
+            until = (lambda row: row.get("until") or now + MONTH_S) if user_id in self._leaving else (lambda row: None)
+            after = {owner: {**row, kind: {**row[kind], work: now}, "until": until(row)} for owner, row in before.items()}
             for name, window in _WINDOWS.items() if origin else ():
                 if owner := getattr(origin, name):
                     after[owner] = {**_NOTHING, kind: {**self._recent(owner, name), work: now}, "until": now + window, "window": window}
@@ -112,6 +113,7 @@ class Allowance:
     def leaving(self, user_id: str) -> None:
         """The account is about to be deleted. Each of its sign-ins now remembers the most that any of them used, and
         every row it leaves has a time after which it goes."""
+        self._leaving.add(user_id)
         with self.store.transaction():
             rows = {owner: self._row(owner) for owner in self._sign_ins(user_id)}
             most = {kind: max((row[kind] for row in rows.values()), key=len, default={}) for kind in (PLAN, CHANGE)}

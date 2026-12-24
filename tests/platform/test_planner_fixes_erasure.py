@@ -21,6 +21,7 @@ def test_deleting_an_account_keeps_its_count_with_an_expiry(boot, planning, char
     with boot() as client:
         who = ready(Traveler(client, "lea"))
         auth, planner = client.app.state.cloud_auth, client.app.state.planner
+        planner.allowance.take(who.user_id, allowance_mod.CHANGE, "before-delete")
         planning.hold_at = "check"
         press(who)
         until(lambda: planning.held)
@@ -36,9 +37,12 @@ def test_deleting_an_account_keeps_its_count_with_an_expiry(boot, planning, char
         confirm(who.browser, "/account/delete", words="delete my account")
         saved = [json.loads(payload) for payload, in rows(tmp_path / "site", "cloud.sqlite", "SELECT payload FROM allowance")]
         assert saved and all(row.get("until") is not None for row in saved)
+        assert not any(row["plan"] for row in saved)  # the save that waited saw the mark and counted nothing
+        assert any(len(row["change"]) == 1 for row in saved)
         planner.allowance._clock = lambda: time.time() + 31 * 86400
         client.app.state.erasure.expire()
-        assert left(Traveler(client, "lea"))["plans_left"] == 1
+        again = Traveler(client, "lea")
+        assert left(again)["plans_left"] == 1 and left(again)["changes_left"] == 5
 
 
 def test_network_counts_expire_by_each_plan_time(boot, planning, chart, tmp_path):  # noqa: F811
@@ -97,4 +101,6 @@ def test_an_old_count_row_still_expires(boot, planning, chart, tmp_path):  # noq
             db.commit()
         allowance._clock = lambda: time.time() + 26 * 3600
         client.app.state.erasure.expire()
-        assert all(json.loads(payload).get("until") is not None for payload, in rows(tmp_path / "site", "cloud.sqlite", "SELECT payload FROM allowance"))
+        saved_now = [json.loads(payload) for payload, in rows(tmp_path / "site", "cloud.sqlite", "SELECT payload FROM allowance")]
+        assert any(row.get("until") is None and row["plan"] for row in saved_now)  # the active account's row has no expiry
+        assert all(row.get("until") is None or row["until"] > allowance._clock() for row in saved_now)
