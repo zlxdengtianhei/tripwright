@@ -48,7 +48,7 @@ def render_delete_account(frame: Frame, *, account: str, trips: list[str], ways:
         f'<p><b>{say("delete.forever")}</b> {say("delete.account.again")}</p><p class="muted small">{say("delete.account.kept")}</p>'
         f'<form class="fields" method="post" action="/account/delete"><input type="hidden" name="account" value="{escape(account)}">'
         f'<label>{say("delete.account.type", words=words)}<input name="words" autocomplete="off" autocapitalize="off" required></label>'
-        f'<div class="choices"><a class="btn primary" href="/">{say("delete.account.no")}</a>'
+        f'<div class="choices"><a class="btn primary" href="/account">{say("delete.account.no")}</a>'
         f'<button class="btn">{say("delete.account.go")}</button></div></form>'
     ))
 

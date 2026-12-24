@@ -27,8 +27,8 @@ const TEXT: Record<string, [string, string]> = {
   'trip.bridge': ['拿去问别的 AI', 'Ask another AI'],
   'link.title': ['接上网站账号', 'Connect your website account'],
   'link.how': [
-    '在浏览器里登录 TripWright 网站，到“我的行程”最下面的“再加一种登录方式”，点“加上微信小程序”，会看到 8 位连接码。填在这里。',
-    'Sign in to the TripWright website in a browser. At the bottom of “My trips”, under “Add another way to sign in”, choose “Add the WeChat mini program”. Enter the 8-character code shown there.'],
+    '在浏览器里登录 TripWright 网站，点页面上方你的名字进账号页，在“再加一种登录方式”里点“加上微信小程序”，会看到 8 位连接码。填在这里。',
+    'Sign in to the TripWright website in a browser and open your account page (your name at the top). Under “Add another way to sign in”, choose “Add the WeChat mini program”. Enter the 8-character code shown there.'],
   'link.code': ['连接码', 'Code'],
   'link.go': ['继续', 'Continue'],
   'link.whose': ['这个码来自「{name}」的网站账号。接上以后，这里的行程会并到那边，两边都能看、能改。', 'This code comes from {name}’s website account. Once connected, the trips here move there, and both sides can read and change them.'],

@@ -43,7 +43,7 @@ def render_home(frame: Frame, *, one_sentence: bool = False, demos: list[tuple[s
 def render_not_invited(frame: Frame) -> str:
     say = frame.say
     body = f'<h1>{say("connect.title")}</h1><p class="lede">{say("connect.closed")}</p><p><a class="btn" href="/">{say("trip.back")}</a></p>'
-    return document(frame, f'{say("connect.title")} · TripWright', body)
+    return document(frame, f'{say("connect.title")} · TripWright', body, narrow=True)
 
 
 def render_connect(frame: Frame, *, mcp_url: str) -> str:
@@ -69,7 +69,7 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
         + app("say", f'<ul class="says">{says}</ul>')
         + f'<p class="muted small">{say("connect.source", claude=_CLAUDE_HELP, openai=_OPENAI_HELP)}</p>'
     )
-    return document(frame, f'{say("connect.title")} · TripWright', body, current="/connect")
+    return document(frame, f'{say("connect.title")} · TripWright', body, current="/connect", narrow=True)
 
 
 def render_privacy(frame: Frame, *, contact_email: str | None = None) -> str:
@@ -82,4 +82,4 @@ def render_privacy(frame: Frame, *, contact_email: str | None = None) -> str:
         for part in ("account", "trips", "model", "ai", "chat", "lookup", "count", "log", "backup", "delete")
     )
     return document(frame, f'{say("privacy.title")} · TripWright',
-                    f'<h1>{say("privacy.title")}</h1><p class="lede">{say("privacy.lede")}</p>{parts}', current="/privacy")
+                    f'<h1>{say("privacy.title")}</h1><p class="lede">{say("privacy.lede")}</p>{parts}', current="/privacy", narrow=True)

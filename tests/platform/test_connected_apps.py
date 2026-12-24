@@ -100,7 +100,7 @@ class App:
 def listed(browser: Browser) -> dict[str, str]:
     """client_id -> what the page says about that app."""
     found = re.findall(r'<li><span>(.*?)</span><form method="post" action="/auth/apps/disconnect">.*?name="app" value="([^"]*)"',
-                       browser.get("/").text)
+                       browser.get("/account").text)
     return {unescape(app): text for text, app in found}
 
 
@@ -111,13 +111,13 @@ def disconnect(browser: Browser, app: App, **headers) -> httpx.Response:
 
 def test_disconnecting_ends_one_app_at_once_and_it_can_be_connected_again(running):
     nora = person(running)
-    assert 'id="apps"' not in nora.get("/").text  # nothing connected, nothing shown
+    assert listed(nora) == {} and "No AI app is connected yet" in nora.get("/account").text
     chat, other = App(running[0]).connect(nora), App(running[0], "Other App").connect(nora)
     assert chat.reads() == other.reads() == 200
     assert "Chat App" in listed(nora)[chat.client_id] and "chat.example.com" in listed(nora)[chat.client_id]
 
     done = disconnect(nora, chat)
-    assert done.url.path == "/" and "can no longer read" in done.text
+    assert done.url.path == "/account" and "can no longer read" in done.text
     assert chat.reads() == 401
     refused = chat.refreshed()
     assert refused.status_code == 400 and refused.json()["error"] == "invalid_grant"
@@ -151,13 +151,15 @@ def test_only_the_person_on_this_site_can_disconnect(running):
     assert disconnect(nora, app, **{"Sec-Fetch-Site": "cross-site"}).status_code == 403
     by_app = app.http.post("/auth/apps/disconnect", data={"app": app.client_id}, headers={"Authorization": f"Bearer {app.access}"})
     assert by_app.headers["location"] == "/auth/login"
+    looked = app.http.get("/account", headers={"Authorization": f"Bearer {app.access}"})  # nor read the account page
+    assert looked.status_code == 303 and looked.headers["location"].startswith("/auth/login")
     assert app.reads() == 200 and app.client_id in listed(nora)
 
 
 def test_signing_out_leaves_the_apps_and_says_so_beforehand(running):
     nora = person(running)
     app = App(running[0]).connect(nora)
-    assert "Signing out does not disconnect them" in nora.get("/").text
+    assert "Signing out does not disconnect them" in nora.get("/account").text
     nora.post("/auth/logout")
     assert nora.get("/api/v1/auth/me").status_code == 401 and app.reads() == 200
 
@@ -206,7 +208,7 @@ def test_the_page_shows_what_is_proven_about_an_app(running):
     desk = App(running[0], client_id=DOCUMENT_URL, callback="http://127.0.0.1:41234/callback").connect(nora)
     shown = listed(nora)[desk.client_id]
     assert "Desk &lt;b&gt;App&lt;/b&gt;" in shown and "app.example.org" in shown and "on a computer" in shown
-    chinese = nora.get("/", headers={"Accept-Language": "zh"}).text
+    chinese = nora.get("/account", headers={"Accept-Language": "zh"}).text
     assert "已连接的 AI 应用" in chinese and "退出登录不会断开它们" in chinese and "在电脑上运行的程序" in chinese
     assert "Disconnect" in nora.get("/privacy").text and "Disconnect" in nora.get("/connect").text
 

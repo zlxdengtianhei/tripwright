@@ -240,11 +240,8 @@ def _in_language(title: Any, lang: str) -> str:
     return str(title.get(lang) or "") if isinstance(title, dict) else str(title or "")
 
 
-def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, connected_apps: str = "", more_sign_ins: list[tuple[str, str]] = (),
-                     mini_apps: list[str] = (), enter_code: bool = False, just_deleted: str = "", error: str = "",
+def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted: str = "", error: str = "",
                      values: dict[str, str] | None = None) -> str:
-    """``connected_apps`` is that section, already rendered. ``more_sign_ins`` are the (name, display name) of the providers this account could still add, ``mini_apps`` the
-    apps it could still be opened from. ``enter_code`` offers the other side of that: joining an account made on the website."""
     say, kept = frame.say, {name: escape(value) for name, value in (values or {}).items()}
     rows = "".join(
         f'<li><a href="/trips/{escape(trip["trip_id"])}"><b>{escape(str(trip["title"]))}</b><span data-trip-version="V{int(trip.get("version") or 0)}">'
@@ -268,25 +265,8 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, connected_app
     )
     done = f'<p class="notice" role="status">{say("delete.trip.done" if just_deleted == "1" else "delete.trip.later")}</p>' if just_deleted in ("1", "later") else ""
     connect = f'<p>{say("trips.connect")}</p>' if frame.apps else ""
-    body = f'<h1>{say("trips.title")}</h1>{done}{listing}{connect}{form}{connected_apps}{_more_sign_ins(say, more_sign_ins, mini_apps)}'
-    if enter_code:
-        body += f'<section class="part"><h2>{say("trips.link.enter")}</h2><p>{say("trips.link.enter.note")}</p></section>'
-    body += (f'<section class="part"><h2>{say("account.title")}</h2><p>{say("account.note")}</p>'
-             f'<p><a href="/account/delete">{say("delete.account.link")}</a></p></section>')
-    return document(frame, f'{say("trips.title")} · TripWright', body, current="/")
-
-
-def _more_sign_ins(say: Say, providers: list[tuple[str, str]], mini_apps: list[str]) -> str:
-    if not providers and not mini_apps:
-        return ""
-    buttons = "".join(
-        f'<form method="post" action="/auth/oauth/{escape(name)}/start"><input type="hidden" name="link" value="1">'
-        f'<button class="btn">{say("trips.sign_in.add", provider=label)}</button></form>' for name, label in providers
-    ) + "".join(
-        f'<form method="post" action="/auth/link/new"><input type="hidden" name="to" value="{escape(name)}">'
-        f'<button class="btn">{say(f"trips.link.{name}")}</button></form>' for name in mini_apps
-    )
-    return f'<section class="part"><h2>{say("trips.sign_in")}</h2><p>{say("trips.sign_in.why")}</p><div class="views">{buttons}</div></section>'
+    body = f'<h1>{say("trips.title")}</h1>{done}{listing}{connect}{form}'
+    return document(frame, f'{say("trips.title")} · TripWright', body, current="/", narrow=True)
 
 
 def render_private_overview(frame: Frame, meta: dict[str, Any], pages: list[tuple[str, dict[str, str], dict[str, str]]]) -> str:

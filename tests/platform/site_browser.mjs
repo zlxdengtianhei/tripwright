@@ -262,7 +262,9 @@ try {
   await open('/')
 
   // Signing out ends at a page in the same language; the app then asks to sign in and comes back.
-  await leave(() => click('.account button'))
+  await leave(() => click('a.account'))
+  await look('account-zh')
+  await leave(() => click('form[action="/auth/logout"] button'))
   await isChinese('signed out')
   await open('/app/', 'location.pathname !== "/app/"')
   assert.equal(await read('location.pathname + location.search'), '/auth/login?next=%2Fapp%2F')

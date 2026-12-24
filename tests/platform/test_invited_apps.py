@@ -57,7 +57,7 @@ def test_only_invited_accounts_connect_an_ai_app(outside, monkeypatch):
         made = other.post("/trips/new", data={"title": "Lake", "start": "2030-05-01", "end": "2030-05-02", "requirements": "No museums"})
         assert made.status_code == 200 and made.url.path.startswith("/trips/")
         visitor = Browser(base)
-        for page in (made.text, other.get("/").text, visitor.get("/").text, visitor.get("/auth/login").text):
+        for page in (made.text, other.get("/").text, other.get("/account").text, visitor.get("/").text, visitor.get("/auth/login").text):
             assert not [word for word in OFFERS if word in page]
 
 

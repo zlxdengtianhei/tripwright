@@ -20,6 +20,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "nav.example": ("示例行程", "Example trip"),
     "nav.sign_in": ("登录", "Sign in"),
     "nav.sign_out": ("退出", "Sign out"),
+    "nav.account": ("{name}：账号", "{name}: your account"),
     "nav.skip": ("跳到正文", "Skip to content"),
     "lang.label": ("语言", "Language"),
     "foot.source": ("开源代码", "Source code"),
@@ -50,10 +51,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.ai": ("AI 应用", "AI apps"),
     "privacy.ai.note": (
         "你连接的 AI 应用（例如 Claude、ChatGPT）会读到你的行程，它怎样处理由它自己的条款决定。我们记下它的名字、网址和连上的时间。"
-        "不想让它再读，就在“我的行程”页的“已连接的 AI 应用”里点“断开”，马上生效；它已经读到的内容，要在那个应用里删。",
+        "不想让它再读，就在账号页（点页面上方你的名字）的“已连接的 AI 应用”里点“断开”，马上生效；它已经读到的内容，要在那个应用里删。",
         "An AI app you connect, such as Claude or ChatGPT, reads your trip and handles it under its own terms. We store its name, "
-        "its web address and when it connected. To stop it, open “My trips” and choose “Disconnect” under “Connected AI apps”; "
-        "this takes effect at once. What the app has already read must be deleted in that app."),
+        "its web address and when it connected. To stop it, open your account page (your name at the top) and choose “Disconnect” "
+        "under “Connected AI apps”; this takes effect at once. What the app has already read must be deleted in that app."),
     "privacy.model": ("在本站用一句话改行程", "Changing a trip in one sentence here"),
     "privacy.model.note": (
         "你在行程页写一句话让模型改时，我们把那句话和这趟行程发给 Anthropic：名称、日期、时区、每天的地区、安排和备注、存下的地点、"
@@ -105,12 +106,12 @@ TEXT: dict[str, tuple[str, str]] = {
         "older backups and is gone from them within 30 days."),
     "privacy.delete": ("删除与联系", "Deletion and contact"),
     "privacy.delete.note": (
-        '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在“我的行程”页最下面点“删掉我的账号”。都是当场删，删了找不回来。'
+        '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在账号页（点页面上方你的名字）最下面点“删掉我的账号”。都是当场删，删了找不回来。'
         "万一有内容没清掉，页面会告诉你，服务器每小时再清一次，直到清完。"
         "删行程，会删掉它的所有版本、你说过的话、要求、页面和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
         "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
         "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
-        "“Delete my account” at the bottom of “My trips”. Both happen at once and cannot be undone. If something could not "
+        "“Delete my account” at the bottom of your account page (your name at the top). Both happen at once and cannot be undone. If something could not "
         "be cleared, the page says so and the server tries again every hour until all is gone. Deleting a trip removes all its "
         "versions, what you said, requests, pages and pasted replies. Deleting your account removes all trips, ways to sign in, "
         "connections to AI apps, usage counts and what the model cost that day; those apps can no longer read your trips. Requests "
@@ -221,8 +222,8 @@ TEXT: dict[str, tuple[str, str]] = {
         "The first time, the app opens this site and asks you to sign in. Choose “Allow” and it is connected. There is no key to copy.",
     ),
     "connect.end": (
-        "以后不想让它再用，在“我的行程”页点“断开”就行。",
-        "To stop an app later, choose “Disconnect” on the “My trips” page.",
+        '以后不想让它再用，在<a href="/account">账号页</a>点“断开”就行。',
+        'To stop an app later, choose “Disconnect” on <a href="/account">your account page</a>.',
     ),
     "connect.closed": (
         "现在只有受邀的账号能把 AI 应用接上来，这个账号还不在里面。在网站上建行程、改行程不受影响。",
@@ -358,6 +359,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "They can read and change your trips. Each app chooses its own name, so check the address under it. Signing out does not "
         "disconnect them; do that here.",
     ),
+    "apps.none": (
+        '还没有接上 AI 应用。<a href="/connect">怎样接</a>',
+        'No AI app is connected yet. <a href="/connect">How to connect one</a>',
+    ),
     "apps.on_device": ("在电脑上运行的程序", "A program on a computer"),
     "apps.since": ("{day}连上", "Connected {day}"),
     "apps.end": ("断开", "Disconnect"),
@@ -385,7 +390,8 @@ TEXT: dict[str, tuple[str, str]] = {
         "那趟行程谁也打不开了。服务器上可能还有没清掉的内容，会每小时自动再清，直到清完。",
         "Nobody can open that trip any more. Some of it may still be on the server, which tries again every hour until all is gone."),
     "account.title": ("账号", "Your account"),
-    "account.note": ("不想用了，可以把账号和里面的全部行程一起删掉。", "If you no longer want it, you can delete the account with all its trips."),
+    "account.who": ("当前登录的是 <b>{name}</b>。", "You are signed in as <b>{name}</b>."),
+    "account.ways": ("登录方式", "Ways to sign in"),
     "delete.account.link": ("删掉我的账号", "Delete my account"),
     "delete.account.title": ("删掉你的账号？", "Delete your account?"),
     "delete.account.what": ("这些会一起删掉，还有使用次数和当天的花费：", "All of this is deleted, with usage counts and what the model cost today:"),
@@ -398,7 +404,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Older backups keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
     "delete.account.words": ("删掉我的账号", "delete my account"),
     "delete.account.type": ("要删，就在这里输入“{words}”", "To delete it, type “{words}” here"),
-    "delete.account.no": ("不删，回到我的行程", "Keep my account"),
+    "delete.account.no": ("不删，回到账号页", "Keep my account"),
     "delete.account.go": ("永久删掉账号和全部行程", "Delete my account and all trips"),
     "delete.account.words.wrong": ("没有删：输入的字对不上。", "Nothing was deleted: the words do not match."),
     "delete.account.changed.wrong": (
@@ -418,14 +424,14 @@ TEXT: dict[str, tuple[str, str]] = {
     "trips.link.wechat": ("加上微信小程序", "Add the WeChat mini program"),
     "trips.link.enter": ("用过网站？", "Used the website before?"),
     "trips.link.enter.note": (
-        '网站上的行程还没有出现在这里。<a href="/auth/link">把网站账号接上</a>，两边就是同一批行程。',
-        'Trips from the website do not show here yet. <a href="/auth/link">Connect your website account</a> and both have the same trips.'),
+        '网站上的行程还没有出现在这个账号里。<a href="/auth/link">把网站账号接上</a>，两边就是同一批行程。',
+        'Trips from the website are not in this account yet. <a href="/auth/link">Connect your website account</a> and both have the same trips.'),
     # Joining two accounts: one side shows a code, the other enters it, the first agrees
     "link.enter.title": ("把网站账号接上", "Connect your website account"),
     "link.enter.how": (
-        "在浏览器里登录这个网站，到“我的行程”最下面的“再加一种登录方式”，点这个应用的名字，会看到 8 位连接码。填在这里。",
-        "Sign in to this website in a browser. At the bottom of “My trips”, under “Add another way to sign in”, choose this app. "
-        "Enter the 8-character code shown there."),
+        "在浏览器里登录这个网站，点页面上方你的名字进账号页，在“再加一种登录方式”里点这个应用的名字，会看到 8 位连接码。填在这里。",
+        "Sign in to this website in a browser and open your account page (your name at the top). Under “Add another way to sign in”, "
+        "choose this app. Enter the 8-character code shown there."),
     "link.enter.code": ("连接码", "Code"),
     "link.enter.go": ("继续", "Continue"),
     "link.offer.title": ("接到「{owner}」的账号？", "Connect to {owner}’s account?"),
@@ -460,6 +466,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "link.way.google": ("Google", "Google"),
     "link.way.telegram": ("Telegram", "Telegram"),
     "link.way.wechat": ("微信", "WeChat"),
+    "link.way.dev_local": ("本机试用账号", "Test account on this computer"),
     "link.way.other": ("网站", "website"),
     "link.error.invalid_link_code": ("没有这个连接码。请对照网站上显示的再填一次。", "There is no such code. Check it against the one on the website."),
     "link.error.expired_link_code": ("这个连接码过期了。请在网站上重新拿一个。", "This code has expired. Get a new one on the website."),

@@ -252,7 +252,7 @@ def build_oauth_server_routes(
             ended = auth.disconnect_app(session.user_id, (await _form(request)).get("app", ""))
         except AuthError as exc:
             return _error(exc)
-        return RedirectResponse("/?disconnected=1#apps" if ended else "/", status_code=303, headers=private_headers())
+        return RedirectResponse("/account?disconnected=1#apps" if ended else "/account", status_code=303, headers=private_headers())
 
     return [
         Route("/oauth/register", limited(oauth_register, 20), methods=["POST"]),

@@ -90,22 +90,24 @@ def _navigation(frame: Frame, current: str) -> str:
 
 def _account(frame: Frame, current: str) -> str:
     if frame.user_name:
-        return (f'<form class="account" method="post" action="/auth/logout"><span class="muted">{escape(frame.user_name)}</span>'
-                f'<button class="btn">{frame.say("nav.sign_out")}</button></form>')
+        return (f'<a class="btn account" href="/account" aria-label="{frame.say("nav.account", name=frame.user_name)}"'
+                f'{_current(current == "/account")}><span>{escape(frame.user_name)}</span></a>')
     if frame.can_sign_in and current != "/auth/login":
         return f'<a class="btn" href="/auth/login">{frame.say("nav.sign_in")}</a>'
     return ""
 
 
-def document(frame: Frame, title: str, body: str, *, current: str = "", door: bool = False) -> str:
-    """One page. ``title`` is plain text. A ``door`` stands in front of the whole site, so it links to nothing behind it."""
+def document(frame: Frame, title: str, body: str, *, current: str = "", door: bool = False, narrow: bool = False) -> str:
+    """One page. ``title`` is plain text. A ``door`` stands in front of the whole site, so it links to nothing behind it.
+    A ``narrow`` page reads in one column in the middle."""
     say = frame.say
+    column = "wrap narrow" if narrow else "wrap"
     brand = f"{_MARK}<span>TripWright</span>"
     if door:
         bar, footer, icon = f'<span class="brand">{brand}</span>{_switch(frame)}', "", ""
     else:
         bar = f'<a class="brand" href="/">{brand}</a>{_navigation(frame, current)}{_switch(frame)}{_account(frame, current)}'
-        footer = f'<footer class="wrap">TripWright · <a href="{SOURCE_URL}">{say("foot.source")}</a> · <a href="/privacy">{say("foot.privacy")}</a></footer>'
+        footer = f'<footer class="{column}">TripWright · <a href="{SOURCE_URL}">{say("foot.source")}</a> · <a href="/privacy">{say("foot.privacy")}</a></footer>'
         icon = _ICON
     script = f"<script>{_COPY_SCRIPT}</script>" if "data-copy" in body else ""
     return (
@@ -113,5 +115,5 @@ def document(frame: Frame, title: str, body: str, *, current: str = "", door: bo
         f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)}</title>'
         f'{icon}<style>{stylesheet()}</style></head><body><a class="skip" href="#main">{say("nav.skip")}</a>'
         f'<header class="top"><div class="bar wrap site-bar">{bar}</div></header>'
-        f'<main id="main" class="wrap">{body}</main>{footer}{script}</body></html>'
+        f'<main id="main" class="{column}">{body}</main>{footer}{script}</body></html>'
     )
