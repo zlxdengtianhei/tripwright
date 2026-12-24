@@ -32,6 +32,14 @@ One request carries at most 16 MB. Without `chunkSize` tus-js-client sends the f
 }
 ```
 
+Add `?view=status` to ask only how far each file is, without the pages or any text:
+
+```json
+{"files": [{"id": "…", "name": "prague.zip", "state": "reading", "pages_total": 60, "pages_done": 12, "error": null}]}
+```
+
+It answers with `files` only, each with `id`, `name`, `state`, `pages_total`, `pages_done` and `error`. Without `view=status` the answer is exactly the object above, pages and limits included.
+
 - `state` is `waiting`, `reading`, `done` or `failed`. `pages_total` grows while a file is unpacked. A file is `done` when none of its pages is under way and at least one was read; look at its pages for those that failed. `repeated` counts pages the trip already had; they are not read twice.
 - `unit` is `image`, `page` (of a PDF) or `text`; a text has no `image`.
 - `kind` is `sight`, `food`, `shop`, `stay`, `transport`, `tip` or `other`. `city` is empty when the guide does not say it.

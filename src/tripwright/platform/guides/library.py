@@ -108,13 +108,17 @@ class Guides:
 
     # --- what the traveler sees ---------------------------------------------------------------------------------------------
 
-    def overview(self, user_id: str, trip_id: str) -> dict[str, Any]:
+    def overview(self, user_id: str, trip_id: str, *, view: str = "") -> dict[str, Any]:
         ledger = self.workspace.require_trip(user_id, trip_id).ledger_key
         files, pages = self.store.files(ledger), self.store.pages(ledger)  # in this order: a file that ends in between has pages
+        shown_files = [_shown_file(file, [page for page in pages if page.file == file.id]) for file in files]
+        if view == "status":  # the list polling: only the progress of each file, no page texts or finds
+            return {"files": [{key: item[key] for key in ("id", "name", "state", "pages_total", "pages_done", "error")}
+                              for item in shown_files]}
         used = uses(self.workspace.service.versions.current(ledger).get("plan") or {})
         account = self.store.taken(self.account(ledger))
         return {
-            "files": [_shown_file(file, [page for page in pages if page.file == file.id]) for file in files],
+            "files": shown_files,
             "pages": [self.shown(page, used) for page in pages],
             "limits": {"file_bytes": self.limits.file, "piece_bytes": self.limits.piece, "trip_pages": self.limits.trip_pages,
                        "trip_pages_left": max(0, self.limits.trip_pages - len(pages)), "account_bytes": self.limits.account,

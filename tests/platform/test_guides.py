@@ -5,6 +5,7 @@ unpacking process, the ledger, the spending and the restarts are real.
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from base64 import b64encode
@@ -77,6 +78,28 @@ def until(look, *, seconds: float = 60, every: float = 0.02):
 def now_in(who: Traveler) -> dict:
     """The same without a request, for looking many times a second."""
     return who.browser.app.state.guides.overview(who.user_id, "sea")
+
+
+def test_the_list_can_be_asked_for_status_only_without_the_page_texts(nora, gemini):  # noqa: F811
+    guide = nora.browser.app.state.guides
+    ledger = nora.browser.app.state.trip_workspace.require_trip(nora.user_id, "sea").ledger_key
+    file = guide.store.open_file(ledger, "sixty.zip", 1, guide.limits, [ledger])
+    words = "咖啡馆和市场就在河边，早上九点开门，周末要排队。" * 40
+    for number in range(1, 61):
+        page = guide.store.add_page(file, guide.limits, [ledger], n=number, name=f"{number:02}.png", unit="image")
+        assert page is not None
+        assert guide.store.end_page(page, text=f"{number} {words}", finds=[{"name": f"店{number}号", "city": "维也纳", "kind": "food", "text": words}])
+    guide.store.end_file(file, "")
+    full_response = nora.browser.get("/api/v1/trips/sea/guides")
+    assert full_response.status_code == 200
+    full = full_response.json()
+    assert len(full["pages"]) == 60 and len(json.dumps(full, ensure_ascii=False).encode()) > 20 * 1024
+    status_response = nora.browser.get("/api/v1/trips/sea/guides?view=status")
+    assert status_response.status_code == 200 and len(status_response.content) < 20 * 1024
+    status = status_response.json()
+    assert status == {"files": [{"id": file.id, "name": "sixty.zip", "state": "done", "pages_total": 60, "pages_done": 60, "error": None}]}
+    assert words not in status_response.text and "pages" not in status
+    assert nora.browser.get("/api/v1/trips/sea/guides").content == full_response.content  # without the view, as before
 
 
 def settled(who: Traveler) -> dict:

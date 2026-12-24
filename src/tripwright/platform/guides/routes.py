@@ -134,7 +134,8 @@ def build_guide_routes(guides: Guides, *, limited: Callable[..., Answer], requir
 
     @for_owner("trip:read")
     async def guide_list(request: Request, user_id: str) -> Response:
-        return JSONResponse(await run_in_threadpool(guides.overview, user_id, request.path_params["trip_id"]))
+        view = request.query_params.get("view", "")
+        return JSONResponse(await run_in_threadpool(guides.overview, user_id, request.path_params["trip_id"], view=view))
 
     @for_owner("trip:write")
     async def guide_text(request: Request, user_id: str) -> Response:
