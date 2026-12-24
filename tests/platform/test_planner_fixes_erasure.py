@@ -13,9 +13,7 @@ from test_guides import until
 from test_planner import Traveler, ended, left, press, ready, rows, stops, trip, boot  # noqa: F401
 
 from tripwright.platform import allowance as allowance_mod
-from tripwright.platform.allowance import Origin
 from tripwright.platform.planner.places import PlaceBook
-from tripwright.platform.planner.store import RunStore
 
 
 def test_deleting_an_account_keeps_its_count_with_an_expiry(boot, planning, chart, tmp_path, monkeypatch):  # noqa: F811
@@ -66,21 +64,7 @@ def test_network_counts_expire_by_each_plan_time(boot, planning, chart, tmp_path
         assert ages == [8] and network["until"] == pytest.approx(now + 42 * 3600, abs=120)
 
 
-def test_old_databases_open_and_upgrade(tmp_path):
-    (tmp_path / "plans.sqlite").unlink(missing_ok=True)
-    with sqlite3.connect(tmp_path / "plans.sqlite") as db:
-        db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, ledger TEXT NOT NULL, lang TEXT NOT NULL, browser TEXT NOT NULL, network TEXT NOT NULL, state TEXT NOT NULL, step TEXT NOT NULL, error TEXT NOT NULL, calls INTEGER NOT NULL, usd REAL NOT NULL, worked_s REAL NOT NULL, brought TEXT NOT NULL, asked_at REAL NOT NULL, changed_at REAL NOT NULL)")
-        db.execute("INSERT INTO runs VALUES ('r1', 'ledger', 'en', '', '', 'stopped', 'check', '', 1, 0.1, 5, '{}', 1, 2)")
-        db.commit()
-    store = RunStore(tmp_path)
-    old = store.last("ledger")
-    assert old is not None and old.state == "stopped" and old.brought == {} and old.deadline == 0
-    begun = store.begin("ledger2", "en", Origin("", "network"))
-    assert begun.deadline == 0
-    store.close()
-    with sqlite3.connect(tmp_path / "plans.sqlite") as db:
-        columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
-    assert not columns & {"calls", "usd", "worked_s", "pending_usd", "pending_at", "pending_work"}
+def test_old_places_database_still_cleans_unsafe_rows(tmp_path):
     with sqlite3.connect(tmp_path / "places.sqlite") as db:
         db.execute("CREATE TABLE places (name TEXT NOT NULL, city TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', lat REAL, lon REAL, urgent INTEGER NOT NULL DEFAULT 0, changed_at REAL NOT NULL, PRIMARY KEY (name, city))")
         db.execute("INSERT INTO places VALUES ('old mill', 'example bay', 'found', 1, 2, 0, 1)")
@@ -91,7 +75,6 @@ def test_old_databases_open_and_upgrade(tmp_path):
     with sqlite3.connect(tmp_path / "places.sqlite") as db:
         kept = db.execute("SELECT name, city FROM places").fetchall()
     assert kept == [("old mill", "example bay")]
-
 
 def test_an_old_count_row_still_expires(boot, planning, chart, tmp_path):  # noqa: F811
     with boot() as client:

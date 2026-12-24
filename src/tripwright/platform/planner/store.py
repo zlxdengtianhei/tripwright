@@ -21,7 +21,6 @@ DAY_S = 24 * 3600
 KEPT_FOR_S = 30 * DAY_S  # how it ended is shown that long
 _OPEN = "state IN ('waiting', 'working')"
 _FIELDS = "id, ledger, lang, browser, network, state, step, error, brought, asked_at, changed_at, deadline"
-_LEGACY = {"calls", "usd", "worked_s", "pending_usd", "pending_at", "pending_work"}
 
 
 @dataclass(frozen=True)
@@ -60,37 +59,17 @@ class RunStore:
         self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA secure_delete=ON")
-        self._open()
         self._db.executescript(
             f"""
+            CREATE TABLE IF NOT EXISTS runs (
+                id TEXT PRIMARY KEY, ledger TEXT NOT NULL, lang TEXT NOT NULL, browser TEXT NOT NULL, network TEXT NOT NULL,
+                state TEXT NOT NULL, step TEXT NOT NULL, error TEXT NOT NULL, brought TEXT NOT NULL, asked_at REAL NOT NULL,
+                changed_at REAL NOT NULL, deadline REAL NOT NULL DEFAULT 0
+            );
             CREATE INDEX IF NOT EXISTS runs_ledger ON runs(ledger);
             CREATE UNIQUE INDEX IF NOT EXISTS runs_open ON runs(ledger) WHERE {_OPEN};
             """
         )
-
-    def _open(self) -> None:
-        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(runs)")}
-        if columns and not (columns & _LEGACY) and "deadline" in columns:
-            return
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                if columns:
-                    self._db.execute("ALTER TABLE runs RENAME TO runs_old")
-                self._db.execute(
-                    "CREATE TABLE runs (id TEXT PRIMARY KEY, ledger TEXT NOT NULL, lang TEXT NOT NULL, browser TEXT NOT NULL, "
-                    "network TEXT NOT NULL, state TEXT NOT NULL, step TEXT NOT NULL, error TEXT NOT NULL, brought TEXT NOT NULL, "
-                    "asked_at REAL NOT NULL, changed_at REAL NOT NULL, deadline REAL NOT NULL DEFAULT 0)"
-                )
-                if columns:
-                    copied = [name for name in _FIELDS.split(", ") if name in columns]
-                    selected = [name if name != "deadline" or "deadline" in columns else "0 AS deadline" for name in copied]
-                    self._db.execute(f"INSERT INTO runs ({', '.join(copied)}) SELECT {', '.join(selected)} FROM runs_old")
-                    self._db.execute("DROP TABLE runs_old")
-                self._db.execute("COMMIT")
-            except BaseException:
-                self._db.execute("ROLLBACK")
-                raise
 
     def close(self) -> None:
         with self._lock:

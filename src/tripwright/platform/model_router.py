@@ -678,13 +678,14 @@ class SpendLedger:
         money without saying whose it was. Counts under sign-in digests stay for the daily limit."""
         with self._lock:
             self._erased.add(user_id)
-            prefix = f"user:{user_id}:"
-            self.backend.erase(prefix)
+            prefixes = (f"user:{user_id}:", f"account:{user_id}:")
+            for prefix in prefixes:
+                self.backend.erase(prefix)
             for row in self.backend.receipts():
-                if any(key.startswith(prefix) for key in row["keys"]):
-                    keys = [key for key in row["keys"] if not key.startswith(prefix)]
+                if any(key.startswith(prefixes) for key in row["keys"]):
+                    keys = [key for key in row["keys"] if not key.startswith(prefixes)]
                     self.backend.update_receipt(row["id"], keys=keys) if keys else self.backend.delete_receipt(row["id"])
-            self.backend.erase(prefix)  # flush what the rewritten receipts left in the journal
+            self.backend.erase(prefixes[0])  # flush what the rewritten receipts left in the journal
 
     def expire(self) -> None: self.backend.expire()
     def _add(self, user_id: str, key: str, amount: float) -> float:
@@ -781,9 +782,10 @@ class SpendLedger:
                 for key in (user_key, *account_keys):
                     self._add(user_id, key, estimated_cost_usd)
                 self.backend.increment(site_key, estimated_cost_usd)
+                keys = [site_key] if user_id in self._erased else [user_key, *account_keys, site_key]
                 receipt_id = secrets.token_hex(8)
                 self.backend.add_receipt({"id": receipt_id, "run": run or "", "day": day, "at": moment.timestamp(),
-                                          "keys": [user_key, *account_keys, site_key], "amount": estimated_cost_usd, "status": "reserved"})
+                                          "keys": keys, "amount": estimated_cost_usd, "status": "reserved"})
                 return receipt_id
 
     @contextmanager
@@ -812,51 +814,27 @@ class SpendLedger:
     def _asks_key(self, user_id: str, now: datetime | None) -> str:
         return f"user:{user_id}:asks:{(now or datetime.now(timezone.utc)):%Y-%m-%d}"
 
-    def _settle_receipt(self, receipt_id: str, actual_cost_usd: float) -> None:
-        with self.backend.transaction():
-            row = self.backend.get_receipt(receipt_id)
-            if row is None or row["status"] != "reserved":
-                return
-            delta = actual_cost_usd - row["amount"]
-            if delta:
-                for key in row["keys"]:
-                    self.backend.increment(key, delta)
-            self.backend.update_receipt(receipt_id, amount=actual_cost_usd, status="settled")
-
-    def settle(self, receipt_or_user: str, second: float, third: float | None = None, *, now: datetime | None = None) -> None:
-        """Settle one receipt by id, or by the older (user, reserved, actual) form."""
+    def settle(self, receipt_id: str, actual_cost_usd: float) -> None:
         with self._lock:
-            if third is None:
-                self._settle_receipt(receipt_or_user, second)
-                return
-            user_id, reserved, actual = receipt_or_user, second, third
-            match = next((row for row in reversed(self.backend.receipts())
-                          if row["status"] == "reserved" and abs(row["amount"] - reserved) < 1e-9
-                          and any(key.startswith(f"user:{user_id}:") for key in row["keys"])), None)
-            if match is not None:
-                self._settle_receipt(match["id"], actual)
-                return
-            delta = actual - reserved
-            if delta:
-                user_key, site_key, _ = self.keys(user_id, now)
-                self._add(user_id, user_key, delta)
-                if self.account_daily_limit_usd is not None:
-                    for key in self._account_keys(user_id, now):
-                        self._add(user_id, key, delta)
-                self.backend.increment(site_key, delta)
-
-    def refund(self, receipt_or_user: str, reserved: float | None = None, *, now: datetime | None = None) -> None:
-        with self._lock:
-            if reserved is not None:
-                self.settle(receipt_or_user, reserved, 0.0, now=now)
-                return
             with self.backend.transaction():
-                row = self.backend.get_receipt(receipt_or_user)
+                row = self.backend.get_receipt(receipt_id)
+                if row is None or row["status"] != "reserved":
+                    return
+                delta = actual_cost_usd - row["amount"]
+                if delta:
+                    for key in row["keys"]:
+                        self.backend.increment(key, delta)
+                self.backend.update_receipt(receipt_id, amount=actual_cost_usd, status="settled")
+
+    def refund(self, receipt_id: str) -> None:
+        with self._lock:
+            with self.backend.transaction():
+                row = self.backend.get_receipt(receipt_id)
                 if row is None or row["status"] != "reserved":
                     return
                 for key in row["keys"]:
                     self.backend.increment(key, -row["amount"])
-                self.backend.delete_receipt(receipt_or_user)
+                self.backend.delete_receipt(receipt_id)
 
 IMAGE_TOKENS = 2_000  # more than either vendor counts for one screenshot
 
@@ -1029,7 +1007,7 @@ class ModelRouter:
         receipt = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at, own_pace=own_pace,
                                                 run=run, run_limit_usd=run_limit_usd)
         errors: list[str] = []
-        kept = in_flight = False  # a 500 or an answer lost may cost money; 429/503 or never reached does not
+        answered = in_flight = False  # a vendor error counts as a question with no charge; a lost answer may cost
         try:
             for index, name in enumerate(candidates):
                 provider = self.providers[name]
@@ -1058,7 +1036,7 @@ class ModelRouter:
                 except ProviderError as exc:
                     in_flight = False
                     if exc.status_code not in (None, 429, 503, 529):
-                        kept = True  # the vendor answered with an error: the question counts and may have cost
+                        answered = True
                     errors.append(str(exc))
                     retryable = exc.retryable or exc.status_code == 429 or (exc.status_code is not None and exc.status_code >= 500)
                     self._telemetry("fallback", request, None, provider=name, reason="retryable_error" if retryable else "provider_error", status_code=exc.status_code)
@@ -1077,15 +1055,19 @@ class ModelRouter:
                     cache_read_input_tokens=response.cache_read_input_tokens,
                 )
                 response.cost_usd = actual
-                self.ledger.settle(receipt, actual, now=asked_at)
+                self.ledger.settle(receipt, actual)
                 self._telemetry("success", request, response)
                 return response
         except BaseException:  # also when the caller stopped waiting
-            if not (kept or in_flight):
-                self.ledger.refund(receipt, now=asked_at)
+            if answered:
+                self.ledger.settle(receipt, 0.0)
+            elif not in_flight:
+                self.ledger.refund(receipt)
             raise
-        if not (kept or in_flight):
-            self.ledger.refund(receipt, now=asked_at)
+        if answered:
+            self.ledger.settle(receipt, 0.0)
+        elif not in_flight:
+            self.ledger.refund(receipt)
         raise ProviderUnavailable("model_router", "; ".join(errors) or "no configured provider", retryable=True)
 
     def _circuit_open(self, name: str) -> bool:

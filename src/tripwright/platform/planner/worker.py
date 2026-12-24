@@ -177,7 +177,7 @@ class _Work:
             missing = await run_in_threadpool(self.planner.missing_days, trip, self._needs, self._plan)
             if not missing:
                 return "check", {}
-        found = await run_in_threadpool(self.planner.problems, self.run, trip, self._needs, self._plan, missing=missing)
+        found = await run_in_threadpool(self.planner.problems, self.run, trip, self._needs, self._plan)
         try:
             await run_in_threadpool(self.planner.save, self.run, self.run.brought["items"], self._needs, self._plan, found,
                                     counted=not missing)
@@ -216,7 +216,7 @@ class _Work:
         breaking off does not keep asking."""
         message = {"role": "user", "content": await run_in_threadpool(change_model.message, body)}
         tokens = input_token_bound([message], system, None, shape)
-        unusable = pauses = 0
+        unusable = pauses = faults = 0
         while True:
             if self.run.deadline and time.time() >= self.run.deadline:
                 raise _GivenUp("took_too_long")
@@ -242,8 +242,14 @@ class _Work:
                 raise _GivenUp({"site_daily_cost": "budget_spent", "account_daily_cost": "your_day_spent",
                                 "user_daily_cost": "your_day_spent"}.get(error.kind, "too_large")) from None
             except ProviderError as error:
-                if not (error.retryable or error.status_code in (429, 503)):
-                    raise _GivenUp("model_unavailable") from None
+                if error.status_code not in (None, 429, 503, 529):
+                    faults += 1
+                    if faults >= 2:
+                        raise _GivenUp("model_unavailable") from None
+                else:
+                    faults = 0
+                    if not error.retryable and error.status_code is None:
+                        raise _GivenUp("model_unavailable") from None
                 pause = PAUSE_S * 2 ** min(pauses, 3)
                 if self.run.deadline:
                     left_s = self.run.deadline - time.time()

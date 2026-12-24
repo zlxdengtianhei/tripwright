@@ -450,9 +450,9 @@ def test_what_a_deleted_account_used_is_forgotten_and_its_last_answer_is_not_wri
     with ledger.one_ask("usr_ab"):
         ledger.check_and_reserve("usr_ab", 0.5)
     with pytest.raises(ConnectionError), ledger.one_ask("usr_a"):
-        ledger.check_and_reserve("usr_a", 0.5)
+        receipt = ledger.check_and_reserve("usr_a", 0.5)
         ledger.erase("usr_a")
-        ledger.settle("usr_a", 0.5, 0.2)
+        ledger.settle(receipt, 0.2)
         raise ConnectionError
     day = ledger.keys("usr_a")[0].rsplit(":", 1)[1]
     assert [backend.get(f"user:usr_a:{what}:{day}") for what in ("cost", "asks")] == [0, 0]
@@ -522,8 +522,24 @@ def test_receipts_reserve_settle_refund_and_expire_in_the_ledger(tmp_path):
     with pytest.raises(BudgetExceededError) as caught:
         ledger.check_and_reserve("u1", 0.35, run="r1", run_limit_usd=0.4)
     assert caught.value.kind == "run_cost"
+    with pytest.raises(TypeError):
+        ledger.settle(first, 0.1, 0.2)
+    with pytest.raises(TypeError):
+        ledger.refund(first, now=None)
     with backend._lock:
         backend._conn.execute("UPDATE receipts SET at = at - ?", (3 * 86400,))
     ledger.expire()
     assert backend.receipts() == []
     backend.close()
+
+
+def test_a_deleted_account_leaves_no_account_id_in_a_later_receipt(tmp_path):
+    backend = SqliteSpendBackend(tmp_path / "spend.sqlite")
+    ledger = SpendLedger(backend, site_daily_limit_usd=2.0, account_daily_limit_usd=1.0, user_rate_per_minute=100)
+    ledger.erase("usr_gone")
+    receipt = ledger.check_and_reserve("usr_gone", 0.2, run="r1")
+    ledger.settle(receipt, 0.1)
+    assert backend.get(ledger.keys("usr_gone")[1]) == pytest.approx(0.1)
+    backend.close()
+    data = b"".join(path.read_bytes() for path in tmp_path.glob("spend.sqlite*"))
+    assert b"usr_gone" not in data

@@ -187,14 +187,16 @@ class TripPlanner:
 
     # --- judging and saving -------------------------------------------------------------------------------------------------------
 
-    def problems(self, run: Run, trip: Trip, needs: Needs, plan: Plan, *, missing: Sequence[str] | None = None) -> list[Problem]:
+    def problems(self, run: Run, trip: Trip, needs: Needs, plan: Plan) -> list[Problem]:
         """What the program finds, and what the engine says to it: everything the engine writes on the way is rolled back."""
         kept = {day["date"]: days.kept_lines(trip.plan, day) for day in trip.plan["days"]}
+        composed = self._composed(trip, needs, plan)
+        missing = checks.missing_days(composed.days, trip.dates, kept, _free_days_for(trip))
         found = checks.problems(plan, trip.dates, kept, needs, trip.finds, self._spots(trip), self._ticket_at(trip), self._cites(trip),
-                                free=_free_days(trip), missing=missing)
+                                missing=missing)
         try:
             with self.workspace.writing, self.store.preview():
-                self._propose(run, trip, self._composed(trip, needs, plan), [])
+                self._propose(run, trip, composed, [])
         except Refused as refused:
             found.append(Problem("refused", {"why": str(refused)}))
         return found

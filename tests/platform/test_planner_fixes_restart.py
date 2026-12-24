@@ -85,3 +85,16 @@ def test_a_500_counts_as_a_question_but_429_and_503_are_refunded(boot, planning,
         assert ended(who)["state"] == "done"
         receipts = rows(tmp_path / "site", "spend.sqlite", "SELECT count(*) FROM receipts WHERE run <> ''")[0][0]
         assert receipts == 4  # 500 plus the successful request, plan and check; 429 deleted its receipt
+
+
+def test_two_google_error_answers_count_but_charge_nothing_and_stop_with_model_unavailable(boot, planning, chart, tmp_path):  # noqa: F811
+    planning.busy = [500, 500, 0]
+    with boot() as client:
+        who = ready(Traveler(client, "lea"))
+        press(who)
+        result = ended(who)
+        assert (result["state"], result["error"], result["left"]) == ("failed", "model_unavailable", 1)
+        assert len(planning.asked) == 2
+        calls, usd = rows(tmp_path / "site", "spend.sqlite", "SELECT count(*), coalesce(sum(amount),0) FROM receipts WHERE run <> ''")[0]
+        assert calls == 2 and usd == 0
+        assert rows(tmp_path / "site", "spend.sqlite", "SELECT coalesce(sum(amount),0) FROM totals WHERE key LIKE 'site:cost:%'")[0][0] == 0
