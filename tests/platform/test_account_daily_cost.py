@@ -12,6 +12,7 @@ import pytest
 from starlette.testclient import TestClient
 from test_erasure import press as confirm_delete
 from test_guides import MILL, now_in, until
+from plan_fakes import chart, planning  # noqa: F401
 from test_trip_changes import SWIM, answer, ask, claude, sea  # noqa: F401  (claude is a fixture)
 from test_trip_space import ORIGIN, Traveler, boot  # noqa: F401  (boot is a fixture)
 
@@ -130,3 +131,19 @@ def test_an_unlimited_account_ignores_its_share_but_not_the_site_limit(boot, cla
         refused = ask(owner)
         assert (refused.status_code, refused.json()["error"]) == (429, "budget_spent")  # still held by the site limit
         assert "free allowance is used up" in refused.json()["detail"] and len(claude.requests) == 1
+
+
+def test_one_persons_share_used_up_only_delays_their_pages(boot, planning, chart, monkeypatch):  # noqa: F811
+    from test_planner import ready
+    monkeypatch.setattr(guide_worker, "NO_MONEY_S", 900.0)
+    with boot() as site:
+        first, second = [ready(Traveler(site, name)) for name in ("lea", "tom")]
+        ledger = next(counter for counter in site.app.state.erasure.counters if isinstance(counter, SpendLedger))
+        ledger.check_and_reserve(first.user_id, 1.0)
+        assert first.browser.post("/api/v1/trips/sea/guides/text", json={"text": "Morning walk"}).status_code == 201
+        until(lambda: any(page["error"] == "your_day_spent" for page in now_in(first)["pages"]), seconds=8)
+        assert second.browser.post("/api/v1/trips/sea/guides/text", json={"text": "Afternoon walk"}).status_code == 201
+        until(lambda: now_in(second)["pages"] and now_in(second)["pages"][0]["state"] == "done", seconds=8)
+        reader = next(fn.__self__ for fn in site.app.state.guides.on_erase
+                      if isinstance(getattr(fn, "__self__", None), guide_worker.GuideWorker))
+        assert reader._pause_until == 0.0
