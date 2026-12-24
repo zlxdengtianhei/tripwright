@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tripwright.guidance import GuidanceRouter, load_pack
+from tripwright.platform.allowance import Allowance, FreeUse
 from tripwright.platform.auth import OAuthConfig, SQLiteIdentityStore, UnifiedAuthService
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import open_copy_bridge_store
@@ -35,6 +36,9 @@ from tripwright.platform.model_router import (
 from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider, OAuthProvider, is_loopback_origin
 from tripwright.platform.oauth_grants import OAuthGrantStore
 from tripwright.platform.oauth_login import OAuthLoginService
+from tripwright.platform.planner.places import PlaceBook, PlaceFinder
+from tripwright.platform.planner.planner import TripPlanner
+from tripwright.platform.planner.store import RunStore
 from tripwright.platform.server_log import write_kinds_and_places_only
 from tripwright.platform.site_gate import SitePasscodeGateMiddleware, read_site_passcode
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
@@ -46,8 +50,9 @@ from tripwright.platform.valkey_limiter import create_rate_limiter
 from tripwright.platform.wechat import WeChatMiniProgram
 from tripwright.platform.workspace_preview import load_workspace_preview
 from tripwright.ports.storage import open_store
+from tripwright.providers.photon import PhotonProvider
 from tripwright.remote.config import RemoteConfig
-from tripwright.remote.tenants import served_router
+from tripwright.remote.tenants import provider_mode, served_router
 
 
 def read_secret_env(name: str) -> str | None:
@@ -102,6 +107,13 @@ def read_identity_providers() -> list[OAuthProvider]:
     return [provider(*pair) for provider, pair in pairs if pair]
 
 
+def _count(name: str, default: int) -> int:
+    value = os.getenv(f"TRIPWRIGHT_{name}", "").strip() or str(default)
+    if not value.isdecimal() or int(value) < 1:
+        raise ValueError(f"TRIPWRIGHT_{name}: write a whole number above 0")
+    return int(value)
+
+
 def read_mailer() -> tuple[SmtpMailer, EmailLimits] | None:
     """What sends the codes for signing in by email, and how many. Without TRIPWRIGHT_SMTP_HOST the site offers no such sign-in."""
     host = read_secret_env("TRIPWRIGHT_SMTP_HOST")
@@ -110,27 +122,31 @@ def read_mailer() -> tuple[SmtpMailer, EmailLimits] | None:
     given = {name: read_secret_env(f"TRIPWRIGHT_{name}") for name in ("SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM")}
     if missing := [f"TRIPWRIGHT_{name}" for name, value in given.items() if not value]:
         raise ValueError(f"TRIPWRIGHT_SMTP_HOST is set, so also set {', '.join(missing)} (or name a file: append _FILE)")
-
-    def number(name: str, default: int) -> int:
-        value = os.getenv(f"TRIPWRIGHT_{name}", "").strip() or str(default)
-        if not value.isdecimal() or int(value) < 1:
-            raise ValueError(f"TRIPWRIGHT_{name}: write a whole number above 0")
-        return int(value)
-
-    mailer = SmtpMailer(host, number("SMTP_PORT", 587), given["SMTP_USERNAME"], given["SMTP_PASSWORD"], given["EMAIL_FROM"])
-    return mailer, EmailLimits(address_hour=number("EMAIL_ADDRESS_HOUR", EmailLimits.address_hour),
-                          network_hour=number("EMAIL_NETWORK_HOUR", EmailLimits.network_hour), site_day=number("EMAIL_SITE_DAY", EmailLimits.site_day))
+    mailer = SmtpMailer(host, _count("SMTP_PORT", 587), given["SMTP_USERNAME"], given["SMTP_PASSWORD"], given["EMAIL_FROM"])
+    return mailer, EmailLimits(address_hour=_count("EMAIL_ADDRESS_HOUR", EmailLimits.address_hour),
+                          network_hour=_count("EMAIL_NETWORK_HOUR", EmailLimits.network_hour), site_day=_count("EMAIL_SITE_DAY", EmailLimits.site_day))
 
 
-def read_app_accounts() -> frozenset[str] | None:
-    """Who may connect an AI app. Not set: every account. Set and empty: nobody, so an emptied line never opens the door."""
-    listed = os.getenv("TRIPWRIGHT_AI_APP_ACCOUNTS")
+def _accounts(name: str) -> frozenset[str] | None:
+    listed = os.getenv(f"TRIPWRIGHT_{name}")
     if listed is None:
         return None
     accounts = frozenset(re.split(r"[\s,]+", listed.strip())) - {""}
     if not all(re.fullmatch(r"[a-z_]+:\S+", one) for one in accounts):  # which one is not said: this line goes to the log
-        raise ValueError("TRIPWRIGHT_AI_APP_ACCOUNTS: write each account as provider:id, for example github:1234567")
+        raise ValueError(f"TRIPWRIGHT_{name}: write each account as provider:id, for example github:1234567")
     return accounts
+
+
+def read_app_accounts() -> frozenset[str] | None:
+    """Who may connect an AI app. Not set: every account. Set and empty: nobody, so an emptied line never opens the door."""
+    return _accounts("AI_APP_ACCOUNTS")
+
+
+def read_free_use() -> FreeUse:
+    """What the site does for free for one account, one browser and one network, and which accounts it does not limit."""
+    return FreeUse(plans=_count("FREE_PLANS", FreeUse.plans), changes=_count("FREE_CHANGES", FreeUse.changes),
+                   browser=_count("FREE_PLANS_BROWSER", FreeUse.browser), network=_count("FREE_PLANS_NETWORK", FreeUse.network),
+                   unlimited=_accounts("UNLIMITED_ACCOUNTS") or frozenset())
 
 
 def read_guide_limits() -> Limits:
@@ -182,7 +198,7 @@ def build_staging_app_from_env():
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
     vertex = read_secret_env("TRIPWRIGHT_VERTEX_API_KEY") if unified_workspace else None
-    models = guide_models = spend = None
+    models = guide_models = plan_models = spend = None
     daily_usd = float(os.getenv("TRIPWRIGHT_MODEL_DAILY_USD") or 2)
     daily_asks = int(os.getenv("TRIPWRIGHT_MODEL_DAILY_ASKS") or 15)
     providers = read_identity_providers()
@@ -222,6 +238,8 @@ def build_staging_app_from_env():
                     models = ModelRouter({"gcp_vertex": VertexAIProvider(vertex, access_token="")}, ledger=spend)
                 if vertex and os.getenv("TRIPWRIGHT_GUIDES", "1") != "0":
                     guide_models = ModelRouter({"gcp_vertex": VertexAIProvider(vertex, access_token="")}, ledger=spend)
+                if vertex and os.getenv("TRIPWRIGHT_PLANNER", "1") != "0":
+                    plan_models = ModelRouter({"gcp_vertex": VertexAIProvider(vertex, access_token="")}, ledger=spend)
         except Exception:
             raise RuntimeError("Cloud storage initialization failed") from None
 
@@ -238,6 +256,7 @@ def build_staging_app_from_env():
         oauth_login = None
         usage = None
         guides = None
+        planner = place_finder = None
         if unified_workspace:
             trip_index = CloudTripIndex(directory / "trips_index.sqlite")
             initializing.callback(trip_index.close)
@@ -245,6 +264,12 @@ def build_staging_app_from_env():
             guide_store = GuideStore(directory)
             initializing.callback(guide_store.close)
             guides = Guides(guide_store, trip_ws, read_guide_limits())
+            runs, places = RunStore(directory), PlaceBook(directory)
+            initializing.callback(runs.close)
+            initializing.callback(places.close)
+            planner = TripPlanner(trip_ws, guides, Allowance(store, auth, read_free_use()), runs, places)
+            place_finder = PlaceFinder(places, trip_ws.service.jobs.submit, trip_ws.service.query_router.geocode,
+                                       PhotonProvider(timeout=10) if provider_mode() == "live" else None)
             usage = UsageLog(directory / "usage.sqlite")
             initializing.callback(usage.close)
             by_email = None
@@ -288,6 +313,9 @@ def build_staging_app_from_env():
             spend=spend,
             guides=guides,
             guide_models=guide_models,
+            planner=planner,
+            plan_models=plan_models,
+            place_finder=place_finder,
         )
         https = origin.lower().startswith("https://")
         if passcode is None:

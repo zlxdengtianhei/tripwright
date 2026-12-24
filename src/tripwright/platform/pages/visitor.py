@@ -74,9 +74,9 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
 
 
 def render_privacy(frame: Frame, *, contact_email: str | None = None, asks: str | None = None, guides: bool = False,
-                   mail_server: str | None = None) -> str:
-    """``asks``: the vendor whose model answers sentences on a trip page. ``guides``: guides can be uploaded here. ``mail_server``:
-    who carries the codes for signing in by email."""
+                   plans: bool = False, mail_server: str | None = None) -> str:
+    """``asks``: the vendor whose model answers sentences on a trip page. ``guides``: guides can be uploaded here. ``plans``: the
+    site plans whole trips. ``mail_server``: who carries the codes for signing in by email."""
     say = frame.say
     contact = (say("privacy.contact.email", email=escape(contact_email)) if contact_email
                else say("privacy.contact.issue", url=ISSUES_URL))
@@ -87,10 +87,12 @@ def render_privacy(frame: Frame, *, contact_email: str | None = None, asks: str 
         notes["model"] = f'{say("privacy.model.note", company=COMPANIES[asks])}{say(f"privacy.kept.{asks}")}'
     if guides:
         notes["guides"] = f'{say("privacy.guides.note")}{say("privacy.kept.vertex")}'
+    if plans:
+        notes["plans"] = f'{say("privacy.plans.note")}{say("privacy.kept.vertex")}{say("privacy.plans.places")}</p><p>{say("privacy.plans.count")}'
     parts = "".join(
         f'<section class="part" id="{part}"><h2>{say(f"privacy.{part}")}</h2><p>{notes.get(part) or say(f"privacy.{part}.note")}</p>'
         + (f"<p>{contact}</p>" if part == "delete" else "") + "</section>"
-        for part in ("account", "trips", *(part for part in ("model", "guides") if part in notes), "ai", "chat", "lookup", "count", "log", "backup", "delete")
+        for part in ("account", "trips", *(part for part in ("model", "guides", "plans") if part in notes), "ai", "chat", "lookup", "count", "log", "backup", "delete")
     )
     return document(frame, f'{say("privacy.title")} · TripWright',
                     f'<h1>{say("privacy.title")}</h1><p class="lede">{say("privacy.lede")}</p>{parts}', current="/privacy", narrow=True)

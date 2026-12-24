@@ -789,6 +789,11 @@ class ModelRouter:
         """The vendor that is asked first, and so the one that reads what a traveler writes."""
         return self.providers[self._candidates("fast")[0]].vendor
 
+    def price(self, tier: Tier, input_tokens: int, output_tokens: int) -> float:
+        """What a request of this size costs in US dollars at the vendor that is asked first."""
+        name = self._candidates(tier)[0]
+        return cost_for(self._model_for(name, tier, input_tokens, self.providers[name]), input_tokens, output_tokens, self.pricing)
+
     def register_provider(self, name: str, provider: ModelProvider, *, first: bool = False) -> None:
         self.providers[name] = provider
         if name in self.provider_order:

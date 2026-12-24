@@ -40,6 +40,7 @@ class Guides:
     def __init__(self, store: GuideStore, workspace: CloudTripWorkspace, limits: Limits = Limits()) -> None:
         self.store, self.workspace, self.limits = store, workspace, limits
         self.on_erase: list[Callable[[str], None]] = []  # called with the ledger before its files go
+        self.on_read: list[Callable[[str, list[dict[str, str]]], None]] = []  # called with the ledger and the finds of a page
 
     # --- whose it is ------------------------------------------------------------------------------------------------------
 
@@ -183,7 +184,10 @@ class Guides:
             if not now.kept:
                 self._write(now)
             if finds is not None:
-                self.store.end_page(now, finds=reading.kept_finds(finds, now.text or ""))
+                kept = reading.kept_finds(finds, now.text or "")
+                self.store.end_page(now, finds=kept)
+                for tell in self.on_read:
+                    tell(page.ledger, kept)
 
     def _write(self, page: Page) -> None:
         """Into the ledger, then a note that it is there: stopped between the two, the next start writes it again."""
@@ -195,6 +199,11 @@ class Guides:
         self.store.change_page(page, kept=True)
 
     # --- for the program that plans the trip --------------------------------------------------------------------------------
+
+    def unread(self, ledger: str) -> int:
+        """How many files and pages are still being read. Those that wait for the money of the next day do not count."""
+        files = sum(file.state == "unpacking" for file in self.store.files(ledger))
+        return files + sum(page.state in ("waiting", "reading") and page.error != "budget_spent" for page in self.store.pages(ledger))
 
     def lookup(self, user_id: str, trip_id: str, text: str = "", *, limit: int | None = None, language: str = "zh") -> list[dict[str, str]]:
         """What the guides of a trip say about ``text``, the best match first; without ``text`` everything, in the order of
@@ -254,6 +263,12 @@ def _shown_file(file: File, pages: list[Page]) -> dict[str, Any]:
 _PARTS = re.compile(r"[぀-ヿ㐀-鿿가-힯][぀-ヿ㐀-鿿가-힯 ]{2,}|[^\W\d_぀-鿿가-힯][^぀-鿿가-힯,;，；、()（）【】|/·]{4,}")
 
 
+def spellings(find: dict[str, str]) -> list[str]:
+    """The names a find goes by, as ``reading.bare`` writes them. A tip is about no place."""
+    names = [] if find["kind"] == "tip" else [reading.bare(name) for name in {find["name"], *_PARTS.findall(find["name"])}]
+    return [name for name in names if len(name) > 1]
+
+
 def uses(plan: dict[str, Any]) -> Callable[[str, dict[str, str]], list[dict[str, Any]]]:
     """Tells for a find the stops that use it: those that name its id, and those that name the same place. An AI app never
     sees the ids, so a plan made there is recognized by the names."""
@@ -271,7 +286,7 @@ def uses(plan: dict[str, Any]) -> Callable[[str, dict[str, str]], list[dict[str,
                                   set(block.get("evidence_ids") or []) | set((block.get("source") or "").split())))
 
     def used(find_id: str, find: dict[str, str]) -> list[dict[str, Any]]:
-        names = [] if find["kind"] == "tip" else [reading.bare(name) for name in {find["name"], *_PARTS.findall(find["name"])}]
-        return [stop for stop, words, cited in stops if find_id in cited or any(len(name) > 1 and name in words for name in names)]
+        names = spellings(find)
+        return [stop for stop, words, cited in stops if find_id in cited or any(name in words for name in names)]
 
     return used

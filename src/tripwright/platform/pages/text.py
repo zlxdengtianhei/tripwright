@@ -4,7 +4,7 @@ Sentences may hold inline markup. Values passed to ``say`` are escaped, so a tri
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date
 from html import escape
 
@@ -35,13 +35,13 @@ TEXT: dict[str, tuple[str, str]] = {
         "用 Google 登录时，我们只向 Google 要那个账号的编号，存的也只有它，拿不到你的名字和邮箱。用 GitHub 登录时，我们存那个账号的编号和显示名。"
         "我们拿不到你的密码，也不保存 GitHub 或 Google 发来的令牌。"
         "从 Telegram 打开时，我们存你的 Telegram 编号和显示名，不存用户名、头像和聊天。"
-        "你发给机器人的话，看完就回，不保存。从微信小程序打开时，我们只存微信给这个小程序的你的编号，拿不到昵称和手机号。Cookie 只用来保持登录、完成登录和记住你选的语言。",
+        "你发给机器人的话，看完就回，不保存。从微信小程序打开时，我们只存微信给这个小程序的你的编号，拿不到昵称和手机号。Cookie 用来保持登录、完成登录和记住你选的语言。",
         "When you sign in with Google, we ask Google only for that account's id and store only that; we do not get your name or "
         "email address. When you sign in with GitHub, we store that account's id and display name. We never see your password and "
         "do not keep the tokens GitHub or Google send. When you open the site "
         "from Telegram, we store your Telegram id and display name, not your username, photo or chats. Messages to the bot are "
         "answered and not kept. From the WeChat mini program we store only the id WeChat gives it for you; it tells us no name or "
-        "phone number. Cookies only keep you "
+        "phone number. Cookies keep you "
         "signed in, complete a sign-in, and remember your language."),
     "privacy.account.email": (
         "用邮箱登录时，我们存这个邮箱地址，只用来认出你的账号和发验证码。邮件经 {mail_server} 发出，它会看到这个地址和那封邮件。"
@@ -93,6 +93,26 @@ TEXT: dict[str, tuple[str, str]] = {
         "copy of each picture and the copied words stay until you delete that page, the trip or your account; the place and time a phone writes "
         "into a photo are not kept. The smaller copies are not in the backups. After you delete a single page, what an AI app looked up from it "
         "before stays in the records of the trip and goes with the trip. "),
+    "privacy.plans": ("让网站排好整趟行程", "Having the site plan a whole trip"),
+    "privacy.plans.note": (
+        "你点“排行程”时，我们把这趟行程的名称、日期和地区、你提过的要求、已有的安排，和从你传的攻略里认出的地点与原句，发给 Google 的 Gemini；"
+        "同行的人不止一位时，还有他们的名字。你的账号不发。程序会找像密码、卡号、证件号、门禁码和订单号的文字，有的那一条不发；它认不全，常见的写法也可能漏掉。",
+        "When you have the site plan a trip, we send its name, dates and areas, what you asked for, what is already planned, and the places and "
+        "sentences found in the guides you uploaded to Google’s Gemini; with more than one traveler, also their names. Your account is not sent. "
+        "The site looks for text that resembles a password, a card, ID or booking number or a door code, and leaves out the entry that holds it. "
+        "It cannot recognize every one, and can miss common forms. "),
+    "privacy.plans.places": (
+        "攻略和安排里的地名和城市会发给 komoot 的 Photon 和 OpenStreetMap 查位置，不带是谁查的。查到的地名、城市和坐标存下来给所有行程共用，不记是谁的，删行程时不删。",
+        " To find places on the map, we send their names and cities to komoot’s Photon and to OpenStreetMap, without saying who asks. The name, "
+        "the city and the position are kept and used for every trip. They do not say whose they were, and stay when a trip is deleted."),
+    "privacy.plans.count": (
+        "免费的次数按登录方式数：我们记每种登录方式用掉了几次，存的是打乱后的值。删掉账号以后再留 30 天，免得删号重来又从头算。"
+        "为了挡住反复注册，还数同一个浏览器 30 天里、同一个网络一天里排了几趟：浏览器靠一个 30 天的 Cookie 认，里面只有一个随机数；"
+        "这两样存的也是打乱后的值，到期就删。",
+        "Free use is counted by how you sign in: for each way to sign in we store how often it was used, under a scrambled form of it. After you "
+        "delete your account this stays for 30 days, so that deleting it does not start the count again. To stop repeated sign-ups we also count "
+        "the plans made from one browser in 30 days and from one network in a day. A cookie that holds only a random number tells the browser for "
+        "30 days. These two are stored in a scrambled form as well, and deleted when their time is over."),
     "privacy.kept.anthropic": (
         "Anthropic 说明，它在 30 天内自动删掉收到的内容和回答；被它的安全系统判为违反使用政策的，内容最长留 2 年，判定的分数最长留 7 年；为执行这项政策或法律要求的，可能更久。<a href=\"https://privacy.claude.com/zh-CN/articles/7996866\">它的说明</a>",
         "Anthropic states that it deletes what it receives and its answers within 30 days. What its safety "
@@ -509,6 +529,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "delete.account.kept": (
         "旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
         "Older backups keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
+    "delete.account.counted": (
+        "用掉的免费次数再留 30 天，存的是打乱后的登录编号，免得删号重来又从头算。",
+        " How much of the free use you had is kept for 30 more days, under a scrambled form of your sign-in, so that deleting the account "
+        "does not start the count again."),
     "delete.account.words": ("删掉我的账号", "delete my account"),
     "delete.account.type": ("要删，就在这里输入“{words}”", "To delete it, type “{words}” here"),
     "delete.account.no": ("不删，回到账号页", "Keep my account"),
@@ -711,6 +735,42 @@ TEXT: dict[str, tuple[str, str]] = {
     "guide.error.privacy_blocked": ("里面像是有密码、卡号或证件号，没有保存。去掉再存。",
                                     "It seems to hold a password, a card number or an ID number, so it was not saved. Remove it and save again."),
     "guide.error.not_found": ("找不到了，可能已经删掉。", "It is no longer here; it may have been deleted."),
+    # Planning a whole trip, by the code in ``error``. The second form is for someone who cannot connect an AI app.
+    "plan.error.no_plans_left": (
+        "免费帮你排的那一趟已经用掉了。行程都还在，自己动手改不限次数；也可以接到自己的 Claude 或 ChatGPT 里接着排。",
+        "Your free plan has been used. Your trips are all here, and you can edit them yourself as often as you like. You can also go on in your "
+        "own Claude or ChatGPT."),
+    "plan.error.no_plans_left.alone": (
+        "免费帮你排的那一趟已经用掉了。行程都还在，自己动手改不限次数。",
+        "Your free plan has been used. Your trips are all here, and you can edit them yourself as often as you like."),
+    "plan.error.already_planning": ("你的另一趟行程正在排。等它排完或停下，再排这一趟。", "Another of your trips is being planned. Wait until it is done, or stop it, then plan this one."),
+    "plan.error.browser_full": (
+        "这个浏览器最近 30 天里已经免费排了 {n} 趟，这次没有排。行程还在，可以自己动手改。",
+        "The site has planned {n} trips from this browser for free within 30 days, so this one was not planned. The trip is here, and you can edit it yourself."),
+    "plan.error.network_full": (
+        "你现在用的网络一天里已经免费排了 {n} 趟，这次没有排。请明天再试。行程还在，可以自己动手改。",
+        "The site has planned {n} trips from your network for free within a day, so this one was not planned. Please try again tomorrow. The trip is "
+        "here, and you can edit it yourself."),
+    "plan.error.empty_plan": ("这趟行程还没有日期，没法排。", "This trip has no days yet, so it cannot be planned."),
+    "plan.error.budget_spent": (
+        "网站今天能花的钱用完了，没有排完，也没有算你一次。明天（UTC 零点以后）再试。",
+        "The site has spent its money for today, so the plan was not finished. It does not count as your free one. Try again after midnight UTC."),
+    "plan.error.your_day_spent": (
+        "你今天在这里能用的份额用完了，没有排完，也没有算你一次。明天（UTC 零点以后）再试。",
+        "You have used your share for today, so the plan was not finished. It does not count as your free one. Try again after midnight UTC."),
+    "plan.error.too_large": (
+        "这趟太大，在一趟的上限里没排完，也没有算你一次。删掉用不上的攻略，或分成两趟再试。",
+        "This trip is too large to finish within the limit for one plan. It does not count as your free one. Remove guides you do not need, or split the trip in two."),
+    "plan.error.took_too_long": ("排了 5 分钟还没排完，先停下了，没有算你一次。请再试一次。", "The plan was not finished after 5 minutes, so it was stopped. It does not count as your free one. Please try again."),
+    "plan.error.model_unavailable": ("模型这会儿没有给出能用的回答，没有排成，也没有算你一次。请稍后再试。", "The model did not give a usable answer just now, so there is no plan. It does not count as your free one. Please try again later."),
+    "plan.error.refused": (
+        "试了几次，排出来的都和行程里定下的内容对不上，所以没有存，也没有算你一次。看看要求里有没有互相矛盾的。",
+        "Each plan broke something settled in the trip, so none was saved. It does not count as your free one. Check whether some of your requests contradict each other."),
+    "plan.error.expired": ("网站停过一阵，这次没有排完，没有算你一次。请再试一次。", "The site was interrupted and this plan was not finished. It does not count as your free one. Please try again."),
+    "plan.error.other": ("没有排成，是我们这边出了错，没有算你一次。请再试一次。", "There is no plan. Something went wrong on our side, and it does not count as your free one. Please try again."),
+    "change.error.no_changes_left": (
+        "免费的调整次数用完了，行程没有变。行程都还在，用“自己动手改”不限次数。",
+        "You have used your free changes; the trip is unchanged. Your trips are all here, and “Edit it yourself” has no limit."),
     "change.error.invalid_sentence": ("请写一句话，最多 600 字。", "Please write a sentence of at most 600 characters."),
     "change.error.budget_spent": ("今天的免费额度用完了，行程没有变。明天（UTC 零点以后）再来。", "Today’s free allowance is used up; the trip is unchanged. It starts again at midnight UTC."),
     "change.error.ask_limit": ("你今天在这里能用的次数用完了，行程没有变。明天（UTC 零点以后）再来。", "You have used today’s number of sentences here; the trip is unchanged. It starts again at midnight UTC."),
@@ -830,6 +890,11 @@ def date_span(start: str, end: str, lang: str) -> str:
 def guide_error(lang: str, code: str) -> str:
     """What happened to an uploaded guide, or to one page of it, and what to do now."""
     return TEXT.get(f"guide.error.{code}", ("", ""))[LANGUAGES.index(lang)]
+
+
+def plan_error(lang: str, code: str, facts: Mapping[str, object], *, apps: bool = False) -> str:
+    """Why a trip was not planned, as plain text; empty for a code that is not about planning."""
+    return speaker(lang, apps=apps)(f"plan.error.{code}", **facts) if f"plan.error.{code}" in TEXT else ""
 
 
 def refusal(code: str, facts: dict, lang: str) -> str:

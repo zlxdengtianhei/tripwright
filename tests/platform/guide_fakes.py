@@ -76,10 +76,9 @@ class Gemini:
         return "\n".join(lines).strip("\n")
 
 
-@pytest.fixture
-def gemini(monkeypatch):
+def install(monkeypatch, fake: Gemini) -> Gemini:
     """The site with a key for Gemini. Other requests to a model go where they went before."""
-    fake, before = Gemini(), routing.httpx.AsyncClient
+    before = routing.httpx.AsyncClient
 
     async def answer(request: httpx.Request) -> httpx.Response:
         if request.url.host == "aiplatform.googleapis.com":
@@ -93,3 +92,8 @@ def gemini(monkeypatch):
         monkeypatch.setattr(worker, name, seconds)
     monkeypatch.setitem(routing.ModelRouter.__init__.__kwdefaults__, "circuit_breaker_seconds", 0.1)
     return fake
+
+
+@pytest.fixture
+def gemini(monkeypatch):
+    return install(monkeypatch, Gemini())

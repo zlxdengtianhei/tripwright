@@ -53,6 +53,7 @@ The body is `{"error": code, "detail": message}`; `detail` can be shown as it is
 | 422 | `refused`, `too_long`, `unreadable` | against what is settled; too long for the model; characters that cannot be stored |
 | 422 | `privacy_blocked` | looks like a password, a card or an ID number, which a trip does not take |
 | 422 | `kept_from_model` | looks like a password, a door code, or a booking, card or ID number: it is not sent to the model |
+| 409 | `no_changes_left` | the free changes of this account are used, on a site that also [plans trips](WEBSITE_PLANS.md); it is said before the model is asked |
 | 429 | `budget_spent`, `ask_limit`, `too_fast` | the site's money for the day, this person's sentences for the day, or too many in a minute |
 | 503 | `model_unavailable` | no usable answer, or a site without a model key |
 

@@ -41,6 +41,7 @@ class Erasure:
         self.auth, self.workspace, self.bridge = auth, workspace, bridge
         self.counters = [counter for counter in (usage, spend) if counter is not None]
         self.on_trip_gone: list[Callable[[str], None]] = []  # called with the ledger key, for what is kept in memory or in files
+        self.on_leaving: list[Callable[[str], None]] = []  # called with the account while its sign-ins are still known
         self.on_expire: list[Callable[[], None]] = [workspace.index.expire, *(counter.expire for counter in self.counters)]
         self._one_at_a_time = threading.Lock()
 
@@ -52,6 +53,8 @@ class Erasure:
         return self._try(lambda: all(trip.ledger_key != record.ledger_key for trip in self.workspace.index.erased())) is True
 
     def account(self, user_id: str) -> bool:
+        for prepare in self.on_leaving:
+            prepare(user_id)
         gone = set(self.auth.erase_account(user_id))
         self.finish()
         return self._try(lambda: gone.isdisjoint(self.auth.erased_accounts())

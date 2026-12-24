@@ -33,6 +33,8 @@ NOBODYS = {
     "oauth_clients": "an app's own registration", "oauth_approved_clients": "ids of apps",
     "revoked_sessions": "random numbers of ended sessions", "oauth_connections": "an app's name under a random number",
     "email_codes": "digests of a mailbox and a network under a key that is not in the database, for a day",
+    "allowance": "digests of a sign-in, a browser and a network under such a key: how much they had for free, for thirty days",
+    "places": "names of places and cities with their position on the map, for every trip",
 }
 
 
@@ -72,6 +74,12 @@ def fill(directory: Path, ledger: str, text: str) -> None:
             if columns == ["id", "owner", "payload"] and not db.execute(f'SELECT 1 FROM "{name}" WHERE owner = ?', (ledger,)).fetchone():
                 db.execute(f'INSERT INTO "{name}" VALUES (?, ?, ?)', ("X-1", ledger, json.dumps(
                     {"id": "X-1", "text": text, "state": "done", "status": "done", "job_id": "J-1", "kind": "note", "created_at": ""})))
+    db.close()
+    if ledger.endswith(":first-trip"):
+        return
+    with sqlite3.connect(directory / "plans.sqlite") as db:  # the site plans only a trip that is there; this one got as far as a draft
+        db.execute("INSERT INTO runs VALUES (?, ?, 'en', '', '', 'stopped', 'check', '', 2, 0.1, 9, ?, ?, ?)",
+                   (f"X-{ledger}", ledger, json.dumps({"plan": text}), time.time(), time.time()))
     db.close()
 
 
@@ -438,7 +446,8 @@ def test_a_deleted_account_is_in_no_table_and_no_file_with_everything_joined_int
 
     traces = (SAID, nora.user_id, joined, str(nora.account), str(number), "Violetta", "wilhelmina")
     before = holding(directory, *traces)
-    assert {path.name for path in directory.glob("*.sqlite")} == before & {path.name for path in directory.iterdir()}
+    nobodys = {path for path in {path for path, _ in tables(directory)} if {name for file, name in tables(directory) if file == path} <= NOBODYS.keys()}
+    assert {path.name for path in directory.glob("*.sqlite")} - nobodys == before & {path.name for path in directory.iterdir()}
     unreached = {table for _, table in tables(directory)} - before - NOBODYS.keys() - {"auth_erased_users", "erased_trips"}
     assert not unreached, f"no row of the account in {unreached}: fill it here, or say in NOBODYS why it names nobody"
     kept = rows_of(directory, omar.user_id, OTHERS)

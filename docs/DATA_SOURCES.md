@@ -158,6 +158,8 @@ TripWright 服务本身只存计划、给链接、记下 AI 应用查到的价�
 
 **地名：** Nominatim 使用 OpenStreetMap 数据，保留 © OpenStreetMap contributors 与 [ODbL 署名](https://www.openstreetmap.org/copyright)。公共接口要求识别用的 User-Agent、缓存与不超过每秒一次请求；本实现单实例串行并至少间隔一秒。多实例部署还需控制合计用量。详见 [Nominatim 使用政策](https://operations.osmfoundation.org/policies/nominatim/)。它用于地名解析，不是自动补全或批量抓取入口。`query(kind="weather")` 与 `query(kind="opening")` 传地名时先匹配本行程已存地点（编号、原名、别名及唯一短写，不撞行程地区名）；未命中或该地点尚无坐标时再经此处解析，当前行程有坐标时自动带 `viewbox` 偏向行程所在区域（不设 `bounded=1`）并按规范化地名与 `viewbox` 缓存；去重只合并同一个 OSM 对象（`osm_type` 与 `osm_id` 都相同；不带 OSM 号的替身只在坐标完全相同时合并），不按距离或行政层级猜测合并；若解析结果距本行程最近地点超过 300 公里，不当作确定结果，并在返回里标明所用地点、距离与候选坐标。
 
+**网站排行程时的地名：** 托管站[替人排整趟行程](WEBSITE_PLANS.md)时，先问 komoot 的公共 [Photon](https://photon.komoot.io)（同样是 OpenStreetMap 数据，要求合理使用、用量大会被限速），没有才问 Nominatim；全站合计每秒最多一次，带可识别的 User-Agent，查到的存下来各趟共用。自己装的服务不用它。
+
 **地名别名表：** `src/tripwright/place_aliases.yaml` 由 [GeoNames](https://www.geonames.org/) 的 cities500 数据生成，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用；数据下载自 <https://download.geonames.org/export/dump/cities500.zip>，生成脚本是 `scripts/build_place_aliases.py`。改动：只保留全球人口 10 万以上、以及生成时指定地区（默认 `AT`）500 人以上且带中文别名的地点；每种拼法最多保留 8 条；去掉地区前缀与行政后缀、德文名的修饰语；剔除示例行程自己的地名（`example_trip.reserved_names()`）。生成结果随代码签入，运行时不联网、不建表。许可证全文见 <https://creativecommons.org/licenses/by/4.0/legalcode>。
 
 **城市坐标表：** `src/tripwright/render/city_coords.tsv` 由 [OpenTravelData](https://github.com/opentraveldata/opentraveldata) 的 `opentraveldata/optd_por_public.csv` 按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用，生成脚本是 `scripts/build_city_coords.py`，数据 2026-12-12 下载。改动：只取机票地名表里的城市代码各自的城市点（location type C、现行代码），经纬度保留 3 位小数。用途只有一处：途中过夜那一晚的 trivago 调用填上城市中心。生成结果随代码签入，运行时不联网。

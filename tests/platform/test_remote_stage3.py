@@ -254,7 +254,7 @@ def test_admin_health_and_idempotent_seed(client, isolated):
     health = client.get("/admin/health", headers=_bearer(token))
     assert health.status_code == 200 and token not in health.text and str(isolated) not in health.text
     payload = health.json()
-    assert payload["database"]["backend"] == "sqlite" and len(payload["database"]["table_rows"]) == 23
+    assert payload["database"]["backend"] == "sqlite" and len(payload["database"]["table_rows"]) == 24
     assert payload["rate_limiter"]["backend"] == "memory"
     assert payload["metrics"]["hosted_pages_active"] == 4 and payload["metrics"]["pending_bridge_imports"] == 1
 

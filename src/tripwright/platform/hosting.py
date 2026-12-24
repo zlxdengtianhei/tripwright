@@ -44,6 +44,10 @@ from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_lin
 from tripwright.platform.mini_apps import build_mini_app_routes
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter, SpendLedger
 from tripwright.platform.oauth_server import build_oauth_server_routes
+from tripwright.platform.planner.places import PlaceFinder
+from tripwright.platform.planner.planner import TripPlanner
+from tripwright.platform.planner.routes import PlanRequests, build_plan_routes
+from tripwright.platform.planner.worker import PlanWorker
 from tripwright.platform.quota import Quota, caller_address
 from tripwright.platform.telegram import WEB_CLIENT, TelegramBot
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, RateLimiterPort
@@ -643,6 +647,7 @@ def build_cloud_routes(
     usage: UsageLog | None = None,
     erasure: Erasure | None = None,
     guides: Guides | None = None,
+    planner: TripPlanner | None = None,
 ) -> list[Route]:
     """Build the cloud web and API routes. The app factory adds the managed MCP transport."""
     cfg = config or CloudHostingConfig()
@@ -791,7 +796,8 @@ def build_cloud_routes(
 
     async def privacy(request):
         return about(request, pages.render_privacy, contact_email=cfg.contact_email, asks=model_router.vendor if asks_model else None,
-                     guides=guides is not None, mail_server=oauth_login.by_email.mailer.host if oauth_login and oauth_login.by_email else None)
+                     guides=guides is not None, plans=planner is not None,
+                     mail_server=oauth_login.by_email.mailer.host if oauth_login and oauth_login.by_email else None)
 
     async def shell(request):
         """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to
@@ -1250,7 +1256,8 @@ def build_cloud_routes(
         from tripwright.platform.trip_changes import TripChanges
         from tripwright.platform.trip_workspace import WorkspaceError
 
-        changes = TripChanges(trip_workspace, model_router) if asks_model else None
+        changes = TripChanges(trip_workspace, model_router, planner.allowance if planner else None) if asks_model else None
+        plans = PlanRequests(planner, may_connect, secure=oauth_login.secure_cookies) if planner is not None and oauth_login is not None else None
         if erasure is not None and changes is not None:
             erasure.on_trip_gone.append(changes.drop)
             erasure.on_expire.append(changes.expire)
@@ -1295,7 +1302,12 @@ def build_cloud_routes(
                 )
             except (AuthError, WorkspaceError) as exc:
                 return not_saved(request, exc)
-            return JSONResponse(detail, status_code=201, headers=private_headers())
+            if plans is None or body.get("plan") is not True:
+                return JSONResponse(detail, status_code=201, headers=private_headers())
+            planning, remember = await plans.start_new(request, claims.user_id, detail["trip_id"])
+            response = JSONResponse({**detail, "planning": planning}, status_code=201, headers=private_headers())
+            remember(response)
+            return response
 
         async def api_get_trip(request: Request) -> Response:
             claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
@@ -1396,7 +1408,11 @@ def build_cloud_routes(
             except WorkspaceError as exc:
                 trips = await run_in_threadpool(trip_workspace.list_trips, user.user_id)
                 return private_page(dashboard(request, user, trips, error=exc.code, values=fields), exc.status_code)
-            return RedirectResponse(f"/trips/{detail['trip_id']}", status_code=303, headers=private_headers())
+            response = RedirectResponse(f"/trips/{detail['trip_id']}", status_code=303, headers=private_headers())
+            if plans is not None and fields.get("plan") == "true":
+                _, remember = await plans.start_new(request, user.user_id, detail["trip_id"])
+                remember(response)
+            return response
 
         async def web_trip_detail(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
@@ -1491,7 +1507,8 @@ def build_cloud_routes(
                 return private_page(pages.render_delete_account(
                     view, account=user.user_id, trips=[trip["title"] for trip in trip_workspace.list_trips(user.user_id)],
                     ways=[identity.provider for identity in auth_service.list_identities(user.user_id)],
-                    apps=[app.name for app in auth_service.connected_apps(user.user_id)], problem=problem), 409 if problem else 200)
+                    apps=[app.name for app in auth_service.connected_apps(user.user_id)], problem=problem,
+                    counted=planner is not None), 409 if problem else 200)
             gone = erasure.account(user.user_id)
             done = RedirectResponse("/account/deleted" + ("" if gone else "?later=1"), status_code=303, headers=private_headers())
             oauth_login.forget_browser(done)
@@ -1520,6 +1537,8 @@ def build_cloud_routes(
         ]
         if guides is not None:
             routes += build_guide_routes(guides, limited=limited, require_user=_require_workspace_user)
+        if plans is not None:
+            routes += build_plan_routes(plans, limited=limited, require_user=_require_workspace_user)
     return routes
 
 
@@ -1554,11 +1573,15 @@ def create_cloud_app(
     spend: SpendLedger | None = None,
     guides: Guides | None = None,
     guide_models: ModelRouter | None = None,
+    planner: TripPlanner | None = None,
+    plan_models: ModelRouter | None = None,
+    place_finder: PlaceFinder | None = None,
 ) -> ASGIApp:
     """Create a standalone Starlette app serving official cloud routes (optionally delegating fallback to legacy remote).
 
     ``guide_models`` reads uploaded guides. Without it nothing can be uploaded, and what was uploaded is still deleted with
-    its trip."""
+    its trip. In the same way ``plan_models`` plans trips, together with ``place_finder``; without it the site has no such
+    button, and a change made from one sentence has no limit but the daily one."""
     cfg = config or CloudHostingConfig()
     auth_service = auth or UnifiedAuthService(oauth_config=cfg.oauth)
     link_registry = registry or ShortLinkRegistry()
@@ -1580,12 +1603,18 @@ def create_cloud_app(
             web_shell_dist=web_shell_dist, canvas_catalog=catalog, passcode_form=passcode_form,
             require_anonymous_proof=require_anonymous_proof, landing_html=landing_html, trip_meta=trip_meta,
             oauth_login=oauth_login, trip_workspace=trip_workspace, require_login=require_login, usage=usage,
-            erasure=erasure, guides=guides if guide_models is not None else None,
+            erasure=erasure, guides=guides if guide_models is not None else None, planner=planner if plan_models is not None else None,
         )
     )
     if erasure is not None and guides is not None:
         erasure.on_trip_gone.append(guides.erase)
         erasure.on_expire.append(guides.store.expire)
+    if erasure is not None and planner is not None:
+        erasure.on_trip_gone.append(planner.erase)
+        erasure.on_leaving.append(planner.allowance.leaving)
+        erasure.on_expire += [planner.expire, planner.allowance.expire]
+        if plan_models is not None:
+            planner.guides.on_read.append(planner.look_up)
     if trip_workspace is not None and oauth_login is not None:
         from tripwright.platform.trip_mcp import create_trip_mcp_app
 
@@ -1632,6 +1661,8 @@ def create_cloud_app(
             if trip_workspace is not None:  # opening hours and fares are checked after the answer, by this worker
                 trip_workspace.service.jobs.start()
                 stack.push_async_callback(run_in_threadpool, trip_workspace.service.jobs.stop)
+            if planner is not None and plan_models is not None and place_finder is not None:
+                run_beside(stack, PlanWorker(planner, plan_models, place_finder).run)
             yield
 
     async def not_found(request, _exc):
@@ -1659,6 +1690,7 @@ def create_cloud_app(
     app.state.trip_workspace = trip_workspace
     app.state.erasure = erasure
     app.state.guides = guides
+    app.state.planner = planner
     if site_passcode_file is not None or site_passcode is not None:
         from tripwright.platform.site_gate import SitePasscodeGateMiddleware
 

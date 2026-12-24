@@ -12,7 +12,7 @@ import re
 import secrets
 import threading
 import traceback
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import date, timedelta
 from contextlib import contextmanager
 from pathlib import Path
@@ -57,6 +57,16 @@ _WORDS = {
     "leave": ("这一趟先不用：{what}", "Not on this trip: {what}"),
     "removed": ("去掉这条安排：{what}", "Remove this from the plan: {what}"),
     "undo": ("撤回刚才在网站上采用的改动，回到第 {n} 版。", "Take back the change just accepted on the website: return to version {n}."),
+    "planned": ("在网站上点了“排行程”。", "Asked the website to plan this trip."),
+    "planned.why": ("网站照要求和攻略排好了整趟行程", "The website planned the whole trip from the requests and the guides"),
+    "planned.off_map": ("没在地图上查到这些地方，去之前核一下位置：{names}", "Not found on the map; check where they are before you go: {names}"),
+    "planned.no_room": ("{day}：时间排不下，没放进去：{names}", "{day}: left out, because there was no room: {names}"),
+    "planned.no_arrival": ("{day} {start} 的“{what}”没有说几点到，行程里写的到达时间是估的。",
+                           "{day} {start}, “{what}”: you did not say when it arrives, so the time in the plan is a guess."),
+    "planned.not_sent": ("这条要求像是带着密码、卡号或订单号，没有发给模型，也没照它排：{what}",
+                         "This request looks like it holds a password, a card or a booking number. It was not sent to the model, and the plan does not follow it: {what}"),
+    "planned.many_guides": ("攻略太多，这次只看了前 {n} 条", "There are too many guides; only the first {n} entries were read this time"),
+    "planned.unread": ("排的时候还有 {n} 页攻略没读完，没用上", "{n} pages of the guides had not been read yet and were not used"),
     "schedule": ("每日行程", "Day by day"),
     "schedule.summary": ("和当前这一版行程一致。", "Matches the current version of the trip."),
     "column.area": ("地区", "Area"),
@@ -501,6 +511,12 @@ class CloudTripWorkspace:
         return [{**item, **({"carried": answers[item["id"]]} if item["id"] in answers else {})}
                 for item in self.store.all("items", owner)
                 if item.get("status") == "active" and answers.get(item["id"]) != "not_used"]
+
+    def checks_closed(self, owner: str, versions: Iterable[dict[str, Any]], result: str) -> list[dict[str, str]]:
+        """What closes the open checks that came with these versions, as ``resolve_pending`` of a change that replaces them."""
+        messages = {version.get("source_event") for version in versions} - {None}
+        return [{"id": check["id"], "status": "revised", "result": result} for check in self.store.all("pending_checks", owner)
+                if check.get("status") == "open" and (check.get("source") or {}).get("event") in messages]
 
     def _active_canvas_records(self, user_id: str, trip_id: str) -> list[dict[str, Any]]:
         owner = self._tenant_key(user_id, trip_id)

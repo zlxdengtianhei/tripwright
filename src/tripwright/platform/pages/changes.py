@@ -12,8 +12,8 @@ from tripwright.platform.pages.text import COMPANIES, TEXT, Say, day_label, refu
 WAIT_SCRIPT = """document.querySelectorAll("form[data-wait]").forEach(function(f){f.addEventListener("submit",function(){
 var b=f.querySelector("button");b.disabled=true;f.querySelector("[role=status]").textContent=f.dataset.wait;});});
 window.addEventListener("pageshow",function(e){if(e.persisted)location.reload();});"""
-# These two end where a connected AI app goes on.
-_GO_ON_ELSEWHERE = ("budget_spent", "ask_limit", "too_long")
+# These end where a connected AI app goes on.
+_GO_ON_ELSEWHERE = ("budget_spent", "ask_limit", "too_long", "no_changes_left")
 
 
 @dataclass(frozen=True)

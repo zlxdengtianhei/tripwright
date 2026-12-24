@@ -23,6 +23,7 @@ from tripwright.evidence import verify_noise_reason
 from tripwright.genui.bridge import handle_commit, handle_propose, handle_turn
 from tripwright.platform import change_model, day_slots
 from tripwright.platform.adopted_replies import adopted_requests
+from tripwright.platform.allowance import CHANGE, Allowance
 from tripwright.platform.change_model import Answer, RefusedEdit, UnusableAnswer
 from tripwright.platform.model_router import AnswerLost, BudgetExceededError, HaikuInputLimitError, ModelRouter, ProviderError
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, acceptable, all_or_nothing, word
@@ -40,7 +41,9 @@ MAX_OUTPUT_TOKENS = 8_000
 # For each vendor the cheapest model and effort that pass docs/WEBSITE_CHANGES.md's test sentences: Claude Haiku 5.5, Gemini 3.8 Flash.
 ASKED = {"anthropic": ("fast", "medium"), "vertex": ("reasoning", "low")}
 KEPT_FOR_S = 23 * 3600  # /privacy says a day; old ones are cleared once an hour
-KEY = "website-change"  # opens a version's idempotency key: made here, from which version
+# These open a version's idempotency key, before what made it and the version it was made from: one sentence, and a whole trip
+# planned by the site (planner). Both can be taken back on the page.
+KEY, PLANNED = "website-change", "website-plan"
 
 
 @dataclass
@@ -62,7 +65,7 @@ class Draft:
     made_at: float = field(default_factory=time.monotonic)
 
 
-class _Refused(Exception):
+class Refused(Exception):
     """The engine or the edit rules do not take this change. ``for_model`` says why in the engine's words."""
 
     def __init__(self, for_model: str | list[str], reasons: list[dict[str, Any]]) -> None:
@@ -71,8 +74,9 @@ class _Refused(Exception):
 
 
 class TripChanges:
-    def __init__(self, workspace: CloudTripWorkspace, router: ModelRouter) -> None:
-        self.workspace, self.router, self.vendor = workspace, router, router.vendor
+    def __init__(self, workspace: CloudTripWorkspace, router: ModelRouter, allowance: Allowance | None = None) -> None:
+        """Without ``allowance`` the number of changes a person may accept has no limit."""
+        self.workspace, self.router, self.vendor, self.allowance = workspace, router, router.vendor, allowance
         self.service, self.store = workspace.service, workspace.store
         self._drafts: dict[str, Draft] = {}  # by ledger: a trip has one open draft, the latest
         self._guard = threading.Lock()
@@ -94,6 +98,8 @@ class TripChanges:
         acceptable([sentence])
         if change_model.is_private(sentence):  # fine in the trip, but this would leave for the model
             raise WorkspaceError("A password, a door code or a booking number is not sent to the model", code="kept_from_model", status_code=422)
+        if self.allowance is not None:  # said before the model is paid for a change that could not be accepted
+            await run_in_threadpool(self.allowance.check, user_id, CHANGE)
         ledger, plan, requests, seen = await run_in_threadpool(self._read, user_id, trip_id)
         asked = self._open(ledger)
         earlier = {"sentence": asked.sentence, "question": asked.say} if asked and asked.view["outcome"] == "question" else None
@@ -136,6 +142,8 @@ class TripChanges:
                     if draft.view["outcome"] != "change":
                         raise WorkspaceError("There is nothing to accept in this answer", code="nothing_to_adopt", status_code=409)
                     self._save(draft)
+                    if self.allowance is not None:
+                        self.allowance.take(user_id, CHANGE, draft_id)
         finally:
             self._forget(ledger, draft_id)  # saved, or no longer possible: the sentence has to be said on the trip as it is
         self.workspace.index.set_active(user_id, trip_id)
@@ -153,8 +161,11 @@ class TripChanges:
             base = self._made_from(current)
             if base is None or current["number"] != version:
                 raise WorkspaceError("The trip was changed after that; nothing was taken back", code="trip_moved", status_code=409)
-            turn = handle_turn(self.service, ledger, word("undo", lang, n=base))
-            handle_propose(self.service, ledger, ctx_id=turn["ctx_id"], restore_version=base)
+            said = word("undo", lang, n=base)
+            turn = handle_turn(self.service, ledger, said)
+            # The engine takes the requests and facts of these versions back itself, but not what they left to check.
+            closed = self.workspace.checks_closed(ledger, [one for one in self.store.all("versions", ledger) if one["number"] > base], said)
+            handle_propose(self.service, ledger, ctx_id=turn["ctx_id"], restore_version=base, **({"changes": {"resolve_pending": closed}} if closed else {}))
         return self.workspace.get_trip_detail(user_id, trip_id)
 
     # --- asking ------------------------------------------------------------------------------------------------------
@@ -210,7 +221,7 @@ class TripChanges:
                 return draft
             try:
                 return await run_in_threadpool(self._judged, draft, answer, plan, requests)
-            except _Refused as error:
+            except Refused as error:
                 refused = error
             messages = [*messages, {"role": "assistant", "content": response.content}, {"role": "user", "content": change_model.message({
                 "refused_by_the_trip_service": refused.for_model,
@@ -236,15 +247,15 @@ class TripChanges:
     # --- the engine --------------------------------------------------------------------------------------------------
 
     def _judged(self, draft: Draft, answer: Answer, plan: dict[str, Any], requests: list[dict[str, Any]]) -> Draft:
-        """The draft as the engine would save it, or ``_Refused``. Everything written on the way is rolled back."""
+        """The draft as the engine would save it, or ``Refused``. Everything written on the way is rolled back."""
         try:
             days, names = change_model.edited_days(plan, answer, plan_name=word("plan", draft.lang))
         except RefusedEdit as error:
-            raise _Refused(str(error), [{"code": error.code, "about": error.about}]) from None
+            raise Refused(str(error), [{"code": error.code, "about": error.about}]) from None
         try:
             acceptable([text for edit in answer.edits for text in (edit.text, edit.note) if text])
         except WorkspaceError as error:
-            raise _Refused(str(error), [{"code": "private", "about": ""}]) from None
+            raise Refused(str(error), [{"code": "private", "about": ""}]) from None
         uses = _uses(answer, requests, draft.sentence)
         status = {"kept": "used", "given_up": "traded_off", "exception": "not_applicable"}
         draft.days = days or None
@@ -253,7 +264,7 @@ class TripChanges:
                          "reason": " ".join(filter(None, [use.reason or answer.say, f"“{use.quote}”" if use.status == "exception" and use.quote else ""]))}
                         for use in uses.values()] if days else []
         if not (draft.days or draft.new_requests):
-            raise _Refused("The answer changes nothing: new_requests must be copied from the sentence", [{"code": "other", "about": ""}])
+            raise Refused("The answer changes nothing: new_requests must be copied from the sentence", [{"code": "other", "about": ""}])
         with self.workspace.writing, self.store.preview():
             proposal = self._propose(draft, plan, requests)
             usages = self.store.get("drafts", draft.ledger, proposal["draft_id"]).get("usages") or []
@@ -270,9 +281,9 @@ class TripChanges:
             proposal = handle_propose(self.service, draft.ledger, ctx_id=turn["ctx_id"], base_version=draft.base, days=draft.days,
                                       changes=changes, usages=draft.usages or None)
         except ValueError as error:
-            raise _Refused(str(error), [{"code": "other", "about": ""}]) from None
+            raise Refused(str(error), [{"code": "other", "about": ""}]) from None
         if not proposal.get("draft_id") or proposal.get("refusals") or proposal.get("status") == "rejected":
-            raise _why(proposal, plan, draft.days or [], requests)
+            raise why_refused(proposal, plan, draft.days or [], requests)
         return proposal
 
     def _save(self, draft: Draft) -> None:
@@ -282,14 +293,14 @@ class TripChanges:
         try:
             proposal = self._propose(draft, plan, self.workspace.requests_in_force(draft.ledger))
             handle_commit(self.service, draft.ledger, proposal["draft_id"], f"{KEY}:{draft.id}:{draft.base}", accept_unverified=True)
-        except _Refused as error:
+        except Refused as error:
             raise WorkspaceError(f"This does not fit what is settled in the trip, so nothing was changed. {error}", code="refused",
                                  status_code=422) from error
 
     @staticmethod
     def _made_from(version: dict[str, Any]) -> int | None:
         made, _, rest = str(version.get("idempotency_key") or "").partition(":")
-        return int(rest.rpartition(":")[2]) if made == KEY else None
+        return int(rest.rpartition(":")[2]) if made in (KEY, PLANNED) else None
 
     # --- drafts ------------------------------------------------------------------------------------------------------
 
@@ -325,7 +336,7 @@ def _uses(answer: Answer, requests: list[dict[str, Any]], sentence: str) -> dict
     broken = [use.id for use in uses.values() if use.id in hard and use.status != "kept"
               and (use.status == "given_up" or not (use.quote or "").strip() or use.quote.strip() not in sentence)]
     if broken:
-        raise _Refused([f"Request {item_id} ({change_model.outgoing(hard[item_id])}) must hold. An exception needs `quote`: the words of the sentence that say it does not apply this "
+        raise Refused([f"Request {item_id} ({change_model.outgoing(hard[item_id])}) must hold. An exception needs `quote`: the words of the sentence that say it does not apply this "
                         "time, copied exactly. Without such words answer no_change." for item_id in broken],
                        [{"code": "must", "about": hard[item_id]} for item_id in broken])
     return uses
@@ -351,7 +362,7 @@ def _in_the_way(plan: dict[str, Any], day: dict[str, Any], stop: str) -> dict[st
     return None
 
 
-def _why(proposal: dict[str, Any], plan: dict[str, Any], days: list[dict[str, Any]], requests: list[dict[str, Any]]) -> _Refused:
+def why_refused(proposal: dict[str, Any], plan: dict[str, Any], days: list[dict[str, Any]], requests: list[dict[str, Any]]) -> Refused:
     """The engine's refusal, for the model in the engine's words and for the traveler as reasons."""
     texts = {item["id"]: item["text"] for item in requests}
     fixed = {anchor["id"]: anchor["text"] for day in days for anchor in day.get("anchors") or []}
@@ -373,7 +384,7 @@ def _why(proposal: dict[str, Any], plan: dict[str, Any], days: list[dict[str, An
         words.append(str(proposal["notice"]))
         reasons = reasons or [{"code": "decided", "about": ""}]
     unique = list({(reason["code"], reason["about"]): reason for reason in reasons}.values())
-    return _Refused([word[:1000] for word in words[:20]] or "refused", unique or [{"code": "other", "about": ""}])
+    return Refused([word[:1000] for word in words[:20]] or "refused", unique or [{"code": "other", "about": ""}])
 
 
 def _stops(days: list[dict[str, Any]], places: dict[str, str]) -> dict[str, dict[str, Any]]:
