@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from tripwright.platform import change_model
-from tripwright.platform.model_router import AnswerLost, BudgetExceededError, ModelRouter, ProviderError, estimate_input_tokens
+from tripwright.platform.model_router import AnswerLost, BudgetExceededError, ModelRouter, ProviderError, input_token_bound
 from tripwright.platform.planner import asking
 from tripwright.platform.planner.asking import Needs, Plan, Problems, Unusable
 from tripwright.platform.planner.places import PlaceFinder
@@ -227,7 +227,7 @@ class _Work:
         """One answer in the agreed shape. A question counts before it is sent, so that a server that keeps breaking off
         does not keep asking."""
         message = {"role": "user", "content": await run_in_threadpool(change_model.message, body)}
-        tokens = estimate_input_tokens([[message], None, shape], system)
+        tokens = input_token_bound([message], system, None, shape)
         unusable = pauses = 0
         while True:
             room = self._room(tokens)

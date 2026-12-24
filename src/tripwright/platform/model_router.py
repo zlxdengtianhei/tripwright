@@ -924,12 +924,13 @@ class ModelRouter:
         if tier not in ("fast", "reasoning", "multimodal"):
             raise ValueError("tier must be fast, reasoning or multimodal")
         estimated = estimate_input_tokens([messages, tools, output_schema], system_prefix)
+        bound = input_token_bound(messages, system_prefix, tools, output_schema)
         if input_tokens is not None:
             if int(input_tokens) < 0:
                 raise ValueError("input_tokens must be >= 0")
-            tokens = max(int(input_tokens), estimated)
+            tokens = max(int(input_tokens), estimated, bound)
         else:
-            tokens = estimated
+            tokens = max(estimated, bound)
         if max_output_tokens <= 0:
             raise ValueError("max_output_tokens must be > 0")
         if byok is not None:
