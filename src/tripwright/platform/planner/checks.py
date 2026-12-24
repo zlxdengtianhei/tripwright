@@ -5,7 +5,7 @@ reads those that are still there when the plan is saved.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -102,14 +102,23 @@ def is_about(find: dict[str, str], stop: Stop, there: Where | None, here: Where 
             or (there is not None and here is not None and kilometres(there, here) < SAME_PLACE_KM))
 
 
+def missing_days(plan: Plan, dates: Iterable[str], kept: Mapping[str, list[Line]], free: Iterable[str] = ()) -> list[str]:
+    """Days the traveler asked to have filled and that have nothing planned or kept; days they asked to leave free do not count."""
+    planned = {day.date: day.stops for day in plan.days}
+    left_free = set(free)
+    return [date for date in dates if date not in left_free and not planned.get(date) and not kept.get(date)]
+
+
 def problems(plan: Plan, dates: list[str], kept: Mapping[str, list[Line]], needs: Needs, finds: Mapping[str, dict[str, str]],
-             where: Callable[[Stop], Spot], ticket_at: Callable[[Ticket], Where | None], cites: Callable[[Stop, str], bool]) -> list[Problem]:
-    """``cites``: whether a stop may name the find with this id as its source."""
+             where: Callable[[Stop], Spot], ticket_at: Callable[[Ticket], Where | None], cites: Callable[[Stop, str], bool],
+             free: Iterable[str] = ()) -> list[Problem]:
+    """``cites``: whether a stop may name the find with this id as its source. ``free``: days the traveler left free."""
     found: list[Problem] = []
     planned = {day.date: day.stops for day in plan.days}
     eaten: dict[str, str] = {bare(line.what): date for date, lines in kept.items() for line in lines if line.kind == "meal"}
+    left_free = set(free)
     for date in dates:
-        if not planned.get(date) and not kept.get(date):
+        if date not in left_free and not planned.get(date) and not kept.get(date):
             found.append(Problem("day_missing", {"date": date}))
         lines = list(kept.get(date, []))
         for stop in planned.get(date) or []:

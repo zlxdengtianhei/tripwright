@@ -6,6 +6,7 @@ both or neither, and does neither twice.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -34,6 +35,8 @@ WAYS = 600  # travel times in one question
 CHECKS = 30  # lines under "still to check"
 SOMEWHERE = {"住处", "住宿", "住宿地", "酒店", "旅馆", "宾馆", "民宿", "公寓", "hotel", "thehotel", "yourhotel", "hostel", "accommodation",
              "youraccommodation", "lodging", "apartment", "home"}
+_FREE_DAY = re.compile(r"(?:留空|空着|不排|不用排|休息|自由活动|随便逛|leave\b.{0,30}\b(?:free|empty|open)\b|"
+                       r"keep\b.{0,30}\b(?:free|empty|open)\b|free\s+day|day\s+off|empty\s+day|rest\s+day)", re.I)
 
 
 class Stopped(Exception):
@@ -187,7 +190,8 @@ class TripPlanner:
     def problems(self, run: Run, trip: Trip, needs: Needs, plan: Plan) -> list[Problem]:
         """What the program finds, and what the engine says to it: everything the engine writes on the way is rolled back."""
         kept = {day["date"]: days.kept_lines(trip.plan, day) for day in trip.plan["days"]}
-        found = checks.problems(plan, trip.dates, kept, needs, trip.finds, self._spots(trip), self._ticket_at(trip), self._cites(trip))
+        found = checks.problems(plan, trip.dates, kept, needs, trip.finds, self._spots(trip), self._ticket_at(trip), self._cites(trip),
+                                free=_free_days(trip))
         try:
             with self.workspace.writing, self.store.preview():
                 self._propose(run, trip, self._composed(trip, needs, plan), [])
@@ -195,9 +199,15 @@ class TripPlanner:
             found.append(Problem("refused", {"why": str(refused)}))
         return found
 
-    def save(self, run: Run, items: Sequence[str], needs: Needs, plan: Plan, found: Sequence[Problem]) -> None:
+    def missing_days(self, trip: Trip, plan: Plan) -> list[str]:
+        """Days the traveler wanted filled that the plan still leaves empty."""
+        kept = {day["date"]: days.kept_lines(trip.plan, day) for day in trip.plan["days"]}
+        return checks.missing_days(plan, trip.dates, kept, _free_days_for(trip))
+
+    def save(self, run: Run, items: Sequence[str], needs: Needs, plan: Plan, found: Sequence[Problem], *, counted: bool = True) -> None:
         """The plan as a new version, once. ``found``: what is still wrong with it. ``Refused`` when the trip was changed
-        meanwhile and the engine does not take the plan any more."""
+        meanwhile and the engine does not take the plan any more. ``counted``: False when a day the traveler wanted was
+        still not planned, so this use is kept."""
         with self.workspace.writing:
             if (now := self.runs.last(run.ledger)) is None or now.id != run.id or not now.is_open:
                 raise Stopped
@@ -207,7 +217,8 @@ class TripPlanner:
                 with all_or_nothing(self.store):
                     proposal = self._propose(run, trip, composed, self._to_check(trip, needs, plan, composed, found))
                     handle_commit(self.service, run.ledger, proposal["draft_id"], f"{PLANNED}:{run.id}:{trip.version}", accept_unverified=True)
-                    self.allowance.take(trip.user_id, PLAN, run.id, run.origin)
+                    if counted:
+                        self.allowance.take(trip.user_id, PLAN, run.id, run.origin)
             self.runs.end(run, "done")
 
     def _propose(self, run: Run, trip: Trip, composed: days.Composed, to_check: list[str]) -> dict[str, Any]:
