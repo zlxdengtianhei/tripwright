@@ -24,9 +24,9 @@ from starlette.routing import Route
 
 from tripwright.platform.oauth_grants import Connection, OAuthGrantStore, RefreshGrant, RegisteredOAuthClient, hash_secret
 
-Provider = Literal["oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local"]
+Provider = Literal["oauth_mcp", "telegram", "wechat", "wechat_open", "email", "anonymous", "github", "google", "dev_local"]
 SUPPORTED_PROVIDERS: frozenset[str] = frozenset({
-    "oauth_mcp", "telegram", "wechat", "wechat_open", "web_magic", "anonymous", "github", "google", "dev_local",
+    "oauth_mcp", "telegram", "wechat", "wechat_open", "email", "anonymous", "github", "google", "dev_local",
 })
 
 # Unambiguous uppercase alphabet for human-typed cross-channel linking codes (omits 0/O/1/I).
@@ -360,6 +360,9 @@ class SQLiteIdentityStore:
                     merged_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS auth_erased_users (user_id TEXT PRIMARY KEY);
+                -- Google gives no name. Earlier versions stored such an account as if "Google" were its name.
+                UPDATE auth_users SET display_name = '' WHERE display_name = 'Google'
+                    AND user_id IN (SELECT user_id FROM auth_user_identities WHERE provider = 'google');
                 """
             )
 
@@ -799,14 +802,6 @@ class _PendingAuthCode:
     consumed: bool = False
 
 
-@dataclass
-class _MagicTokenRecord:
-    token: str
-    external_id: str
-    expires_at: float
-    consumed: bool = False
-
-
 class UnifiedAuthService:
     """Cross-channel unified account engine with HMAC JWT tokens, PKCE S256, linking codes, and Merge-on-Auth."""
 
@@ -833,7 +828,6 @@ class UnifiedAuthService:
         self._clock = clock or time.time
         self._auth_codes_lock = threading.RLock()
         self._auth_codes: dict[str, _PendingAuthCode] = {}
-        self._magic_tokens: dict[str, _MagicTokenRecord] = {}
         self.refresh_token_ttl_s = 30 * 86400
 
     @property
@@ -903,17 +897,27 @@ class UnifiedAuthService:
         now = _utc_now(self._clock())
         prefix = "anon" if provider == "anonymous" else "usr"
         user_id = f"{prefix}_{secrets.token_hex(8)}"
-        name = display_name.strip() or ("Guest" if provider == "anonymous" else f"{provider}:{ext[:12]}")
+        name = display_name.strip() or ("Guest" if provider == "anonymous" else "")
         user = User(user_id=user_id, display_name=name, created_at=now)
         self.store.save_user(user)
         self.store.save_identity(UserIdentity(provider=provider, external_id=ext, user_id=user_id, verified_at=now))
         return user
 
-    def link_identity(self, user_id: str, provider: str, external_id: str) -> None:
-        """Let another sign-in open this account. Refuses one that already opens a different account; never merges."""
+    def shown_name(self, user: User) -> str:
+        """What the site calls this account: its name, else its email address up to the @. Empty when it has neither."""
+        addresses = [one.external_id for one in self.list_identities(user.user_id) if one.provider == "email"]
+        return user.display_name or (addresses[0].partition("@")[0] if addresses else "")
+
+    def link_identity(self, user_id: str, provider: str, external_id: str, *, is_unused: Callable[[str], bool] | None = None) -> None:
+        """Let another sign-in open this account. One that already opens a different account is refused, unless ``is_unused`` says
+        that this other account holds nothing: then it becomes part of this one."""
         existing = self.store.get_identity(provider, external_id)
-        if existing is not None and self._resolve_canonical_user_id(existing.user_id) != user_id:
-            raise AuthError("Identity is already linked to a different user", code="identity_conflict", status_code=409)
+        other = self._resolve_canonical_user_id(existing.user_id) if existing else user_id
+        if other != user_id:
+            if is_unused is None or not is_unused(other):
+                raise AuthError("Identity is already linked to a different user", code="identity_conflict", status_code=409)
+            self._merge_users(other, user_id, allow_non_anonymous=True)
+            return
         self.store.save_identity(UserIdentity(
             provider=provider, external_id=external_id, user_id=user_id, verified_at=_utc_now(self._clock()),
         ))
@@ -1131,29 +1135,6 @@ class UnifiedAuthService:
             migrated_identities=migrated_identities,
             migrated_resources=migrated_resources,
         )
-
-    def issue_magic_token(self, external_id: str, *, ttl_s: int = 600, now_ts: float | None = None) -> str:
-        """Issue a single-use proof token proving ownership of a web_magic identifier (e.g. verified email)."""
-        ext = external_id.strip()
-        if not ext:
-            raise AuthError("external_id must not be empty", code="invalid_identity", status_code=400)
-        now = self._clock() if now_ts is None else float(now_ts)
-        token = f"twm_{secrets.token_urlsafe(24)}"
-        with self._auth_codes_lock:
-            self._magic_tokens[token] = _MagicTokenRecord(token=token, external_id=ext, expires_at=now + ttl_s)
-        return token
-
-    def consume_magic_token(self, token: str, *, now_ts: float | None = None) -> str:
-        """Verify and consume a single-use web_magic ownership proof token."""
-        if not isinstance(token, str) or not token.strip():
-            raise AuthError("Missing web_magic verification token", code="identity_proof_required", status_code=401)
-        now = self._clock() if now_ts is None else float(now_ts)
-        with self._auth_codes_lock:
-            record = self._magic_tokens.get(token.strip())
-            if record is None or record.consumed or now > record.expires_at:
-                raise AuthError("Invalid or expired web_magic verification token", code="invalid_magic_token", status_code=401)
-            record.consumed = True
-            return record.external_id
 
     def register_client(
         self,

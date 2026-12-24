@@ -76,7 +76,7 @@ sequenceDiagram
 
 ## Use the hosted site
 
-1. Open [trip.guiming.net](https://trip.guiming.net) and sign in with Google or GitHub. The pages follow your browser's language (Chinese or English), and you can switch.
+1. Open [trip.guiming.net](https://trip.guiming.net) and sign in with Google, GitHub or a code sent to your email address. The pages follow your browser's language (Chinese or English), and you can switch.
 2. Start a trip: say where, which days, and a few things that matter to you. To change it, write one sentence on its page. You see before and after, and nothing is saved until you accept.
 3. Using the same trip from Claude, ChatGPT, Claude Code or Codex is open only to invited accounts on this site for now. To do that today, run your own copy.
 

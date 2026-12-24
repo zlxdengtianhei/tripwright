@@ -76,7 +76,7 @@ sequenceDiagram
 
 ## 直接用网站
 
-1. 打开 [trip.guiming.net](https://trip.guiming.net)，用 Google 或 GitHub 登录。页面按浏览器语言显示中文或英文，也能自己切换。
+1. 打开 [trip.guiming.net](https://trip.guiming.net)，用 Google、GitHub 或邮箱验证码登录。页面按浏览器语言显示中文或英文，也能自己切换。
 2. 建一趟行程：写下去哪里、哪几天，再写几条要求。想改，就在行程页上写一句话。先看改前改后，点“采用”才存。
 3. 在 Claude、ChatGPT、Claude Code 或 Codex 里用同一趟行程，这个网站上现在只对受邀的账号开放。想现在就用，照下面自己部署一份。
 

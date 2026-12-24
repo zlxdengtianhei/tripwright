@@ -30,7 +30,7 @@ _MAX_LOCAL_CODES = 2048
 class VerifiedExternalAccount:
     provider: str
     external_id: str
-    display_name: str
+    display_name: str  # empty when the vendor gives no name
 
 
 class OAuthProvider(Protocol):
@@ -171,7 +171,7 @@ class GoogleProvider(_RegisteredApp):
             raise AuthError("Google id_token was issued to another app", code="invalid_id_token", status_code=400)
         if not hmac.compare_digest(str(claims.get("nonce") or "").encode(), nonce.encode()):
             raise AuthError("Google id_token belongs to another sign-in", code="invalid_id_token", status_code=400)
-        return VerifiedExternalAccount(provider=self.name, external_id=claims["sub"], display_name=self.display_name)
+        return VerifiedExternalAccount(provider=self.name, external_id=claims["sub"], display_name="")
 
 
 class LocalTestIdentityProvider:

@@ -21,6 +21,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "nav.sign_in": ("登录", "Sign in"),
     "nav.sign_out": ("退出", "Sign out"),
     "nav.account": ("{name}：账号", "{name}: your account"),
+    "nav.account.unnamed": ("账号", "Account"),
     "nav.skip": ("跳到正文", "Skip to content"),
     "lang.label": ("语言", "Language"),
     "foot.source": ("开源代码", "Source code"),
@@ -32,7 +33,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.account": ("账号", "Your account"),
     "privacy.account.note": (
         "用 Google 登录时，我们只向 Google 要那个账号的编号，存的也只有它，拿不到你的名字和邮箱。用 GitHub 登录时，我们存那个账号的编号和显示名。"
-        "我们拿不到你的密码，也不保存 GitHub 或 Google 发来的令牌。从 Telegram 打开时，我们存你的 Telegram 编号和显示名，不存用户名、头像和聊天。"
+        "我们拿不到你的密码，也不保存 GitHub 或 Google 发来的令牌。"
+        "从 Telegram 打开时，我们存你的 Telegram 编号和显示名，不存用户名、头像和聊天。"
         "你发给机器人的话，看完就回，不保存。从微信小程序打开时，我们只存微信给这个小程序的你的编号，拿不到昵称和手机号。Cookie 只用来保持登录、完成登录和记住你选的语言。",
         "When you sign in with Google, we ask Google only for that account's id and store only that; we do not get your name or "
         "email address. When you sign in with GitHub, we store that account's id and display name. We never see your password and "
@@ -41,6 +43,12 @@ TEXT: dict[str, tuple[str, str]] = {
         "answered and not kept. From the WeChat mini program we store only the id WeChat gives it for you; it tells us no name or "
         "phone number. Cookies only keep you "
         "signed in, complete a sign-in, and remember your language."),
+    "privacy.account.email": (
+        "用邮箱登录时，我们存这个邮箱地址，只用来认出你的账号和发验证码。邮件经 {mail_server} 发出，它会看到这个地址和那封邮件。"
+        "验证码只存打乱后的值，10 分钟后作废。为了限制发送的次数，打乱后的邮箱和网络地址留一天。",
+        " When you sign in by email, we store the address, only to recognize your account and to send sign-in codes. The emails go out "
+        "through {mail_server}, which sees the address and that email. Of a code we store only a scrambled form, and it works for 10 "
+        "minutes. To limit how many emails are sent, we keep a scrambled form of the address and of your network address for one day."),
     "privacy.trips": ("行程", "Your trips"),
     "privacy.trips.note": (
         "你和你连接的 AI 应用写进来的行程、要求和攻略，存在我们的服务器上，每次修改都留旧版本。在网站上只有你的账号，"
@@ -288,6 +296,12 @@ TEXT: dict[str, tuple[str, str]] = {
         "Sign in to create trips and change them. Only your account can open your trips.",
     ),
     "login.with": ("用 {name} 登录", "Continue with {name}"),
+    "login.email": ("用邮箱登录", "Use your email address"),
+    "login.email.address": ("邮箱", "Email address"),
+    "login.email.go": ("发送验证码", "Email me a code"),
+    "login.email.wait": ("正在发送……", "Sending…"),
+    "login.email.or": (" 或 ", " or "),
+    "login.email.others": ("也可以用 {others} 登录。", " You can also sign in with {others}."),
     "login.new": ("第一次登录会自动建好账号，不用另设密码。", "Your account is created the first time you sign in. There is no separate password."),
     "login.none": (
         "这个网站还没有开通登录。可以先看示例行程，或者自己部署一份。",
@@ -317,7 +331,72 @@ TEXT: dict[str, tuple[str, str]] = {
         "You were signed out or switched accounts while linking, so nothing was linked. Sign in and try again.",
     ),
     "login.error.unknown_provider": ("这里没有开通这种登录方式。", "This way to sign in is not available here."),
+    "login.error.email_invalid": ("这个邮箱地址写得不对，请检查一下。", "This is not a complete email address. Please check it."),
+    "login.error.email_nowhere": ("找不到 {domain} 这个邮箱域名，请检查有没有写错。", "There is no email domain called {domain}. Please check the spelling."),
+    "login.error.email_disposable": (
+        "这是一次性邮箱，不能用来登录。请换成你平时用的邮箱。",
+        "This is a temporary address, which cannot be used to sign in. Please use the one you normally read."),
+    "login.error.email_often": (
+        "一小时里已经给这个邮箱发过好几封验证码了。先找最新的那封；没有的话，过 {minutes} 分钟再要。",
+        "Several codes were sent to this address within the hour. Look for the newest email first, or ask again in {minutes} minutes."),
+    "login.error.email_guesses": (
+        "这个邮箱今天填错的次数太多，先不再发验证码了。请明天再来。",
+        "Too many wrong codes were entered for this address today, so no more are sent. Please come back tomorrow."),
+    "login.error.email_network": (
+        "你现在用的网络一小时里要了太多次验证码。请过 {minutes} 分钟再要。",
+        "Too many codes were asked for from your network within the hour. Please ask again in {minutes} minutes."),
+    "login.error.email_day_full": ("今天的验证码邮件发完了，请明天再来。", "All of today’s sign-in emails have been sent. Please come back tomorrow."),
+    "login.error.email_not_sent": (
+        "验证码没有发出去，是我们这边的问题。请过几分钟再试。",
+        "The email could not be sent. The problem is on our side. Please try again in a few minutes."),
+    "login.error.email_code_format": ("验证码是 6 位数字，请对照邮件再填一次。", "The code is 6 digits. Please check it against the email."),
+    "login.error.email_code_wrong": (
+        "验证码不对，还能再试 {left} 次。收到不止一封的，请填最新那封里的。",
+        "That is not the right code. Tries left: {left}. If you asked for more than one, use the newest email."),
+    "login.error.email_code_spent": ("填错 {tries} 次，这个验证码作废了。", "After {tries} wrong tries this code no longer works."),
+    "login.error.email_code_expired": (
+        "这个验证码过期了、用过了，或者不是在这个浏览器里要的。",
+        "This code has expired, was already used, or was asked for in another browser."),
+    "login.error.email_taken": (
+        "这个邮箱已经能登录另一个有行程的账号，所以没有加上，两边都没有变。要看那边的行程：先退出，再用这个邮箱登录。",
+        "This address already opens another account that has trips, so it was not added and nothing changed. To see those trips, "
+        "sign out and sign in with this address."),
     "login.error.other": ("登录没有完成，请再试一次。", "Sign-in did not finish. Please try again."),
+    # A code by email
+    "email.code.title": ("填写验证码", "Enter the code we emailed"),
+    "email.code.sent": ("验证码发到了 <b>{address}</b>，{minutes} 分钟内有效。", "We sent a 6-digit code to <b>{address}</b>. It works for {minutes} minutes."),
+    "email.code.field": ("6 位验证码", "6-digit code"),
+    "email.code.go": ("登录", "Sign in"),
+    "email.code.add": ("加上这个邮箱", "Add this address"),
+    "email.late": ("没收到？", "No email?"),
+    "email.late.how": (
+        "先看看垃圾邮件。一两分钟还没到，就重新发一封，之前的验证码随即作废。",
+        "Check your spam folder first. If nothing has come after a minute or two, send another one. The earlier code then stops working."),
+    "email.late.again": ("重新发送", "Send another code"),
+    "email.again.title": ("重新发送验证码", "Get a new code"),
+    "email.again.how": ("新的验证码会发到 <b>{address}</b>。", "The new code goes to <b>{address}</b>."),
+    "email.late.other": ("换一个邮箱", "Use a different address"),
+    "email.add.title": ("加上邮箱", "Add your email address"),
+    "email.add.how": (
+        "我们发一个 6 位验证码到这个邮箱。填对以后，用这个邮箱也能登录现在的账号。",
+        "We send a 6-digit code to the address. Once you enter it, the address also signs in to this account."),
+    "email.add.back": ("回到账号页", "Back to your account"),
+    # The email itself. Plain sentences: they are also the text version.
+    "mail.code.subject": ("{code} 是你的 TripWright 登录验证码", "{code} is your TripWright sign-in code"),
+    "mail.code.lead": ("你的 TripWright 登录验证码：", "Your TripWright sign-in code:"),
+    "mail.code.how": (
+        "回到刚才打开 {site} 的浏览器，把它填进去就能登录。{minutes} 分钟内有效，只能用一次。",
+        "Go back to the browser where you opened {site} and enter it to sign in. It works once, for {minutes} minutes."),
+    "mail.add.subject": ("{code} 是你的 TripWright 验证码", "{code} is your TripWright confirmation code"),
+    "mail.add.lead": ("把这个邮箱加进 TripWright 账号的验证码：", "The code to add this address to a TripWright account:"),
+    "mail.add.how": (
+        "只有那个账号是你自己的，才把它填进刚才打开 {site} 的浏览器。填好以后，用这个邮箱登录会打开那个账号。{minutes} 分钟内有效，只能用一次。",
+        "Enter it only if that account is yours: go back to the browser where you opened {site}. After that, signing in with this address "
+        "opens that account. It works once, for {minutes} minutes."),
+    "mail.care": ("不要把验证码告诉别人。TripWright 不会向你要。", "Do not give the code to anyone. TripWright never asks you for it."),
+    "mail.ignore": (
+        "不是你要的？可以不管这封邮件。没有验证码，别人用不了你的邮箱登录。",
+        "Did not ask for it? You can ignore this email. Without the code, nobody can sign in with your address."),
     # Passcodes
     "gate.title": ("这个网站需要口令", "This site needs a passcode"),
     "gate.lede": ("向给你网址的人要口令。", "Ask the person who gave you the address."),
@@ -360,6 +439,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "还没有行程。在下面建一趟，或者先连上 AI 应用，在那里建，都行。",
         "No trips yet. Create one below, or connect an AI app first and create it there. Either works.",
     ),
+    "trips.empty.before": (
+        "以前用 {others} 登录过？先退出，用那一种登录，再到账号页加上这个邮箱。以前的行程在那个账号里。",
+        "Have you signed in with {others} before? Your trips are in that account. Sign out, sign in that way, then add this address "
+        "on your account page."),
     "trips.empty.alone": ("还没有行程。在下面建一趟。", "No trips yet. Create one below."),
     "trips.new": ("新建一趟行程", "Create a trip"),
     "trips.name": ("行程名称", "Trip name"),
@@ -414,6 +497,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Nobody can open that trip any more. Some of it may still be on the server, which tries again every hour until all is gone."),
     "account.title": ("账号", "Your account"),
     "account.who": ("当前登录的是 <b>{name}</b>。", "You are signed in as <b>{name}</b>."),
+    "account.ways.email": ("邮箱：{address}", "Email: {address}"),
     "account.ways": ("登录方式", "Ways to sign in"),
     "delete.account.link": ("删掉我的账号", "Delete my account"),
     "delete.account.title": ("删掉你的账号？", "Delete your account?"),
@@ -443,6 +527,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "trips.sign_in": ("再加一种登录方式", "Add another way to sign in"),
     "trips.sign_in.why": ("加上以后，用哪一种登录都能看到同样的行程。", "After that, either way of signing in opens the same trips."),
     "trips.sign_in.add": ("加上 {provider}", "Add {provider}"),
+    "trips.sign_in.add.email": ("加上邮箱", "Add an email address"),
     "trips.link.telegram": ("加上 Telegram", "Add Telegram"),
     "trips.link.wechat": ("加上微信小程序", "Add the WeChat mini program"),
     "trips.link.enter": ("用过网站？", "Used the website before?"),
@@ -487,6 +572,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "link.confirm.no": ("不是我", "Not me"),
     "link.way.github": ("GitHub", "GitHub"),
     "link.way.google": ("Google", "Google"),
+    "link.way.email": ("邮箱", "Email"),
     "link.way.telegram": ("Telegram", "Telegram"),
     "link.way.wechat": ("微信", "WeChat"),
     "link.way.dev_local": ("本机试用账号", "Test account on this computer"),

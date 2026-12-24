@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from guide_fakes import gemini  # noqa: F401  (a fixture)
 from guide_pictures import zipped
+from mail_fakes import FakeMailServer, certificate
 from oauth_fakes import Browser, FakeTelegram, FakeVendor, configure, free_port, serve, telegram_launch
 from test_connected_apps import App
 from test_guides import announce, append, now_in, send, settled, until
@@ -31,6 +32,7 @@ OTHERS = "Greet the amber walrus"  # written into what has to stay
 NOBODYS = {
     "oauth_clients": "an app's own registration", "oauth_approved_clients": "ids of apps",
     "revoked_sessions": "random numbers of ended sessions", "oauth_connections": "an app's name under a random number",
+    "email_codes": "digests of a mailbox and a network under a key that is not in the database, for a day",
 }
 
 
@@ -142,7 +144,16 @@ def press(browser, address: str, **typed):
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch, claude, gemini):  # noqa: F811
+def mails(tmp_path, monkeypatch):
+    cert = certificate(tmp_path)
+    server = FakeMailServer(cert)
+    with server.running() as port:
+        server.install(monkeypatch, port, cert)
+        yield server
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch, claude, gemini, mails):  # noqa: F811
     """(address, data directory, outside world, the running app)."""
     vendor, telegram, directory, port = FakeVendor(), FakeTelegram(), tmp_path / "site", free_port()
     with serve(vendor.app, free_port()) as at, serve(telegram.app, free_port()) as bot:
@@ -396,7 +407,7 @@ def test_one_store_that_cannot_be_tidied_does_not_keep_the_others_from_it(boot):
 # --- an account ------------------------------------------------------------------------------------------------------
 
 
-def test_a_deleted_account_is_in_no_table_and_no_file_with_everything_joined_into_it(site, claude):  # noqa: F811
+def test_a_deleted_account_is_in_no_table_and_no_file_with_everything_joined_into_it(site, claude, mails):  # noqa: F811
     base, directory, vendor, app = site
     nora, omar = Person(base, vendor, "Violetta"), Person(base, vendor, "Omar")
     omar.plan("sea", OTHERS)
@@ -416,13 +427,16 @@ def test_a_deleted_account_is_in_no_table_and_no_file_with_everything_joined_int
     assert len(nora.trips()) == 2 and "sea" in nora.trips()
     claude.script = [answer(SWIM, say=SAID)]
     assert nora.browser.post("/api/v1/trips/sea/changes", json={"sentence": SAID}).status_code == 200
+    address, adding = "wilhelmina@harbour.example", {"link": "1", "next": "/account"}
+    nora.browser.post("/auth/email", data={"email": address, **adding})
+    assert address in nora.browser.post("/auth/email/code", data={"code": mails.code_for(address), **adding}).text
     waiting = nora.app.approved_by(nora.browser)  # allowed, and not yet collected by the app
     own_token = app.state.cloud_auth.issue_access_token(nora.user_id, provider="telegram")
     ledger = ledger_of(site, nora, "sea")
     fill(directory, ledger, SAID)
     fill(directory, f"{nora.user_id}:first-trip", SAID)  # a lookup before the first message
 
-    traces = (SAID, nora.user_id, joined, str(nora.account), str(number), "Violetta")
+    traces = (SAID, nora.user_id, joined, str(nora.account), str(number), "Violetta", "wilhelmina")
     before = holding(directory, *traces)
     assert {path.name for path in directory.glob("*.sqlite")} == before & {path.name for path in directory.iterdir()}
     unreached = {table for _, table in tables(directory)} - before - NOBODYS.keys() - {"auth_erased_users", "erased_trips"}
@@ -430,7 +444,7 @@ def test_a_deleted_account_is_in_no_table_and_no_file_with_everything_joined_int
     kept = rows_of(directory, omar.user_id, OTHERS)
 
     page = nora.browser.get("/account/delete").text
-    assert all(name in page for name in ("Sea", "Lake", "GitHub", "Telegram", "Chat App", "Phone App", "cannot be undone"))
+    assert all(name in page for name in ("Sea", "Lake", "GitHub", "Email", "Telegram", "Chat App", "Phone App", "cannot be undone"))
     assert "/account/delete" in nora.browser.get("/account").text
     assert "/account/delete" not in nora.browser.get("/").text
     assert nora.delete_account("yes").status_code == 409 and len(nora.trips()) == 2

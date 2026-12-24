@@ -2,33 +2,33 @@
 from __future__ import annotations
 
 from html import escape
+from typing import Any
 from urllib.parse import urlencode
 
 from tripwright.platform.pages.apps import is_on_device
-from tripwright.platform.pages.layout import Frame, document
+from tripwright.platform.pages.email import address_form, alert
+from tripwright.platform.pages.layout import Frame, door
 from tripwright.platform.pages.text import TEXT, speaker
 
 
-def _door(frame: Frame, title: str, body: str, *, kind: str = "", outside: bool = False, current: str = "") -> str:
-    return document(frame, f"{title} · TripWright", f'<div class="door {kind}"><h1>{escape(title)}</h1>{body}</div>', door=outside, current=current)
-
-
 def render_login(
-    frame: Frame, *, providers: list[tuple[str, str]], next_path: str, error: str = "", test_accounts: bool = False,
+    frame: Frame, *, providers: list[tuple[str, str]], next_path: str, error: str = "", facts: dict[str, Any] | None = None,
+    by_email: bool = False, address: str = "", test_accounts: bool = False,
 ) -> str:
-    """``providers`` are the (name, display name) pairs that can be used now; ``error`` is an error code."""
+    """``providers`` are the (name, display name) pairs that can be used now; ``error`` is an error code and ``facts`` what its
+    sentence names. ``by_email`` offers a code by email, ``address`` is the one typed before."""
     say = frame.say
-    alert = ""
-    if error:
-        key = f"login.error.{error}"
-        alert = f'<p class="alert" role="alert">{say(key if key in TEXT else "login.error.other")}</p>'
     choices = "".join(
         f'<a class="btn primary" href="/auth/oauth/{escape(name)}/start?{escape(urlencode({"next": next_path}))}">{say("login.with", name=label)}</a>'
         for name, label in providers
     )
-    inner = f'<p>{say("login.lede")}</p>{alert}'
+    inner = f'<p>{say("login.lede")}</p>{alert(frame, error, facts or {}, others=[label for _, label in providers])}'
     if choices:
-        inner += f'<div class="choices">{choices}</div><p class="muted small">{say("login.new")}</p>'
+        inner += f'<div class="choices">{choices}</div>'
+    if by_email:
+        inner += f'<h2>{say("login.email")}</h2>{address_form(frame, next_path=next_path, address=address)}'
+    if choices or by_email:
+        inner += f'<p class="muted small">{say("login.new")}</p>'
     elif not test_accounts:
         inner += f'<p class="notice">{say("login.none")}</p><p><a class="btn" href="/example">{say("home.example")}</a></p>'
     if test_accounts:
@@ -43,7 +43,7 @@ def render_login(
             f'{form}<div class="fields"><label>{say("login.test.id")}<input name="account_id" pattern="[a-z0-9][a-z0-9._\\-]*" required></label>'
             f'<div><button class="btn">{say("login.test.go")}</button></div></div></form>'
         )
-    return _door(frame, say("login.title"), inner, current="/auth/login")
+    return door(frame, say("login.title"), inner, current="/auth/login")
 
 
 def _link_form(code: str, buttons: str) -> str:
@@ -53,6 +53,11 @@ def _link_form(code: str, buttons: str) -> str:
 def way_name(frame: Frame, provider: str) -> str:
     key = f"link.way.{provider}"
     return TEXT[key if key in TEXT else "link.way.other"][0 if frame.lang == "zh" else 1]
+
+
+def account_name(frame: Frame, name: str, ways: list[str]) -> str:
+    """How a sentence calls an account: by its name, or by what it signs in with."""
+    return name or way_name(frame, ways[0] if ways else "")
 
 
 def render_link_entry(frame: Frame, *, error: str = "") -> str:
@@ -66,11 +71,11 @@ def render_link_entry(frame: Frame, *, error: str = "") -> str:
         '<input name="code" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>'
         f'<button class="btn primary">{say("link.enter.go")}</button></form>'
     )
-    return _door(frame, say("link.enter.title"), form)
+    return door(frame, say("link.enter.title"), form)
 
 
 def _titled(frame: Frame, key: str, **values: str) -> str:
-    """A title in plain text: ``_door`` escapes it, so a person's name goes in unescaped."""
+    """A title in plain text: ``door`` escapes it, so a person's name goes in unescaped."""
     return TEXT[key][0 if frame.lang == "zh" else 1].format(**values)
 
 
@@ -80,11 +85,11 @@ def render_link_offer(frame: Frame, *, code: str, owner: str, ways: list[str]) -
     joined = ("、" if frame.lang == "zh" else ", ").join(dict.fromkeys(way_name(frame, way) for way in ways))
     buttons = f'<button class="btn primary" name="act" value="claim">{say("link.offer.go")}</button><a class="btn" href="/">{say("link.offer.no")}</a>'
     inner = f'<p>{say("link.offer.what", owner=owner, ways=joined)}</p><p class="notice">{say("link.offer.care")}</p>{_link_form(code, buttons)}'
-    return _door(frame, _titled(frame, "link.offer.title", owner=owner), inner)
+    return door(frame, _titled(frame, "link.offer.title", owner=owner), inner)
 
 
 def render_link_sent(frame: Frame, *, owner: str) -> str:
-    return _door(frame, frame.say("link.sent.title"), f'<p>{frame.say("link.sent.what", owner=owner)}</p>')
+    return door(frame, frame.say("link.sent.title"), f'<p>{frame.say("link.sent.what", owner=owner)}</p>')
 
 
 def render_link_code(frame: Frame, *, code: str, to: str, bot: str | None) -> str:
@@ -92,14 +97,14 @@ def render_link_code(frame: Frame, *, code: str, to: str, bot: str | None) -> st
     say = frame.say
     key = f"link.code.{to}" if f"link.code.{to}" in TEXT else "link.code.telegram"
     how = say("link.code.telegram.open", url=f"https://t.me/{bot}?start={code}", bot=bot) if bot else say(key)
-    return _door(frame, say("link.code.title"), f'<p class="code">{code[:4]} {code[4:]}</p><p>{how}</p><p>{say("link.code.then")}</p>')
+    return door(frame, say("link.code.title"), f'<p class="code">{code[:4]} {code[4:]}</p><p>{how}</p><p>{say("link.code.then")}</p>')
 
 
 def render_link_confirm(frame: Frame, *, code: str, provider: str, name: str) -> str:
     say = frame.say
     buttons = f'<button class="btn primary" name="act" value="confirm">{say("link.confirm.go")}</button><a class="btn" href="/">{say("link.confirm.no")}</a>'
     inner = f'<p>{say("link.confirm.what", app=way_name(frame, provider), name=name)}</p><p class="notice">{say("link.confirm.care")}</p>{_link_form(code, buttons)}'
-    return _door(frame, say("link.confirm.title"), inner)
+    return door(frame, say("link.confirm.title"), inner)
 
 
 def _passcode(frame: Frame, kind: str, *, action: str = "", hidden: str = "", outside: bool = False) -> str:
@@ -110,7 +115,7 @@ def _passcode(frame: Frame, kind: str, *, action: str = "", hidden: str = "", ou
         '<input type="password" name="passcode" autocomplete="current-password" required autofocus></label>'
         f'<button class="btn primary">{say("gate.open")}</button></form>'
     )
-    return _door(frame, say(f"{kind}.title"), form, outside=outside)
+    return door(frame, say(f"{kind}.title"), form, outside=outside)
 
 
 def render_site_passcode(frame: Frame, *, action: str, next_path: str) -> str:
@@ -143,12 +148,12 @@ def render_consent(
         f'<button class="btn primary" name="action" value="approve">{say("consent.allow")}</button></div></form>'
         f'<p class="muted small">{say("consent.back", host=redirect_host)}</p>'
     )
-    # ``title`` is plain text here: _door escapes it, so the client name goes in unescaped.
+    # ``title`` is plain text here: ``door`` escapes it, so the client name goes in unescaped.
     title = TEXT["consent.title"][0 if lang == "zh" else 1].format(client=client_name)
-    return _door(Frame(lang), title, inner, kind="consent", outside=True)
+    return door(Frame(lang), title, inner, kind="consent", outside=True)
 
 
 def render_error(frame: Frame, status: int) -> str:
     say = frame.say
     kind = str(status) if f"error.{status}" in TEXT else "other"
-    return _door(frame, say(f"error.title.{kind}"), f'<p>{say(f"error.{kind}")}</p><p><a class="btn" href="/">{say("error.home")}</a></p>')
+    return door(frame, say(f"error.title.{kind}"), f'<p>{say(f"error.{kind}")}</p><p><a class="btn" href="/">{say("error.home")}</a></p>')

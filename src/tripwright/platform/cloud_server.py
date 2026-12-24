@@ -18,11 +18,13 @@ from tripwright.guidance import GuidanceRouter, load_pack
 from tripwright.platform.auth import OAuthConfig, SQLiteIdentityStore, UnifiedAuthService
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import open_copy_bridge_store
+from tripwright.platform.email_codes import EmailCodes, EmailLimits
+from tripwright.platform.email_login import EmailSignIn
 from tripwright.platform.guides.library import Guides
 from tripwright.platform.guides.store import MB, GuideStore, Limits
 from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
 from tripwright.platform.https_only import HttpsOnlyMiddleware
-from tripwright.platform.magic_delivery import StagingInboxDelivery
+from tripwright.platform.mail import SmtpMailer
 from tripwright.platform.model_router import (
     AnthropicMessagesProvider,
     ModelRouter,
@@ -100,6 +102,26 @@ def read_identity_providers() -> list[OAuthProvider]:
     return [provider(*pair) for provider, pair in pairs if pair]
 
 
+def read_mailer() -> tuple[SmtpMailer, EmailLimits] | None:
+    """What sends the codes for signing in by email, and how many. Without TRIPWRIGHT_SMTP_HOST the site offers no such sign-in."""
+    host = read_secret_env("TRIPWRIGHT_SMTP_HOST")
+    if not host:
+        return None
+    given = {name: read_secret_env(f"TRIPWRIGHT_{name}") for name in ("SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM")}
+    if missing := [f"TRIPWRIGHT_{name}" for name, value in given.items() if not value]:
+        raise ValueError(f"TRIPWRIGHT_SMTP_HOST is set, so also set {', '.join(missing)} (or name a file: append _FILE)")
+
+    def number(name: str, default: int) -> int:
+        value = os.getenv(f"TRIPWRIGHT_{name}", "").strip() or str(default)
+        if not value.isdecimal() or int(value) < 1:
+            raise ValueError(f"TRIPWRIGHT_{name}: write a whole number above 0")
+        return int(value)
+
+    mailer = SmtpMailer(host, number("SMTP_PORT", 587), given["SMTP_USERNAME"], given["SMTP_PASSWORD"], given["EMAIL_FROM"])
+    return mailer, EmailLimits(address_hour=number("EMAIL_ADDRESS_HOUR", EmailLimits.address_hour),
+                          network_hour=number("EMAIL_NETWORK_HOUR", EmailLimits.network_hour), site_day=number("EMAIL_SITE_DAY", EmailLimits.site_day))
+
+
 def read_app_accounts() -> frozenset[str] | None:
     """Who may connect an AI app. Not set: every account. Set and empty: nobody, so an emptied line never opens the door."""
     listed = os.getenv("TRIPWRIGHT_AI_APP_ACCOUNTS")
@@ -164,8 +186,8 @@ def build_staging_app_from_env():
     daily_usd = float(os.getenv("TRIPWRIGHT_MODEL_DAILY_USD") or 2)
     daily_asks = int(os.getenv("TRIPWRIGHT_MODEL_DAILY_ASKS") or 15)
     providers = read_identity_providers()
+    mailer = read_mailer()
     seed = not workspace and not unified_workspace and os.getenv("TRIPWRIGHT_STAGING_SEED", "1") == "1"
-    expose = seed and os.getenv("TRIPWRIGHT_EXPOSE_TOKEN_IN_STAGING") == "1"
     shell = os.getenv("TRIPWRIGHT_WEB_SHELL_DIST")
     registry = ShortLinkRegistry()
 
@@ -225,6 +247,11 @@ def build_staging_app_from_env():
             guides = Guides(guide_store, trip_ws, read_guide_limits())
             usage = UsageLog(directory / "usage.sqlite")
             initializing.callback(usage.close)
+            by_email = None
+            if mailer is not None:
+                codes = EmailCodes(directory / "identities.sqlite", auth.derive_key("email-codes/v1"), limits=mailer[1])
+                initializing.callback(codes.close)
+                by_email = EmailSignIn(codes, mailer[0])
             oauth_login = OAuthLoginService(
                 auth,
                 origin=origin,
@@ -233,6 +260,7 @@ def build_staging_app_from_env():
                 enable_local_test_auth=enable_local_test_auth,
                 revocation_store=trip_index,
                 usage=usage,
+                by_email=by_email,
             )
 
         def summary(user_id, trip_id):
@@ -248,7 +276,6 @@ def build_staging_app_from_env():
 
         app = create_cloud_app(
             cfg, auth=auth, registry=registry, bridge=bridge, storage_port=store, rate_limiter=limiter,
-            magic_delivery=StagingInboxDelivery() if seed else None, expose_token_in_staging=expose,
             guidance_router=GuidanceRouter(load_pack()), model_router=models, trip_summary_provider=summary,
             web_shell_dist=Path(shell) if shell else None, canvas_catalog=catalog, passcode_form=True,
             require_anonymous_proof=True,

@@ -21,7 +21,7 @@ from tripwright.platform.auth import AuthError, UnifiedAuthService, validate_res
 from tripwright.platform.locale import negotiate
 from tripwright.platform.oauth_clients import AppClient, ClientDirectory
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers
-from tripwright.platform.pages import Frame, render_consent, render_not_invited
+from tripwright.platform.pages import Frame, account_name, render_consent, render_not_invited
 from tripwright.platform.quota import TOKEN_CALLS
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -163,7 +163,7 @@ def build_oauth_server_routes(
             client_name=ask.client.display_name,
             redirect_host=urlsplit(ask.redirect_uri).hostname or "",
             scopes=scopes,
-            user_display=user.display_name,
+            user_display=account_name(Frame(negotiate(request)), auth.shown_name(user), [one.provider for one in auth.list_identities(user.user_id)]),
             hidden_fields={"request": ticket},
         )
         return HTMLResponse(page, headers=_consent_headers())

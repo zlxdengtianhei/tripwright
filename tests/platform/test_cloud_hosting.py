@@ -961,7 +961,7 @@ def test_copy_bridge_and_slug_adversarial_edge_cases():
 def test_g1_account_takeover_via_unverified_link_claim_is_blocked_for_all_providers():
     for prov, ext in (
         ("wechat", "victim-openid"),
-        ("web_magic", "victim@example.com"),
+        ("email", "victim@example.com"),
         ("oauth_mcp", "victim-sub"),
         ("telegram", "777"),
     ):
@@ -1166,7 +1166,7 @@ def test_r2_confidential_client_refresh_reuse_passcode_and_unlisted_entropy():
 
     ver = "b" * 48
     redirect_uri = "http://127.0.0.1:41234/cb"
-    u_browser = auth.authenticate_identity("web_magic", "browser-oauth@example.com")
+    u_browser = auth.authenticate_identity("email", "browser-oauth@example.com")
     code = auth.create_authorization_code(
         user_id=u_browser.user_id, client_id=cid, redirect_uri=redirect_uri,
         code_challenge=compute_pkce_s256(ver), code_challenge_method="S256", resource=RESOURCE,

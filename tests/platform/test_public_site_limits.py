@@ -49,7 +49,7 @@ def test_a_site_with_accounts_gives_nothing_to_someone_not_signed_in(site, path)
 
 @pytest.mark.parametrize("path", [
     "/auth/oauth/github/start", "/auth/oauth/telegram/start", "/auth/logout", "/auth/link", "/oauth/token", "/oauth/register",
-    "/api/v1/auth/magic/start", "/api/v1/copy-bridge/lake/import", "/api/v1/trips", "/trips/new", "/mcp"])
+    "/auth/email", "/api/v1/copy-bridge/lake/import", "/api/v1/trips", "/trips/new", "/mcp"])
 def test_nobody_can_make_the_site_hold_a_large_request(site, path):
     client, auth = site
     headers = {**as_app(auth, "1"), "Origin": "https://trip.example.com", "Content-Type": "application/x-www-form-urlencoded"}

@@ -84,7 +84,7 @@ def live_cloud_server(tmp_path: Path):
 def test_default_merge_requires_guest_proof():
     app = create_cloud_app()
     auth = app.state.cloud_auth
-    user = auth.authenticate_identity("web_magic", "guest-target")
+    user = auth.authenticate_identity("github", "guest-target")
     token = auth.issue_access_token(user.user_id, scopes=("trip:write",))
     with TestClient(app) as client:
         guest = client.post("/api/v1/auth/anonymous").json()

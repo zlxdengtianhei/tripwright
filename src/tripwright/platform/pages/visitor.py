@@ -73,12 +73,16 @@ def render_connect(frame: Frame, *, mcp_url: str) -> str:
     return document(frame, f'{say("connect.title")} · TripWright', body, current="/connect", narrow=True)
 
 
-def render_privacy(frame: Frame, *, contact_email: str | None = None, asks: str | None = None, guides: bool = False) -> str:
-    """``asks``: the vendor whose model answers sentences on a trip page. ``guides``: guides can be uploaded here."""
+def render_privacy(frame: Frame, *, contact_email: str | None = None, asks: str | None = None, guides: bool = False,
+                   mail_server: str | None = None) -> str:
+    """``asks``: the vendor whose model answers sentences on a trip page. ``guides``: guides can be uploaded here. ``mail_server``:
+    who carries the codes for signing in by email."""
     say = frame.say
     contact = (say("privacy.contact.email", email=escape(contact_email)) if contact_email
                else say("privacy.contact.issue", url=ISSUES_URL))
     notes = {}
+    if mail_server:
+        notes["account"] = say("privacy.account.note") + say("privacy.account.email", mail_server=mail_server)
     if asks:
         notes["model"] = f'{say("privacy.model.note", company=COMPANIES[asks])}{say(f"privacy.kept.{asks}")}'
     if guides:
@@ -86,7 +90,7 @@ def render_privacy(frame: Frame, *, contact_email: str | None = None, asks: str 
     parts = "".join(
         f'<section class="part" id="{part}"><h2>{say(f"privacy.{part}")}</h2><p>{notes.get(part) or say(f"privacy.{part}.note")}</p>'
         + (f"<p>{contact}</p>" if part == "delete" else "") + "</section>"
-        for part in ("account", "trips", *notes, "ai", "chat", "lookup", "count", "log", "backup", "delete")
+        for part in ("account", "trips", *(part for part in ("model", "guides") if part in notes), "ai", "chat", "lookup", "count", "log", "backup", "delete")
     )
     return document(frame, f'{say("privacy.title")} · TripWright',
                     f'<h1>{say("privacy.title")}</h1><p class="lede">{say("privacy.lede")}</p>{parts}', current="/privacy", narrow=True)

@@ -13,7 +13,7 @@ import traceback
 from pathlib import Path
 
 # Every message of these was read: they hold kinds, counts and version numbers. Read a new message before it goes in.
-_QUOTE_NOBODY = {"tripwright.erasure", "tripwright.guides", "tripwright.place_time", "tripwright.platform.wechat",
+_QUOTE_NOBODY = {"tripwright.erasure", "tripwright.guides", "tripwright.mail", "tripwright.place_time", "tripwright.platform.wechat",
                  "tripwright.trip_changes", "tripwright.trip_workspace"}
 # Of the web server only these. Another message of it can hold a request address or, when starting fails, a whole traceback.
 _STARTED_AND_STOPPED = ("Started server process", "Application startup", "Application shutdown", "Finished server process")

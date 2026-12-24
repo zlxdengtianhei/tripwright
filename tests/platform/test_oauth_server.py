@@ -258,7 +258,7 @@ def test_nothing_google_says_about_a_person_is_kept_but_the_id(site, tmp_path_fa
     browser = Browser(base)
     browser.sign_in("google")
     me = browser.get("/api/v1/auth/me").json()
-    assert me["user"]["display_name"] == "Google" and [i["external_id"] for i in me["identities"]] == ["g-2700"]
+    assert me["user"]["display_name"] == "" and [i["external_id"] for i in me["identities"]] == ["g-2700"]
     stored = b"".join(path.read_bytes() for path in tmp_path_factory.getbasetemp().rglob("*.sqlite*"))
     assert b"g-2700" in stored
     assert b"wilhelmina" not in stored.lower()
@@ -269,9 +269,30 @@ def test_a_name_kept_by_an_earlier_version_goes_at_the_next_google_sign_in(tmp_p
     alone = auth.authenticate_identity("google", "g-1", display_name="violetta@example.com")
     both = auth.authenticate_identity("github", "1001", display_name="Violetta")
     auth.link_identity(both.user_id, "google", "g-2")
-    assert auth.authenticate_identity("google", "g-1", display_name="Google").user_id == alone.user_id
-    assert auth.get_user(alone.user_id).display_name == "Google"
-    assert auth.authenticate_identity("google", "g-2", display_name="Google").display_name == "Violetta"
+    assert auth.authenticate_identity("google", "g-1").user_id == alone.user_id
+    assert auth.get_user(alone.user_id).display_name == ""
+    assert auth.authenticate_identity("google", "g-2").display_name == "Violetta"
+
+
+def test_the_name_google_from_an_earlier_version_goes_when_the_site_starts(tmp_path):
+    path = tmp_path / "identities.sqlite"
+    auth = UnifiedAuthService(SQLiteIdentityStore(path), token_secret="k" * 32)
+    gus, nora = (auth.authenticate_identity(provider, "1", display_name="Google") for provider in ("google", "github"))
+    assert auth.get_user(gus.user_id).display_name == "Google"
+    auth = UnifiedAuthService(SQLiteIdentityStore(path), token_secret="k" * 32)
+    assert (auth.get_user(gus.user_id).display_name, auth.get_user(nora.user_id).display_name) == ("", "Google")
+
+
+def test_an_account_without_a_name_has_a_button_that_says_account_and_not_google(site):
+    base, vendor = site
+    vendor.google_claims |= {"sub": "g-2800"}
+    gus = Browser(base)
+    header = re.search(r'<a class="btn account".*?</a>', gus.sign_in("google").text)[0]
+    assert "<span>Account</span>" in header and "Google" not in header
+    account = gus.get("/account?lang=en")
+    assert "You are signed in as" not in account.text and "<li>Google</li>" in account.text
+    assert ">账号</span>" in gus.get("/account?lang=zh").text
+    assert "private" in gus.get("/privacy").headers["cache-control"], "a page for someone signed in is not kept by a cache"
 
 
 def test_google_identity_with_a_forged_signature_is_refused(site, monkeypatch):

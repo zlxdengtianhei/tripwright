@@ -42,7 +42,6 @@ from tripwright.platform.guides.routes import build_guide_routes
 from tripwright.platform.guides.worker import GuideWorker
 from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
 from tripwright.platform.mini_apps import build_mini_app_routes
-from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDelivery
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter, SpendLedger
 from tripwright.platform.oauth_server import build_oauth_server_routes
 from tripwright.platform.quota import Quota, caller_address
@@ -497,7 +496,7 @@ class CloudHostingConfig:
         return os.environ.get("TRIPWRIGHT_ADMIN_TOKEN") or None
 
 
-_SENSITIVE = re.compile(r"twm_|(?:postgres(?:ql)?|rediss?)://|\b\d{6,}:[\w-]{25,}", re.I)
+_SENSITIVE = re.compile(r"(?:postgres(?:ql)?|rediss?)://|\b\d{6,}:[\w-]{25,}", re.I)
 
 
 def _public_text(value: str) -> bool:
@@ -626,8 +625,6 @@ def build_cloud_routes(
     bridge: CopyBridge | None = None,
     trip_summary_provider: TripSummaryProvider | None = None,
     ops_health_provider: OpsHealthProvider | None = None,
-    magic_delivery: MagicDeliveryPort | None = None,
-    expose_token_in_staging: bool = False,
     rate_limiter: RateLimiterPort | None = None,
     storage_port: StoragePort | None = None,
     db_monitor: DatabaseMonitor | None = None,
@@ -683,19 +680,19 @@ def build_cloud_routes(
 
     def frame(request: Request, *, user_name: str | None = None, path: str | None = None) -> pages.Frame:
         return pages.Frame(lang=negotiate(request), switch=switch_links(request, path=path), user_name=user_name,
-                           can_sign_in=oauth_login is not None, apps=may_connect(request) if user_name else apps_for_all)
+                           can_sign_in=oauth_login is not None, apps=may_connect(request) if user_name is not None else apps_for_all)
 
     def may_connect(request: Request) -> bool:
         claims = oauth_login.authenticate_request(request)[0] if oauth_login is not None else None
         return apps_for_all or claims is not None and auth_service.may_connect_apps(claims.user_id)
 
     def signed_in_name(request: Request) -> str | None:
-        """Who is reading a page that anyone may read."""
+        """Who is reading a page that anyone may read. None: nobody signed in; empty: someone without a name."""
         if oauth_login is None:
             return None
         claims, _ = oauth_login.authenticate_request(request)
         user = auth_service.store.get_user(claims.user_id) if claims else None
-        return user.display_name if user else None
+        return auth_service.shown_name(user) if user else None
 
     def _login_redirect(request: Request) -> Response:
         next_target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
@@ -729,8 +726,11 @@ def build_cloud_routes(
         return claims, None
 
     def dashboard(request: Request, user, trips, **kept) -> str:
-        view = frame(request, user_name=user.display_name, path="/")
-        return pages.render_dashboard(view, trips, just_deleted=request.query_params.get("deleted", ""), **kept)
+        view = frame(request, user_name=auth_service.shown_name(user), path="/")
+        others = []
+        if not trips and oauth_login is not None and {one.provider for one in auth_service.list_identities(user.user_id)} == {"email"}:
+            others = [label for _, label in oauth_login.outside_providers()]
+        return pages.render_dashboard(view, trips, just_deleted=request.query_params.get("deleted", ""), other_sign_ins=others, **kept)
 
     async def account(request):
         """For the person at the website: an AI app's token does not open it. It offers what this account cannot be opened
@@ -739,18 +739,21 @@ def build_cloud_routes(
         user = auth_service.store.get_user(session.user_id) if session else None
         if user is None:
             return _login_redirect(request)
-        ways = [identity.provider for identity in auth_service.list_identities(user.user_id)]
-        more, mini_apps, enter_code = [], [], False
+        identities = auth_service.list_identities(user.user_id)
+        ways, addresses = [one.provider for one in identities], [one.external_id for one in identities if one.provider == "email"]
+        more, mini_apps, enter_code, add_email = [], [], False, False
         if session.provider == "telegram":
             enter_code = set(ways) == {"telegram"}
         else:
             more = [provider for provider in oauth_login.outside_providers() if provider[0] not in ways]
+            add_email = oauth_login.by_email is not None and not addresses
             mini_apps = [name for name, app in (("telegram", cfg.telegram), ("wechat", cfg.wechat)) if app is not None and name not in ways]
-        view = frame(request, user_name=user.display_name, path="/account")
+        view = frame(request, user_name=auth_service.shown_name(user), path="/account")
         apps = pages.render_connected_apps(view, auth_service.connected_apps(user.user_id),
                                            just_ended=request.query_params.get("disconnected") == "1")
-        return private_page(pages.render_account(view, ways=ways, connected_apps=apps, more_sign_ins=more, mini_apps=mini_apps,
-                                                 enter_code=enter_code, can_delete=erasure is not None))
+        return private_page(pages.render_account(view, ways=ways, addresses=addresses, connected_apps=apps, more_sign_ins=more,
+                                                 add_email=add_email, mini_apps=mini_apps, enter_code=enter_code,
+                                                 can_delete=erasure is not None))
 
     async def root(request):
         if require_login and trip_workspace is not None:
@@ -772,7 +775,7 @@ def build_cloud_routes(
     def about(request: Request, render: Callable[..., str], **values) -> HTMLResponse:
         """A page about the site. Once it carries a person's name it is theirs: not stored, not listed."""
         name = signed_in_name(request)
-        return (private_page if name else public_page)(render(frame(request, user_name=name), **values))
+        return (public_page if name is None else private_page)(render(frame(request, user_name=name), **values))
 
     async def example(request):
         if usage is not None and request.query_params.get("ref"):  # a post may link straight here
@@ -788,7 +791,7 @@ def build_cloud_routes(
 
     async def privacy(request):
         return about(request, pages.render_privacy, contact_email=cfg.contact_email, asks=model_router.vendor if asks_model else None,
-                     guides=guides is not None)
+                     guides=guides is not None, mail_server=oauth_login.by_email.mailer.host if oauth_login and oauth_login.by_email else None)
 
     async def shell(request):
         """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to
@@ -806,49 +809,6 @@ def build_cloud_routes(
             headers.update({"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow",
                             "Content-Security-Policy": f"frame-ancestors {WEB_CLIENT}"})
         return FileResponse(path, headers=headers)
-
-    async def magic_start(request):
-        if magic_delivery is None:
-            return JSONResponse({"error": "delivery_unavailable"}, 503)
-        try:
-            body = await _preview_body(request)
-        except AuthError:
-            return JSONResponse({"error": "invalid_json"}, 400)
-        email = str(body.get("email") or "").strip().lower()
-        if len(email) > 254 or not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", email):
-            return JSONResponse({"error": "invalid_email"}, 400)
-        ttl = 600
-        token = auth_service.issue_magic_token(email, ttl_s=ttl)
-        url = auth_service.oauth_config.normalized_issuer + "/app/#magic_token=" + token
-        try:
-            receipt = await run_in_threadpool(magic_delivery.deliver, email, url, token, expires_in_seconds=ttl)
-            if not receipt["delivered"]:
-                raise RuntimeError
-            channel = receipt["channel"]
-            if not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", channel) or not _public_text(channel):
-                raise ValueError
-        except Exception:
-            try:
-                auth_service.consume_magic_token(token)
-            except AuthError:
-                pass  # The proof already expired or was consumed.
-            return JSONResponse({"error": "delivery_failed"}, 502)
-        result = dict(ok=True, delivered=True, channel=channel, expires_in_seconds=ttl)
-        if expose_token_in_staging and isinstance(magic_delivery, StagingInboxDelivery):
-            result["staging_delivery_hint"] = {"magic_url": url, "magic_token": token}
-        return JSONResponse(result, headers={"Cache-Control": "no-store"})
-
-    async def magic_verify(request):
-        try:
-            body = await _preview_body(request)
-            address = auth_service.consume_magic_token(body.get("magic_token") or body.get("token"))
-            user = auth_service.authenticate_identity("web_magic", address)
-            access = auth_service.issue_access_token(user.user_id, provider="web_magic",
-                                                     scopes=auth_service.oauth_config.scopes_supported)
-        except AuthError as exc:
-            return JSONResponse({"error": exc.code}, exc.status_code)
-        return JSONResponse(dict(user=user.to_dict(), access_token=access, token_type="Bearer",
-                                 expires_in=auth_service.token_ttl_s), headers={"Cache-Control": "no-store"})
 
     def published():
         return [page for page in catalog.values() if _public_page(page, link_registry)]
@@ -939,8 +899,6 @@ def build_cloud_routes(
             claims, error = _authenticate_request(request, auth_service, required_scopes=("trip:write",))
             if error is not None:
                 return error
-            if expose_token_in_staging and claims.provider == "web_magic":
-                return JSONResponse({"error": "verified_identity_required"}, 403)
             blocked = await quota("live", claims.user_id, 5)
             if blocked is not None:
                 return blocked
@@ -1254,8 +1212,6 @@ def build_cloud_routes(
         Route("/privacy", limited(privacy)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),
         Route("/t/{slug:str}", serve_short_link, methods=["GET", "POST"] if passcode_form else ["GET"]),
-        Route("/api/v1/auth/magic/start", limited(magic_start, 5), methods=["POST"]),
-        Route("/api/v1/auth/magic/verify", limited(magic_verify, 10), methods=["POST"]),
         Route("/api/v1/canvases", limited(canvases)),
         Route("/api/v1/canvases/{slug:str}", limited(canvas_detail)),
         Route("/api/v1/guidance/inspect", limited(inspect_guidance)),
@@ -1282,6 +1238,13 @@ def build_cloud_routes(
 
         routes += build_browser_auth_routes(oauth_login, limited=limited, show=private_page)
         routes.append(Route("/account", limited(account)))
+        if oauth_login.by_email is not None:
+            from tripwright.platform.email_login import build_email_routes
+
+            routes += build_email_routes(oauth_login, oauth_login.by_email, limited=limited, frame=frame, show=private_page,
+                                         is_unused=lambda user_id: trip_workspace is not None and not trip_workspace.list_trips(user_id))
+            if erasure is not None:
+                erasure.on_expire.append(oauth_login.by_email.codes.expire)
     if trip_workspace is not None:
         from tripwright.platform.oauth_login import private_headers
         from tripwright.platform.trip_changes import TripChanges
@@ -1411,7 +1374,7 @@ def build_cloud_routes(
                 try:
                     return await action(request, user)
                 except WorkspaceError as exc:
-                    return private_page(pages.render_error(frame(request, user_name=user.display_name, path="/"), exc.status_code),
+                    return private_page(pages.render_error(frame(request, user_name=auth_service.shown_name(user), path="/"), exc.status_code),
                                         exc.status_code)
             return handler
 
@@ -1446,7 +1409,7 @@ def build_cloud_routes(
             if changes is not None:
                 asked = pages.Asked(changes.vendor, draft=changes.waiting(user.user_id, tid),
                                     undo=await run_in_threadpool(changes.undoable, user.user_id, tid) is not None)
-            view = frame(request, user_name=user.display_name, path=f"/trips/{tid}")
+            view = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
             return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked), status)
 
         async def web_change(request: Request, user) -> Response:
@@ -1503,7 +1466,7 @@ def build_cloud_routes(
                 user = auth_service.store.get_user(session.user_id) if session else None
                 if user is None:
                     return _login_redirect(request)
-                view = frame(request, user_name=user.display_name)
+                view = frame(request, user_name=auth_service.shown_name(user))
                 fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace"))) if request.method == "POST" else None
                 try:
                     return await run_in_threadpool(action, view, user, fields, request)
@@ -1568,8 +1531,6 @@ def create_cloud_app(
     bridge: CopyBridge | None = None,
     trip_summary_provider: TripSummaryProvider | None = None,
     ops_health_provider: OpsHealthProvider | None = None,
-    magic_delivery: MagicDeliveryPort | None = None,
-    expose_token_in_staging: bool = False,
     rate_limiter: RateLimiterPort | None = None,
     storage_port: StoragePort | None = None,
     db_monitor: DatabaseMonitor | None = None,
@@ -1614,7 +1575,6 @@ def create_cloud_app(
             bridge=copy_bridge,
             trip_summary_provider=trip_summary_provider,
             ops_health_provider=ops_health_provider,
-            magic_delivery=magic_delivery, expose_token_in_staging=expose_token_in_staging,
             storage_port=storage_port, db_monitor=db_monitor, guidance_router=guidance_router,
             model_router=model_router, rate_limiter=limiter, daily_cap_usd=daily_cap_usd,
             web_shell_dist=web_shell_dist, canvas_catalog=catalog, passcode_form=passcode_form,
@@ -1692,7 +1652,6 @@ def create_cloud_app(
     app.state.storage_port = storage_port
     app.state.rate_limiter = limiter
     app.state.canvas_catalog = catalog
-    app.state.magic_delivery = magic_delivery
     app.state.cloud_config = cfg
     app.state.cloud_auth = auth_service
     app.state.short_links = link_registry
