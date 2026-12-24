@@ -36,7 +36,6 @@ QUESTIONS, WORK_S, DOLLARS = 12, 300.0, 0.40
 FIXES = 2
 ANSWER_S = 60.0  # the slowest of the test plans took 45, and now and then Gemini never answers
 MAX_OUTPUT_TOKENS, FEWEST_OUTPUT_TOKENS = 24_000, 6_000
-LOST_OUTPUT_TOKENS = 8_000  # what an answer that never came is taken to have cost
 GUIDES_S = 600.0  # a plan begins without the guides that are not read by then
 PLACES_S, NEW_PLACES_S = 60.0, 30.0
 LOOK_EVERY_S = 1.0
@@ -83,30 +82,18 @@ class PlanWorker:
         """The guides somebody has just uploaded are read first."""
         return run.state == "working" or time.time() - run.asked_at > GUIDES_S or not self.planner.guides.unread(run.ledger)
 
-    def _reconcile(self, run: Run) -> Run:
-        """A question that was out when the server stopped has no recorded answer: it counts at its highest price in this
-        run and in the day's totals, and the time since it went out counts as work."""
-        if not run.pending_work:
-            return run
-        record = self.planner.workspace.index.by_ledger(run.ledger)
-        if record is None:
-            raise Stopped
-        elapsed = max(0.0, time.monotonic() - run.pending_at) if run.pending_at else 0.0
-        self.models.ledger.reconcile(record.user_id, run.pending_work, run.pending_usd)
-        updated = self.planner.runs.change(run, usd=run.usd + run.pending_usd, worked_s=run.worked_s + elapsed,
-                                           pending_usd=0.0, pending_at=0.0, pending_work="")
-        if updated is None:
-            raise Stopped
-        return updated
-
     async def _guarded(self, run: Run) -> None:
-        try:
-            run = await run_in_threadpool(self._reconcile, run)
-        except Stopped:
+        if run.deadline <= 0:
+            updated = await run_in_threadpool(lambda: self.planner.runs.change(run, deadline=time.time() + WORK_S))
+            if updated is None:
+                return
+            run = updated
+        elif time.time() >= run.deadline:
+            await run_in_threadpool(self.planner.give_up, run, "failed", "took_too_long")
             return
         work = _Work(self.planner, self.models, run)
         try:
-            async with asyncio.timeout(max(0.0, WORK_S - run.worked_s)):
+            async with asyncio.timeout(max(0.0, run.deadline - time.time())):
                 await work.go()
             return
         except (Stopped, Erased):
@@ -120,7 +107,8 @@ class PlanWorker:
         except Exception as error:
             log.error("planner: %s", type(error).__name__, exc_info=True)
             code = "other"
-        log.warning("planner: a plan was given up at %s after %d questions: %s", work.run.step, work.run.calls, code)
+        asked = await run_in_threadpool(self.models.ledger.run_questions, work.run.id)
+        log.warning("planner: a plan was given up at %s after %d questions: %s", work.run.step, asked, code)
         await run_in_threadpool(self.planner.give_up, work.run, "failed", code)
 
 
@@ -128,7 +116,7 @@ class _Work:
     """One plan, from the step it had reached."""
 
     def __init__(self, planner: TripPlanner, models: ModelRouter, run: Run) -> None:
-        self.planner, self.models, self.run, self._since = planner, models, run, time.monotonic()
+        self.planner, self.models, self.run = planner, models, run
 
     async def go(self) -> None:
         steps: dict[str, Callable[[], Awaitable[tuple[str, dict[str, Any]]]]] = {
@@ -180,16 +168,16 @@ class _Work:
 
     async def _save(self) -> tuple[str, dict[str, Any]]:
         trip = await self._read()
-        missing = await run_in_threadpool(self.planner.missing_days, trip, self._plan)
+        missing = await run_in_threadpool(self.planner.missing_days, trip, self._needs, self._plan)
         if missing and not self.run.brought.get("missing_asked"):
             wrong = [f"{date}: this day is missing" for date in missing]
             plan = await self._planned({"plan": self._plan.model_dump(), "problems": wrong, "do": asking.FIX})
             await self._note(brought={**self.run.brought, "plan": plan, "missing_asked": True})
             trip = await self._read()
-            missing = await run_in_threadpool(self.planner.missing_days, trip, self._plan)
+            missing = await run_in_threadpool(self.planner.missing_days, trip, self._needs, self._plan)
             if not missing:
                 return "check", {}
-        found = await run_in_threadpool(self.planner.problems, self.run, trip, self._needs, self._plan)
+        found = await run_in_threadpool(self.planner.problems, self.run, trip, self._needs, self._plan, missing=missing)
         try:
             await run_in_threadpool(self.planner.save, self.run, self.run.brought["items"], self._needs, self._plan, found,
                                     counted=not missing)
@@ -219,42 +207,52 @@ class _Work:
     async def _look_up(self, names: list[tuple[str, str]], patience: float) -> None:
         """Wait until the map has answered for these, but not for ever: a plan is also good without some of them."""
         await run_in_threadpool(lambda: self.planner.places.want(names, urgent=True))
-        until = time.monotonic() + patience
-        while time.monotonic() < until and await run_in_threadpool(self.planner.places.waiting, names):
+        until = time.time() + patience
+        while time.time() < until and await run_in_threadpool(self.planner.places.waiting, names):
             await asyncio.sleep(min(0.5, LOOK_EVERY_S))
 
     async def _ask(self, user_id: str, system: str, body: dict[str, Any], shape: dict[str, Any], reader: type[Shape]) -> Shape:
-        """One answer in the agreed shape. A question counts before it is sent, so that a server that keeps breaking off
-        does not keep asking."""
+        """One answer in the agreed shape. Its receipt counts it and its money before it is sent, so a server that keeps
+        breaking off does not keep asking."""
         message = {"role": "user", "content": await run_in_threadpool(change_model.message, body)}
         tokens = input_token_bound([message], system, None, shape)
         unusable = pauses = 0
         while True:
-            room = self._room(tokens)
-            if self.run.calls >= QUESTIONS or room < FEWEST_OUTPUT_TOKENS:
+            if self.run.deadline and time.time() >= self.run.deadline:
+                raise _GivenUp("took_too_long")
+            asked = self.models.ledger.run_questions(self.run.id)
+            if asked >= QUESTIONS:
                 raise _GivenUp("too_large")
-            work = secrets.token_hex(8)
-            maximum = self.models.highest_cost("reasoning", [message], system_prefix=system, output_schema=shape, max_output_tokens=room)
-            await self._note(calls=self.run.calls + 1, pending_usd=maximum, pending_work=work)
+            limits = self.models.ledger.left_limits(user_id, run=self.run.id, run_limit_usd=DOLLARS)
+            room = self._room(tokens, min(limits.values()))
+            if room < FEWEST_OUTPUT_TOKENS:
+                need = self.models.price("reasoning", tokens, 0) + self.models.price("reasoning", 0, FEWEST_OUTPUT_TOKENS)
+                if limits["site_daily_cost"] < need:
+                    raise _GivenUp("budget_spent")
+                if min(limits.get("account_daily_cost", need), limits.get("user_daily_cost", need)) < need:
+                    raise _GivenUp("your_day_spent")
+                raise _GivenUp("too_large")
             try:
                 response = await self.models.complete(
-                    "reasoning", [message], system_prefix=system, output_schema=shape, effort="low", max_output_tokens=room, user_id=user_id,
-                    timeout_s=ANSWER_S, own_pace=True, work=work)
+                    "reasoning", [message], system_prefix=system, output_schema=shape, effort="low", max_output_tokens=room,
+                    user_id=user_id, timeout_s=ANSWER_S, own_pace=True, run=self.run.id, run_limit_usd=DOLLARS)
             except AnswerLost:
-                await self._note(usd=self.run.usd + self.run.pending_usd, pending_usd=0.0, pending_at=0.0, pending_work="")
                 continue
             except BudgetExceededError as error:
-                await self._note(calls=self.run.calls - 1, pending_usd=0.0, pending_at=0.0, pending_work="")  # it was not sent
-                raise _GivenUp("budget_spent" if error.kind == "site_daily_cost" else "your_day_spent") from None
+                raise _GivenUp({"site_daily_cost": "budget_spent", "account_daily_cost": "your_day_spent",
+                                "user_daily_cost": "your_day_spent"}.get(error.kind, "too_large")) from None
             except ProviderError as error:
                 if not (error.retryable or error.status_code in (429, 503)):
-                    await self._note(pending_usd=0.0, pending_at=0.0, pending_work="")
                     raise _GivenUp("model_unavailable") from None
-                await self._note(calls=self.run.calls - 1, pending_usd=0.0, pending_at=0.0, pending_work="")  # it was turned away
-                await asyncio.sleep(PAUSE_S * 2 ** min(pauses, 3))
+                pause = PAUSE_S * 2 ** min(pauses, 3)
+                if self.run.deadline:
+                    left_s = self.run.deadline - time.time()
+                    if left_s <= 0:
+                        raise _GivenUp("took_too_long") from None
+                    pause = min(pause, left_s)
+                await asyncio.sleep(pause)
                 pauses += 1
                 continue
-            await self._note(usd=self.run.usd + response.cost_usd, pending_usd=0.0, pending_at=0.0, pending_work="")
             try:
                 if response.stop_reason not in ("end_turn", None):
                     raise Unusable(response.stop_reason)
@@ -264,16 +262,14 @@ class _Work:
                 if unusable > 1:
                     raise _GivenUp("model_unavailable") from None
 
-    def _room(self, tokens: int) -> int:
-        """How long the answer may be so that the plan stays below its limit in dollars, whatever comes."""
-        left = DOLLARS - self.run.usd - self.models.price("reasoning", tokens, 0)
+    def _room(self, tokens: int, left: float) -> int:
+        """How long the answer may be so that the plan stays within the least of its own, the person's and the site's
+        remaining dollars, whatever comes."""
+        left = left - self.models.price("reasoning", tokens, 0)
         return min(MAX_OUTPUT_TOKENS, int(left / self.models.price("reasoning", 0, 1_000_000) * 1_000_000))
 
     async def _note(self, **values: Any) -> None:
-        now = time.monotonic()
-        if values.get("pending_work"):
-            values.setdefault("pending_at", now)
-        run = await run_in_threadpool(lambda: self.planner.runs.change(self.run, worked_s=self.run.worked_s + now - self._since, **values))
+        run = await run_in_threadpool(lambda: self.planner.runs.change(self.run, **values))
         if run is None:
             raise Stopped
-        self.run, self._since = run, now
+        self.run = run

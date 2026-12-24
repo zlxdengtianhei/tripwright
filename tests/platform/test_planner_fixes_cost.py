@@ -57,5 +57,5 @@ def test_a_normal_seven_day_trip_with_fifty_five_chinese_guides_fits_its_caps(bo
         assert result["state"] == "done", (result, fake.asked)
         assert fake.calls == 6 and fake.asked == ["requests", "plan", "check"] and result["left"] == 0
         assert left(who)["plans_left"] == 0
-        usd = rows(tmp_path / "site", "plans.sqlite", "SELECT usd FROM runs")[0][0]
+        usd = rows(tmp_path / "site", "spend.sqlite", "SELECT coalesce(sum(amount), 0) FROM receipts WHERE run <> ''")[0][0]
         assert 0 < usd < 0.40

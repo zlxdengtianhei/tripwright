@@ -102,23 +102,30 @@ def is_about(find: dict[str, str], stop: Stop, there: Where | None, here: Where 
             or (there is not None and here is not None and kilometres(there, here) < SAME_PLACE_KM))
 
 
-def missing_days(plan: Plan, dates: Iterable[str], kept: Mapping[str, list[Line]], free: Iterable[str] = ()) -> list[str]:
-    """Days the traveler asked to have filled and that have nothing planned or kept; days they asked to leave free do not count."""
-    planned = {day.date: day.stops for day in plan.days}
+def missing_days(plan: Plan | Iterable[dict[str, Any]], dates: Iterable[str], kept: Mapping[str, list[Line]],
+                 free: Iterable[str] = ()) -> list[str]:
+    """Days the traveler asked to have filled and that have nothing planned or kept; days they asked to leave free do not
+    count. ``plan`` is either the model's answer or the days that will really be saved."""
+    if hasattr(plan, "days"):
+        planned = {day.date: bool(day.stops) for day in plan.days}
+    else:
+        planned = {day["date"]: bool(day.get("anchors")) or any(track.get("blocks") for option in day.get("plans") or []
+                                                                 for track in option.get("tracks") or []) for day in plan}
     left_free = set(free)
     return [date for date in dates if date not in left_free and not planned.get(date) and not kept.get(date)]
 
 
 def problems(plan: Plan, dates: list[str], kept: Mapping[str, list[Line]], needs: Needs, finds: Mapping[str, dict[str, str]],
              where: Callable[[Stop], Spot], ticket_at: Callable[[Ticket], Where | None], cites: Callable[[Stop, str], bool],
-             free: Iterable[str] = ()) -> list[Problem]:
-    """``cites``: whether a stop may name the find with this id as its source. ``free``: days the traveler left free."""
+             free: Iterable[str] = (), missing: Iterable[str] | None = None) -> list[Problem]:
+    """``cites``: whether a stop may name the find with this id as its source. ``free``: days the traveler left free.
+    ``missing``: the days already found missing in what will really be saved."""
     found: list[Problem] = []
     planned = {day.date: day.stops for day in plan.days}
     eaten: dict[str, str] = {bare(line.what): date for date, lines in kept.items() for line in lines if line.kind == "meal"}
-    left_free = set(free)
+    left_free, absent = set(free), set(missing) if missing is not None else None
     for date in dates:
-        if date not in left_free and not planned.get(date) and not kept.get(date):
+        if (date in absent if absent is not None else date not in left_free and not planned.get(date) and not kept.get(date)):
             found.append(Problem("day_missing", {"date": date}))
         lines = list(kept.get(date, []))
         for stop in planned.get(date) or []:

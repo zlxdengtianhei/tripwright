@@ -40,6 +40,48 @@ def test_a_restart_counts_the_unanswered_call_and_its_time(boot, planning, chart
         with boot() as client:
             who = Traveler(client, "lea")
             assert ended(who)["state"] == "done"
-        calls, usd, worked = rows(tmp_path / "site", "plans.sqlite", "SELECT calls, usd, worked_s FROM runs")[0]
+        calls, usd = rows(tmp_path / "site", "spend.sqlite", "SELECT count(*), coalesce(sum(amount), 0) FROM receipts WHERE run <> ''")[0]
         daily = rows(tmp_path / "site", "spend.sqlite", "SELECT amount FROM totals WHERE key LIKE 'site:cost:%'")[0][0]
-        assert usd >= 0.17 and daily >= 0.17 and worked >= 55
+        assert calls == 4 and usd > 0.006 and daily >= usd - 1e-9
+
+
+def test_the_deadline_is_stored_once_and_an_outage_past_it_ends_without_a_use(boot, planning, chart, monkeypatch):  # noqa: F811
+    clock = {"now": time.time()}
+    monkeypatch.setattr(worker, "time", SimpleNamespace(time=lambda: clock["now"]))
+    planning.holding = True
+    with boot() as client:
+        who = ready(Traveler(client, "lea"))
+        press(who)
+        until(lambda: planning.held, seconds=4)
+        run = client.app.state.planner.runs.open_runs()[0]
+        assert run.deadline > clock["now"] and run.deadline <= clock["now"] + 301
+        clock["now"] += 301
+    planning.holding = False
+    with boot() as client:
+        who = Traveler(client, "lea")
+        result = ended(who)
+        assert (result["state"], result["error"], result["left"]) == ("failed", "took_too_long", 1)
+    assert planning.asked == []
+
+
+def test_a_retry_wait_never_passes_the_deadline(boot, planning, chart, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(worker, "WORK_S", 0.5)
+    monkeypatch.setattr(worker, "PAUSE_S", 10.0)
+    planning.busy = [429, 0]
+    start = time.monotonic()
+    with boot() as client:
+        who = ready(Traveler(client, "lea"))
+        press(who)
+        result = ended(who)
+    assert result["error"] == "took_too_long" and len(planning.asked) == 1
+    assert time.monotonic() - start < 3
+
+
+def test_a_500_counts_as_a_question_but_429_and_503_are_refunded(boot, planning, chart, tmp_path):  # noqa: F811
+    planning.busy = [500, 429, 0]
+    with boot() as client:
+        who = ready(Traveler(client, "lea"))
+        press(who)
+        assert ended(who)["state"] == "done"
+        receipts = rows(tmp_path / "site", "spend.sqlite", "SELECT count(*) FROM receipts WHERE run <> ''")[0][0]
+        assert receipts == 4  # 500 plus the successful request, plan and check; 429 deleted its receipt

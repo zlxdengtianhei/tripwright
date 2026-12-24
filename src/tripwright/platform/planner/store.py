@@ -20,12 +20,14 @@ from tripwright.platform.allowance import Origin
 DAY_S = 24 * 3600
 KEPT_FOR_S = 30 * DAY_S  # how it ended is shown that long
 _OPEN = "state IN ('waiting', 'working')"
+_FIELDS = "id, ledger, lang, browser, network, state, step, error, brought, asked_at, changed_at, deadline"
+_LEGACY = {"calls", "usd", "worked_s", "pending_usd", "pending_at", "pending_work"}
 
 
 @dataclass(frozen=True)
 class Run:
     """``state``: waiting, working, done, failed or stopped. ``step`` is the one to do next: requests, places, draft, check,
-    fix or save. ``calls``, ``usd`` and ``worked_s`` are what it took so far, over all starts of the server."""
+    fix or save. ``deadline`` is the wall-clock time by which the plan has to be saved, set when its work begins."""
 
     id: str
     ledger: str
@@ -35,15 +37,10 @@ class Run:
     state: str
     step: str
     error: str
-    calls: int
-    usd: float
-    worked_s: float
     brought: dict[str, Any]  # by the finished steps
     asked_at: float
     changed_at: float
-    pending_usd: float = 0.0  # the highest price of the question that was out
-    pending_at: float = 0.0  # and when it went out, on the monotonic clock
-    pending_work: str = ""
+    deadline: float = 0.0
 
     @property
     def is_open(self) -> bool:
@@ -52,9 +49,6 @@ class Run:
     @property
     def origin(self) -> Origin:
         return Origin(self.browser, self.network)
-
-
-_RUN = "id, ledger, lang, browser, network, state, step, error, calls, usd, worked_s, brought, asked_at, changed_at, pending_usd, pending_at, pending_work"
 
 
 class RunStore:
@@ -66,23 +60,37 @@ class RunStore:
         self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA secure_delete=ON")
+        self._open()
         self._db.executescript(
             f"""
-            CREATE TABLE IF NOT EXISTS runs (
-                id TEXT PRIMARY KEY, ledger TEXT NOT NULL, lang TEXT NOT NULL, browser TEXT NOT NULL, network TEXT NOT NULL,
-                state TEXT NOT NULL, step TEXT NOT NULL, error TEXT NOT NULL, calls INTEGER NOT NULL, usd REAL NOT NULL,
-                worked_s REAL NOT NULL, brought TEXT NOT NULL, asked_at REAL NOT NULL, changed_at REAL NOT NULL,
-                pending_usd REAL NOT NULL DEFAULT 0, pending_at REAL NOT NULL DEFAULT 0, pending_work TEXT NOT NULL DEFAULT ''
-            );
             CREATE INDEX IF NOT EXISTS runs_ledger ON runs(ledger);
             CREATE UNIQUE INDEX IF NOT EXISTS runs_open ON runs(ledger) WHERE {_OPEN};
             """
         )
+
+    def _open(self) -> None:
         columns = {row["name"] for row in self._db.execute("PRAGMA table_info(runs)")}
-        for name, definition in (("pending_usd", "REAL NOT NULL DEFAULT 0"), ("pending_at", "REAL NOT NULL DEFAULT 0"),
-                                 ("pending_work", "TEXT NOT NULL DEFAULT ''")):
-            if name not in columns:  # a plans.sqlite from before the question in flight was kept
-                self._db.execute(f"ALTER TABLE runs ADD COLUMN {name} {definition}")
+        if columns and not (columns & _LEGACY) and "deadline" in columns:
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                if columns:
+                    self._db.execute("ALTER TABLE runs RENAME TO runs_old")
+                self._db.execute(
+                    "CREATE TABLE runs (id TEXT PRIMARY KEY, ledger TEXT NOT NULL, lang TEXT NOT NULL, browser TEXT NOT NULL, "
+                    "network TEXT NOT NULL, state TEXT NOT NULL, step TEXT NOT NULL, error TEXT NOT NULL, brought TEXT NOT NULL, "
+                    "asked_at REAL NOT NULL, changed_at REAL NOT NULL, deadline REAL NOT NULL DEFAULT 0)"
+                )
+                if columns:
+                    copied = [name for name in _FIELDS.split(", ") if name in columns]
+                    selected = [name if name != "deadline" or "deadline" in columns else "0 AS deadline" for name in copied]
+                    self._db.execute(f"INSERT INTO runs ({', '.join(copied)}) SELECT {', '.join(selected)} FROM runs_old")
+                    self._db.execute("DROP TABLE runs_old")
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
 
     def close(self) -> None:
         with self._lock:
@@ -90,7 +98,7 @@ class RunStore:
 
     def _runs(self, where: str, *values: object) -> list[Run]:
         with self._lock:
-            rows = self._db.execute(f"SELECT {_RUN} FROM runs WHERE {where} ORDER BY rowid", values).fetchall()
+            rows = self._db.execute(f"SELECT {_FIELDS} FROM runs WHERE {where} ORDER BY rowid", values).fetchall()
         return [Run(**{**dict(row), "brought": json.loads(row["brought"])}) for row in rows]
 
     def last(self, ledger: str) -> Run | None:
@@ -103,12 +111,13 @@ class RunStore:
     def begin(self, ledger: str, lang: str, origin: Origin) -> Run:
         now = self._clock()
         run = Run(id=secrets.token_hex(8), ledger=ledger, lang=lang, browser=origin.browser, network=origin.network, state="waiting",
-                  step="requests", error="", calls=0, usd=0, worked_s=0, brought={}, asked_at=now, changed_at=now)
+                  step="requests", error="", brought={}, asked_at=now, changed_at=now)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 self._db.execute("DELETE FROM runs WHERE ledger = ?", (ledger,))
-                self._db.execute(f"INSERT INTO runs ({_RUN}) VALUES ({', '.join('?' * 17)})", tuple({**vars(run), "brought": "{}"}.values()))
+                self._db.execute(f"INSERT INTO runs ({_FIELDS}) VALUES ({', '.join('?' * 12)})",
+                                 tuple({**vars(run), "brought": "{}"}.values()))
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
@@ -126,8 +135,7 @@ class RunStore:
 
     def end(self, run: Run, state: str, error: str = "") -> None:
         """What the steps brought goes, and where it was asked from: a plan that was saved is counted elsewhere."""
-        self.change(run, state=state, error=error, brought={}, browser="", network="",
-                    pending_usd=0.0, pending_at=0.0, pending_work="")
+        self.change(run, state=state, error=error, brought={}, browser="", network="")
 
     def expire(self) -> None:
         for run in self.open_runs():

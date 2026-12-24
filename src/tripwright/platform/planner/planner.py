@@ -187,11 +187,11 @@ class TripPlanner:
 
     # --- judging and saving -------------------------------------------------------------------------------------------------------
 
-    def problems(self, run: Run, trip: Trip, needs: Needs, plan: Plan) -> list[Problem]:
+    def problems(self, run: Run, trip: Trip, needs: Needs, plan: Plan, *, missing: Sequence[str] | None = None) -> list[Problem]:
         """What the program finds, and what the engine says to it: everything the engine writes on the way is rolled back."""
         kept = {day["date"]: days.kept_lines(trip.plan, day) for day in trip.plan["days"]}
         found = checks.problems(plan, trip.dates, kept, needs, trip.finds, self._spots(trip), self._ticket_at(trip), self._cites(trip),
-                                free=_free_days(trip))
+                                free=_free_days(trip), missing=missing)
         try:
             with self.workspace.writing, self.store.preview():
                 self._propose(run, trip, self._composed(trip, needs, plan), [])
@@ -199,10 +199,10 @@ class TripPlanner:
             found.append(Problem("refused", {"why": str(refused)}))
         return found
 
-    def missing_days(self, trip: Trip, plan: Plan) -> list[str]:
-        """Days the traveler wanted filled that the plan still leaves empty."""
+    def missing_days(self, trip: Trip, needs: Needs, plan: Plan) -> list[str]:
+        """Days the traveler wanted filled that the plan still leaves empty, judged by the plan that will be saved."""
         kept = {day["date"]: days.kept_lines(trip.plan, day) for day in trip.plan["days"]}
-        return checks.missing_days(plan, trip.dates, kept, _free_days_for(trip))
+        return checks.missing_days(self._composed(trip, needs, plan).days, trip.dates, kept, _free_days_for(trip))
 
     def save(self, run: Run, items: Sequence[str], needs: Needs, plan: Plan, found: Sequence[Problem], *, counted: bool = True) -> None:
         """The plan as a new version, once. ``found``: what is still wrong with it. ``Refused`` when the trip was changed
@@ -212,8 +212,10 @@ class TripPlanner:
             if (now := self.runs.last(run.ledger)) is None or now.id != run.id or not now.is_open:
                 raise Stopped
             record = self.workspace.index.by_ledger(run.ledger)
-            if record is not None and record.user_id in self.workspace.deleting_accounts:
-                self.runs.end(run, "done")  # the account is being deleted: save nothing and count nothing
+            if record is None:
+                raise Stopped
+            if self.allowance.auth.get_user(record.user_id) is None:
+                self.runs.end(run, "done")  # the account is gone: save nothing and count nothing
                 return
             if not self._is_saved(run):
                 trip = self.read(run, items)
