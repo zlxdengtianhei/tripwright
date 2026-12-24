@@ -33,7 +33,8 @@ def log(monkeypatch):
     for hook in ("excepthook", "unraisablehook"):
         monkeypatch.setattr(sys, hook, getattr(sys, hook))
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
-    levels = {logger: logger.level for logger in (root, logging.getLogger("uvicorn"), logging.getLogger("httpx"))}
+    levels = {logger: logger.level for logger in (root, *map(logging.getLogger, ("uvicorn", "uvicorn.error", "httpx")))}
+    logging.getLogger("uvicorn.error").setLevel(logging.NOTSET)
     write_kinds_and_places_only()
     seen = io.StringIO()
     root.handlers[0].setStream(seen)
