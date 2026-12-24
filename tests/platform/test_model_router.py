@@ -507,3 +507,23 @@ def test_gemini_gets_the_same_conversation_as_claude_and_its_tool_call_comes_bac
     assert result == {"role": "user", "parts": [{"functionResponse": {"name": "saved", "response": {"result": "closed on Sunday"}}}]}
 
     assert run(router.complete("multimodal", asked, **shape)).stop_reason == "refusal"
+
+
+def test_receipts_reserve_settle_refund_and_expire_in_the_ledger(tmp_path):
+    backend = SqliteSpendBackend(tmp_path / "spend.sqlite")
+    ledger = SpendLedger(backend, site_daily_limit_usd=2.0, account_daily_limit_usd=1.0, user_rate_per_minute=100)
+    first = ledger.check_and_reserve("u1", 0.2, run="r1", run_limit_usd=0.4)
+    assert ledger.run_questions("r1") == 1 and ledger.run_total("r1") == pytest.approx(0.2)
+    ledger.settle(first, 0.1)
+    assert ledger.run_total("r1") == pytest.approx(0.1)
+    second = ledger.check_and_reserve("u1", 0.2, run="r1", run_limit_usd=0.4)
+    ledger.refund(second)
+    assert ledger.run_questions("r1") == 1
+    with pytest.raises(BudgetExceededError) as caught:
+        ledger.check_and_reserve("u1", 0.35, run="r1", run_limit_usd=0.4)
+    assert caught.value.kind == "run_cost"
+    with backend._lock:
+        backend._conn.execute("UPDATE receipts SET at = at - ?", (3 * 86400,))
+    ledger.expire()
+    assert backend.receipts() == []
+    backend.close()

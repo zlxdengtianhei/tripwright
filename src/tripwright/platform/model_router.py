@@ -533,33 +533,40 @@ class SpendBackend(Protocol):
 class MemorySpendBackend:
     def __init__(self):
         self.values: dict[str, float] = {}
+        self._receipts: dict[str, dict[str, Any]] = {}
 
-    def get(self, key: str) -> float:
-        return self.values.get(key, 0.0)
-
+    def get(self, key: str) -> float: return self.values.get(key, 0.0)
     def increment(self, key: str, amount: float) -> float:
         self.values[key] = self.values.get(key, 0.0) + amount
         return self.values[key]
-
     def expire(self) -> None:
-        """Gone with the process."""
-
+        self._receipts = {key: row for key, row in self._receipts.items() if row["at"] >= time.time() - 2 * 86400}
     def erase(self, prefix: str) -> None:
         self.values = {key: amount for key, amount in self.values.items() if not key.startswith(prefix)}
-
+    @contextmanager
+    def transaction(self) -> Iterator[None]: yield
+    def add_receipt(self, row: dict[str, Any]) -> None: self._receipts[row["id"]] = dict(row)
+    def get_receipt(self, key: str) -> dict[str, Any] | None: return dict(self._receipts[key]) if key in self._receipts else None
+    def update_receipt(self, key: str, **values: Any) -> None: self._receipts.get(key, {}).update(values)
+    def delete_receipt(self, key: str) -> None: self._receipts.pop(key, None)
+    def receipts(self, *, run: str | None = None, day: str | None = None) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._receipts.values()
+                if (run is None or row["run"] == run) and (day is None or row["day"] == day)]
 
 class SqliteSpendBackend:
-    """Totals in a file, so a restart does not hand out the day's money again. Only the limits of the day read them, so
-    what is older than yesterday is deleted."""
+    """Totals and receipts in a file, so a restart does not hand out the day's money again. Totals older than yesterday
+    go; receipts stay two days."""
 
     def __init__(self, path: str | Path):
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
-        self._conn.execute("PRAGMA busy_timeout=2000")
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA secure_delete=ON")
+        for sql in ("PRAGMA busy_timeout=2000", "PRAGMA journal_mode=WAL", "PRAGMA secure_delete=ON"):
+            self._conn.execute(sql)
         self._conn.execute("CREATE TABLE IF NOT EXISTS totals (key TEXT PRIMARY KEY, amount REAL NOT NULL, "
                            "day TEXT NOT NULL DEFAULT CURRENT_DATE) WITHOUT ROWID")
+        self._conn.execute("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, run TEXT NOT NULL DEFAULT '', "
+                           "day TEXT NOT NULL, at REAL NOT NULL, keys TEXT NOT NULL, amount REAL NOT NULL, status TEXT NOT NULL)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS receipts_run ON receipts(run)")
 
     def get(self, key: str) -> float:
         with self._lock:
@@ -575,86 +582,111 @@ class SqliteSpendBackend:
     def expire(self) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM totals WHERE day < date('now', '-1 day')")
+            self._conn.execute("DELETE FROM receipts WHERE at < ?", (time.time() - 2 * 86400,))
 
     def erase(self, prefix: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM totals WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
             self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    _COLS = "id, run, day, at, keys, amount, status"
+
+    @staticmethod
+    def _receipt(row: tuple[Any, ...]) -> dict[str, Any]:
+        return {"id": row[0], "run": row[1], "day": row[2], "at": row[3], "keys": json.loads(row[4]), "amount": row[5], "status": row[6]}
+
+    def add_receipt(self, row: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute("INSERT INTO receipts (id, run, day, at, keys, amount, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                               (row["id"], row["run"], row["day"], row["at"], json.dumps(row["keys"]), row["amount"], row["status"]))
+
+    def get_receipt(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(f"SELECT {self._COLS} FROM receipts WHERE id = ?", (key,)).fetchone()
+        return self._receipt(row) if row else None
+
+    def update_receipt(self, key: str, **values: Any) -> None:
+        if "keys" in values:
+            values["keys"] = json.dumps(values["keys"])
+        with self._lock:
+            if values:
+                self._conn.execute(f"UPDATE receipts SET {', '.join(f'{name} = ?' for name in values)} WHERE id = ?",
+                                   (*values.values(), key))
+
+    def delete_receipt(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM receipts WHERE id = ?", (key,))
+
+    def receipts(self, *, run: str | None = None, day: str | None = None) -> list[dict[str, Any]]:
+        where, values = [], []
+        if run is not None:
+            where.append("run = ?"); values.append(run)
+        if day is not None:
+            where.append("day = ?"); values.append(day)
+        with self._lock:
+            return [self._receipt(row) for row in self._conn.execute(
+                f"SELECT {self._COLS} FROM receipts" + (f" WHERE {' AND '.join(where)}" if where else ""), values).fetchall()]
+
     def close(self) -> None:
         self._conn.close()
 
 
-class RedisSpendBackend:
-    """Redis/Valkey adapter for SpendLedger; the client only needs GET, INCRBYFLOAT, SCAN and DEL."""
+class RedisSpendBackend(MemorySpendBackend):
+    """Redis/Valkey totals plus receipts held beside them in this process; the hosted site uses SqliteSpendBackend."""
 
     def __init__(self, client: Any, *, prefix: str = "tripwright:spend:"):
-        self.client = client
-        self.prefix = prefix
+        super().__init__()
+        self.client, self.prefix = client, prefix
 
-    def _key(self, key: str) -> str:
-        return self.prefix + key
-
+    def _key(self, key: str) -> str: return self.prefix + key
     def get(self, key: str) -> float:
         value = self.client.get(self._key(key))
-        if value is None:
-            return 0.0
-        if isinstance(value, bytes):
-            value = value.decode("utf-8")
-        return float(value)
-
+        return float(value.decode() if isinstance(value, bytes) else value) if value is not None else 0.0
     def increment(self, key: str, amount: float) -> float:
         value = self.client.incrbyfloat(self._key(key), amount)
-        if isinstance(value, bytes):
-            value = value.decode("utf-8")
-        return float(value)
-
-    def expire(self) -> None:
-        """Not done: these keys have no date. The hosted site keeps its totals in SqliteSpendBackend."""
-
+        return float(value.decode() if isinstance(value, bytes) else value)
     def erase(self, prefix: str) -> None:
         for key in list(self.client.scan_iter(match=self._key(prefix) + "*")):
             self.client.delete(key)
 
-
 class SpendLedger:
-    """Account and site daily limits, request rate, and an optional legacy per-account dollar limit."""
+    """Run, account and site limits, request rate, and receipts for what was reserved and settled."""
 
-    def __init__(
-        self,
-        backend: SpendBackend | None = None,
-        *,
-        site_daily_limit_usd: float = DEFAULT_SITE_DAILY_LIMIT_USD,
-        account_daily_limit_usd: float | None = None,
-        user_daily_limit_usd: float | None = None,
-        user_rate_per_minute: int = 30,
-        user_daily_asks: int | None = None,
-        auth: Any | None = None,
-        unlimited: Iterable[str] = frozenset(),
-    ):
-        self.user_daily_asks = user_daily_asks
-        self.backend = backend or MemorySpendBackend()
-        self.site_daily_limit_usd = site_daily_limit_usd
-        self.account_daily_limit_usd = account_daily_limit_usd
-        self.user_daily_limit_usd = user_daily_limit_usd
-        self.user_rate_per_minute = user_rate_per_minute
-        self._auth = auth
-        self._unlimited = frozenset(unlimited)
+    def __init__(self, backend: SpendBackend | None = None, *, site_daily_limit_usd: float = DEFAULT_SITE_DAILY_LIMIT_USD,
+                 account_daily_limit_usd: float | None = None, user_daily_limit_usd: float | None = None,
+                 user_rate_per_minute: int = 30, user_daily_asks: int | None = None, auth: Any | None = None,
+                 unlimited: Iterable[str] = frozenset()):
+        self.user_daily_asks, self.backend = user_daily_asks, backend or MemorySpendBackend()
+        self.site_daily_limit_usd, self.account_daily_limit_usd, self.user_daily_limit_usd = site_daily_limit_usd, account_daily_limit_usd, user_daily_limit_usd
+        self.user_rate_per_minute, self._auth, self._unlimited = user_rate_per_minute, auth, frozenset(unlimited)
         self._erased: set[str] = set()
         self._lock = threading.RLock()
 
     def erase(self, user_id: str) -> None:
-        """Forget what one account used under its account id. A sentence of it that the model is still answering is not
-        written down again; the site's own total keeps the money, without saying whose it was. The account-level daily
-        count is kept under a sign-in digest, so signing in again the same day does not get another share; it goes with
-        the daily keys."""
+        """Forget what the account id used; a reserved question keeps its other keys, so the site's total still holds the
+        money without saying whose it was. Counts under sign-in digests stay for the daily limit."""
         with self._lock:
             self._erased.add(user_id)
-            self.backend.erase(f"user:{user_id}:")
+            prefix = f"user:{user_id}:"
+            self.backend.erase(prefix)
+            for row in self.backend.receipts():
+                if any(key.startswith(prefix) for key in row["keys"]):
+                    keys = [key for key in row["keys"] if not key.startswith(prefix)]
+                    self.backend.update_receipt(row["id"], keys=keys) if keys else self.backend.delete_receipt(row["id"])
+            self.backend.erase(prefix)  # flush what the rewritten receipts left in the journal
 
-    def expire(self) -> None:
-        self.backend.expire()
-
+    def expire(self) -> None: self.backend.expire()
     def _add(self, user_id: str, key: str, amount: float) -> float:
         return 0.0 if user_id in self._erased else self.backend.increment(key, amount)
 
@@ -662,64 +694,101 @@ class SpendLedger:
         return list(self._auth.list_identities(user_id)) if self._auth is not None else []
 
     def _account_keys(self, user_id: str, now: datetime | None = None) -> list[str]:
-        """Daily spend keys for the ways this person signs in, as allowance.py names them; no account id is kept."""
         identities = self._identities(user_id)
         if not identities:
             names = [user_id]
         else:
             from tripwright.platform.allowance import sign_in_digest
-
             key = self._auth.derive_key("allowance/v1")
             names = [sign_in_digest(key, one.provider, one.external_id) for one in identities]
-        day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
-        return [f"account:{name}:cost:{day}" for name in names]
+        return [f"account:{name}:cost:{(now or datetime.now(timezone.utc)).strftime('%Y-%m-%d')}" for name in names]
 
     def _is_unlimited(self, user_id: str) -> bool:
-        if user_id in self._unlimited:
-            return True
-        return any(f"{one.provider}:{one.external_id}" in self._unlimited for one in self._identities(user_id))
+        return user_id in self._unlimited or any(f"{one.provider}:{one.external_id}" in self._unlimited for one in self._identities(user_id))
 
     def keys(self, user_id: str, now: datetime | None = None) -> tuple[str, str, str]:
         moment = now or datetime.now(timezone.utc)
+        return f"user:{user_id}:cost:{moment:%Y-%m-%d}", f"site:cost:{moment:%Y-%m-%d}", f"user:{user_id}:rate:{moment:%Y-%m-%dT%H:%M}"
+
+    def _account_total(self, user_id: str, account_keys: list[str], user_key: str, day: str) -> float:
+        """Today's spend counted once per receipt, both sides of a joined account included; old totals keys with no
+        receipt still count."""
+        wanted = set(account_keys) | {user_key}
+        total, new_on = 0.0, {key: 0.0 for key in wanted}
+        for row in self.backend.receipts(day=day):
+            recorded = wanted & set(row["keys"])
+            if recorded:
+                total += row["amount"]
+                for key in recorded:
+                    new_on[key] += row["amount"]
+        legacy = max((self.backend.get(key) - new_on[key] for key in wanted), default=0.0)
+        return total + max(0.0, legacy)
+
+    def _run_total(self, run: str) -> float:
+        return sum(row["amount"] for row in self.backend.receipts(run=run))
+
+    def run_total(self, run: str) -> float:
+        with self._lock: return self._run_total(run)
+
+    def run_questions(self, run: str) -> int:
+        with self._lock: return len(self.backend.receipts(run=run))
+
+    def left_limits(self, user_id: str, *, now: datetime | None = None, run: str | None = None,
+                    run_limit_usd: float | None = None) -> dict[str, float]:
+        moment = now or datetime.now(timezone.utc)
         day = moment.strftime("%Y-%m-%d")
-        minute = moment.strftime("%Y-%m-%dT%H:%M")
-        return f"user:{user_id}:cost:{day}", "site:cost:" + day, f"user:{user_id}:rate:{minute}"
+        user_key, site_key, _ = self.keys(user_id, moment)
+        account_keys = self._account_keys(user_id, moment) if self.account_daily_limit_usd is not None else []
+        with self._lock:
+            left = {"site_daily_cost": self.site_daily_limit_usd - self.backend.get(site_key)}
+            if self.account_daily_limit_usd is not None and not self._is_unlimited(user_id):
+                left["account_daily_cost"] = self.account_daily_limit_usd - self._account_total(user_id, account_keys, user_key, day)
+            if self.user_daily_limit_usd is not None:
+                left["user_daily_cost"] = self.user_daily_limit_usd - self.backend.get(user_key)
+            if run is not None and run_limit_usd is not None:
+                left["run_cost"] = run_limit_usd - self._run_total(run)
+            return left
+
+    def remaining(self, user_id: str, *, now: datetime | None = None, run: str | None = None, run_limit_usd: float | None = None) -> float:
+        return min(self.left_limits(user_id, now=now, run=run, run_limit_usd=run_limit_usd).values())
 
     def check_and_reserve(self, user_id: str, estimated_cost_usd: float, *, now: datetime | None = None, own_pace: bool = False,
-                          work: str | None = None) -> float:
-        """``own_pace``: work the site does for a person in the background. It is paid like the rest but does not use up the
-        requests a minute that person has for themselves. ``work``: remember how much was counted for this one call, so an
-        interrupted call can be reconciled after a restart."""
-        user_key, site_key, rate_key = self.keys(user_id, now)
+                          run: str | None = None, run_limit_usd: float | None = None) -> str:
+        """One transaction: check the run, account and site caps, reserve the highest price, and write a receipt."""
+        moment = now or datetime.now(timezone.utc)
+        day = moment.strftime("%Y-%m-%d")
+        user_key, site_key, rate_key = self.keys(user_id, moment)
+        account_keys = self._account_keys(user_id, moment) if self.account_daily_limit_usd is not None else []
         with self._lock:
-            rate = 0 if own_pace else self._add(user_id, rate_key, 1)
-            if rate > self.user_rate_per_minute:
-                raise BudgetExceededError(kind="user_rate", user_id=user_id, limit=self.user_rate_per_minute, current=rate, unit="requests/minute")
-            user_total = self.backend.get(user_key)
-            site_total = self.backend.get(site_key)
-            if site_total + estimated_cost_usd > self.site_daily_limit_usd:
-                raise BudgetExceededError(kind="site_daily_cost", user_id=user_id, limit=self.site_daily_limit_usd, current=site_total, unit="USD/day")
-            account_keys = self._account_keys(user_id, now) if self.account_daily_limit_usd is not None else []
-            if self.account_daily_limit_usd is not None and not self._is_unlimited(user_id):
-                account_total = max((self.backend.get(key) for key in account_keys), default=0.0)
-                if account_total + estimated_cost_usd > self.account_daily_limit_usd:
-                    raise BudgetExceededError(kind="account_daily_cost", user_id=user_id, limit=self.account_daily_limit_usd,
-                                              current=account_total, unit="USD/day")
-            if self.user_daily_limit_usd is not None and user_total + estimated_cost_usd > self.user_daily_limit_usd:
-                raise BudgetExceededError(kind="user_daily_cost", user_id=user_id, limit=self.user_daily_limit_usd, current=user_total, unit="USD/day")
-            self._add(user_id, user_key, estimated_cost_usd)
-            for key in account_keys:
-                self._add(user_id, key, estimated_cost_usd)
-            self.backend.increment(site_key, estimated_cost_usd)
-            if work is not None:
-                key = self._call_key(user_id, work)
-                self.backend.increment(key, estimated_cost_usd - self.backend.get(key))
-            return estimated_cost_usd
+            with self.backend.transaction():
+                rate = 0 if own_pace else self._add(user_id, rate_key, 1)
+                if rate > self.user_rate_per_minute:
+                    raise BudgetExceededError(kind="user_rate", user_id=user_id, limit=self.user_rate_per_minute, current=rate, unit="requests/minute")
+                site_total = self.backend.get(site_key)
+                if site_total + estimated_cost_usd > self.site_daily_limit_usd:
+                    raise BudgetExceededError(kind="site_daily_cost", user_id=user_id, limit=self.site_daily_limit_usd, current=site_total, unit="USD/day")
+                if self.account_daily_limit_usd is not None and not self._is_unlimited(user_id):
+                    account_total = self._account_total(user_id, account_keys, user_key, day)
+                    if account_total + estimated_cost_usd > self.account_daily_limit_usd:
+                        raise BudgetExceededError(kind="account_daily_cost", user_id=user_id, limit=self.account_daily_limit_usd, current=account_total, unit="USD/day")
+                user_total = self.backend.get(user_key)
+                if self.user_daily_limit_usd is not None and user_total + estimated_cost_usd > self.user_daily_limit_usd:
+                    raise BudgetExceededError(kind="user_daily_cost", user_id=user_id, limit=self.user_daily_limit_usd, current=user_total, unit="USD/day")
+                if run is not None and run_limit_usd is not None:
+                    run_total = self._run_total(run)
+                    if run_total + estimated_cost_usd > run_limit_usd:
+                        raise BudgetExceededError(kind="run_cost", user_id=user_id, limit=run_limit_usd, current=run_total, unit="USD/run")
+                for key in (user_key, *account_keys):
+                    self._add(user_id, key, estimated_cost_usd)
+                self.backend.increment(site_key, estimated_cost_usd)
+                receipt_id = secrets.token_hex(8)
+                self.backend.add_receipt({"id": receipt_id, "run": run or "", "day": day, "at": moment.timestamp(),
+                                          "keys": [user_key, *account_keys, site_key], "amount": estimated_cost_usd, "status": "reserved"})
+                return receipt_id
 
     @contextmanager
     def one_ask(self, user_id: str, *, now: datetime | None = None) -> Iterator[None]:
-        """Count one thing a person asked for, however many requests it takes. It is not counted when it fails without having
-        cost anything; an answer that was no use costs the site the same as a good one."""
+        """Count one thing a person asked for, however many requests it takes."""
         now = now or datetime.now(timezone.utc)
         spent = self.keys(user_id, now)[0]
         before = self.backend.get(spent)
@@ -727,7 +796,7 @@ class SpendLedger:
         try:
             yield
         except BaseException:
-            if self.user_daily_asks is not None and self.backend.get(spent) - before < 1e-9:  # sums of floats
+            if self.user_daily_asks is not None and self.backend.get(spent) - before < 1e-9:
                 self._add(user_id, self._asks_key(user_id, now), -1)
             raise
 
@@ -741,46 +810,53 @@ class SpendLedger:
             raise BudgetExceededError(kind="user_daily_asks", user_id=user_id, limit=self.user_daily_asks, current=used - 1, unit="asks/day")
 
     def _asks_key(self, user_id: str, now: datetime | None) -> str:
-        return f"user:{user_id}:asks:{(now or datetime.now(timezone.utc)).strftime('%Y-%m-%d')}"
+        return f"user:{user_id}:asks:{(now or datetime.now(timezone.utc)):%Y-%m-%d}"
 
-    def settle(self, user_id: str, reserved_cost_usd: float, actual_cost_usd: float, *, now: datetime | None = None,
-               work: str | None = None) -> None:
-        user_key, site_key, _ = self.keys(user_id, now)
-        delta = actual_cost_usd - reserved_cost_usd
-        with self._lock:
-            if work is not None:
-                key = self._call_key(user_id, work)
-                self.backend.increment(key, actual_cost_usd - self.backend.get(key))
+    def _settle_receipt(self, receipt_id: str, actual_cost_usd: float) -> None:
+        with self.backend.transaction():
+            row = self.backend.get_receipt(receipt_id)
+            if row is None or row["status"] != "reserved":
+                return
+            delta = actual_cost_usd - row["amount"]
             if delta:
+                for key in row["keys"]:
+                    self.backend.increment(key, delta)
+            self.backend.update_receipt(receipt_id, amount=actual_cost_usd, status="settled")
+
+    def settle(self, receipt_or_user: str, second: float, third: float | None = None, *, now: datetime | None = None) -> None:
+        """Settle one receipt by id, or by the older (user, reserved, actual) form."""
+        with self._lock:
+            if third is None:
+                self._settle_receipt(receipt_or_user, second)
+                return
+            user_id, reserved, actual = receipt_or_user, second, third
+            match = next((row for row in reversed(self.backend.receipts())
+                          if row["status"] == "reserved" and abs(row["amount"] - reserved) < 1e-9
+                          and any(key.startswith(f"user:{user_id}:") for key in row["keys"])), None)
+            if match is not None:
+                self._settle_receipt(match["id"], actual)
+                return
+            delta = actual - reserved
+            if delta:
+                user_key, site_key, _ = self.keys(user_id, now)
                 self._add(user_id, user_key, delta)
                 if self.account_daily_limit_usd is not None:
                     for key in self._account_keys(user_id, now):
                         self._add(user_id, key, delta)
                 self.backend.increment(site_key, delta)
 
-    def refund(self, user_id: str, reserved_cost_usd: float, *, now: datetime | None = None, work: str | None = None) -> None:
-        self.settle(user_id, reserved_cost_usd, 0.0, now=now, work=work)
-
-    def reconcile(self, user_id: str, work: str, maximum_cost_usd: float, *, now: datetime | None = None) -> None:
-        """A call whose answer was not recorded counts up to its highest price, also in the day's totals. If the router
-        already settled its actual cost, only the difference is added; if it only reserved the highest price, nothing is."""
-        user_key, site_key, _ = self.keys(user_id, now)
+    def refund(self, receipt_or_user: str, reserved: float | None = None, *, now: datetime | None = None) -> None:
         with self._lock:
-            key = self._call_key(user_id, work)
-            already = self.backend.get(key)
-            if maximum_cost_usd <= already:
+            if reserved is not None:
+                self.settle(receipt_or_user, reserved, 0.0, now=now)
                 return
-            delta = maximum_cost_usd - already
-            self._add(user_id, user_key, delta)
-            if self.account_daily_limit_usd is not None:
-                for account_key in self._account_keys(user_id, now):
-                    self._add(user_id, account_key, delta)
-            self.backend.increment(site_key, delta)
-            self.backend.increment(key, delta)
-
-    def _call_key(self, user_id: str, work: str) -> str:
-        return f"user:{user_id}:call:{work}"
-
+            with self.backend.transaction():
+                row = self.backend.get_receipt(receipt_or_user)
+                if row is None or row["status"] != "reserved":
+                    return
+                for key in row["keys"]:
+                    self.backend.increment(key, -row["amount"])
+                self.backend.delete_receipt(receipt_or_user)
 
 IMAGE_TOKENS = 2_000  # more than either vendor counts for one screenshot
 
@@ -919,7 +995,8 @@ class ModelRouter:
         effort: str | None = None,
         timeout_s: float = 60.0,
         own_pace: bool = False,
-        work: str | None = None,
+        run: str | None = None,
+        run_limit_usd: float | None = None,
     ) -> ModelResponse:
         shape = {"tools": tools, "output_schema": output_schema, "effort": effort, "timeout_s": timeout_s}
         if tier not in ("fast", "reasoning", "multimodal"):
@@ -949,9 +1026,10 @@ class ModelRouter:
             raise ProviderUnavailable("model_router", "no model providers are registered", retryable=True)
         estimates = [self._estimate_for(name, tier, tokens, max_output_tokens) for name in candidates]
         asked_at = datetime.now(timezone.utc)  # an answer after midnight settles the day it was reserved on
-        reserved = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at, own_pace=own_pace, work=work)
+        receipt = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at, own_pace=own_pace,
+                                                run=run, run_limit_usd=run_limit_usd)
         errors: list[str] = []
-        sent = False  # a request is out, or was answered: from there on the vendor may charge
+        kept = in_flight = False  # a 500 or an answer lost may cost money; 429/503 or never reached does not
         try:
             for index, name in enumerate(candidates):
                 provider = self.providers[name]
@@ -973,12 +1051,14 @@ class ModelRouter:
                     continue
                 request = self._request(name, tier, model, messages, system_prefix, max_output_tokens, tokens, **shape)
                 try:
-                    sent = True
+                    in_flight = True
                     response = await self._call(provider, request)
                 except AnswerLost:
                     raise
                 except ProviderError as exc:
-                    sent = False  # refused or never reached: no charge
+                    in_flight = False
+                    if exc.status_code not in (None, 429, 503, 529):
+                        kept = True  # the vendor answered with an error: the question counts and may have cost
                     errors.append(str(exc))
                     retryable = exc.retryable or exc.status_code == 429 or (exc.status_code is not None and exc.status_code >= 500)
                     self._telemetry("fallback", request, None, provider=name, reason="retryable_error" if retryable else "provider_error", status_code=exc.status_code)
@@ -997,14 +1077,15 @@ class ModelRouter:
                     cache_read_input_tokens=response.cache_read_input_tokens,
                 )
                 response.cost_usd = actual
-                self.ledger.settle(user_id, reserved, actual, now=asked_at, work=work)
+                self.ledger.settle(receipt, actual, now=asked_at)
                 self._telemetry("success", request, response)
                 return response
         except BaseException:  # also when the caller stopped waiting
-            if not sent:
-                self.ledger.refund(user_id, reserved, now=asked_at, work=work)
+            if not (kept or in_flight):
+                self.ledger.refund(receipt, now=asked_at)
             raise
-        self.ledger.refund(user_id, reserved, now=asked_at, work=work)
+        if not (kept or in_flight):
+            self.ledger.refund(receipt, now=asked_at)
         raise ProviderUnavailable("model_router", "; ".join(errors) or "no configured provider", retryable=True)
 
     def _circuit_open(self, name: str) -> bool:
