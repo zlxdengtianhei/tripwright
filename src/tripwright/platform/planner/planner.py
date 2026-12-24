@@ -20,7 +20,7 @@ from tripwright.platform.pages.text import day_label
 from tripwright.platform.planner import checks, days
 from tripwright.platform.planner.asking import Needs, Plan, Stop, Ticket
 from tripwright.platform.planner.checks import Problem
-from tripwright.platform.planner.places import SAME_CITY_KM, PlaceBook, Spot, Where, minutes_between
+from tripwright.platform.planner.places import SAME_CITY_KM, PlaceBook, Spot, Where, minutes_between, query_allowed
 from tripwright.platform.planner.store import Run, RunStore
 from tripwright.platform.trip_changes import PLANNED, Refused, why_refused
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, all_or_nothing, word
@@ -115,10 +115,12 @@ class TripPlanner:
         }
 
     def look_up(self, ledger: str, finds: Sequence[dict[str, str]]) -> None:
-        """A page of a guide was read: its places are looked up now, so that nobody has to wait for them later."""
+        """A page of a guide was read: its places are looked up now, so that nobody has to wait for them later. A place
+        whose name or city fails the filter does not leave, not even for its city to be found."""
         plan = self.service.versions.current(ledger).get("plan") or {}
         cities = [area for area in plan.get("areas") or [] if area != plan.get("title")]
-        self.places.want((find["name"], find["city"] or (cities[0] if len(cities) == 1 else "")) for find in finds if _is_place(find))
+        names = [(find["name"], find["city"] or (cities[0] if len(cities) == 1 else "")) for find in finds if _is_place(find)]
+        self.places.want(name for name in names if query_allowed(*name))
 
     # --- what the steps need ----------------------------------------------------------------------------------------------------
 
@@ -147,7 +149,8 @@ class TripPlanner:
         """Every place the step has to know the position of, with its city."""
         named = [("", city) for city in trip.cities] + [(ticket.place, trip.city(ticket.city)) for ticket in needs.tickets]
         if plan is None:
-            return named + [(find["name"], trip.city(find["city"])) for find in trip.finds.values() if _is_place(find)]
+            return named + [(find["name"], trip.city(find["city"])) for find in trip.finds.values()
+                            if _is_place(find) and query_allowed(find["name"], trip.city(find["city"]))]
         return named + [(stop.place, trip.city(stop.city)) for day in plan.days for stop in day.stops if stop.place]
 
     def material(self, trip: Trip, needs: Needs | None = None, *, minutes: bool = False) -> dict[str, Any]:
@@ -234,6 +237,8 @@ class TripPlanner:
         lines += [word("planned.no_arrival", trip.lang, day=day_label(ticket.date, trip.lang), start=ticket.time, what=ticket.what or ticket.place)
                   for ticket in needs.tickets if ticket.mode in days.RIDES and ticket.ready_minutes > 0 and not ticket.until and ticket.date in trip.dates]
         lines += [word("planned.not_sent", trip.lang, what=item["text"]) for item in trip.requests.values() if change_model.is_private(item["text"])]
+        lines += [word("planned.not_looked_up", trip.lang, what=" / ".join(part for part in (find["name"], trip.city(find["city"])) if part))
+                  for find in trip.finds.values() if _is_place(find) and not query_allowed(find["name"], trip.city(find["city"]))]
         if composed.not_on_map:
             lines.append(word("planned.off_map", trip.lang, names=("、" if trip.lang == "zh" else ", ").join(composed.not_on_map)))
         if trip.finds_left_out:
@@ -277,8 +282,27 @@ class TripPlanner:
 
 
 def _is_place(find: dict[str, str]) -> bool:
-    """Whether the maps may be asked for it. A name that looks private does not leave, and is not kept for other trips."""
-    return find["kind"] != "tip" and not change_model.is_private(find["name"])
+    """Whether this find is a place to look up at all; the map services may still be refused after the query filter."""
+    return find["kind"] != "tip"
+
+
+def _free_days_for(trip: Trip) -> list[str]:
+    free: set[str] = set()
+    for item in trip.requests.values():
+        text = str(item.get("text") or "")
+        if not _FREE_DAY.search(text):
+            continue
+        scope = item.get("scope") or {}
+        start, end = scope.get("start"), scope.get("end")
+        if start and end and start in trip.dates and end in trip.dates:
+            free.update(date for date in trip.dates if start <= date <= end)
+        else:
+            free.update(date for date in trip.dates if date in text)
+    return sorted(free)
+
+
+def _free_days(trip: Trip) -> list[str]:
+    return _free_days_for(trip)
 
 
 def storable(plan: Plan, cities: Sequence[str] = ()) -> Plan:

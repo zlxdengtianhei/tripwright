@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from tripwright.providers.base import Place, ProviderUnavailable, Sourced
 from tripwright.providers.photon import SHORT, PhotonProvider
 from tripwright.query import kilometres
+from tripwright.site.privacy import REDACTED_BLOCKS, Policy, scan_text
 
 log = logging.getLogger("tripwright.planner")
 SAME_CITY_KM = 40  # an airport or a palace outside still belongs to its city
@@ -32,6 +33,11 @@ APART_S = 1.0
 LOOK_EVERY_S = 1.0
 PAUSE_S, LONGEST_PAUSE_S = 15.0, 600.0
 SPELLINGS = 3
+LONGEST_QUERY = 80  # characters of one place name or city sent to a map service
+_SENTENCE_MARK = re.compile(r"[。！？!?；;\n]|(?<=\w)\.(?:\s|$)")
+_ABBREVIATION = re.compile(r"\b(?:St|Dr|Mr|Mrs|Ms|No|Ave|Rd|Str|Mt)\.", re.I)
+_MANY_WORDS = 10  # a place name may be long; a sentence is not sent to the map
+_MAP_BLOCKS = (*REDACTED_BLOCKS, "web address")
 
 Where = tuple[float, float]  # latitude, longitude
 Name = tuple[str, str]  # a place and its city; an empty place is the city itself
@@ -55,6 +61,17 @@ def named(name: str, city: str) -> Name:
     return " ".join(name.split()).casefold()[:120], " ".join(city.split()).casefold()[:80]
 
 
+def query_allowed(name: str, city: str) -> bool:
+    """Whether a place or city may leave for a map service. Anything that looks private (a door code, phone, email,
+    web address, booking or order number), is longer than a name or reads like a sentence is not sent."""
+    cleaned = [" ".join(text.split()) for text in (name, city)]
+    for clean in cleaned:
+        without_abbreviations = _ABBREVIATION.sub(lambda match: match.group(0).replace(".", ""), clean)
+        if len(clean) > LONGEST_QUERY or _SENTENCE_MARK.search(without_abbreviations) or len(clean.split()) > _MANY_WORDS:
+            return False
+    return not scan_text("\n".join(cleaned), Policy(blocks=_MAP_BLOCKS))
+
+
 class PlaceBook:
     def __init__(self, directory: Path, *, clock: Callable[[], float] = time.time) -> None:
         self._clock = clock
@@ -64,6 +81,10 @@ class PlaceBook:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("CREATE TABLE IF NOT EXISTS places (name TEXT NOT NULL, city TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', "
                          "lat REAL, lon REAL, urgent INTEGER NOT NULL DEFAULT 0, changed_at REAL NOT NULL, PRIMARY KEY (name, city))")
+        # Old rows may come from before the filter: drop anything that must not have been kept.
+        for name, city in self._db.execute("SELECT name, city FROM places").fetchall():
+            if not query_allowed(name, city):
+                self._db.execute("DELETE FROM places WHERE name = ? AND city = ?", (name, city))
 
     def close(self) -> None:
         with self._lock:
@@ -72,13 +93,16 @@ class PlaceBook:
     def want(self, names: Iterable[tuple[str, str]], *, urgent: bool = False) -> None:
         """Put in line what nobody asked for yet, each after its city; an empty name is the city itself. A name without a
         city is left out: the same name is in many towns. ``urgent``: somebody is waiting for the answer."""
-        keys = dict.fromkeys(key for name, city in names if city.strip() for key in (named("", city), named(name, city)))
+        keys = dict.fromkeys(key for name, city in names if city.strip() and query_allowed(name, city)
+                             for key in (named("", city), named(name, city)))
         with self._lock:
             for key in keys:
                 self._db.execute("INSERT INTO places (name, city, urgent, changed_at) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET "
                                  "urgent = max(urgent, excluded.urgent) WHERE state = 'waiting'", (*key, urgent, self._clock()))
 
     def look(self, name: str, city: str) -> Spot:
+        if not query_allowed(name, city):
+            return Spot("unknown")
         with self._lock:
             row = self._db.execute("SELECT state, lat, lon FROM places WHERE name = ? AND city = ?", named(name, city)).fetchone()
         return Spot("waiting") if row is None else Spot(row[0], (row[1], row[2]) if row[0] == "found" else None)
@@ -139,6 +163,8 @@ class PlaceFinder:
                 continue
 
     async def _find(self, name: str, city: str) -> Where | None:
+        if not query_allowed(name, city):
+            return None
         if not name:
             hits = await self._ask(lambda: self._nominatim.search(city, limit=1))
             return (hits[0].lat, hits[0].lon) if hits else None

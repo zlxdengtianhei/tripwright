@@ -65,6 +65,8 @@ _WORDS = {
                            "{day} {start}, “{what}”: you did not say when it arrives, so the time in the plan is a guess."),
     "planned.not_sent": ("这条要求像是带着密码、卡号或订单号，没有发给模型，也没照它排：{what}",
                          "This request looks like it holds a password, a card or a booking number. It was not sent to the model, and the plan does not follow it: {what}"),
+    "planned.not_looked_up": ("攻略里的这条像是带着门禁码、电话、邮箱、网址或订单号，太长或像一句话，没有发给地图查：{what}",
+                              "This guide entry looks like it holds a door code, phone, email, web address or booking number, is too long or reads like a sentence. It was not looked up on the map: {what}"),
     "planned.many_guides": ("攻略太多，这次只看了前 {n} 条", "There are too many guides; only the first {n} entries were read this time"),
     "planned.unread": ("排的时候还有 {n} 页攻略没读完，没用上", "{n} pages of the guides had not been read yet and were not used"),
     "schedule": ("每日行程", "Day by day"),
