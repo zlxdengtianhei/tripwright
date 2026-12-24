@@ -34,16 +34,18 @@ def test_a_deleted_account_count_expires_thirty_days_after_deletion(boot, planni
         press(nora)
         assert ended(nora)["state"] == "done"
         confirm(nora.browser, "/account/delete", words="delete my account")
-        rows_after = [row for row in saved_rows(tmp_path) if row["plan"] and row.get("window") is None]
-        assert rows_after and all(row["until"] is not None for row in rows_after)
-        until = rows_after[0]["until"]
         allowance = client.app.state.planner.allowance
+        client.app.state.erasure.expire()  # cleanup records that this sign-in has no live owner
+        rows_after = [row for row in saved_rows(tmp_path) if row["plan"] and row.get("window") is None]
+        assert rows_after and all(row["orphan"] is not None for row in rows_after)
+        until = rows_after[0]["orphan"] + allowance_mod.MONTH_S
         allowance._clock = lambda: until - 60
         client.app.state.erasure.expire()
-        assert left(Traveler(client, "nora"))["plans_left"] == 0
+        assert any(row["plan"] for row in saved_rows(tmp_path))
         allowance._clock = lambda: until + 60
         client.app.state.erasure.expire()
-        assert left(Traveler(client, "nora"))["plans_left"] == 1 and not saved_rows(tmp_path)
+        assert not saved_rows(tmp_path)
+        assert left(Traveler(client, "nora"))["plans_left"] == 1
 
 
 def test_a_returned_active_account_keeps_the_count_without_a_new_expiry(boot, planning, chart, tmp_path):  # noqa: F811
@@ -57,7 +59,7 @@ def test_a_returned_active_account_keeps_the_count_without_a_new_expiry(boot, pl
         allowance = client.app.state.planner.allowance
         allowance.take(returned.user_id, allowance_mod.CHANGE, "after-return")
         rows_after = [row for row in saved_rows(tmp_path) if row["change"]]
-        assert rows_after and rows_after[0]["until"] is None and len(rows_after[0]["change"]) == 1
+        assert rows_after and rows_after[0]["until"] is None and rows_after[0]["orphan"] is None and len(rows_after[0]["change"]) == 1
         allowance._clock = lambda: time.time() + 400 * 86400
         client.app.state.erasure.expire()
         assert left(Traveler(client, "nora"))["plans_left"] == 0

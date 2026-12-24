@@ -25,8 +25,8 @@ PLAN, CHANGE = "plan", "change"
 DAY_S = 24 * 3600
 MONTH_S = 30 * DAY_S  # how long the count of a deleted account and of a browser is kept; /privacy says so
 _WINDOWS = {"browser": MONTH_S, "network": DAY_S}
-# A row holds the work that was counted and when, by kind. ``until``: when the row goes; None while its account is there.
-# ``window``: for a browser or network row, how long each counted plan stays from its own time.
+# A row holds the work that was counted and when, by kind. Browser and network rows have ``window``: how long each
+# counted plan stays from its own time. An account row has ``orphan``: when cleanup first found no live sign-in for it.
 _NOTHING: dict[str, Any] = {"id": TABLE, PLAN: {}, CHANGE: {}, "until": None, "window": None}
 
 
@@ -59,7 +59,6 @@ class Allowance:
                  clock: Callable[[], float] = time.time) -> None:
         self.store, self.auth, self.limits, self._clock = store, auth, limits, clock
         self._key = auth.derive_key("allowance/v1")
-        self._leaving: set[str] = set()  # accounts whose deletion has begun in this process
 
     def origin(self, browser: str, network: str) -> Origin:
         return Origin(self._digest("browser", browser) if browser else "", self._digest("network", network))
@@ -93,8 +92,7 @@ class Allowance:
                 raise WorkspaceError(f"This {name} has had its free plans", code=f"{name}_full", status_code=429, facts={"n": limit})
 
     def take(self, user_id: str, kind: str, work: str, origin: Origin | None = None) -> None:
-        """Count one use, inside the transaction that saves it. The same work a second time changes nothing. A count that
-        already has an end keeps it, so a count being kept after an account is deleted still expires."""
+        """Count one use, inside the transaction that saves it. The same work a second time changes nothing."""
         if self.is_unlimited(user_id):
             return
         with self.store.transaction():
@@ -102,8 +100,7 @@ class Allowance:
             if any(work in row[kind] for row in before.values()):
                 return
             self.check(user_id, kind)
-            until = (lambda row: row.get("until") or now + MONTH_S) if user_id in self._leaving else (lambda row: None)
-            after = {owner: {**row, kind: {**row[kind], work: now}, "until": until(row)} for owner, row in before.items()}
+            after = {owner: {**row, kind: {**row[kind], work: now}, "until": None, "orphan": None} for owner, row in before.items()}
             for name, window in _WINDOWS.items() if origin else ():
                 if owner := getattr(origin, name):
                     after[owner] = {**_NOTHING, kind: {**self._recent(owner, name), work: now}, "until": now + window, "window": window}
@@ -111,18 +108,16 @@ class Allowance:
                 self.store.put(TABLE, owner, row)
 
     def leaving(self, user_id: str) -> None:
-        """The account is about to be deleted. Each of its sign-ins now remembers the most that any of them used, and
-        every row it leaves has a time after which it goes."""
-        self._leaving.add(user_id)
+        """The account is about to be deleted. Each of its sign-ins remembers the most that any of them used."""
         with self.store.transaction():
             rows = {owner: self._row(owner) for owner in self._sign_ins(user_id)}
             most = {kind: max((row[kind] for row in rows.values()), key=len, default={}) for kind in (PLAN, CHANGE)}
-            until = self._clock() + MONTH_S
             for owner in rows if any(most.values()) else ():
-                self.store.put(TABLE, owner, {**rows[owner], **_NOTHING, **most, "until": until})
+                self.store.put(TABLE, owner, {**rows[owner], **most, "until": None, "window": None, "orphan": None})
 
     def expire(self) -> None:
         now = self._clock()
+        live = {sign_in_digest(self._key, one.provider, one.external_id) for one in self.auth.all_identities()}
         for owner in self.store.owners(TABLE):
             row = self._row(owner)
             window = row.get("window")
@@ -144,8 +139,17 @@ class Allowance:
                 else:
                     self.store.replace(owner, {TABLE: []})
                 continue
-            if until is not None and until <= now:
+            if owner in live:
+                if row.get("orphan") is not None or row.get("until") is not None:
+                    self.store.put(TABLE, owner, {**row, "orphan": None, "until": None})
+                continue
+            started = row.get("orphan")
+            if started is None:
+                started = row["until"] - MONTH_S if row.get("until") is not None else now
+            if now - started >= MONTH_S:
                 self.store.replace(owner, {TABLE: []})
+            elif row.get("orphan") != started or row.get("until") is not None:
+                self.store.put(TABLE, owner, {**row, "orphan": started, "until": None})
 
     def _used(self, user_id: str, kind: str) -> int:
         return max((len(self._row(owner)[kind]) for owner in self._sign_ins(user_id)), default=0)

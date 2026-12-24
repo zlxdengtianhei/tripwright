@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 
 import pytest
 from plan_fakes import chart, planning  # noqa: F401
 from test_erasure import press as confirm
 from test_guides import until
-from test_planner import Traveler, ended, left, press, ready, rows, boot  # noqa: F401
+from test_planner import Traveler, ended, left, press, ready, rows, stops, trip, boot  # noqa: F401
 
 from tripwright.platform import allowance as allowance_mod
 from tripwright.platform.allowance import Origin
@@ -29,16 +30,19 @@ def test_deleting_an_account_keeps_its_count_with_an_expiry(boot, planning, char
         erase = auth.erase_account
 
         def overlap(user):
+            gone = erase(user)  # the account is gone before the run comes to save
             planning.hold_at = None
             until(lambda: planner.runs.last(run.ledger).state == "done", seconds=5)
-            return erase(user)
+            return gone
 
         monkeypatch.setattr(auth, "erase_account", overlap)
         confirm(who.browser, "/account/delete", words="delete my account")
+        client.app.state.erasure.expire()
         saved = [json.loads(payload) for payload, in rows(tmp_path / "site", "cloud.sqlite", "SELECT payload FROM allowance")]
-        assert saved and all(row.get("until") is not None for row in saved)
-        assert not any(row["plan"] for row in saved)  # the save that waited saw the mark and counted nothing
-        assert any(len(row["change"]) == 1 for row in saved)
+        account_rows = [row for row in saved if row.get("window") is None]
+        assert account_rows and all(row.get("orphan") is not None for row in account_rows)
+        assert not any(row["plan"] for row in account_rows)  # the save found the account gone and counted nothing
+        assert any(len(row["change"]) == 1 for row in account_rows)
         planner.allowance._clock = lambda: time.time() + 31 * 86400
         client.app.state.erasure.expire()
         again = Traveler(client, "lea")
@@ -70,10 +74,13 @@ def test_old_databases_open_and_upgrade(tmp_path):
         db.commit()
     store = RunStore(tmp_path)
     old = store.last("ledger")
-    assert old is not None and old.usd == 0.1 and old.pending_work == "" and old.pending_usd == 0
+    assert old is not None and old.state == "stopped" and old.brought == {} and old.deadline == 0
     begun = store.begin("ledger2", "en", Origin("", "network"))
-    assert begun.pending_work == ""
+    assert begun.deadline == 0
     store.close()
+    with sqlite3.connect(tmp_path / "plans.sqlite") as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+    assert not columns & {"calls", "usd", "worked_s", "pending_usd", "pending_at", "pending_work"}
     with sqlite3.connect(tmp_path / "places.sqlite") as db:
         db.execute("CREATE TABLE places (name TEXT NOT NULL, city TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', lat REAL, lon REAL, urgent INTEGER NOT NULL DEFAULT 0, changed_at REAL NOT NULL, PRIMARY KEY (name, city))")
         db.execute("INSERT INTO places VALUES ('old mill', 'example bay', 'found', 1, 2, 0, 1)")
@@ -104,3 +111,92 @@ def test_an_old_count_row_still_expires(boot, planning, chart, tmp_path):  # noq
         saved_now = [json.loads(payload) for payload, in rows(tmp_path / "site", "cloud.sqlite", "SELECT payload FROM allowance")]
         assert any(row.get("until") is None and row["plan"] for row in saved_now)  # the active account's row has no expiry
         assert all(row.get("until") is None or row["until"] > allowance._clock() for row in saved_now)
+
+
+def test_cleanup_and_account_deletion_acquire_the_cleanup_lock_before_writing(boot, planning, chart, monkeypatch):  # noqa: F811
+    with boot() as client:
+        who = ready(Traveler(client, "lea"))
+        service = client.app.state.erasure
+        real_lock, seen = service._one_at_a_time, []
+
+        class Checked:
+            def __enter__(self):
+                assert not service.workspace.writing._is_owned()  # never writing first
+                seen.append("cleanup")
+                real_lock.acquire()
+                return self
+
+            def __exit__(self, *exc):
+                real_lock.release()
+
+        erase, sweep = service.auth.erase_account, threading.Thread(target=service.expire)
+
+        def erase_while_sweeping(user):
+            gone = erase(user)
+            sweep.start()
+            sweep.join(3)
+            assert not sweep.is_alive()
+            return gone
+
+        monkeypatch.setattr(service, "_one_at_a_time", Checked())
+        monkeypatch.setattr(service.auth, "erase_account", erase_while_sweeping)
+        service.account(who.user_id)
+        assert seen
+
+
+def test_a_failed_deletion_preparation_leaves_no_mark_and_the_plan_still_saves(boot, planning, chart, monkeypatch):  # noqa: F811
+    with boot() as client:
+        who = ready(Traveler(client, "lea"))
+        service = client.app.state.erasure
+
+        def fail(*args):
+            raise OSError("database unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "on_leaving", [fail])
+            with pytest.raises(OSError):
+                service.account(who.user_id)
+        assert not hasattr(service.workspace, "deleting_accounts")
+        press(who)
+        result = ended(who)
+        assert result["state"] == "done" and len(stops(trip(who))) == 4 and result["left"] == 0
+
+
+def test_an_interrupted_deletion_leaves_the_live_accounts_count_alive(boot, planning, chart, monkeypatch):  # noqa: F811
+    with boot() as client:
+        who = ready(Traveler(client, "lea"))
+        press(who)
+        assert ended(who)["left"] == 0
+        service = client.app.state.erasure
+
+        def fail(*args):
+            raise OSError("test interruption")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service.auth, "erase_account", fail)
+            with pytest.raises(OSError):
+                service.account(who.user_id)
+    with boot() as client:
+        current = Traveler(client, "lea")
+        client.app.state.planner.allowance._clock = lambda: time.time() + 31 * 86400
+        client.app.state.erasure.expire()
+        assert left(current)["plans_left"] == 0
+
+
+def test_a_returned_account_loses_its_orphan_start(boot, planning, chart, tmp_path):  # noqa: F811
+    with boot() as client:
+        nora = ready(Traveler(client, "nora"))
+        press(nora)
+        assert ended(nora)["left"] == 0
+        confirm(nora.browser, "/account/delete", words="delete my account")
+        allowance = client.app.state.planner.allowance
+        client.app.state.erasure.expire()
+        saved = [json.loads(payload) for payload, in rows(tmp_path / "site", "cloud.sqlite", "SELECT payload FROM allowance")]
+        assert any(row.get("orphan") for row in saved if row.get("window") is None)
+        returned = Traveler(client, "nora")
+        client.app.state.erasure.expire()
+        saved = [json.loads(payload) for payload, in rows(tmp_path / "site", "cloud.sqlite", "SELECT payload FROM allowance")]
+        assert all(row.get("orphan") is None for row in saved if row.get("window") is None)
+        allowance._clock = lambda: time.time() + 400 * 86400
+        client.app.state.erasure.expire()
+        assert left(returned)["plans_left"] == 0

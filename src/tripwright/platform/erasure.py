@@ -53,17 +53,12 @@ class Erasure:
         return self._try(lambda: all(trip.ledger_key != record.ledger_key for trip in self.workspace.index.erased())) is True
 
     def account(self, user_id: str) -> bool:
-        with self.workspace.writing:  # mark it leaving and expire its counts in the same locked section
-            self.workspace.deleting_accounts.add(user_id)
-            for prepare in self.on_leaving:
-                prepare(user_id)
-        try:
-            gone = set(self.auth.erase_account(user_id))
-            with self.workspace.writing:  # a save that waited here sees the mark and does not save or count
-                self.finish()
-        finally:
+        with self._one_at_a_time:  # same order as finish: cleanup first, then writing
             with self.workspace.writing:
-                self.workspace.deleting_accounts.discard(user_id)
+                for prepare in self.on_leaving:
+                    prepare(user_id)
+        gone = set(self.auth.erase_account(user_id))
+        self.finish()
         return self._try(lambda: gone.isdisjoint(self.auth.erased_accounts())
                          and gone.isdisjoint(trip.user_id for trip in self.workspace.index.erased())) is True
 

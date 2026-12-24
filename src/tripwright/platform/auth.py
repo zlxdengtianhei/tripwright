@@ -173,6 +173,7 @@ class IdentityStore(Protocol):
     def count_users(self) -> int: ...
     def get_identity(self, provider: str, external_id: str) -> UserIdentity | None: ...
     def list_identities(self, user_id: str) -> list[UserIdentity]: ...
+    def list_all_identities(self) -> list[UserIdentity]: ...
     def save_identity(self, identity: UserIdentity) -> None: ...
     def reassign_identities(self, from_user_id: str, to_user_id: str) -> int: ...
     def save_link_code(self, record: LinkCodeRecord) -> None: ...
@@ -218,6 +219,10 @@ class MemoryIdentityStore:
     def list_identities(self, user_id: str) -> list[UserIdentity]:
         with self._lock:
             return [ident for ident in self._identities.values() if ident.user_id == user_id]
+
+    def list_all_identities(self) -> list[UserIdentity]:
+        with self._lock:
+            return list(self._identities.values())
 
     def save_identity(self, identity: UserIdentity) -> None:
         with self._lock:
@@ -406,6 +411,13 @@ class SQLiteIdentityStore:
             rows = self._conn.execute(
                 "SELECT provider, external_id, user_id, verified_at FROM auth_user_identities WHERE user_id = ? ORDER BY provider, external_id",
                 (user_id,),
+            ).fetchall()
+            return [UserIdentity(r["provider"], r["external_id"], r["user_id"], r["verified_at"]) for r in rows]
+
+    def list_all_identities(self) -> list[UserIdentity]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT provider, external_id, user_id, verified_at FROM auth_user_identities ORDER BY provider, external_id"
             ).fetchall()
             return [UserIdentity(r["provider"], r["external_id"], r["user_id"], r["verified_at"]) for r in rows]
 
@@ -870,6 +882,10 @@ class UnifiedAuthService:
     def list_identities(self, user_id: str) -> list[UserIdentity]:
         canonical_id = self._resolve_canonical_user_id(user_id)
         return self.store.list_identities(canonical_id)
+
+    def all_identities(self) -> list[UserIdentity]:
+        """Every sign-in that an account still has, for cleanup that looks at who is still there."""
+        return self.store.list_all_identities()
 
     def may_connect_apps(self, user_id: str) -> bool:
         """Read at every call, so taking an account off the list ends what its apps can do."""

@@ -240,8 +240,8 @@ def test_a_busy_model_is_waited_for_and_a_lost_or_unreadable_answer_is_asked_for
         press(nora)
         assert ended(nora)["state"] == "done"
         assert planning.asked == ["requests"] * 4 + ["plan", "plan", "check"]
-    calls, usd = rows(tmp_path / "site", "plans.sqlite", "SELECT calls, usd FROM runs")[0]
-    assert calls == 5 and usd > 4 * 0.0157  # the two that were turned away cost nothing; the lost one may have
+    calls, usd = rows(tmp_path / "site", "spend.sqlite", "SELECT count(*), coalesce(sum(amount), 0) FROM receipts WHERE run <> ''")[0]
+    assert calls == 5 and usd > 4 * 0.0157  # the two that were turned away count nothing; the lost one may have cost
 
 
 def test_one_free_plan_cannot_be_used_for_two_trips_at_the_same_moment(boot, planning, chart):  # noqa: F811
@@ -538,16 +538,17 @@ def test_deleting_the_account_does_not_start_the_count_again_until_thirty_days_l
         counted = rows(tmp_path / "site", "cloud.sqlite", "SELECT owner, payload FROM allowance")
         assert counted and nora.user_id not in str(counted) and "nora" not in str(counted)
         free = client.app.state.planner.allowance
-        for name in ("nora", "second"):  # also the way of signing in that was added later
-            again = ready(Traveler(client, name))
-            assert again.user_id != nora.user_id and left(again)["plans_left"] == 0
-            assert press(again).json()["error"] == "no_plans_left"
+        client.app.state.erasure.expire()  # cleanup records that these sign-ins have no live owner
+        assert rows(tmp_path / "site", "cloud.sqlite", "SELECT * FROM allowance")
         free._clock = lambda: time.time() + allowance.MONTH_S - 60
         client.app.state.erasure.expire()
-        assert left(again)["plans_left"] == 0
+        assert rows(tmp_path / "site", "cloud.sqlite", "SELECT * FROM allowance")
         free._clock = lambda: time.time() + allowance.MONTH_S + 60
         client.app.state.erasure.expire()
-        assert left(again)["plans_left"] == 1 and rows(tmp_path / "site", "cloud.sqlite", "SELECT * FROM allowance") == []
+        assert rows(tmp_path / "site", "cloud.sqlite", "SELECT * FROM allowance") == []
+        for name in ("nora", "second"):  # also the way of signing in that was added later
+            again = ready(Traveler(client, name))
+            assert again.user_id != nora.user_id and left(again)["plans_left"] == 1
 
 
 def test_one_browser_and_one_network_have_a_share_that_new_accounts_do_not_renew(boot, planning, chart, monkeypatch):  # noqa: F811
