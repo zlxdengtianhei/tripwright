@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from datetime import datetime, timezone
 
 import httpx
@@ -164,6 +165,22 @@ def test_discarding_changes_nothing(site, claude):
     assert everything(site, nora) == before
     assert decide(nora, "adopt", draft=draft["id"]).json()["error"] == "draft_gone"
     assert everything(site, nora) == before
+
+
+def test_a_draft_nobody_decides_on_is_out_of_memory_within_a_day(site, claude, monkeypatch):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    claude.script = [answer(edit("remove", "b1"))]
+    draft = ask(nora, "Drop the walk").json()["draft"]
+    erasure = site.app.state.erasure
+    changes = erasure.on_trip_gone[0].__self__
+    erasure.expire()
+    assert changes._drafts
+    real = time.monotonic
+    monkeypatch.setattr(trip_changes.time, "monotonic", lambda: real() + 23 * 3600)  # the next round is at most an hour later
+    erasure.expire()
+    assert not changes._drafts
+    assert decide(nora, "adopt", draft=draft["id"]).json()["error"] == "draft_gone"
 
 
 @pytest.mark.parametrize("elsewhere", ["plan", "request"])
@@ -408,7 +425,9 @@ def test_counts_older_than_yesterday_are_deleted(tmp_path):
     spend = routing.SqliteSpendBackend(tmp_path / "spend.sqlite")
     spend.increment("site:cost:old", 1)
     spend._conn.execute("UPDATE totals SET day = date('now', '-2 days')")
-    assert spend.increment("site:cost:new", 1) == 1 and spend.get("site:cost:old") == 0
+    spend.increment("site:cost:new", 1)
+    routing.SpendLedger(spend).expire()
+    assert (spend.get("site:cost:new"), spend.get("site:cost:old")) == (1, 0)
     spend.close()
 
 

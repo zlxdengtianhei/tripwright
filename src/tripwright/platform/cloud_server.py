@@ -98,8 +98,8 @@ def read_app_accounts() -> frozenset[str] | None:
     if listed is None:
         return None
     accounts = frozenset(re.split(r"[\s,]+", listed.strip())) - {""}
-    if wrong := [one for one in accounts if not re.fullmatch(r"[a-z_]+:\S+", one)]:
-        raise ValueError(f"TRIPWRIGHT_AI_APP_ACCOUNTS: write each account as provider:id, for example github:1234567, not {wrong[0]!r}")
+    if not all(re.fullmatch(r"[a-z_]+:\S+", one) for one in accounts):  # which one is not said: this line goes to the log
+        raise ValueError("TRIPWRIGHT_AI_APP_ACCOUNTS: write each account as provider:id, for example github:1234567")
     return accounts
 
 

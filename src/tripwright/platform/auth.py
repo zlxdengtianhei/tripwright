@@ -895,6 +895,9 @@ class UnifiedAuthService:
             canonical_id = self._resolve_canonical_user_id(existing.user_id)
             user = self.store.get_user(canonical_id)
             if user is not None:
+                if provider == "google" and {one.provider for one in self.list_identities(canonical_id)} == {"google"}:
+                    user = replace(user, display_name=display_name)  # earlier versions kept the person's name or address
+                    self.store.save_user(user)
                 return user
 
         now = _utc_now(self._clock())

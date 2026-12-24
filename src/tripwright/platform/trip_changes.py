@@ -38,7 +38,7 @@ PATIENCE_S = 85.0  # the proxy in front of the site gives up at 100
 MAX_OUTPUT_TOKENS = 8_000
 TIER = "fast"  # Claude Haiku: on 20 test sentences it did as well as Sonnet and Opus, for a tenth of the money or less
 EFFORT = "medium"
-KEPT_FOR_S = 24 * 3600
+KEPT_FOR_S = 23 * 3600  # /privacy says a day; old ones are cleared once an hour
 KEY = "website-change"  # opens a version's idempotency key: made here, from which version
 
 
@@ -113,9 +113,12 @@ class TripChanges:
             raise WorkspaceError("The model gave no usable answer; the trip is unchanged", code="model_unavailable", status_code=503) from error
         with self._guard:
             self.workspace.require_trip(user_id, trip_id)  # it may have been deleted while the model was answering
-            self._drafts = {key: kept for key, kept in self._drafts.items() if time.monotonic() - kept.made_at < KEPT_FOR_S}
             self._drafts[ledger] = draft
         return draft.view
+
+    def expire(self) -> None:
+        with self._guard:
+            self._drafts = {key: kept for key, kept in self._drafts.items() if time.monotonic() - kept.made_at < KEPT_FOR_S}
 
     def drop(self, ledger: str) -> None:
         """The trip was deleted."""

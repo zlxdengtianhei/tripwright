@@ -60,7 +60,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "预订的名称、日期和状态、你提过的要求；同行的人不止一位时，还有他们的名字。你的账号、联系方式、预订和地点里单独记的价格，还有别的行程不发；"
         "程序会找像密码、卡号、证件号、门禁码和订单号的文字：行程里的，那一段不发；你那句话里的，整句不发。它认不全，常见的写法也可能漏掉。"
         "所以请当作你写进行程的文字都会发给 Anthropic，密码、卡号和证件号不要写进来。不想发，就不用这一栏，行程照样可以自己动手改。需要查天气或车次时，模型给出的地名和日期照下面“查询”一节发出。"
-        "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 说明，它在 30 天内自动删掉收到的内容和回答；被它的安全系统判为违反使用政策的，最长留 2 年；法律要求留的除外。<a href=\"https://privacy.claude.com/zh-CN/articles/7996866\">它的说明</a>",
+        "没采用的改动只留在内存里，最多一天。为了守住每天的额度，我们记你当天写了几句、花了多少，之后几天内删掉。Anthropic 说明，它在 30 天内自动删掉收到的内容和回答；被它的安全系统判为违反使用政策的，内容最长留 2 年，判定的分数最长留 7 年；为执行这项政策或法律要求的，可能更久。<a href=\"https://privacy.claude.com/zh-CN/articles/7996866\">它的说明</a>",
         "When you write a sentence on a trip page for the model, we send that sentence and this trip to Anthropic: its name, dates "
         "and time zone, the area, stops and notes of each day, saved places, the name, date and status of bookings, and what you asked for "
         "before; with more than one traveler, also their names. We do not send your account, contacts, the prices kept with bookings and places, or other trips. The site "
@@ -70,8 +70,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "leave this box unused; you can still edit the trip yourself. When the model needs weather or a "
         "connection, the places and dates it names are sent as “Lookups” below describes. A change you do not accept stays in memory "
         "only, for at most a day. To keep to the daily limits we count your sentences of the day and what they cost, and delete "
-        "that within days. Anthropic states that it deletes what it receives and its answers within 30 days, keeps what its safety "
-        "systems flag as breaking its usage policy for up to 2 years, and keeps longer what the law requires. "
+        "that within days. Anthropic states that it deletes what it receives and its answers within 30 days. What its safety "
+        "systems flag as breaking its usage policy it keeps for up to 2 years, and the scores of that check for up to 7; it may keep "
+        "longer what enforcing that policy or the law requires. "
         "<a href=\"https://privacy.claude.com/en/articles/7996866\">Its statement</a>"),
     "privacy.chat": ("对话", "Conversations"),
     "privacy.chat.note": (
@@ -92,10 +93,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "addresses, browser models or content in these counts, and drop them after 13 months."),
     "privacy.log": ("服务器日志", "Server logs"),
     "privacy.log.note": (
-        "网站不记谁在什么时候打开了哪一页。出错时只记错误的种类，不记你写的内容。请求先经过 Cloudflare 再到我们的服务器，"
+        "网站不记谁在什么时候打开了哪一页。出错时只记错误的种类和出错的程序位置，不记你写的内容。请求先经过 Cloudflare 再到我们的服务器，"
         "它会看到你的网络地址和请求内容，照它自己的<a href=\"https://www.cloudflare.com/privacypolicy/\">隐私政策</a>处理。",
-        "The site does not record who opened which page and when. When something fails, we log the kind of error, not what you wrote. "
-        "Requests pass through Cloudflare on the way to our server; it sees your network address and the request, and handles them under its "
+        "The site does not record who opened which page and when. When something fails, we log the kind of error and where in "
+        "the program it happened, not what you wrote. Requests pass through Cloudflare on the way to our server; it sees your network address and the request, and handles them under its "
         "own <a href=\"https://www.cloudflare.com/privacypolicy/\">privacy policy</a>."),
     "privacy.backup": ("备份", "Backups"),
     "privacy.backup.note": (
@@ -105,10 +106,12 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.delete": ("删除与联系", "Deletion and contact"),
     "privacy.delete.note": (
         '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在“我的行程”页最下面点“删掉我的账号”。都是当场删，删了找不回来。'
+        "万一有内容没清掉，页面会告诉你，服务器每小时再清一次，直到清完。"
         "删行程，会删掉它的所有版本、你说过的话、要求、页面和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
         "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
         "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
-        "“Delete my account” at the bottom of “My trips”. Both happen at once and cannot be undone. Deleting a trip removes all its "
+        "“Delete my account” at the bottom of “My trips”. Both happen at once and cannot be undone. If something could not "
+        "be cleared, the page says so and the server tries again every hour until all is gone. Deleting a trip removes all its "
         "versions, what you said, requests, pages and pasted replies. Deleting your account removes all trips, ways to sign in, "
         "connections to AI apps, usage counts and what the model cost that day; those apps can no longer read your trips. Requests "
         "already carried from one trip into another stay with the other one. Older backups "
@@ -378,6 +381,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "没有删：你打开那一页以后，这个名字换成了另一趟行程。要删的是下面这一趟，就再点一次。",
         "Nothing was deleted: since you opened that page, another trip has taken this name. If you mean the one below, choose again."),
     "delete.trip.done": ("已经删掉那趟行程。", "The trip was deleted."),
+    "delete.trip.later": (
+        "那趟行程谁也打不开了。服务器上的内容这次没有全部清掉，会每小时自动再清，直到清完。",
+        "Nobody can open that trip any more. Some of it could not be cleared from the server just now; the server tries again every hour until all is gone."),
     "account.title": ("账号", "Your account"),
     "account.note": ("不想用了，可以把账号和里面的全部行程一起删掉。", "If you no longer want it, you can delete the account with all its trips."),
     "delete.account.link": ("删掉我的账号", "Delete my account"),
@@ -399,6 +405,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "没有删：你打开那一页以后，换了登录的账号。要删的是现在这个账号，就重新输入。",
         "Nothing was deleted: you have signed in to a different account since you opened that page. If you mean this one, type the words again."),
     "delete.account.done": ("账号已经删掉", "Your account was deleted"),
+    "delete.account.later": (
+        "服务器上的内容这次没有全部清掉，会每小时自动再清，直到清完。",
+        "Some of it could not be cleared from the server just now; the server tries again every hour until all is gone."),
     "delete.account.done.note": (
         "你的行程、登录方式和 AI 应用的连接都没了。AI 应用已经读走的内容，要在那个应用里删。",
         "Your trips, ways to sign in and connections to AI apps are gone. What an AI app has already read must be deleted in that app."),

@@ -262,6 +262,16 @@ def test_nothing_google_says_about_a_person_is_kept_but_the_id(site, tmp_path_fa
     assert b"g-2700" in stored and b"Gus" not in stored and b"gus@" not in stored
 
 
+def test_a_name_kept_by_an_earlier_version_goes_at_the_next_google_sign_in(tmp_path):
+    auth = UnifiedAuthService(SQLiteIdentityStore(tmp_path / "identities.sqlite"), token_secret="k" * 32)
+    alone = auth.authenticate_identity("google", "g-1", display_name="violetta@example.com")
+    both = auth.authenticate_identity("github", "1001", display_name="Violetta")
+    auth.link_identity(both.user_id, "google", "g-2")
+    assert auth.authenticate_identity("google", "g-1", display_name="Google").user_id == alone.user_id
+    assert auth.get_user(alone.user_id).display_name == "Google"
+    assert auth.authenticate_identity("google", "g-2", display_name="Google").display_name == "Violetta"
+
+
 def test_google_identity_with_a_forged_signature_is_refused(site, monkeypatch):
     base, vendor = site
     monkeypatch.setattr(vendor, "signing_key", rsa.generate_private_key(public_exponent=65537, key_size=2048))

@@ -220,6 +220,47 @@ def test_the_first_trip_can_be_deleted_and_started_again_also_after_a_restart(bo
             press(nora.browser, "/trips/sea/delete")
 
 
+@pytest.mark.parametrize("what", ["trip", "account"])
+def test_a_deletion_that_could_not_be_completed_is_not_called_complete_and_is_tried_again(boot, tmp_path, monkeypatch, what):  # noqa: F811
+    monkeypatch.setattr("tripwright.platform.erasure.HOUR_S", 0.2)
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.save(nora.call("turn", {"text": SAID}), plan_of("sea", "Sea", text=SAID))
+        store, disk_is_full = client.app.state.trip_workspace.store, threading.Event()
+        disk_is_full.set()
+        erase = store.erase
+
+        def failing(owner):
+            if disk_is_full.is_set():
+                raise OSError(SAID)
+            return erase(owner)
+
+        monkeypatch.setattr(store, "erase", failing)
+        address, typed = ("/trips/sea/delete", {}) if what == "trip" else ("/account/delete", {"words": "delete my account"})
+        told = press(nora.browser, address, **typed)
+        assert told.status_code == 200 and "tries again every hour until all is gone" in told.text
+        if what == "trip":
+            assert "The trip was deleted" not in told.text and nora.trips().keys() == set()
+        assert holding(tmp_path / "site", SAID)
+        disk_is_full.clear()
+        deadline = time.monotonic() + 20
+        while holding(tmp_path / "site", SAID) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert holding(tmp_path / "site", SAID) == set()
+
+
+def test_one_store_that_cannot_be_tidied_does_not_keep_the_others_from_it(boot):  # noqa: F811
+    with boot() as client:
+        erasure, tidied = client.app.state.erasure, []
+
+        def broken():
+            raise OSError(SAID)
+
+        erasure.on_expire[:] = [broken, lambda: tidied.append(1)]
+        erasure.expire()
+        assert tidied == [1]
+
+
 # --- an account ------------------------------------------------------------------------------------------------------
 
 
