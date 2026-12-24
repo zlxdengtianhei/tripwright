@@ -133,8 +133,8 @@ def test_a_website_account_and_a_telegram_account_become_one_after_both_agree(si
     make_trip(web, "Made on the website")
     phone = in_telegram(site[0], 510, "Fay Phone")
     make_trip(phone, "Made in Telegram")
-    assert 'href="/auth/link"' in phone.get("/").text and "/auth/oauth/" not in phone.get("/").text
-    assert "Add Telegram" in web.get("/").text
+    assert 'href="/auth/link"' in phone.get("/account").text and "/auth/oauth/" not in phone.get("/account").text
+    assert "Add Telegram" in web.get("/account").text
 
     shown = web.post("/auth/link/new", data={"to": "telegram"})
     code = parse_qs(urlsplit(str(shown.url)).query)["code"][0]
@@ -150,7 +150,7 @@ def test_a_website_account_and_a_telegram_account_become_one_after_both_agree(si
     assert web.post("/auth/link", data={"code": code, "act": "confirm"}).url.path == "/"
     assert phone.get("/auth/link", params={"code": code}).url.path == "/"  # the waiting page moves on by itself
     assert me(web) == me(phone) == me(in_telegram(site[0], 510, "Fay Phone"))
-    assert "Add Telegram" not in web.get("/").text and "/auth/link" not in phone.get("/").text
+    assert "Add Telegram" not in web.get("/account").text and "/auth/link" not in phone.get("/account").text
     assert trips(web) == trips(phone) == {"Made on the website", "Made in Telegram"}
 
 

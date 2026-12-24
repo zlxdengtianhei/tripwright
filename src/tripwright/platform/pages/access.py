@@ -50,7 +50,7 @@ def _link_form(code: str, buttons: str) -> str:
     return f'<form method="post" action="/auth/link"><input type="hidden" name="code" value="{escape(code)}"><div class="choices">{buttons}</div></form>'
 
 
-def _way(frame: Frame, provider: str) -> str:
+def way_name(frame: Frame, provider: str) -> str:
     key = f"link.way.{provider}"
     return TEXT[key if key in TEXT else "link.way.other"][0 if frame.lang == "zh" else 1]
 
@@ -77,7 +77,7 @@ def _titled(frame: Frame, key: str, **values: str) -> str:
 def render_link_offer(frame: Frame, *, code: str, owner: str, ways: list[str]) -> str:
     """Before a code is used: whose account it is, so nobody hands their trips to a stranger by accident."""
     say = frame.say
-    joined = ("、" if frame.lang == "zh" else ", ").join(dict.fromkeys(_way(frame, way) for way in ways))
+    joined = ("、" if frame.lang == "zh" else ", ").join(dict.fromkeys(way_name(frame, way) for way in ways))
     buttons = f'<button class="btn primary" name="act" value="claim">{say("link.offer.go")}</button><a class="btn" href="/">{say("link.offer.no")}</a>'
     inner = f'<p>{say("link.offer.what", owner=owner, ways=joined)}</p><p class="notice">{say("link.offer.care")}</p>{_link_form(code, buttons)}'
     return _door(frame, _titled(frame, "link.offer.title", owner=owner), inner)
@@ -98,7 +98,7 @@ def render_link_code(frame: Frame, *, code: str, to: str, bot: str | None) -> st
 def render_link_confirm(frame: Frame, *, code: str, provider: str, name: str) -> str:
     say = frame.say
     buttons = f'<button class="btn primary" name="act" value="confirm">{say("link.confirm.go")}</button><a class="btn" href="/">{say("link.confirm.no")}</a>'
-    inner = f'<p>{say("link.confirm.what", app=_way(frame, provider), name=name)}</p><p class="notice">{say("link.confirm.care")}</p>{_link_form(code, buttons)}'
+    inner = f'<p>{say("link.confirm.what", app=way_name(frame, provider), name=name)}</p><p class="notice">{say("link.confirm.care")}</p>{_link_form(code, buttons)}'
     return _door(frame, say("link.confirm.title"), inner)
 
 

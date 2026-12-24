@@ -390,7 +390,8 @@ def test_a_deleted_account_is_in_no_table_and_no_file_with_everything_joined_int
 
     page = nora.browser.get("/account/delete").text
     assert all(name in page for name in ("Sea", "Lake", "GitHub", "Telegram", "Chat App", "Phone App", "cannot be undone"))
-    assert "/account/delete" in nora.browser.get("/").text
+    assert "/account/delete" in nora.browser.get("/account").text
+    assert "/account/delete" not in nora.browser.get("/").text
     assert nora.delete_account("yes").status_code == 409 and len(nora.trips()) == 2
 
     done = nora.delete_account(" Delete my  account")

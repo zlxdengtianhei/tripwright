@@ -387,6 +387,22 @@ def test_code_is_useless_to_another_app_and_app_token_cannot_change_the_account(
     assert httpx.post(f"{base}/api/v1/auth/link-claim", headers=bearer, json=body).status_code == 403
 
 
+def test_the_account_page_needs_sign_in_and_holds_what_left_my_trips(site):
+    base, vendor = site
+    asked = Browser(base).get("/account", follow_redirects=False)
+    assert asked.status_code == 303 and asked.headers["location"] == "/auth/login?next=%2Faccount"
+    vendor.github_user |= {"id": 1502}
+    browser = Browser(base)
+    assert browser.sign_in("github", next_path="/account").url.path == "/account"
+    mine, account = browser.get("/"), browser.get("/account")
+    assert 'href="/account"' in mine.text and "private" in account.headers["cache-control"]
+    for moved in ('href="/account/delete"', 'action="/auth/logout"', 'name="link"'):
+        assert moved not in mine.text and moved in account.text
+    assert "<li>GitHub</li>" in account.text
+    signed_out = browser.post("/auth/logout")
+    assert signed_out.url.path == "/auth/login" and browser.get("/account").url.path == "/auth/login"
+
+
 def test_second_sign_in_can_be_added_but_never_taken_from_another_account(site):
     base, vendor = site
     vendor.github_user |= {"id": 1500}
@@ -397,10 +413,10 @@ def test_second_sign_in_can_be_added_but_never_taken_from_another_account(site):
     assert browser.get("/auth/oauth/google/start", params={"link": "1"}).url.path == "/auth/login"
     assert browser.post("/auth/oauth/google/start", data={"link": "1"},
                         headers={"Origin": "https://evil.example"}).status_code == 403
-    offered = re.findall(r'action="(/auth/oauth/[^"]+/start)"><input type="hidden" name="link" value="1">', browser.get("/").text)
+    offered = re.findall(r'action="(/auth/oauth/[^"]+/start)"><input type="hidden" name="link" value="1">', browser.get("/account").text)
     assert offered == ["/auth/oauth/google/start"]
-    assert browser.post("/auth/oauth/google/start", data={"link": "1", "next": "/"}).url.path == "/"
-    assert 'name="link"' not in browser.get("/").text
+    assert browser.post("/auth/oauth/google/start", data={"link": "1", "next": "/account"}).url.path == "/account"
+    assert 'name="link"' not in browser.get("/account").text
     assert {i["provider"] for i in browser.get("/api/v1/auth/me").json()["identities"]} == {"github", "google"}
     by_google = Browser(base)
     by_google.sign_in("google")

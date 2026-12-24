@@ -50,17 +50,17 @@ python -m tripwright.platform.telegram_setup             # set it; run again aft
 
 This sets the menu button, the descriptions and commands in English and Chinese, and the address Telegram sends messages to. Someone who opens the bot is signed in by Telegram's signature and sees the same pages as on the website. The bot answers every message with a button to open them; it does not chat and keeps no messages.
 
-A person who already uses the website joins the two under **My trips → Add another way to sign in → Add Telegram**: the website shows a code, Telegram enters it, and the website asks whether that was them. Neither side alone can join the accounts. The WeChat mini program is joined the same way.
+A person who already uses the website joins the two under **your name at the top → Add another way to sign in → Add Telegram**: the website shows a code, Telegram enters it, and the website asks whether that was them. Neither side alone can join the accounts. The WeChat mini program is joined the same way.
 
 ## Ending an AI app's access
 
-A person sees the apps they connected under **My trips → Connected AI apps**. **Disconnect** ends the app's access and refresh tokens at once, on every device where it is connected to that account; signing out of the website does not. An app can also end its own connection at `/oauth/revoke` (RFC 7009).
+A person sees the apps they connected on their account page (their name at the top) under **Connected AI apps**. **Disconnect** ends the app's access and refresh tokens at once, on every device where it is connected to that account; signing out of the website does not. An app can also end its own connection at `/oauth/revoke` (RFC 7009).
 
 Connections are part of `identities.sqlite`. Restoring an older copy brings back apps that were disconnected after it was made, so tell people to check the list, or empty the table `oauth_refresh_tokens` so that every app has to ask again.
 
 ## Deleting a trip or an account
 
-A person deletes a trip at the bottom of its page, and the account at the bottom of **My trips**. Both ask first; the account also asks to type a sentence. Only the website session can do it: an AI app's token is refused, and there is no tool for it.
+A person deletes a trip at the bottom of its page, and the account at the bottom of their account page. Both ask first; the account also asks to type a sentence. Only the website session can do it: an AI app's token is refused, and there is no tool for it.
 
 The rows are removed from every database file, and their text is overwritten in the file and in its write-ahead log. The first commit takes the trip or the sign-ins away and notes what else has to go (`erased_trips` in `trips_index.sqlite`, `auth_erased_users` in `identities.sqlite`); the note is struck when everything is gone. If the server stops in between, the next start completes the deletion before it answers anyone. The log line `a deletion is not complete yet` means that a step failed; it is tried again at the next deletion and the next start. Rows left in those two tables after a start mean that it still fails.
 

@@ -19,8 +19,11 @@ h3{font-size:var(--heading-3-size);font-weight:var(--heading-3-weight)}
 .lang a{display:inline-flex;align-items:center;justify-content:center;min-width:52px;min-height:44px;padding:0 var(--step-3);background:var(--paper);font-size:var(--body-size);font-weight:var(--heading-3-weight);text-decoration:none}
 .lang a+a{border-left:1px solid var(--ink)}
 .lang a[aria-current]{background:var(--ink);color:var(--paper)}
-.account{display:flex;align-items:center;gap:var(--step-3)}
 .account span{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account[aria-current]{border:2px solid var(--pin)}
+
+/* Lists, forms and text read in one column in the middle; a trip page keeps the full width for its two columns. */
+.wrap.narrow{max-width:768px}
 
 /* visitor home */
 .hero{display:grid;gap:var(--step-6);padding:var(--step-7) 0}
@@ -122,10 +125,10 @@ textarea{resize:vertical}
 }
 @media(max-width:760px){
 .site-nav{margin-left:0;order:3;flex-basis:100%;border-top:1px solid var(--line)}
-.site-bar>.lang{order:1}.site-bar>.btn,.site-bar>.account{order:2}
+.site-bar>.lang{order:1}.site-bar>.btn{order:2}
 .site-bar{column-gap:var(--step-2)}
 .site-bar:has(.site-nav){padding-bottom:0}
-.account span{display:none}
+.account span{max-width:6em}
 .site-bar .lang a{min-width:44px;padding:0 var(--step-2)}
 .hero{padding:var(--step-5) 0}
 .hero h1{font-size:var(--heading-1-size)}

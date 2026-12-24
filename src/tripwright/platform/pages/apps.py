@@ -1,4 +1,4 @@
-"""The AI apps a person connected, each with a button that ends its access. Part of the "My trips" page."""
+"""The AI apps a person connected, each with a button that ends its access. Part of the account page."""
 from __future__ import annotations
 
 import re
@@ -34,11 +34,12 @@ def _origin(say: Say, app: App) -> str:
 
 
 def render_connected_apps(frame: Frame, apps: list[App], *, just_ended: bool = False) -> str:
-    """Empty when no app is connected and none was just disconnected."""
+    """Empty when no app is connected, none was just disconnected and this reader cannot connect one."""
     say = frame.say
     done = f'<p class="notice" role="status">{say("apps.ended")}</p>' if just_ended else ""
     if not apps:
-        return f'<section class="part" id="apps"><h2>{say("apps.title")}</h2>{done}</section>' if done else ""
+        inner = done + (f'<p>{say("apps.none")}</p>' if frame.apps else "")
+        return f'<section class="part" id="apps"><h2>{say("apps.title")}</h2>{inner}</section>' if inner else ""
     rows = []
     for app in apps:
         day = datetime.fromtimestamp(app.connected_at, UTC).date().isoformat()

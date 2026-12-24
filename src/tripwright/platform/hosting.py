@@ -725,22 +725,28 @@ def build_cloud_routes(
         return claims, None
 
     def dashboard(request: Request, user, trips, **kept) -> str:
-        """Offer what this account cannot be opened with yet. Inside Telegram that is the website account: Google refuses
-        to sign people in there."""
-        linked = {identity.provider for identity in auth_service.list_identities(user.user_id)}
-        session = oauth_login.browser_session(request)
-        more, mini_apps, enter_code = [], [], False
-        if session is not None and session.provider == "telegram":
-            enter_code = linked == {"telegram"}
-        else:
-            more = [provider for provider in oauth_login.outside_providers() if provider[0] not in linked]
-            mini_apps = [name for name, app in (("telegram", cfg.telegram), ("wechat", cfg.wechat)) if app is not None and name not in linked]
         view = frame(request, user_name=user.display_name, path="/")
+        return pages.render_dashboard(view, trips, just_deleted=request.query_params.get("deleted", ""), **kept)
+
+    async def account(request):
+        """For the person at the website: an AI app's token does not open it. It offers what this account cannot be opened
+        with yet; inside Telegram that is the website account, because Google refuses to sign people in there."""
+        session = oauth_login.browser_session(request)
+        user = auth_service.store.get_user(session.user_id) if session else None
+        if user is None:
+            return _login_redirect(request)
+        ways = [identity.provider for identity in auth_service.list_identities(user.user_id)]
+        more, mini_apps, enter_code = [], [], False
+        if session.provider == "telegram":
+            enter_code = set(ways) == {"telegram"}
+        else:
+            more = [provider for provider in oauth_login.outside_providers() if provider[0] not in ways]
+            mini_apps = [name for name, app in (("telegram", cfg.telegram), ("wechat", cfg.wechat)) if app is not None and name not in ways]
+        view = frame(request, user_name=user.display_name, path="/account")
         apps = pages.render_connected_apps(view, auth_service.connected_apps(user.user_id),
                                            just_ended=request.query_params.get("disconnected") == "1")
-        return pages.render_dashboard(view, trips, connected_apps=apps, more_sign_ins=more,
-                                      mini_apps=mini_apps, enter_code=enter_code,
-                                      just_deleted=request.query_params.get("deleted", ""), **kept)
+        return private_page(pages.render_account(view, ways=ways, connected_apps=apps, more_sign_ins=more, mini_apps=mini_apps,
+                                                 enter_code=enter_code, can_delete=erasure is not None))
 
     async def root(request):
         if require_login and trip_workspace is not None:
@@ -1270,6 +1276,7 @@ def build_cloud_routes(
         from tripwright.platform.oauth_login import build_browser_auth_routes
 
         routes += build_browser_auth_routes(oauth_login, limited=limited, show=private_page)
+        routes.append(Route("/account", limited(account)))
     if trip_workspace is not None:
         from tripwright.platform.oauth_login import private_headers
         from tripwright.platform.trip_changes import TripChanges
