@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import math
 import os
 import socket
@@ -684,9 +685,11 @@ class SpendLedger:
         minute = moment.strftime("%Y-%m-%dT%H:%M")
         return f"user:{user_id}:cost:{day}", "site:cost:" + day, f"user:{user_id}:rate:{minute}"
 
-    def check_and_reserve(self, user_id: str, estimated_cost_usd: float, *, now: datetime | None = None, own_pace: bool = False) -> float:
+    def check_and_reserve(self, user_id: str, estimated_cost_usd: float, *, now: datetime | None = None, own_pace: bool = False,
+                          work: str | None = None) -> float:
         """``own_pace``: work the site does for a person in the background. It is paid like the rest but does not use up the
-        requests a minute that person has for themselves."""
+        requests a minute that person has for themselves. ``work``: remember how much was counted for this one call, so an
+        interrupted call can be reconciled after a restart."""
         user_key, site_key, rate_key = self.keys(user_id, now)
         with self._lock:
             rate = 0 if own_pace else self._add(user_id, rate_key, 1)
@@ -708,6 +711,9 @@ class SpendLedger:
             for key in account_keys:
                 self._add(user_id, key, estimated_cost_usd)
             self.backend.increment(site_key, estimated_cost_usd)
+            if work is not None:
+                key = self._call_key(user_id, work)
+                self.backend.increment(key, estimated_cost_usd - self.backend.get(key))
             return estimated_cost_usd
 
     @contextmanager
@@ -737,19 +743,43 @@ class SpendLedger:
     def _asks_key(self, user_id: str, now: datetime | None) -> str:
         return f"user:{user_id}:asks:{(now or datetime.now(timezone.utc)).strftime('%Y-%m-%d')}"
 
-    def settle(self, user_id: str, reserved_cost_usd: float, actual_cost_usd: float, *, now: datetime | None = None) -> None:
+    def settle(self, user_id: str, reserved_cost_usd: float, actual_cost_usd: float, *, now: datetime | None = None,
+               work: str | None = None) -> None:
         user_key, site_key, _ = self.keys(user_id, now)
         delta = actual_cost_usd - reserved_cost_usd
-        if delta:
-            with self._lock:
+        with self._lock:
+            if work is not None:
+                key = self._call_key(user_id, work)
+                self.backend.increment(key, actual_cost_usd - self.backend.get(key))
+            if delta:
                 self._add(user_id, user_key, delta)
                 if self.account_daily_limit_usd is not None:
                     for key in self._account_keys(user_id, now):
                         self._add(user_id, key, delta)
                 self.backend.increment(site_key, delta)
 
-    def refund(self, user_id: str, reserved_cost_usd: float, *, now: datetime | None = None) -> None:
-        self.settle(user_id, reserved_cost_usd, 0.0, now=now)
+    def refund(self, user_id: str, reserved_cost_usd: float, *, now: datetime | None = None, work: str | None = None) -> None:
+        self.settle(user_id, reserved_cost_usd, 0.0, now=now, work=work)
+
+    def reconcile(self, user_id: str, work: str, maximum_cost_usd: float, *, now: datetime | None = None) -> None:
+        """A call whose answer was not recorded counts up to its highest price, also in the day's totals. If the router
+        already settled its actual cost, only the difference is added; if it only reserved the highest price, nothing is."""
+        user_key, site_key, _ = self.keys(user_id, now)
+        with self._lock:
+            key = self._call_key(user_id, work)
+            already = self.backend.get(key)
+            if maximum_cost_usd <= already:
+                return
+            delta = maximum_cost_usd - already
+            self._add(user_id, user_key, delta)
+            if self.account_daily_limit_usd is not None:
+                for account_key in self._account_keys(user_id, now):
+                    self._add(user_id, account_key, delta)
+            self.backend.increment(site_key, delta)
+            self.backend.increment(key, delta)
+
+    def _call_key(self, user_id: str, work: str) -> str:
+        return f"user:{user_id}:call:{work}"
 
 
 IMAGE_TOKENS = 2_000  # more than either vendor counts for one screenshot
@@ -769,6 +799,24 @@ def estimate_input_tokens(messages: list[dict[str, Any]], system_prefix: str = "
         return units(str(value)) if value is not None else 0
 
     return max(1, math.ceil(units(system_prefix) + units(messages)))
+
+
+def input_token_bound(messages: list[dict[str, Any]], system_prefix: str = "", tools: list[dict[str, Any]] | None = None,
+                      output_schema: dict[str, Any] | None = None) -> int:
+    """A guaranteed upper bound on the input tokens of one request: a tokenizer cannot make more tokens than the UTF-8
+    bytes of the text it reads (images count as ``IMAGE_TOKENS``). Used to reserve the highest possible cost before sending."""
+    def bytes_of(value: Any) -> int:
+        if isinstance(value, str):
+            return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+        if isinstance(value, dict):
+            if value.get("type") == "image":
+                return IMAGE_TOKENS
+            return 2 + sum(bytes_of(str(key)) + bytes_of(item) + 1 for key, item in value.items())
+        if isinstance(value, (list, tuple)):
+            return 2 + sum(bytes_of(item) + 1 for item in value)
+        return len(str(value).encode("utf-8")) if value is not None else 0
+
+    return max(1, bytes_of(system_prefix) + bytes_of(messages) + bytes_of(tools) + bytes_of(output_schema))
 
 
 def cost_for(
@@ -838,6 +886,12 @@ class ModelRouter:
         name = self._candidates(tier)[0]
         return cost_for(self._model_for(name, tier, input_tokens, self.providers[name]), input_tokens, output_tokens, self.pricing)
 
+    def highest_cost(self, tier: Tier, messages: list[dict[str, Any]], *, system_prefix: str = "", tools: list[dict[str, Any]] | None = None,
+                     output_schema: dict[str, Any] | None = None, max_output_tokens: int = 0) -> float:
+        """The most a call of this size and this output limit can cost, at any provider it may ask."""
+        tokens = input_token_bound(messages, system_prefix, tools, output_schema)
+        return max((self._estimate_for(name, tier, tokens, max_output_tokens) for name in self._candidates(tier)), default=0.0)
+
     def register_provider(self, name: str, provider: ModelProvider, *, first: bool = False) -> None:
         self.providers[name] = provider
         if name in self.provider_order:
@@ -864,6 +918,7 @@ class ModelRouter:
         effort: str | None = None,
         timeout_s: float = 60.0,
         own_pace: bool = False,
+        work: str | None = None,
     ) -> ModelResponse:
         shape = {"tools": tools, "output_schema": output_schema, "effort": effort, "timeout_s": timeout_s}
         if tier not in ("fast", "reasoning", "multimodal"):
@@ -892,7 +947,7 @@ class ModelRouter:
             raise ProviderUnavailable("model_router", "no model providers are registered", retryable=True)
         estimates = [self._estimate_for(name, tier, tokens, max_output_tokens) for name in candidates]
         asked_at = datetime.now(timezone.utc)  # an answer after midnight settles the day it was reserved on
-        reserved = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at, own_pace=own_pace)
+        reserved = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at, own_pace=own_pace, work=work)
         errors: list[str] = []
         sent = False  # a request is out, or was answered: from there on the vendor may charge
         try:
@@ -940,14 +995,14 @@ class ModelRouter:
                     cache_read_input_tokens=response.cache_read_input_tokens,
                 )
                 response.cost_usd = actual
-                self.ledger.settle(user_id, reserved, actual, now=asked_at)
+                self.ledger.settle(user_id, reserved, actual, now=asked_at, work=work)
                 self._telemetry("success", request, response)
                 return response
         except BaseException:  # also when the caller stopped waiting
             if not sent:
-                self.ledger.refund(user_id, reserved, now=asked_at)
+                self.ledger.refund(user_id, reserved, now=asked_at, work=work)
             raise
-        self.ledger.refund(user_id, reserved, now=asked_at)
+        self.ledger.refund(user_id, reserved, now=asked_at, work=work)
         raise ProviderUnavailable("model_router", "; ".join(errors) or "no configured provider", retryable=True)
 
     def _circuit_open(self, name: str) -> bool:

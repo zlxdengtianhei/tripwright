@@ -78,7 +78,8 @@ def fill(directory: Path, ledger: str, text: str) -> None:
     if ledger.endswith(":first-trip"):
         return
     with sqlite3.connect(directory / "plans.sqlite") as db:  # the site plans only a trip that is there; this one got as far as a draft
-        db.execute("INSERT INTO runs VALUES (?, ?, 'en', '', '', 'stopped', 'check', '', 2, 0.1, 9, ?, ?, ?)",
+        db.execute("INSERT INTO runs (id, ledger, lang, browser, network, state, step, error, calls, usd, worked_s, brought, asked_at, changed_at) "
+                   "VALUES (?, ?, 'en', '', '', 'stopped', 'check', '', 2, 0.1, 9, ?, ?, ?)",
                    (f"X-{ledger}", ledger, json.dumps({"plan": text}), time.time(), time.time()))
     db.close()
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
@@ -82,7 +83,27 @@ class PlanWorker:
         """The guides somebody has just uploaded are read first."""
         return run.state == "working" or time.time() - run.asked_at > GUIDES_S or not self.planner.guides.unread(run.ledger)
 
+    def _reconcile(self, run: Run) -> Run:
+        """A question that was out when the server stopped has no recorded answer: it counts at its highest price in this
+        run and in the day's totals, and the time since it went out counts as work."""
+        if not run.pending_work:
+            return run
+        record = self.planner.workspace.index.by_ledger(run.ledger)
+        if record is None:
+            raise Stopped
+        elapsed = max(0.0, time.monotonic() - run.pending_at) if run.pending_at else 0.0
+        self.models.ledger.reconcile(record.user_id, run.pending_work, run.pending_usd)
+        updated = self.planner.runs.change(run, usd=run.usd + run.pending_usd, worked_s=run.worked_s + elapsed,
+                                           pending_usd=0.0, pending_at=0.0, pending_work="")
+        if updated is None:
+            raise Stopped
+        return updated
+
     async def _guarded(self, run: Run) -> None:
+        try:
+            run = await run_in_threadpool(self._reconcile, run)
+        except Stopped:
+            return
         work = _Work(self.planner, self.models, run)
         try:
             async with asyncio.timeout(max(0.0, WORK_S - run.worked_s)):
@@ -202,24 +223,28 @@ class _Work:
             room = self._room(tokens)
             if self.run.calls >= QUESTIONS or room < FEWEST_OUTPUT_TOKENS:
                 raise _GivenUp("too_large")
-            await self._note(calls=self.run.calls + 1)
+            work = secrets.token_hex(8)
+            maximum = self.models.highest_cost("reasoning", [message], system_prefix=system, output_schema=shape, max_output_tokens=room)
+            await self._note(calls=self.run.calls + 1, pending_usd=maximum, pending_work=work)
             try:
                 response = await self.models.complete(
                     "reasoning", [message], system_prefix=system, output_schema=shape, effort="low", max_output_tokens=room, user_id=user_id,
-                    timeout_s=ANSWER_S, own_pace=True)
+                    timeout_s=ANSWER_S, own_pace=True, work=work)
             except AnswerLost:
-                await self._note(usd=self.run.usd + self.models.price("reasoning", tokens, LOST_OUTPUT_TOKENS))
+                await self._note(usd=self.run.usd + self.run.pending_usd, pending_usd=0.0, pending_at=0.0, pending_work="")
                 continue
             except BudgetExceededError as error:
+                await self._note(calls=self.run.calls - 1, pending_usd=0.0, pending_at=0.0, pending_work="")  # it was not sent
                 raise _GivenUp("budget_spent" if error.kind == "site_daily_cost" else "your_day_spent") from None
             except ProviderError as error:
                 if not (error.retryable or error.status_code in (429, 503)):
+                    await self._note(pending_usd=0.0, pending_at=0.0, pending_work="")
                     raise _GivenUp("model_unavailable") from None
-                await self._note(calls=self.run.calls - 1)  # it was turned away
+                await self._note(calls=self.run.calls - 1, pending_usd=0.0, pending_at=0.0, pending_work="")  # it was turned away
                 await asyncio.sleep(PAUSE_S * 2 ** min(pauses, 3))
                 pauses += 1
                 continue
-            await self._note(usd=self.run.usd + response.cost_usd)
+            await self._note(usd=self.run.usd + response.cost_usd, pending_usd=0.0, pending_at=0.0, pending_work="")
             try:
                 if response.stop_reason not in ("end_turn", None):
                     raise Unusable(response.stop_reason)
@@ -236,6 +261,8 @@ class _Work:
 
     async def _note(self, **values: Any) -> None:
         now = time.monotonic()
+        if values.get("pending_work"):
+            values.setdefault("pending_at", now)
         run = await run_in_threadpool(lambda: self.planner.runs.change(self.run, worked_s=self.run.worked_s + now - self._since, **values))
         if run is None:
             raise Stopped
