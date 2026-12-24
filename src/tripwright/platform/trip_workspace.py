@@ -391,19 +391,16 @@ class CloudTripWorkspace:
         owner = record.ledger_key
         try:
             with self.writing, all_or_nothing(self.store):
-                message = "\n".join([word("created", lang, title=clean_title, start=start, end=end), *wants])
-                t, items = receive(self.service, owner, message, as_items(wants))
-                p = handle_propose(
-                    self.service,
-                    owner,
-                    ctx_id=t["ctx_id"],
-                    base_version=t.get("base_version", 0),
-                    plan=plan,
-                    changes={"items": items} if items else None,
-                )
-                if not p.get("draft_id") or p.get("refusals"):
-                    raise WorkspaceError(f"Trip creation refused: {p.get('refusals')}", code="proposal_refused", status_code=422)
-                handle_commit(self.service, owner, p["draft_id"], accept_unverified=True)
+                # First the days, then the requests: a trip that is still empty cannot meet "we must go climbing".
+                for said, asked in ((word("created", lang, title=clean_title, start=start, end=end), []), ("\n".join(wants), as_items(wants))):
+                    if not said:
+                        continue
+                    t, items = receive(self.service, owner, said, asked)
+                    p = handle_propose(self.service, owner, ctx_id=t["ctx_id"], base_version=t.get("base_version", 0),
+                                       **({"changes": {"items": items}} if asked else {"plan": plan}))
+                    if not p.get("draft_id") or p.get("refusals"):
+                        raise WorkspaceError(f"Trip creation refused: {p.get('refusals')}", code="proposal_refused", status_code=422)
+                    handle_commit(self.service, owner, p["draft_id"], accept_unverified=True)
         except BaseException:
             self.index.forget(record)
             raise
