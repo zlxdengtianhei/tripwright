@@ -1628,11 +1628,12 @@ def create_cloud_app(
         async with AsyncExitStack() as stack:
             if erasure is not None:
                 await run_in_threadpool(erasure.expire)  # before anybody is answered: a deletion the last run did not complete
-                upkeep = asyncio.create_task(erasure.every_hour())
+                stopping = asyncio.Event()
+                upkeep = asyncio.create_task(erasure.every_hour(stopping))
 
                 async def end_upkeep() -> None:
-                    upkeep.cancel()
-                    await asyncio.wait([upkeep])
+                    stopping.set()
+                    await upkeep
 
                 stack.push_async_callback(end_upkeep)
             legacy = getattr(getattr(legacy_remote_app, "router", None), "lifespan_context", None)

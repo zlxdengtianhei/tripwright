@@ -13,8 +13,10 @@ import traceback
 from pathlib import Path
 
 # Every message of these was read: they hold kinds, counts and version numbers. Read a new message before it goes in.
-_QUOTE_NOBODY = {"uvicorn.error", "tripwright.erasure", "tripwright.place_time", "tripwright.platform.wechat",
-                 "tripwright.trip_changes", "tripwright.trip_workspace"}
+_QUOTE_NOBODY = {"tripwright.erasure", "tripwright.place_time", "tripwright.platform.wechat", "tripwright.trip_changes",
+                 "tripwright.trip_workspace"}
+# Of the web server only these. Another message of it can hold a request address or, when starting fails, a whole traceback.
+_STARTED_AND_STOPPED = ("Started server process", "Application startup", "Application shutdown", "Finished server process")
 
 
 def kinds_and_places(error: BaseException | None) -> list[str]:
@@ -33,9 +35,11 @@ class KindAndPlace(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         place = f"{Path(record.pathname).name}:{record.lineno}"
         line = f"{self.formatTime(record)} {record.levelname} {record.name}: "
-        line += record.getMessage().strip() if record.name in _QUOTE_NOBODY else place
+        read = record.name in _QUOTE_NOBODY or record.name == "uvicorn.error" and str(record.msg).startswith(_STARTED_AND_STOPPED)
+        line += record.getMessage().strip() if read else place
         errors = [record.exc_info[1]] if record.exc_info else []
         errors += [part for part in record.args or () if isinstance(part, BaseException)]
+        errors = errors or [sys.exc_info()[1]]  # the one being handled, if the record does not name it
         return "; ".join([line, *(said for error in errors for said in kinds_and_places(error))])
 
 

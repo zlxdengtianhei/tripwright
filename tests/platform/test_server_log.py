@@ -1,14 +1,19 @@
 """The hosted site's log names the kind and place of a failure. /privacy says so; what a traveler wrote stays out."""
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import sys
 import threading
 import warnings
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
+import uvicorn
+from starlette.applications import Starlette
+from uvicorn.lifespan.on import LifespanOn
 
 from tripwright.platform import cloud_server
 from tripwright.platform.server_log import write_kinds_and_places_only
@@ -106,6 +111,31 @@ def test_what_nobody_caught_and_what_failed_together_is_written_by_kind(log):
     written = log()
     assert all(kind in written for kind in ("ExceptionGroup > ", "ValueError", "OSError", "WARNING py.warnings"))
     assert "Surprise" not in written
+
+
+@pytest.mark.parametrize("when", ["startup", "shutdown"])
+def test_a_server_that_cannot_start_or_stop_says_which_error_and_where(log, when):
+    @asynccontextmanager
+    async def lifespan(_app):
+        if when == "startup":
+            raise ValueError(WORDS)
+        yield
+        raise ValueError(WORDS)
+
+    async def run():
+        life = LifespanOn(uvicorn.Config(Starlette(lifespan=lifespan), log_config=None))
+        await life.startup()
+        await life.shutdown()
+
+    asyncio.run(run())
+    written = log()
+    assert "ERROR uvicorn.error: on.py:" in written and "ValueError > " in written and "test_server_log.py:" in written
+    assert f"Application {when} failed" in written and "Surprise" not in written
+
+
+def test_a_visitor_cannot_put_an_address_in_the_log(log):
+    logging.getLogger("uvicorn.error").info('%s - "WebSocket %s" 403', "192.0.2.7:1", f"/trips/{WORDS}")
+    assert "INFO uvicorn.error: test_server_log.py:" in (written := log()) and "Surprise" not in written and "192.0.2.7" not in written
 
 
 def test_the_server_starts_with_this_log(monkeypatch):

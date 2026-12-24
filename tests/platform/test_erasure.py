@@ -249,6 +249,45 @@ def test_a_deletion_that_could_not_be_completed_is_not_called_complete_and_is_tr
         assert holding(tmp_path / "site", SAID) == set()
 
 
+def test_a_trip_that_cannot_be_cleared_does_not_keep_the_next_one_waiting(boot, tmp_path, monkeypatch):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        for name, text in (("sea", SAID), ("hills", OTHERS)):
+            nora.make(name, requirements=[text])
+        state = client.app.state
+        store, stuck = state.trip_workspace.store, state.trip_workspace.index.get(nora.user_id, "sea").ledger_key
+        erase = store.erase
+
+        def failing(owner):
+            if owner == stuck:
+                raise OSError(SAID)
+            return erase(owner)
+
+        monkeypatch.setattr(store, "erase", failing)
+        for name in ("sea", "hills"):
+            assert "tries again every hour" in press(nora.browser, f"/trips/{name}/delete").text
+        assert holding(tmp_path / "site", SAID) and holding(tmp_path / "site", OTHERS) == set()
+        monkeypatch.setattr(store, "erase", erase)
+        state.erasure.expire()
+        assert holding(tmp_path / "site", SAID) == set()
+
+
+def test_the_server_waits_for_the_round_under_way_before_it_closes_the_databases(boot, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("tripwright.platform.erasure.HOUR_S", 0.05)
+    begun, read = threading.Event(), []
+    with boot() as client:
+        erasure = client.app.state.erasure
+
+        def slow():
+            begun.set()
+            time.sleep(0.5)
+            read.append(erasure.auth.erased_accounts())
+
+        erasure.on_expire[:] = [slow]
+        assert begun.wait(20)
+    assert read and read[-1] == []
+
+
 def test_one_store_that_cannot_be_tidied_does_not_keep_the_others_from_it(boot):  # noqa: F811
     with boot() as client:
         erasure, tidied = client.app.state.erasure, []

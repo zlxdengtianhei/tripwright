@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from tripwright.platform.auth import UnifiedAuthService
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.model_router import SpendLedger
-from tripwright.platform.trip_index import TripRecord
+from tripwright.platform.trip_index import ErasedTrip, TripRecord
 from tripwright.platform.trip_workspace import CloudTripWorkspace
 from tripwright.platform.usage import UsageLog
 from tripwright.ports.storage import ALL_TABLES
@@ -52,56 +52,60 @@ class Erasure:
         self.auth.erase_account(user_id)
         return self.finish()
 
-    async def every_hour(self) -> None:
-        while True:
-            await asyncio.sleep(HOUR_S)
-            await run_in_threadpool(self.expire)
+    async def every_hour(self, stopping: asyncio.Event) -> None:
+        """Until the server stops; it then waits for the round under way, which still needs the databases."""
+        while not stopping.is_set():
+            try:
+                await asyncio.wait_for(stopping.wait(), HOUR_S)
+            except TimeoutError:
+                await run_in_threadpool(self.expire)
 
     def expire(self) -> None:
         self.finish()
         for clear in self.on_expire:
-            try:
-                clear()
-            except Exception as error:
-                log.error("old records are still there: %s", type(error).__name__)
+            self._done(clear)
 
     def finish(self) -> bool:
-        """Clear what earlier deletions left. False when something is still in the way; it stays noted for the next time."""
+        """Clear what earlier deletions left. False when something is still in the way; it stays noted for the next time,
+        and does not keep the rest waiting."""
+        cleared: list[bool] = []
         with self._one_at_a_time:
-            try:
-                self._finish()
-                return True
-            except Exception as error:
-                log.error("a deletion is not complete yet: %s", type(error).__name__)
-                return False
+            return self._done(self._finish, cleared) and all(cleared)
 
-    def _finish(self) -> None:
-        index, store = self.workspace.index, self.workspace.store
-        accounts = self.auth.erased_accounts()
+    def _done(self, step: Callable[..., None], *what: object) -> bool:
+        try:
+            step(*what)
+            return True
+        except Exception as error:
+            log.error("not cleared yet: %s", type(error).__name__)
+            return False
+
+    def _finish(self, cleared: list[bool]) -> None:
+        index, accounts = self.workspace.index, self.auth.erased_accounts()
         if accounts:
             with self.workspace.writing:
                 index.erase_users(accounts)
-        for trip in index.erased():
-            store.erase(trip.ledger_key)
-            self.bridge.erase(trip.user_id, trip.trip_id, until=trip.erased_at)
-            for forget in self.on_trip_gone:
-                forget(trip.ledger_key)
-            index.forget_erased(trip.ledger_key)
-        for ledger in self._without_a_trip(accounts):
-            store.erase(ledger)
-        for user_id in accounts:
-            self.bridge.erase(user_id)
-            for counter in self.counters:
-                counter.erase(user_id)
-        if accounts:
-            self.auth.finish_erasing(accounts)
+        cleared += [self._done(self._clear_trip, trip) for trip in index.erased()]
+        cleared += [self._done(self._clear_account, user_id) for user_id in accounts]
 
-    def _without_a_trip(self, accounts: list[str]) -> set[str]:
-        """Ledgers of these accounts that no trip points to: a lookup before the first message is stored under one."""
-        if not accounts:
-            return set()
+    def _clear_trip(self, trip: ErasedTrip) -> None:
+        self.workspace.store.erase(trip.ledger_key)
+        self.bridge.erase(trip.user_id, trip.trip_id, until=trip.erased_at)
+        for forget in self.on_trip_gone:
+            forget(trip.ledger_key)
+        self.workspace.index.forget_erased(trip.ledger_key)
+
+    def _clear_account(self, user_id: str) -> None:
+        for ledger in self._without_a_trip(user_id):
+            self.workspace.store.erase(ledger)
+        self.bridge.erase(user_id)
+        for counter in self.counters:
+            counter.erase(user_id)
+        self.auth.finish_erasing([user_id])
+
+    def _without_a_trip(self, user_id: str) -> set[str]:
+        """Ledgers of this account that no trip points to: a lookup before the first message is stored under one."""
         index, store = self.workspace.index, self.workspace.store
         stored = {owner for table in ALL_TABLES for owner in store.owners(table)}
-        begin = tuple(f"{user_id}:" for user_id in accounts)
-        return {index.first_ledger(user_id) for user_id in accounts} | {
-            owner for owner in stored if owner.startswith(begin) and index.by_ledger(owner) is None}
+        return {index.first_ledger(user_id)} | {
+            owner for owner in stored if owner.startswith(f"{user_id}:") and index.by_ledger(owner) is None}
