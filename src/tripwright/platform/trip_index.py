@@ -249,7 +249,10 @@ class CloudTripIndex:
                 "WHERE EXISTS (SELECT 1 FROM cloud_user_trips WHERE ledger_key = ?)",  # it may have been deleted meanwhile
                 (user_id, self._digest(conversation), record.ledger_key, now, record.ledger_key),
             )
-            self._conn.execute("DELETE FROM conversation_trips WHERE used_at < ?", (now - CONVERSATION_DAYS * 86400,))
+
+    def expire(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM conversation_trips WHERE used_at < ?", (time.time() - CONVERSATION_DAYS * 86400,))
 
     # --- deleting -----------------------------------------------------------------------
 

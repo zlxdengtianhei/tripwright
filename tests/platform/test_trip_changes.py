@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from datetime import datetime, timezone
 
 import httpx
@@ -164,6 +165,22 @@ def test_discarding_changes_nothing(site, claude):
     assert everything(site, nora) == before
     assert decide(nora, "adopt", draft=draft["id"]).json()["error"] == "draft_gone"
     assert everything(site, nora) == before
+
+
+def test_a_draft_nobody_decides_on_is_out_of_memory_within_a_day(site, claude, monkeypatch):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    claude.script = [answer(edit("remove", "b1"))]
+    draft = ask(nora, "Drop the walk").json()["draft"]
+    erasure = site.app.state.erasure
+    changes = erasure.on_trip_gone[0].__self__
+    erasure.expire()
+    assert changes._drafts
+    real = time.monotonic
+    monkeypatch.setattr(trip_changes.time, "monotonic", lambda: real() + 23 * 3600)  # the next round is at most an hour later
+    erasure.expire()
+    assert not changes._drafts
+    assert decide(nora, "adopt", draft=draft["id"]).json()["error"] == "draft_gone"
 
 
 @pytest.mark.parametrize("elsewhere", ["plan", "request"])
@@ -371,7 +388,7 @@ def test_without_the_model_no_sentence_reaches_the_trip(site, claude):
 
 @pytest.mark.parametrize("script", [[529], ["max_tokens", "schema_enforcement_failed"], ["refusal"], [{"outcome": "change"}, {"say": 1}],
                                     [answer(say="I changed it"), answer(say="I changed it")]])
-def test_no_usable_answer_leaves_the_trip_alone_and_says_so(site, claude, script):
+def test_no_usable_answer_leaves_the_trip_alone_and_says_so(site, claude, script, caplog):
     nora = Traveler(site, "nora")
     sea(nora)
     before = everything(site, nora)
@@ -379,6 +396,8 @@ def test_no_usable_answer_leaves_the_trip_alone_and_says_so(site, claude, script
     response = ask(nora)
     assert (response.status_code, response.json()["error"]) == (503, "model_unavailable") and "unchanged" in response.json()["detail"]
     assert everything(site, nora) == before and claude.script == []
+    notes = [record.getMessage() for record in caplog.records if "no answer for a sentence" in record.getMessage()]
+    assert len(notes) == 1 and notes[0].split(": ", 1)[1].split()[0] in ("ProviderError", "UnusableAnswer")
     claude.script = [529]
     page = nora.browser.post("/trips/sea/changes", data={"sentence": "Swim <b>later</b>"}, headers=HTML)
     assert page.status_code == 503 and 'role="alert"' in page.text and "Swim &lt;b&gt;later&lt;/b&gt;</textarea>" in page.text
@@ -406,7 +425,9 @@ def test_counts_older_than_yesterday_are_deleted(tmp_path):
     spend = routing.SqliteSpendBackend(tmp_path / "spend.sqlite")
     spend.increment("site:cost:old", 1)
     spend._conn.execute("UPDATE totals SET day = date('now', '-2 days')")
-    assert spend.increment("site:cost:new", 1) == 1 and spend.get("site:cost:old") == 0
+    spend.increment("site:cost:new", 1)
+    routing.SpendLedger(spend).expire()
+    assert (spend.get("site:cost:new"), spend.get("site:cost:old")) == (1, 0)
     spend.close()
 
 

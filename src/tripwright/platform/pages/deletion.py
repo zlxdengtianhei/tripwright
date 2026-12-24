@@ -53,6 +53,7 @@ def render_delete_account(frame: Frame, *, account: str, trips: list[str], ways:
     ))
 
 
-def render_account_deleted(frame: Frame) -> str:
+def render_account_deleted(frame: Frame, *, later: bool = False) -> str:
     say = frame.say
-    return _page(frame, say("delete.account.done"), f'<p>{say("delete.account.done.note")}</p><p><a class="btn" href="/">{say("error.home")}</a></p>')
+    return _page(frame, say("delete.account.done"), (f'<p>{say("delete.account.later")}</p>' if later else "")
+                 + f'<p>{say("delete.account.done.note")}</p><p><a class="btn" href="/">{say("error.home")}</a></p>')

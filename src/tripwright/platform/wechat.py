@@ -35,5 +35,6 @@ class WeChatMiniProgram:
             return VerifiedExternalAccount("wechat", openid, "微信 WeChat")
         if problem in _REFUSED:
             raise AuthError("WeChat refused this sign-in code", code="provider_rejected", status_code=400)
-        logging.getLogger(__name__).warning("WeChat code2Session failed with errcode %s", problem)
+        code = problem if isinstance(problem, int) else type(problem).__name__  # a text could say anything
+        logging.getLogger(__name__).warning("WeChat code2Session failed with errcode %s", code)
         raise AuthError("WeChat cannot sign people in right now", code="provider_unavailable", status_code=502)

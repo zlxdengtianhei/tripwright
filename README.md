@@ -121,7 +121,7 @@ uv sync --extra dev
 uv run python -m tripwright.site.example examples/trip-2026-10-central-europe.yaml out
 ```
 
-Open `out/index.html`. The page has an EN / 中文 switch. `out/log.html` is the trip log: what the traveler typed on the road, how it was handled then, and what TripWright does with such a message now. The [project page](https://zlxdengtianhei.github.io/tripwright/) shows more. To see the program's output for a made-up trip, run `uv run tripwright demo`.
+Open `out/index.html`. The page has an EN / 中文 switch. `out/log.html` is the trip log: what the traveler typed on the road, how it was handled then, and what TripWright does with such a message now. The [project page](https://zlxdengtianhei.github.io/tripwright/) shows more. To see the program's output for a made-up trip without this repository, run `pip install tripwright` ([PyPI](https://pypi.org/project/tripwright/), Python 3.11+) and then `tripwright demo`.
 
 ## Testing and limits
 

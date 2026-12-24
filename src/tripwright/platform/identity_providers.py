@@ -142,7 +142,7 @@ class GoogleProvider(_RegisteredApp):
     token_url = "https://oauth2.googleapis.com/token"
     jwks_url = "https://www.googleapis.com/oauth2/v3/certs"
     issuers = ("https://accounts.google.com", "accounts.google.com")
-    scope = "openid email profile"
+    scope = "openid"  # the account's id and nothing else: a name or an address we never receive cannot leak
 
     def __init__(self, client_id: str, client_secret: str) -> None:
         super().__init__(client_id, client_secret)
@@ -171,13 +171,7 @@ class GoogleProvider(_RegisteredApp):
             raise AuthError("Google id_token was issued to another app", code="invalid_id_token", status_code=400)
         if not hmac.compare_digest(str(claims.get("nonce") or "").encode(), nonce.encode()):
             raise AuthError("Google id_token belongs to another sign-in", code="invalid_id_token", status_code=400)
-        if claims.get("email_verified") is not True:
-            raise AuthError("Google has not verified this email", code="email_unverified", status_code=403)
-        return VerifiedExternalAccount(
-            provider=self.name,
-            external_id=claims["sub"],
-            display_name=str(claims.get("name") or claims.get("email") or ""),
-        )
+        return VerifiedExternalAccount(provider=self.name, external_id=claims["sub"], display_name=self.display_name)
 
 
 class LocalTestIdentityProvider:

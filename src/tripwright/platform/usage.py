@@ -42,6 +42,10 @@ class UsageLog:
             self._conn.execute("DELETE FROM usage_days WHERE day < ?", (self._day(-_KEEP_DAYS),))
             self._tidied = self._day()
 
+    def expire(self) -> None:
+        with self._lock:
+            self._tidy()
+
     def _day(self, offset: int = 0) -> str:
         return (datetime.fromtimestamp(self._clock(), timezone.utc) + timedelta(days=offset)).date().isoformat()
 

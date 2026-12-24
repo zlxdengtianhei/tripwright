@@ -50,7 +50,9 @@ services:
     depends_on:
       site:
         condition: service_healthy
-    command: tunnel --no-autoupdate run --token-file /secrets/tunnel_token
+    # An error line carries the address of the request, and a trip's address carries its name. To look into a tunnel that
+    # does not connect, set `info` for that time.
+    command: tunnel --no-autoupdate --loglevel ${TUNNEL_LOG:-fatal} run --token-file /secrets/tunnel_token
     volumes:
       - ${SITE_HOME}/secrets/tunnel:/secrets:ro
     read_only: true

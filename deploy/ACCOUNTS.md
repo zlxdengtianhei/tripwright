@@ -79,7 +79,7 @@ Restoring an older backup brings deleted trips and accounts back. After a restor
    DATA=/srv/tripwright/data
    RESTIC_REPOSITORY=sftp:backup@other.example:/tripwright
    RESTIC_PASSWORD_FILE=/etc/tripwright-backup.password
-   KEEP_DAYS=30
+   KEEP_DAYS=27
    END
    ```
 
@@ -92,7 +92,11 @@ Restoring an older backup brings deleted trips and accounts back. After a restor
    chown -R 10001:10001 /srv/tripwright/restored
    ```
 
-A backup does not hold `signing_secret`: after a restore everybody signs in again. `KEEP_DAYS` is how long deleted trips and accounts stay in older backups, so write that number on your `/privacy` page.
+A backup does not hold `signing_secret`: after a restore everybody signs in again. A backup leaves on the first night after it is `KEEP_DAYS` old. With 27, what a person deletes is gone within the 30 days that `/privacy` states, even when a run starts late or one night is missed. If you choose another number, or none, change that page.
+
+## What the logs hold
+
+The site logs the kind and place of a failure, not its message, a request or an address: `src/tripwright/platform/server_log.py`. The tunnel in `site/compose.yaml` logs only what stops it, because its error lines carry the address of the request, and a trip's address carries its name. A reverse proxy of your own usually keeps an access log; turn it off or change `/privacy`.
 
 ## Limits
 

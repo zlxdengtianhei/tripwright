@@ -477,6 +477,7 @@ class OpenAICompatibleProvider:
 class SpendBackend(Protocol):
     def get(self, key: str) -> float: ...
     def increment(self, key: str, amount: float) -> float: ...
+    def expire(self) -> None: ...
     def erase(self, prefix: str) -> None: ...
 
 
@@ -490,6 +491,9 @@ class MemorySpendBackend:
     def increment(self, key: str, amount: float) -> float:
         self.values[key] = self.values.get(key, 0.0) + amount
         return self.values[key]
+
+    def expire(self) -> None:
+        """Gone with the process."""
 
     def erase(self, prefix: str) -> None:
         self.values = {key: amount for key, amount in self.values.items() if not key.startswith(prefix)}
@@ -515,10 +519,13 @@ class SqliteSpendBackend:
 
     def increment(self, key: str, amount: float) -> float:
         with self._lock:
-            self._conn.execute("DELETE FROM totals WHERE day < date('now', '-1 day')")
             return self._conn.execute(
                 "INSERT INTO totals (key, amount) VALUES (?, ?) ON CONFLICT DO UPDATE SET amount = amount + excluded.amount "
                 "RETURNING amount", (key, amount)).fetchone()[0]
+
+    def expire(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM totals WHERE day < date('now', '-1 day')")
 
     def erase(self, prefix: str) -> None:
         with self._lock:
@@ -553,6 +560,9 @@ class RedisSpendBackend:
             value = value.decode("utf-8")
         return float(value)
 
+    def expire(self) -> None:
+        """Not done: these keys have no date. The hosted site keeps its totals in SqliteSpendBackend."""
+
     def erase(self, prefix: str) -> None:
         for key in list(self.client.scan_iter(match=self._key(prefix) + "*")):
             self.client.delete(key)
@@ -582,6 +592,9 @@ class SpendLedger:
         the site's own total keeps the money, without saying whose it was."""
         self._erased.add(user_id)
         self.backend.erase(f"user:{user_id}:")
+
+    def expire(self) -> None:
+        self.backend.expire()
 
     def _add(self, user_id: str, key: str, amount: float) -> float:
         return 0.0 if user_id in self._erased else self.backend.increment(key, amount)

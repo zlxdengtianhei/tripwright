@@ -241,7 +241,7 @@ def test_each_account_sees_only_its_own_trips(site):
 
 @pytest.mark.parametrize("claims", [
     {"exp": 1_700_000_000}, {"aud": "another-app"}, {"iss": "https://evil.example"}, {"nonce": "another-sign-in"},
-    {"nonce": None}, {"azp": "another-app"}, {"email_verified": False}, {"email_verified": "true"},
+    {"nonce": None}, {"azp": "another-app"},
 ], ids=str)
 def test_google_identity_that_does_not_check_out_is_refused(site, claims):
     base, vendor = site
@@ -249,6 +249,27 @@ def test_google_identity_that_does_not_check_out_is_refused(site, claims):
     browser = Browser(base)
     assert browser.sign_in("google").status_code in (400, 403)
     assert browser.get("/api/v1/auth/me").status_code == 401
+
+
+def test_nothing_google_says_about_a_person_is_kept_but_the_id(site, tmp_path_factory):
+    base, vendor = site
+    vendor.google_claims |= {"sub": "g-2700"}  # the stand-in also sends a name and an address, which Google would not
+    browser = Browser(base)
+    browser.sign_in("google")
+    me = browser.get("/api/v1/auth/me").json()
+    assert me["user"]["display_name"] == "Google" and [i["external_id"] for i in me["identities"]] == ["g-2700"]
+    stored = b"".join(path.read_bytes() for path in tmp_path_factory.getbasetemp().rglob("*.sqlite*"))
+    assert b"g-2700" in stored and b"Gus" not in stored and b"gus@" not in stored
+
+
+def test_a_name_kept_by_an_earlier_version_goes_at_the_next_google_sign_in(tmp_path):
+    auth = UnifiedAuthService(SQLiteIdentityStore(tmp_path / "identities.sqlite"), token_secret="k" * 32)
+    alone = auth.authenticate_identity("google", "g-1", display_name="violetta@example.com")
+    both = auth.authenticate_identity("github", "1001", display_name="Violetta")
+    auth.link_identity(both.user_id, "google", "g-2")
+    assert auth.authenticate_identity("google", "g-1", display_name="Google").user_id == alone.user_id
+    assert auth.get_user(alone.user_id).display_name == "Google"
+    assert auth.authenticate_identity("google", "g-2", display_name="Google").display_name == "Violetta"
 
 
 def test_google_identity_with_a_forged_signature_is_refused(site, monkeypatch):

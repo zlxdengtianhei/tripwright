@@ -18,4 +18,4 @@ for file in "$DATA"/*.sqlite; do
   [ "$(sqlite3 "$copy" 'PRAGMA integrity_check')" = ok ] || { echo "damaged copy: $file" >&2; exit 1; }
 done
 restic backup --quiet --tag tripwright "$copies"
-[ -z "${KEEP_DAYS:-}" ] || restic forget --quiet --tag tripwright --group-by tags --keep-within "${KEEP_DAYS}d" --prune
+[ -z "${KEEP_DAYS:-}" ] || restic forget --quiet --tag tripwright --group-by tags --keep-within "${KEEP_DAYS}d" --prune --max-unused 0

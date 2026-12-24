@@ -2,6 +2,7 @@
 user-facing auth/copy-bridge API endpoints, and isolated /admin/health ops endpoint."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -739,7 +740,7 @@ def build_cloud_routes(
                                            just_ended=request.query_params.get("disconnected") == "1")
         return pages.render_dashboard(view, trips, connected_apps=apps, more_sign_ins=more,
                                       mini_apps=mini_apps, enter_code=enter_code,
-                                      just_deleted=request.query_params.get("deleted") == "1", **kept)
+                                      just_deleted=request.query_params.get("deleted", ""), **kept)
 
     async def root(request):
         if require_login and trip_workspace is not None:
@@ -1277,6 +1278,7 @@ def build_cloud_routes(
         changes = TripChanges(trip_workspace, model_router) if asks_model else None
         if erasure is not None and changes is not None:
             erasure.on_trip_gone.append(changes.drop)
+            erasure.on_expire.append(changes.expire)
 
         async def api_list_trips(request: Request) -> Response:
             claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
@@ -1503,8 +1505,8 @@ def build_cloud_routes(
             if fields is None or not meant:
                 detail = trip_workspace.get_trip_detail(user.user_id, record.trip_id)
                 return private_page(pages.render_delete_trip(view, detail, which=record.created_at, changed=not meant), 200 if meant else 409)
-            erasure.trip(record)
-            return RedirectResponse("/?deleted=1", status_code=303, headers=private_headers())
+            gone = erasure.trip(record)
+            return RedirectResponse("/?deleted=" + ("1" if gone else "later"), status_code=303, headers=private_headers())
 
         def web_delete_account(view: pages.Frame, user, fields: dict[str, str] | None, _request: Request) -> Response:
             problem = ""
@@ -1515,13 +1517,13 @@ def build_cloud_routes(
                     view, account=user.user_id, trips=[trip["title"] for trip in trip_workspace.list_trips(user.user_id)],
                     ways=[identity.provider for identity in auth_service.list_identities(user.user_id)],
                     apps=[app.name for app in auth_service.connected_apps(user.user_id)], problem=problem), 409 if problem else 200)
-            erasure.account(user.user_id)
-            done = RedirectResponse("/account/deleted", status_code=303, headers=private_headers())
+            gone = erasure.account(user.user_id)
+            done = RedirectResponse("/account/deleted" + ("" if gone else "?later=1"), status_code=303, headers=private_headers())
             oauth_login.forget_browser(done)
             return done
 
         async def account_deleted(request: Request) -> Response:
-            return private_page(pages.render_account_deleted(frame(request)))
+            return private_page(pages.render_account_deleted(frame(request), later=request.query_params.get("later") == "1"))
 
         if erasure is not None:
             routes += [
@@ -1623,9 +1625,17 @@ def create_cloud_app(
 
     @asynccontextmanager
     async def lifespan(_app):
-        if erasure is not None:  # before anybody is answered: a deletion the last run did not complete
-            await run_in_threadpool(erasure.finish)
         async with AsyncExitStack() as stack:
+            if erasure is not None:
+                await run_in_threadpool(erasure.expire)  # before anybody is answered: a deletion the last run did not complete
+                stopping = asyncio.Event()
+                upkeep = asyncio.create_task(erasure.every_hour(stopping))
+
+                async def end_upkeep() -> None:
+                    stopping.set()
+                    await upkeep
+
+                stack.push_async_callback(end_upkeep)
             legacy = getattr(getattr(legacy_remote_app, "router", None), "lifespan_context", None)
             if callable(legacy):
                 await stack.enter_async_context(legacy(legacy_remote_app))
@@ -1658,6 +1668,7 @@ def create_cloud_app(
     app.state.short_links = link_registry
     app.state.copy_bridge = copy_bridge
     app.state.trip_workspace = trip_workspace
+    app.state.erasure = erasure
     if site_passcode_file is not None or site_passcode is not None:
         from tripwright.platform.site_gate import SitePasscodeGateMiddleware
 

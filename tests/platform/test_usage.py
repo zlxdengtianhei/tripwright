@@ -63,6 +63,15 @@ def test_old_rows_are_deleted_while_the_site_keeps_running():
     assert log.times(old, SIGN_IN) == 0
 
 
+def test_old_rows_are_deleted_also_when_nobody_comes_back():
+    clock = Clock()
+    log = UsageLog(clock=clock)
+    log.note(SIGN_IN, "u1")
+    clock.now += 401 * DAY
+    log.expire()
+    assert log._conn.execute("SELECT count(*) FROM usage_days").fetchone()[0] == 0
+
+
 def test_a_broken_counter_does_not_break_the_request(capsys):
     log = UsageLog(clock=Clock())
     log._conn.close()
