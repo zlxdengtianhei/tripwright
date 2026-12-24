@@ -21,6 +21,9 @@ def log(monkeypatch):
     """What has been written since the last look."""
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", [])
+    for name in ("uvicorn", "uvicorn.error"):  # servers that other tests started set up their own output
+        monkeypatch.setattr(logging.getLogger(name), "handlers", [])
+        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
     monkeypatch.setattr(logging, "raiseExceptions", True)
     for hook in ("excepthook", "unraisablehook"):
         monkeypatch.setattr(sys, hook, getattr(sys, hook))
