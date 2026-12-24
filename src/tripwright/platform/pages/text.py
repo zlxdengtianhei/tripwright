@@ -568,6 +568,40 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.why.private": ("新写的文字里有存不了的内容，例如密码、卡号、证件号，或者会盖掉一段不给模型看的文字。", "The new text holds something a trip does not take, such as a password, a card or an ID number, or it would replace text the model is not shown."),
     "ask.why.other": ("和行程里已经定下的内容对不上。换个说法再试。", "It does not fit what is settled in the trip. Try putting it another way."),
     "ask.connect": ('可以接着用<a href="/connect">连好的 AI 应用</a>改，不受这个额度限制。', 'You can go on in <a href="/connect">a connected AI app</a>, which this limit does not cover.'),
+    # Uploaded guides: why a file or a page was not taken or not read. The page of the guides shows them by their code.
+    "guide.error.upload_unfinished": ("还没传完。再选一次同一个文件，会从断的地方接着传。",
+                                      "Not fully uploaded yet. Choose the same file again and it goes on where it stopped."),
+    "guide.error.empty": ("里面没有内容。", "There is nothing in it."),
+    "guide.error.file_too_large": ("文件太大。分成几份再传。", "The file is too large. Split it into parts."),
+    "guide.error.trip_full": ("这趟行程的攻略满了，后面的没有收。删掉用不上的再传。",
+                              "This trip has all the guide pages it can hold; the rest was not taken. Delete some you do not need and send it again."),
+    "guide.error.account_full": ("你的攻略占满了空间，这一份没有收。删掉不用的文件再传。",
+                                 "Your guides take up all your space, so this was not taken. Delete files you do not need and try again."),
+    "guide.error.site_full": ("网站的存储这会儿满了，没有收。请过一天再试。", "The site has no storage left right now, so this was not taken. Please try again in a day."),
+    "guide.error.unsupported": ("这种文件读不了。可以传图片、PDF、Word（docx）、文字文件或 zip 压缩包。",
+                                "This kind of file cannot be read. You can send pictures, PDF, Word (docx), text files or a zip archive."),
+    "guide.error.encrypted": ("文件有密码，打不开。去掉密码再传，或者截图。", "The file has a password and cannot be opened. Remove the password, or take screenshots."),
+    "guide.error.unreadable": ("文件坏了，读不出来。换一份再传，或者截图。", "The file is damaged and cannot be read. Send another copy, or take a screenshot."),
+    "guide.error.unpacks_too_large": ("压缩包解开后太大，后面的没有读。分成几个包再传。",
+                                      "The archive unpacks to too much; the rest was not read. Split it into smaller ones."),
+    "guide.error.image_too_large": ("这张图的尺寸太大（超过 5000 万像素）。裁成几张再传。", "This picture is too large (over 50 million pixels). Cut it into parts and send those."),
+    "guide.error.text_too_long": ("文字太长。分成几份再存。", "The text is too long. Split it into parts."),
+    "guide.error.expired": ("一天之内没有读完，原文件已经删了。请再传一次。", "It could not be read within a day, and the original was deleted. Please send it again."),
+    "guide.error.picture_gone": ("原图已经删了，没法重读。请再传一次这一张。", "The original is deleted, so it cannot be read again. Please send this one again."),
+    "guide.error.budget_spent": ("今天读图的额度用完了，明天（UTC 零点以后）自动接着读，不用重传。",
+                                 "Today's allowance for reading pictures is used up. It goes on by itself tomorrow (after midnight UTC); nothing has to be sent again."),
+    "guide.error.model_unavailable": ("试了几次都没读成。点“重试”再读一次。", "Several attempts to read it failed. Choose “Try again”."),
+    "guide.error.not_readable_for_model": ("模型没能读出这一页。可以重试，或者自己把要紧的字写进来。",
+                                           "The model could not read this page. Try again, or type in what matters yourself."),
+    "guide.error.blurred": ("这张太模糊，字只能靠猜，所以没有抄。换一张清楚的再传。", "This picture is too blurred: the words could only be guessed, so they were not copied. Please send a sharper one."),
+    "guide.error.not_failed": ("这一页已经读好了，或者正在读。", "This page has been read already, or is being read."),
+    "guide.error.link_invalid": ("这不是能打开的网址。", "This is not an address that can be opened."),
+    "guide.error.link_needs_sign_in": ("这个网站要登录才看得到，我们打不开。请把内容截图传上来。",
+                                       "This site shows it only to people who are signed in, so we cannot open it. Please send screenshots of it."),
+    "guide.error.link_unreachable": ("这个网址打不开。检查一下，或者把内容截图传上来。", "This address cannot be opened. Check it, or send screenshots of the page."),
+    "guide.error.privacy_blocked": ("里面像是有密码、卡号或证件号，没有保存。去掉再存。",
+                                    "It seems to hold a password, a card number or an ID number, so it was not saved. Remove it and save again."),
+    "guide.error.not_found": ("找不到了，可能已经删掉。", "It is no longer here; it may have been deleted."),
     "change.error.invalid_sentence": ("请写一句话，最多 600 字。", "Please write a sentence of at most 600 characters."),
     "change.error.budget_spent": ("今天的免费额度用完了，行程没有变。明天（UTC 零点以后）再来。", "Today’s free allowance is used up; the trip is unchanged. It starts again at midnight UTC."),
     "change.error.ask_limit": ("你今天在这里能用的次数用完了，行程没有变。明天（UTC 零点以后）再来。", "You have used today’s number of sentences here; the trip is unchanged. It starts again at midnight UTC."),
@@ -678,6 +712,11 @@ def date_span(start: str, end: str, lang: str) -> str:
         return f"{first.day}–{tail}"
     year = f" {first.year}" if first.year != last.year else ""
     return f"{first.day} {_MONTHS[first.month - 1]}{year} – {tail}"
+
+
+def guide_error(lang: str, code: str) -> str:
+    """What happened to an uploaded guide, or to one page of it, and what to do now."""
+    return TEXT.get(f"guide.error.{code}", ("", ""))[LANGUAGES.index(lang)]
 
 
 def refusal(code: str, facts: dict, lang: str) -> str:

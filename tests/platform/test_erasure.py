@@ -15,8 +15,11 @@ from html import unescape
 from pathlib import Path
 
 import pytest
+from guide_fakes import gemini  # noqa: F401  (a fixture)
+from guide_pictures import zipped
 from oauth_fakes import Browser, FakeTelegram, FakeVendor, configure, free_port, serve, telegram_launch
 from test_connected_apps import App
+from test_guides import announce, append, now_in, send, settled, until
 from test_trip_changes import SWIM, answer, claude  # noqa: F401  (claude is a fixture)
 from test_trip_space import ORIGIN, Traveler, boot, plan_of  # noqa: F401  (boot is a fixture)
 
@@ -111,6 +114,9 @@ class Person:
         tool("commit", {"draft_id": draft["draft_id"], "accept_unverified": True})
         turn = tool("turn", {"text": f"{text}, please"})
         tool("propose", {"ctx_id": turn["ctx_id"], "base_version": turn["base_version"], "plan": plan_of(trip_id, trip_id.title(), text=f"{text} twice")})
+        guide = f"/api/v1/trips/{trip_id}/guides"
+        assert self.browser.post(guide + "/text", json={"text": f"{text}, says the guide"}).status_code == 201
+        until(lambda: self.browser.get(guide).json()["files"][-1]["state"] == "done", every=0.3)
         for _ in range(2):  # one reply waits, one is approved
             reply = self.browser.post(f"/api/v1/copy-bridge/{trip_id}/import", json={"raw_text": f"- {text}"})
             assert reply.status_code == 201, reply.text
@@ -136,7 +142,7 @@ def press(browser, address: str, **typed):
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch, claude):  # noqa: F811
+def site(tmp_path, monkeypatch, claude, gemini):  # noqa: F811
     """(address, data directory, outside world, the running app)."""
     vendor, telegram, directory, port = FakeVendor(), FakeTelegram(), tmp_path / "site", free_port()
     with serve(vendor.app, free_port()) as at, serve(telegram.app, free_port()) as bot:
@@ -167,7 +173,7 @@ def test_a_deleted_trip_is_in_no_table_and_no_file_and_the_others_are_untouched(
     fill(directory, ledger, SAID)
     before = holding(directory, SAID, ledger)
     assert {"events", "versions", "items", "drafts", "canvases", "evidence", "copy_bridge_imports", "cloud_user_trips",
-            "conversation_trips", "cloud.sqlite"} <= before
+            "conversation_trips", "cloud.sqlite", "files", "pages", "guides.sqlite"} <= before
     of_omar = omar.browser.get("/api/v1/trips/sea").json()
     kept = {who: rows_of(directory, *who) for who in ((omar.user_id, ledger_of(site, omar, "sea")), (ledger_of(site, nora, "hills"),))}
 
@@ -192,6 +198,41 @@ def test_a_deleted_trip_is_in_no_table_and_no_file_and_the_others_are_untouched(
     assert "sea" not in {trip["id"] for trip in nora.call("state", {"view": "trips"}, chat="new")["structuredContent"]["trips"]}
     anew = nora.call("turn", {"trip": "sea", "text": "To the sea"}, chat="sea")["structuredContent"]
     assert anew["base_version"] == 0 and SAID not in json.dumps(anew)
+
+
+@pytest.mark.parametrize("what", ["page", "file", "trip", "account"])
+def test_an_uploaded_guide_goes_with_its_page_its_file_its_trip_and_its_account(boot, tmp_path, gemini, what):  # noqa: F811
+    directory = tmp_path / "site"
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        for trip, text in (("hills", OTHERS), ("sea", SAID)):
+            nora.make(trip)
+            file = send(nora, gemini.draw(text), f"{text}.png", trip=trip)
+        page = settled(nora)["pages"][0]
+        assert (page["state"], page["error"], page["text"]) == ("done", None, SAID)
+        assert {"files", "pages", "events", "guides.sqlite", "cloud.sqlite"} <= holding(directory, SAID)
+        if what in ("trip", "account"):  # also what is under way: a file half here, and pages the model is reading
+            append(nora, announce(nora, 100, f"{SAID}.zip").headers["location"], SAID.encode(), 0)
+            gemini.hold.clear()
+            send(nora, zipped({f"{number}.png": gemini.draw(f"{SAID} {number}") for number in range(30)}))
+            until(lambda: gemini.waiting == 4 and len(now_in(nora)["pages"]) > 6)
+        if what == "page":
+            assert nora.browser.delete(f"/api/v1/guides/pages/{page['id']}").status_code == 204
+        elif what == "file":
+            assert nora.browser.delete(f"/api/v1/guides/files/{file}").status_code == 204
+        elif what == "trip":
+            assert "The trip was deleted." in press(nora.browser, "/trips/sea/delete").text
+        else:
+            assert "tries again" not in press(nora.browser, "/account/delete", words="delete my account").text
+        gemini.hold.set()
+        time.sleep(0.5)  # what was under way has ended
+        if what in ("page", "file"):
+            assert {table for _, table in rows_of(directory, SAID)} == ({"files"} if what == "page" else set())  # its name is SAID
+        else:
+            assert holding(directory, SAID) == set()
+        left = [path for path in (directory / "guides").rglob("*") if path.is_file()]
+        assert len(left) == (0 if what == "account" else 1), left
+        assert (holding(directory, OTHERS) == set()) == (what == "account")
 
 
 def test_a_new_trip_of_the_same_name_is_not_the_one_an_old_page_deletes(boot):  # noqa: F811
@@ -418,6 +459,19 @@ def test_a_deleted_account_is_in_no_table_and_no_file_with_everything_joined_int
     assert nora.trips() == set() == {trip["trip_id"] for trip in phone.get("/api/v1/trips").json()["trips"]}
 
 
+def test_what_an_account_spent_goes_with_it_also_when_the_model_was_switched_off_since(boot, tmp_path, monkeypatch, claude):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.save(nora.call("turn", {"text": SAID}), plan_of("sea", "Sea"))
+        claude.script = [answer(SWIM)]
+        assert nora.browser.post("/api/v1/trips/sea/changes", json={"sentence": "Swim after the walk"}).status_code == 200
+        assert "spend.sqlite" in holding(tmp_path / "site", nora.user_id)
+    monkeypatch.delenv("TRIPWRIGHT_ANTHROPIC_API_KEY")
+    with boot() as client:
+        press(Traveler(client, "nora").browser, "/account/delete", words="delete my account")
+        assert holding(tmp_path / "site", nora.user_id) == set()
+
+
 # --- only one's own --------------------------------------------------------------------------------------------------
 
 
@@ -550,7 +604,7 @@ def powered(power: Power, opened: list) -> object:
 
 
 @pytest.mark.parametrize("what", ["trip", "account"])
-def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monkeypatch, what):  # noqa: F811
+def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monkeypatch, gemini, what):  # noqa: F811
     ready = tmp_path / "site"
     with boot() as client:
         nora, omar = Traveler(client, "violetta"), Traveler(client, "omar")
@@ -558,8 +612,10 @@ def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monk
             who.save(who.call("turn", {"text": text}), plan_of("sea", "Sea", text=text))
             who.make("hills", requirements=[text])
             assert who.browser.post("/api/v1/copy-bridge/sea/import", json={"raw_text": f"- {text}"}).status_code == 201
+            send(who, gemini.draw(text), f"{text}.png"), settled(who)
         ledger = client.app.state.trip_workspace.index.get(nora.user_id, "sea").ledger_key
         cookies = dict(nora.browser.cookies)
+    monkeypatch.setenv("TRIPWRIGHT_GUIDES", "0")  # nothing may be using a database when its connection is cut
     untouched = tables(ready)
     of_omar = rows_of(ready, omar.user_id, OTHERS)
     words = [ledger] if what == "trip" else [SAID, nora.user_id, "violetta", "Violetta"]

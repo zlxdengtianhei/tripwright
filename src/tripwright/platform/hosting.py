@@ -12,7 +12,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -37,10 +37,13 @@ from tripwright.platform import pages
 from tripwright.platform.body_limit import BodyLimitMiddleware
 from tripwright.platform.db_monitor import DatabaseMonitor
 from tripwright.platform.erasure import Erasure
+from tripwright.platform.guides.library import Guides
+from tripwright.platform.guides.routes import build_guide_routes
+from tripwright.platform.guides.worker import GuideWorker
 from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
 from tripwright.platform.mini_apps import build_mini_app_routes
 from tripwright.platform.magic_delivery import MagicDeliveryPort, StagingInboxDelivery
-from tripwright.platform.model_router import BudgetExceededError, ModelRouter
+from tripwright.platform.model_router import BudgetExceededError, ModelRouter, SpendLedger
 from tripwright.platform.oauth_server import build_oauth_server_routes
 from tripwright.platform.quota import Quota, caller_address
 from tripwright.platform.telegram import WEB_CLIENT, TelegramBot
@@ -642,6 +645,7 @@ def build_cloud_routes(
     require_login: bool = False,
     usage: UsageLog | None = None,
     erasure: Erasure | None = None,
+    guides: Guides | None = None,
 ) -> list[Route]:
     """Build the cloud web and API routes. The app factory adds the managed MCP transport."""
     cfg = config or CloudHostingConfig()
@@ -1550,6 +1554,8 @@ def build_cloud_routes(
             Route("/trips/{trip_id:str}/ai-edit", limited(web_page(web_edit_trip), 30), methods=["POST"]),
             Route("/trips/{trip_id:str}/carried", limited(web_page(web_answer_carried)), methods=["POST"]),
         ]
+        if guides is not None:
+            routes += build_guide_routes(guides, limited=limited, require_user=_require_workspace_user)
     return routes
 
 
@@ -1583,16 +1589,22 @@ def create_cloud_app(
     trip_workspace: Any | None = None,
     require_login: bool = False,
     usage: UsageLog | None = None,
+    spend: SpendLedger | None = None,
+    guides: Guides | None = None,
+    guide_models: ModelRouter | None = None,
 ) -> ASGIApp:
-    """Create a standalone Starlette app serving official cloud routes (optionally delegating fallback to legacy remote)."""
+    """Create a standalone Starlette app serving official cloud routes (optionally delegating fallback to legacy remote).
+
+    ``guide_models`` reads uploaded guides. Without it nothing can be uploaded, and what was uploaded is still deleted with
+    its trip."""
     cfg = config or CloudHostingConfig()
     auth_service = auth or UnifiedAuthService(oauth_config=cfg.oauth)
     link_registry = registry or ShortLinkRegistry()
     copy_bridge = bridge or CopyBridge()
     catalog = canvas_catalog if canvas_catalog is not None else {}
     limiter = rate_limiter or InMemoryRateLimiter()
-    erasure = Erasure(auth_service, trip_workspace, copy_bridge, usage=usage,
-                      spend=model_router.ledger if model_router is not None else None) if trip_workspace is not None and oauth_login is not None else None
+    erasure = Erasure(auth_service, trip_workspace, copy_bridge, usage=usage, spend=spend) \
+        if trip_workspace is not None and oauth_login is not None else None
     routes: list[BaseRoute] = list(
         build_cloud_routes(
             cfg,
@@ -1607,9 +1619,12 @@ def create_cloud_app(
             web_shell_dist=web_shell_dist, canvas_catalog=catalog, passcode_form=passcode_form,
             require_anonymous_proof=require_anonymous_proof, landing_html=landing_html, trip_meta=trip_meta,
             oauth_login=oauth_login, trip_workspace=trip_workspace, require_login=require_login, usage=usage,
-            erasure=erasure,
+            erasure=erasure, guides=guides if guide_models is not None else None,
         )
     )
+    if erasure is not None and guides is not None:
+        erasure.on_trip_gone.append(guides.erase)
+        erasure.on_expire.append(guides.store.expire)
     if trip_workspace is not None and oauth_login is not None:
         from tripwright.platform.trip_mcp import create_trip_mcp_app
 
@@ -1630,23 +1645,29 @@ def create_cloud_app(
     if legacy_remote_app is not None:
         routes.append(Mount("/", app=legacy_remote_app))
 
+    def run_beside(stack: AsyncExitStack, work: Callable[[asyncio.Event], Coroutine[Any, Any, None]]) -> None:
+        """Work that goes on until the server stops. It is told, and what it has under way still has the databases."""
+        stopping = asyncio.Event()
+        task = asyncio.create_task(work(stopping))
+
+        async def end() -> None:
+            stopping.set()
+            await task
+
+        stack.push_async_callback(end)
+
     @asynccontextmanager
     async def lifespan(_app):
         async with AsyncExitStack() as stack:
             if erasure is not None:
                 await run_in_threadpool(erasure.expire)  # before anybody is answered: a deletion the last run did not complete
-                stopping = asyncio.Event()
-                upkeep = asyncio.create_task(erasure.every_hour(stopping))
-
-                async def end_upkeep() -> None:
-                    stopping.set()
-                    await upkeep
-
-                stack.push_async_callback(end_upkeep)
+                run_beside(stack, erasure.every_hour)
             legacy = getattr(getattr(legacy_remote_app, "router", None), "lifespan_context", None)
             if callable(legacy):
                 await stack.enter_async_context(legacy(legacy_remote_app))
             await stack.enter_async_context(mcp.router.lifespan_context(mcp))
+            if guides is not None and guide_models is not None:
+                run_beside(stack, GuideWorker(guides, guide_models).run)
             if trip_workspace is not None:  # opening hours and fares are checked after the answer, by this worker
                 trip_workspace.service.jobs.start()
                 stack.push_async_callback(run_in_threadpool, trip_workspace.service.jobs.stop)
@@ -1664,7 +1685,8 @@ def create_cloud_app(
         view = pages.Frame(negotiate(request), can_sign_in=oauth_login is not None)
         return private_page(pages.render_error(view, 500), 500)
 
-    app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(BodyLimitMiddleware), Middleware(LanguageMiddleware)],
+    larger = {("PATCH", "/api/v1/uploads/"): guides.limits.piece} if guides is not None and guide_models is not None else None
+    app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(BodyLimitMiddleware, larger=larger), Middleware(LanguageMiddleware)],
                     exception_handlers={404: not_found, 500: broken})
     app.state.storage_port = storage_port
     app.state.rate_limiter = limiter
@@ -1676,6 +1698,7 @@ def create_cloud_app(
     app.state.copy_bridge = copy_bridge
     app.state.trip_workspace = trip_workspace
     app.state.erasure = erasure
+    app.state.guides = guides
     if site_passcode_file is not None or site_passcode is not None:
         from tripwright.platform.site_gate import SitePasscodeGateMiddleware
 

@@ -131,3 +131,15 @@ def test_recall_rank_tie_order_is_deterministic_regardless_of_random_ids():
     second = recall.rank(build_entries("I-270312-aaaaaa", "I-270312-zzzzzz"), query, plan=None, at=at, zone="Europe/Paris")
     assert [hit["text"] for hit in first["found"]] == [text_a, text_b]
     assert [hit["text"] for hit in second["found"]] == [text_a, text_b]
+
+
+def test_the_words_of_a_stored_text_are_cut_once(service, monkeypatch):
+    """Before: every message cut every stored text again, and 60 long texts made each one two thirds of a second slower."""
+    for number in range(20):
+        service.turn("alice", f"Café Nr{number}: closed on Mondays", f"m{number}", nature="user_verbatim", native_ref=f"chat:{number}")
+    cut, tokens = [], recall.tokens
+    monkeypatch.setattr(recall, "tokens", lambda text: cut.append(text) or tokens(text))
+    found = service.turn("alice", "Which café is closed on Mondays?", "q")["recall"]["found"]
+    assert found and sum("Nr" in text for text in cut) == 1  # the last message, which came after the search before
+    recall.forget_texts()  # what was deleted does not stay in memory
+    assert recall.text_terms.cache_info().currsize == 0

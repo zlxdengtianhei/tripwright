@@ -18,10 +18,18 @@ from tripwright.guidance import GuidanceRouter, load_pack
 from tripwright.platform.auth import OAuthConfig, SQLiteIdentityStore, UnifiedAuthService
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import open_copy_bridge_store
+from tripwright.platform.guides.library import Guides
+from tripwright.platform.guides.store import MB, GuideStore, Limits
 from tripwright.platform.hosting import CloudHostingConfig, ShortLinkRegistry, create_cloud_app
 from tripwright.platform.https_only import HttpsOnlyMiddleware
 from tripwright.platform.magic_delivery import StagingInboxDelivery
-from tripwright.platform.model_router import AnthropicMessagesProvider, ModelRouter, SpendLedger, SqliteSpendBackend
+from tripwright.platform.model_router import (
+    AnthropicMessagesProvider,
+    ModelRouter,
+    SpendLedger,
+    SqliteSpendBackend,
+    VertexAIProvider,
+)
 from tripwright.platform.identity_providers import GitHubProvider, GoogleProvider, OAuthProvider, is_loopback_origin
 from tripwright.platform.oauth_grants import OAuthGrantStore
 from tripwright.platform.oauth_login import OAuthLoginService
@@ -103,6 +111,13 @@ def read_app_accounts() -> frozenset[str] | None:
     return accounts
 
 
+def read_guide_limits() -> Limits:
+    """What one file, one trip, one account and the whole site may hold. An unset line keeps its default."""
+    asked = {"file": "FILE_MB", "unpacked": "UNPACKED_MB", "trip_pages": "TRIP_PAGES", "account": "ACCOUNT_MB", "site": "SITE_MB"}
+    given = {field: int(value) for field, name in asked.items() if (value := (os.getenv(f"TRIPWRIGHT_GUIDE_{name}") or "").strip())}
+    return Limits(**{field: value if field == "trip_pages" else value * MB for field, value in given.items()})
+
+
 def _port():
     return int(os.getenv("TRIPWRIGHT_PORT") or os.getenv("PORT") or "18787")
 
@@ -144,7 +159,9 @@ def build_staging_app_from_env():
             "persistent disk: trips, accounts and ownership are then kept and backed up together (deploy/ACCOUNTS.md).")
     valkey = read_secret_env("TRIPWRIGHT_VALKEY_URL")
     key = read_secret_env("TRIPWRIGHT_ANTHROPIC_API_KEY")
-    models = None
+    # Pictures are read by Gemini, on a router of their own: what a person writes in a trip still goes to Anthropic only.
+    vertex = read_secret_env("TRIPWRIGHT_VERTEX_API_KEY") if unified_workspace and os.getenv("TRIPWRIGHT_GUIDES", "1") != "0" else None
+    models = guide_models = spend = None
     daily_usd = float(os.getenv("TRIPWRIGHT_MODEL_DAILY_USD") or 2)
     daily_asks = int(os.getenv("TRIPWRIGHT_MODEL_DAILY_ASKS") or 15)
     providers = read_identity_providers()
@@ -173,11 +190,14 @@ def build_staging_app_from_env():
             if hasattr(limiter, "close"):
                 initializing.callback(limiter.close)
             catalog = seed_staging(store, registry, bridge) if seed else {}
-            if key:
-                spend = SqliteSpendBackend(directory / "spend.sqlite")
-                initializing.callback(spend.close)
-                models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}, ledger=SpendLedger(
-                    spend, site_daily_limit_usd=daily_usd, user_daily_asks=daily_asks))
+            if key or unified_workspace:  # also without a key: a deleted account leaves the counts of earlier days too
+                backend = SqliteSpendBackend(directory / "spend.sqlite")
+                initializing.callback(backend.close)
+                spend = SpendLedger(backend, site_daily_limit_usd=daily_usd, user_daily_asks=daily_asks)
+                if key:
+                    models = ModelRouter({"claude_platform": AnthropicMessagesProvider(key)}, ledger=spend)
+                if vertex:
+                    guide_models = ModelRouter({"gcp_vertex": VertexAIProvider(vertex, access_token="")}, ledger=spend)
         except Exception:
             raise RuntimeError("Cloud storage initialization failed") from None
 
@@ -193,10 +213,14 @@ def build_staging_app_from_env():
         trip_ws = None
         oauth_login = None
         usage = None
+        guides = None
         if unified_workspace:
             trip_index = CloudTripIndex(directory / "trips_index.sqlite")
             initializing.callback(trip_index.close)
             trip_ws = CloudTripWorkspace(store, trip_index, query_router=served_router(store, directory))
+            guide_store = GuideStore(directory)
+            initializing.callback(guide_store.close)
+            guides = Guides(guide_store, trip_ws, read_guide_limits())
             usage = UsageLog(directory / "usage.sqlite")
             initializing.callback(usage.close)
             oauth_login = OAuthLoginService(
@@ -232,6 +256,9 @@ def build_staging_app_from_env():
             trip_workspace=trip_ws,
             require_login=bool(trip_ws is not None),
             usage=usage,
+            spend=spend,
+            guides=guides,
+            guide_models=guide_models,
         )
         https = origin.lower().startswith("https://")
         if passcode is None:

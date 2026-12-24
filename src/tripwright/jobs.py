@@ -8,7 +8,7 @@ import logging
 from concurrent.futures import TimeoutError as FutureTimeout
 from collections.abc import Callable
 
-from tripwright.repo.snapshot import changed as moved, freshness, take
+from tripwright.repo.snapshot import changed as moved, freshness, received_events, take
 from tripwright.storage import Store, encode, identifier, now
 
 log = logging.getLogger("tripwright.jobs")
@@ -237,7 +237,7 @@ class Jobs:
                         notice="Retrieved does not mean the user has read it.")
 
     def _ack(self, owner: str, job: dict, current: dict, events: list[str]):
-        received = [event["id"] for event in self.store.all("events", owner) if "received" in event]
+        received = [event["id"] for event in received_events(self.store, owner)]
         newer = set(received[job["snapshot"]["raw_watermark"]["count"]:current["raw_watermark"]["count"]]) if job.get("snapshot") else set()
         unknown = [event for event in events if event not in newer]
         if unknown:

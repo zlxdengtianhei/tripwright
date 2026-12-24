@@ -15,7 +15,7 @@ from pydantic.json_schema import SkipJsonSchema
 from tripwright import consider, policy
 from tripwright.consider import CONFLICTS_USER, SETTING, USER_LAYER
 from tripwright.evidence import uncounted
-from tripwright.events import Events
+from tripwright.events import Events, spoken
 from tripwright.locks import (EXTERNAL, MODELS, PARTIAL, amend, binding, decides, described, field_class, held, inner, lock_changes, model,
                              path_of, pointer, protects, reach, required, snapshot, user_part)
 from tripwright.storage import Store, identifier, now
@@ -880,7 +880,7 @@ class Ledger:
         """The user's message just before `event_id`, when no other user message came between (only the agent's
         replies, which the service does not receive)."""
         said = [event for event in self.store.all("events", owner)
-                if "received" in event and event["received"].get("nature") in USER_NATURES]
+                if spoken(event) and event["received"].get("nature") in USER_NATURES]
         said.sort(key=lambda event: aware(event["receipt"]["received_at"]))
         ids = [event["id"] for event in said]
         if event_id not in ids or ids.index(event_id) == 0:
