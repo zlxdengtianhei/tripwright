@@ -1,0 +1,145 @@
+"""The part of a trip page where the site plans the whole trip: allowance, progress, start and stop."""
+from __future__ import annotations
+
+import json
+from html import escape
+from typing import Any
+
+from tripwright.platform.pages.layout import Frame
+
+STATES = ("idle", "waiting", "working", "done", "failed", "stopped")
+STEPS = ("requests", "needs", "places", "draft", "check", "fix", "save")
+OPEN = ("waiting", "working")
+
+# The page starts, stops and watches a plan in ordinary steps: the buttons post to the same API, and the status is the
+# server's own words. Everything changing is written with textContent.
+PLANNING_SCRIPT = """(function(){
+var sec=document.querySelector("[data-plan-section]");
+if(!sec)return;
+var trip=sec.dataset.trip;
+var words=JSON.parse(sec.dataset.words);
+var statusEl=sec.querySelector("[data-plan-status]");
+var detailEl=sec.querySelector("[data-plan-detail]");
+var startForm=sec.querySelector("[data-plan-start]");
+var stopForm=sec.querySelector("[data-plan-stop]");
+var startBtn=startForm?startForm.querySelector("button"):null;
+var timer=null;
+function busy(form,on){if(!form)return;Array.prototype.forEach.call(form.querySelectorAll("button"),function(b){b.disabled=!!on;});}
+function busyActions(on){busy(startForm,on);busy(stopForm,on);}
+function isOpen(s){return s==="waiting"||s==="working";}
+var wasOpen=isOpen(sec.dataset.state||"idle");
+function fill(text,value){return String(text).replace("{detail}",String(value||"")).replace("{percent}",String(value||""));}
+function label(state,step){
+if(state==="working"){return words.steps[step]||words.steps._;}
+return words.states[state]||words.states.idle;
+}
+function showDetail(text){
+if(text){detailEl.textContent=String(text);detailEl.hidden=false;}
+else{detailEl.textContent="";detailEl.hidden=true;}
+}
+function stopPoll(){if(timer){clearTimeout(timer);timer=null;}}
+function schedule(){stopPoll();timer=setTimeout(poll,2500);}
+function render(s){
+s=s||{state:"idle"};
+var state=s.state||"idle";
+var nowOpen=isOpen(state);
+sec.dataset.state=state;
+statusEl.textContent=label(state,s.step||"");
+if(startBtn){startBtn.textContent=(state==="done"||state==="failed"||state==="stopped")?words.restart:words.start;}
+if(startForm){startForm.hidden=nowOpen;}
+if(stopForm){stopForm.hidden=!nowOpen;}
+showDetail(s.detail||"");
+if(nowOpen){wasOpen=true;schedule();}
+else{stopPoll();if(wasOpen&&state==="done"){location.reload();}wasOpen=false;}
+}
+function problem(r){
+return r.json().catch(function(){return {};}).then(function(j){
+var detail=j&&j.detail?j.detail:("HTTP "+r.status);
+return new Error(detail);
+});
+}
+function poll(){
+timer=null;
+fetch("/api/v1/trips/"+encodeURIComponent(trip)+"/plan",{credentials:"same-origin",headers:{"Accept":"application/json"}})
+.then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
+.then(function(s){render(s);})
+.catch(function(){showDetail(words.pollError);schedule();});
+}
+function post(url){
+showDetail("");
+return fetch(url,{method:"POST",credentials:"same-origin",headers:{"Accept":"application/json"}})
+.then(function(r){if(!r.ok)return problem(r).then(function(e){throw e;});return r.json();});
+}
+if(startForm){startForm.addEventListener("submit",function(e){
+e.preventDefault();
+busyActions(true);
+post("/api/v1/trips/"+encodeURIComponent(trip)+"/plan").then(function(s){render(s);},function(err){showDetail(err.message);}).then(function(){busyActions(false);});
+});}
+if(stopForm){stopForm.addEventListener("submit",function(e){
+e.preventDefault();
+busyActions(true);
+post("/api/v1/trips/"+encodeURIComponent(trip)+"/plan/stop").then(function(s){render(s);},function(err){showDetail(err.message);}).then(function(){busyActions(false);});
+});}
+if(isOpen(sec.dataset.state||"idle")){wasOpen=true;schedule();}
+if(typeof window!=="undefined"&&window.__twPlanTestHook){window.__twPlanTestHook({busyActions:busyActions});}
+})();"""
+
+
+def status_text(frame: Frame, status: dict[str, Any]) -> str:
+    state = str(status.get("state") or "idle")
+    step = str(status.get("step") or "")
+    if state == "working":
+        return frame.say(f"plan.step.{step}" if step in STEPS else "plan.step.other")
+    return frame.say(f"plan.state.{state}" if state in STATES else "plan.state.idle")
+
+
+def words(frame: Frame) -> dict[str, Any]:
+    """What the script says, all of it from ``text.py``."""
+    say = frame.say
+    return {
+        "states": {state: say(f"plan.state.{state}") for state in STATES},
+        "steps": {**{step: say(f"plan.step.{step}") for step in STEPS}, "_": say("plan.step.other")},
+        "start": say("plan.start"),
+        "restart": say("plan.restart"),
+        "pollError": say("plan.poll.error"),
+    }
+
+
+def _allowance(frame: Frame, allowance: dict[str, Any]) -> str:
+    say = frame.say
+    if allowance.get("unlimited"):
+        return f'<p class="plan-allowance">{say("plan.left.unlimited")}</p>'
+    plans_left = int(allowance.get("plans_left") or 0)
+    changes_left = int(allowance.get("changes_left") or 0)
+    left = f'<p class="plan-allowance">{say("plan.left", plans=plans_left, changes=changes_left)}</p>'
+    used_up = f'<p class="notice">{say("plan.out")}</p>' if plans_left <= 0 else ""
+    return left + used_up
+
+
+def render_planning(frame: Frame, trip_id: str, status: dict[str, Any], allowance: dict[str, Any], *,
+                    error: str = "") -> str:
+    """The planning panel: the server's own state first, then the script that watches or starts a plan."""
+    say = frame.say
+    state = str(status.get("state") or "idle")
+    detail = str(error or status.get("detail") or "")
+    tid = escape(trip_id)
+    start_label = say("plan.restart") if state in ("done", "failed", "stopped") else say("plan.start")
+    open_now = state in OPEN
+    can_start = bool(allowance.get("unlimited")) or int(allowance.get("plans_left") or 0) > 0
+    start_form = (
+        f'<form class="btnrow" method="post" action="/trips/{tid}/plan/start" data-plan-start{" hidden" if open_now else ""}>'
+        f'<button class="btn primary">{escape(start_label)}</button></form>'
+    ) if can_start else ""
+    stop_form = (
+        f'<form method="post" action="/trips/{tid}/plan/stop" data-plan-stop{"" if open_now else " hidden"}>'
+        f'<button class="btn">{say("plan.stop")}</button></form>'
+    )
+    words_json = escape(json.dumps(words(frame), ensure_ascii=False), quote=True)
+    return (
+        f'<section class="panel planning" id="plan" data-plan-section data-trip="{tid}" data-state="{escape(state)}" '
+        f'data-words="{words_json}"><h2>{say("plan.title")}</h2>{_allowance(frame, allowance)}'
+        f'<p class="plan-status" data-plan-status role="status">{escape(status_text(frame, status))}</p>'
+        f'<p class="alert" data-plan-detail role="alert"{"" if detail else " hidden"}>{escape(detail)}</p>'
+        f'<div class="plan-actions">{start_form}{stop_form}</div>'
+        f'<script>{PLANNING_SCRIPT}</script></section>'
+    )

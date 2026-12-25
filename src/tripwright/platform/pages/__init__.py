@@ -24,7 +24,9 @@ from tripwright.platform.pages.apps import render_connected_apps
 from tripwright.platform.pages.changes import Asked, change_error
 from tripwright.platform.pages.deletion import is_confirmed, render_account_deleted, render_delete_account, render_delete_trip
 from tripwright.platform.pages.email import code_email, render_add_email, render_email_code
+from tripwright.platform.pages.guides import render_guides
 from tripwright.platform.pages.layout import Frame
+from tripwright.platform.pages.planning import render_planning
 from tripwright.platform.pages.text import guide_error, plan_error, refusal
 from tripwright.platform.pages.trips import render_dashboard, render_example, render_private_overview, render_trip
 from tripwright.platform.pages.visitor import render_connect, render_home, render_not_invited, render_privacy
@@ -34,5 +36,6 @@ __all__ = [
     "render_account", "render_account_deleted", "render_add_email", "render_email_code", "render_connect", "render_not_invited", "render_connected_apps", "render_consent", "render_dashboard",
     "render_delete_account", "render_delete_trip", "render_error", "render_example", "render_home",
     "render_link_code", "render_link_confirm", "render_link_entry", "render_link_offer", "render_link_sent",
-    "render_login", "render_privacy", "render_private_overview", "render_share_passcode", "render_site_passcode", "render_trip",
+    "render_guides", "render_login", "render_planning", "render_privacy", "render_private_overview", "render_share_passcode",
+    "render_site_passcode", "render_trip",
 ]

@@ -24,6 +24,8 @@ class Asked:
     vendor: str
     draft: dict[str, Any] | None = None
     undo: bool = False
+    changes_left: int | None = None
+    unlimited: bool = False
 
 
 def change_error(lang: str, code: str, vendor: str) -> str:
@@ -43,6 +45,12 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
         saved = (f'<div class="notice saved"><span>{say("ask.saved", n=version)}</span><form method="post" action="/trips/{escape(trip_id)}/changes">'
                  f'<input type="hidden" name="version" value="{version}"><button class="btn" name="decision" value="undo">{say("ask.undo")}</button></form></div>')
     label = "ask.answer" if draft and draft["outcome"] == "question" else "ask.what"
+    left = ""
+    if asked.unlimited:
+        left = f'<p class="muted small ask-left">{say("ask.left.unlimited")}</p>'
+    elif asked.changes_left is not None:
+        left = (f'<p class="muted small ask-left">{say("ask.left.none")}</p>' if asked.changes_left <= 0
+                else f'<p class="muted small ask-left">{say("ask.left", n=asked.changes_left)}</p>')
     ask = (
         f'{action} data-wait="{say("ask.wait")}"><label>{say(label)}<textarea name="sentence" rows="2" maxlength="600" '
         f'placeholder="{say("ask.eg")}" required>{escape(sentence)}</textarea></label>'
@@ -51,7 +59,7 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
         f'<span class="muted small" role="status">{say("ask.note")}</span></div></form>'
     )
     answer = _answer(frame, trip_id, draft) if draft else ""
-    return f'<section class="panel asking" id="change"><h2>{say("ask.title")}</h2>{alert}{saved}{answer}{ask}</section>'
+    return f'<section class="panel asking" id="change"><h2>{say("ask.title")}</h2>{alert}{saved}{answer}{left}{ask}</section>'
 
 
 def _answer(frame: Frame, trip_id: str, draft: dict[str, Any]) -> str:

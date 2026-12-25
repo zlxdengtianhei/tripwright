@@ -120,6 +120,48 @@ textarea{resize:vertical}
 .views{display:flex;flex-wrap:wrap;gap:var(--step-2) var(--step-4)}
 .views a{display:inline-flex;align-items:center;min-height:44px}
 
+/* planning on a trip page and the guides page */
+.trip-links{margin:var(--step-2) 0}
+.planning{max-width:none}
+.planning .plan-allowance{margin:var(--step-2) 0;font-weight:var(--heading-3-weight)}
+.planning .plan-status{margin:var(--step-3) 0}
+.planning .plan-actions{display:flex;flex-wrap:wrap;gap:var(--step-2);margin-top:var(--step-3)}
+.planning .plan-actions form{margin:0}
+.ask-left{margin:var(--step-2) 0}
+.fields label.check{display:flex;align-items:center;gap:var(--step-2);min-height:44px}
+.fields label.check input[type=checkbox]{width:auto;min-height:auto;padding:0;border:0;background:transparent}
+.guide-hero{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--step-2) var(--step-4);margin:var(--step-2) 0}
+.guide-hero h1{margin:0}
+.guide-crumb a{display:inline-flex;align-items:center;min-height:44px}
+.guide-section{max-width:960px}
+.guide-section>section{margin:var(--step-5) 0}
+.guide-section h2{font-size:var(--heading-2-size)}
+.dropzone{display:grid;gap:var(--step-2);justify-items:start;min-height:44px;padding:var(--step-4);border:1px dashed var(--ink-2);border-radius:var(--r-panel);background:var(--paper);cursor:pointer}
+.dropzone.dragover{border-color:var(--pin);background:var(--water)}
+.dropzone input[type=file]{max-width:100%}
+.uploads{list-style:none;margin:var(--step-3) 0 0;padding:0}
+.uploads li{padding:var(--step-3) 0;border-bottom:1px solid var(--line)}
+.upload-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--step-1) var(--step-3)}
+.uploads progress{display:block;width:100%;height:var(--step-2);margin:var(--step-2) 0}
+.guide-files{list-style:none;margin:var(--step-3) 0 0;padding:0;border-top:1px solid var(--ink)}
+.guide-files li{padding:var(--step-3) 0;border-bottom:1px solid var(--line);display:grid;gap:var(--step-2)}
+.guide-file-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--step-1) var(--step-3)}
+.guide-pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:var(--step-4);margin-top:var(--step-3)}
+.guide-card{background:var(--paper);border:1px solid var(--line);border-radius:var(--r-panel);padding:var(--step-4);display:grid;gap:var(--step-2);align-content:start;min-width:0}
+.guide-card h4{margin:var(--step-2) 0 0;font-size:var(--body-size)}
+.guide-thumb{display:block;max-width:100%;height:auto;max-height:240px;object-fit:contain;border:1px solid var(--line);border-radius:var(--r-panel);background:var(--water)}
+.guide-text{margin:0;padding:var(--step-3);background:var(--ground);border:1px solid var(--line);border-radius:var(--r-panel);font-family:var(--body-font);font-size:var(--body-size);white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
+.guide-finds{list-style:none;margin:0;padding:0}
+.guide-finds li{padding:var(--step-2) 0;border-bottom:1px solid var(--line);display:grid;gap:var(--step-1)}
+.guide-finds small{display:block;color:var(--ink-2);font-size:var(--label-size)}
+.guide-finds .where{font-size:var(--label-size);color:var(--ink-2)}
+.guide-card details{border-top:1px solid var(--line);padding-top:var(--step-2)}
+.guide-card details>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:var(--heading-3-weight)}
+.guide-card .btnrow{margin:0}
+.guide-phone{background:var(--paper);border:1px solid var(--line);border-radius:var(--r-panel);padding:var(--step-4);max-width:960px;margin:var(--step-5) 0}
+.guide-phone>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:var(--heading-3-weight)}
+.stops small.source{color:var(--ink-2)}
+
 @media(min-width:900px){
 .hero{grid-template-columns:minmax(0,1fr) minmax(0,520px);align-items:center}
 .split{grid-template-columns:minmax(0,1fr) minmax(0,380px);column-gap:var(--step-7)}
