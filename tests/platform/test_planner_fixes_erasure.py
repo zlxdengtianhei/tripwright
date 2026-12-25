@@ -76,26 +76,6 @@ def test_old_places_database_still_cleans_unsafe_rows(tmp_path):
         kept = db.execute("SELECT name, city FROM places").fetchall()
     assert kept == [("old mill", "example bay")]
 
-def test_an_old_count_row_still_expires(boot, planning, chart, tmp_path):  # noqa: F811
-    with boot() as client:
-        allowance = client.app.state.planner.allowance
-        who = ready(Traveler(client, "lea"))
-        press(who)
-        assert ended(who)["state"] == "done"
-        with sqlite3.connect(tmp_path / "site" / "cloud.sqlite") as db:
-            for owner, payload in db.execute("SELECT owner, payload FROM allowance").fetchall():
-                row = json.loads(payload)
-                row.pop("window", None)
-                row.pop("kind", None)
-                db.execute("UPDATE allowance SET payload = ? WHERE owner = ?", (json.dumps(row), owner))
-            db.commit()
-        allowance._clock = lambda: time.time() + 26 * 3600
-        client.app.state.erasure.expire()
-        saved_now = [json.loads(payload) for payload, in rows(tmp_path / "site", "cloud.sqlite", "SELECT payload FROM allowance")]
-        assert any(row.get("until") is None and row["plan"] for row in saved_now)  # the active account's row has no expiry
-        assert all(row.get("until") is None or row["until"] > allowance._clock() for row in saved_now)
-
-
 def test_cleanup_and_account_deletion_acquire_the_cleanup_lock_before_writing(boot, planning, chart, monkeypatch):  # noqa: F811
     with boot() as client:
         who = ready(Traveler(client, "lea"))

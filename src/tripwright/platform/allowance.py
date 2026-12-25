@@ -111,13 +111,16 @@ class Allowance:
                 self.store.put(TABLE, owner, row)
 
     def leaving(self, user_id: str) -> None:
-        """The account is about to be deleted. Each of its sign-ins remembers the most that any of them used and when."""
+        """The account is about to be deleted. Every way to sign in it has remembers the most that any of them used and when."""
         with self.store.transaction():
-            rows = {owner: row for owner in self._sign_ins(user_id) if (row := self._row(owner)) is not _NOTHING}
+            sign_ins = self._sign_ins(user_id)
+            rows = {owner: row for owner in sign_ins if (row := self._row(owner)) is not _NOTHING}
             most = {kind: max((row[kind] for row in rows.values()), key=len, default={}) for kind in (PLAN, CHANGE)}
+            if not any(most.values()):
+                return
             now = self._clock()
-            for owner, row in rows.items():
-                self.store.put(TABLE, owner, {**row, **most, "until": None, "window": None, "orphan": now})
+            for owner in sign_ins:
+                self.store.put(TABLE, owner, {**rows.get(owner, _NOTHING), **most, "until": None, "window": None, "orphan": now})
 
     def expire(self) -> None:
         now = self._clock()
@@ -126,14 +129,6 @@ class Allowance:
             with self.store.transaction():
                 row = self._row(owner)
                 window = row.get("window")
-                until = row.get("until")
-                if window is None and until is not None:  # a row from before windows were written
-                    latest = max((at for kind in (PLAN, CHANGE) for at in row.get(kind, {}).values()), default=None)
-                    if latest is not None:
-                        if abs(until - latest - DAY_S) < 60:
-                            window = DAY_S
-                        elif abs(until - latest - MONTH_S) < 60:
-                            window = MONTH_S
                 if window is not None:
                     since, cleaned = now - window, {}
                     for kind in (PLAN, CHANGE):
@@ -148,16 +143,16 @@ class Allowance:
                     started = row.get("orphan")
                     if started is not None and now - started >= MONTH_S:
                         self.store.replace(owner, {TABLE: []})
-                    elif started is not None or row.get("until") is not None:
-                        self.store.put(TABLE, owner, {**row, "orphan": None, "until": None})
+                    elif started is not None:
+                        self.store.put(TABLE, owner, {**row, "orphan": None})
                     continue
                 started = row.get("orphan")
                 if started is None:
-                    started = row["until"] - MONTH_S if row.get("until") is not None else now
+                    started = now
                 if now - started >= MONTH_S:
                     self.store.replace(owner, {TABLE: []})
-                elif row.get("orphan") != started or row.get("until") is not None:
-                    self.store.put(TABLE, owner, {**row, "orphan": started, "until": None})
+                elif row.get("orphan") != started:
+                    self.store.put(TABLE, owner, {**row, "orphan": started})
 
     def _used(self, user_id: str, kind: str) -> int:
         now = self._clock()

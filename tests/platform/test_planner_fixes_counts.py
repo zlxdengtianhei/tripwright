@@ -66,6 +66,21 @@ def test_a_returned_active_account_keeps_the_count_without_a_new_expiry(boot, pl
         assert left(Traveler(client, "nora"))["plans_left"] == 0
 
 
+def test_deleting_an_account_keeps_the_count_for_every_way_to_sign_in(boot, planning, chart, tmp_path):  # noqa: F811
+    with boot() as client:
+        auth, workspace = client.app.state.cloud_auth, client.app.state.trip_workspace
+        who = ready(Traveler(client, "lea"))
+        press(who)
+        assert ended(who)["left"] == 0
+        other = Traveler(client, "mail")
+        auth.link_identity(who.user_id, "dev_local", "local:mail", is_unused=lambda user_id: not workspace.list_trips(user_id))
+        assert auth.get_user(other.user_id).user_id == who.user_id
+        confirm(who.browser, "/account/delete", words="delete my account")
+        again = Traveler(client, "mail")
+        assert again.user_id != who.user_id
+        assert left(again)["plans_left"] == 0
+
+
 def test_a_live_returning_account_after_a_month_loses_its_old_count_at_cleanup(boot, planning, chart, tmp_path):  # noqa: F811
     with boot() as client:
         nora = ready(Traveler(client, "nora"))
