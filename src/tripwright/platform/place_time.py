@@ -16,7 +16,7 @@ LONGEST_QUERY = 80  # characters of one place name or city sent to a map service
 _SENTENCE_MARK = re.compile(r"[。！？!?；;\n]|(?<=\w)\.(?:\s|$)")
 _ABBREVIATION = re.compile(r"\b(?:St|Dr|Mr|Mrs|Ms|No|Ave|Rd|Str|Mt)\.", re.I)
 _MANY_WORDS = 10  # a place name may be long; a sentence is not sent to the map
-_MAP_BLOCKS = (*REDACTED_BLOCKS, "web address")
+_MAP_BLOCKS = (*REDACTED_BLOCKS, "web address", "secret in loose words")
 
 
 def query_allowed(name: str, city: str) -> bool:

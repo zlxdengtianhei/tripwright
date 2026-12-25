@@ -45,3 +45,19 @@ def test_making_a_trip_checks_the_time_zone_only_for_an_allowed_area(boot, plann
         who.make("sea", areas=["Example Bay, door code 4711", "Example Bay"])
         assert not any("4711" in asked for asked in chart.asked)
         assert "Example Bay" in chart.asked
+
+
+def test_loose_door_codes_in_an_area_or_place_never_reach_the_map(boot, planning, chart):  # noqa: F811
+    with boot() as client:
+        who = Traveler(client, "lea")
+        who.make("sea", areas=["海湾民宿 门禁 4711#", "Example Bay portkod 4711"])
+        assert not any("4711" in asked for asked in chart.asked)
+    chart.asked.clear()
+    with boot() as client:
+        who = Traveler(client, "tom")
+        who.make("sea")
+        text = "* 海湾民宿 门禁 4711# / Example Bay / sight\n* Example Bay portkod 4711 / Example Bay / sight"
+        assert who.browser.post("/api/v1/trips/sea/guides/text", json={"text": text}).status_code == 201
+        settled(who)
+        until(lambda: not client.app.state.planner.places.next(), seconds=5)
+        assert not any("4711" in asked for asked in chart.asked)
