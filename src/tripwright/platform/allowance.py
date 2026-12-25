@@ -26,7 +26,7 @@ DAY_S = 24 * 3600
 MONTH_S = 30 * DAY_S  # how long the count of a deleted account and of a browser is kept; /privacy says so
 _WINDOWS = {"browser": MONTH_S, "network": DAY_S}
 # A row holds the work that was counted and when, by kind. Browser and network rows have ``window``: how long each
-# counted plan stays from its own time. An account row has ``orphan``: when cleanup first found no live sign-in for it.
+# counted plan stays from its own time. An account row has ``orphan``: when its account was deleted.
 _NOTHING: dict[str, Any] = {"id": TABLE, PLAN: {}, CHANGE: {}, "until": None, "window": None}
 
 
@@ -96,7 +96,10 @@ class Allowance:
         if self.is_unlimited(user_id):
             return
         with self.store.transaction():
-            before, now = {owner: self._row(owner) for owner in self._sign_ins(user_id)}, self._clock()
+            now = self._clock()
+            before = {owner: self._row(owner) for owner in self._sign_ins(user_id)}
+            before = {owner: {**_NOTHING} if (orphan := row.get("orphan")) is not None and now - orphan >= MONTH_S else row
+                      for owner, row in before.items()}
             if any(work in row[kind] for row in before.values()):
                 return
             self.check(user_id, kind)
@@ -108,51 +111,63 @@ class Allowance:
                 self.store.put(TABLE, owner, row)
 
     def leaving(self, user_id: str) -> None:
-        """The account is about to be deleted. Each of its sign-ins remembers the most that any of them used."""
+        """The account is about to be deleted. Each of its sign-ins remembers the most that any of them used and when."""
         with self.store.transaction():
-            rows = {owner: self._row(owner) for owner in self._sign_ins(user_id)}
+            rows = {owner: row for owner in self._sign_ins(user_id) if (row := self._row(owner)) is not _NOTHING}
             most = {kind: max((row[kind] for row in rows.values()), key=len, default={}) for kind in (PLAN, CHANGE)}
-            for owner in rows if any(most.values()) else ():
-                self.store.put(TABLE, owner, {**rows[owner], **most, "until": None, "window": None, "orphan": None})
+            now = self._clock()
+            for owner, row in rows.items():
+                self.store.put(TABLE, owner, {**row, **most, "until": None, "window": None, "orphan": now})
 
     def expire(self) -> None:
         now = self._clock()
         live = {sign_in_digest(self._key, one.provider, one.external_id) for one in self.auth.all_identities()}
         for owner in self.store.owners(TABLE):
-            row = self._row(owner)
-            window = row.get("window")
-            until = row.get("until")
-            if window is None and until is not None:  # a row from before windows were written
-                latest = max((at for kind in (PLAN, CHANGE) for at in row.get(kind, {}).values()), default=None)
-                if latest is not None:
-                    if abs(until - latest - DAY_S) < 60:
-                        window = DAY_S
-                    elif abs(until - latest - MONTH_S) < 60:
-                        window = MONTH_S
-            if window is not None:
-                since, cleaned = now - window, {}
-                for kind in (PLAN, CHANGE):
-                    cleaned[kind] = {work: at for work, at in row.get(kind, {}).items() if at > since}
-                ats = [at for entries in cleaned.values() for at in entries.values()]
-                if ats:
-                    self.store.put(TABLE, owner, {**row, **cleaned, "until": max(ats) + window, "window": window})
-                else:
+            with self.store.transaction():
+                row = self._row(owner)
+                window = row.get("window")
+                until = row.get("until")
+                if window is None and until is not None:  # a row from before windows were written
+                    latest = max((at for kind in (PLAN, CHANGE) for at in row.get(kind, {}).values()), default=None)
+                    if latest is not None:
+                        if abs(until - latest - DAY_S) < 60:
+                            window = DAY_S
+                        elif abs(until - latest - MONTH_S) < 60:
+                            window = MONTH_S
+                if window is not None:
+                    since, cleaned = now - window, {}
+                    for kind in (PLAN, CHANGE):
+                        cleaned[kind] = {work: at for work, at in row.get(kind, {}).items() if at > since}
+                    ats = [at for entries in cleaned.values() for at in entries.values()]
+                    if ats:
+                        self.store.put(TABLE, owner, {**row, **cleaned, "until": max(ats) + window, "window": window})
+                    else:
+                        self.store.replace(owner, {TABLE: []})
+                    continue
+                if owner in live:
+                    started = row.get("orphan")
+                    if started is not None and now - started >= MONTH_S:
+                        self.store.replace(owner, {TABLE: []})
+                    elif started is not None or row.get("until") is not None:
+                        self.store.put(TABLE, owner, {**row, "orphan": None, "until": None})
+                    continue
+                started = row.get("orphan")
+                if started is None:
+                    started = row["until"] - MONTH_S if row.get("until") is not None else now
+                if now - started >= MONTH_S:
                     self.store.replace(owner, {TABLE: []})
-                continue
-            if owner in live:
-                if row.get("orphan") is not None or row.get("until") is not None:
-                    self.store.put(TABLE, owner, {**row, "orphan": None, "until": None})
-                continue
-            started = row.get("orphan")
-            if started is None:
-                started = row["until"] - MONTH_S if row.get("until") is not None else now
-            if now - started >= MONTH_S:
-                self.store.replace(owner, {TABLE: []})
-            elif row.get("orphan") != started or row.get("until") is not None:
-                self.store.put(TABLE, owner, {**row, "orphan": started, "until": None})
+                elif row.get("orphan") != started or row.get("until") is not None:
+                    self.store.put(TABLE, owner, {**row, "orphan": started, "until": None})
 
     def _used(self, user_id: str, kind: str) -> int:
-        return max((len(self._row(owner)[kind]) for owner in self._sign_ins(user_id)), default=0)
+        now = self._clock()
+        used = []
+        for owner in self._sign_ins(user_id):
+            row = self._row(owner)
+            orphan = row.get("orphan")
+            if orphan is None or now - orphan < MONTH_S:
+                used.append(len(row[kind]))
+        return max(used, default=0)
 
     def _sign_ins(self, user_id: str) -> list[str]:
         return [sign_in_digest(self._key, one.provider, one.external_id) for one in self.auth.list_identities(user_id)]

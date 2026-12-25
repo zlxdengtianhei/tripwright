@@ -22,9 +22,9 @@ from typing import Any, Protocol
 from starlette.concurrency import run_in_threadpool
 
 from tripwright.providers.base import Place, ProviderUnavailable, Sourced
+from tripwright.platform.place_time import query_allowed
 from tripwright.providers.photon import SHORT, PhotonProvider
 from tripwright.query import kilometres
-from tripwright.site.privacy import REDACTED_BLOCKS, Policy, scan_text
 
 log = logging.getLogger("tripwright.planner")
 SAME_CITY_KM = 40  # an airport or a palace outside still belongs to its city
@@ -33,12 +33,6 @@ APART_S = 1.0
 LOOK_EVERY_S = 1.0
 PAUSE_S, LONGEST_PAUSE_S = 15.0, 600.0
 SPELLINGS = 3
-LONGEST_QUERY = 80  # characters of one place name or city sent to a map service
-_SENTENCE_MARK = re.compile(r"[。！？!?；;\n]|(?<=\w)\.(?:\s|$)")
-_ABBREVIATION = re.compile(r"\b(?:St|Dr|Mr|Mrs|Ms|No|Ave|Rd|Str|Mt)\.", re.I)
-_MANY_WORDS = 10  # a place name may be long; a sentence is not sent to the map
-_MAP_BLOCKS = (*REDACTED_BLOCKS, "web address")
-
 Where = tuple[float, float]  # latitude, longitude
 Name = tuple[str, str]  # a place and its city; an empty place is the city itself
 
@@ -59,17 +53,6 @@ def minutes_between(one: Where, other: Where) -> int:
 
 def named(name: str, city: str) -> Name:
     return " ".join(name.split()).casefold()[:120], " ".join(city.split()).casefold()[:80]
-
-
-def query_allowed(name: str, city: str) -> bool:
-    """Whether a place or city may leave for a map service. Anything that looks private (a door code, phone, email,
-    web address, booking or order number), is longer than a name or reads like a sentence is not sent."""
-    cleaned = [" ".join(text.split()) for text in (name, city)]
-    for clean in cleaned:
-        without_abbreviations = _ABBREVIATION.sub(lambda match: match.group(0).replace(".", ""), clean)
-        if len(clean) > LONGEST_QUERY or _SENTENCE_MARK.search(without_abbreviations) or len(clean.split()) > _MANY_WORDS:
-            return False
-    return not scan_text("\n".join(cleaned), Policy(blocks=_MAP_BLOCKS))
 
 
 class PlaceBook:

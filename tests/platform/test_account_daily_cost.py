@@ -43,7 +43,8 @@ def test_two_requests_at_once_only_one_takes_the_last_of_an_accounts_share():
     with ThreadPoolExecutor(2) as pool:
         got = list(pool.map(take, range(2)))
     assert sorted(got) == ["account_daily_cost", "taken"]
-    assert ledger.backend.get(ledger._account_keys("u1")[0]) == pytest.approx(0.01)
+    assert ledger.backend.get(ledger._account_keys("u1")[0]) == 0
+    assert ledger.left_limits("u1")["account_daily_cost"] == pytest.approx(0.0)
 
 
 def test_one_account_at_its_limit_leaves_another_account_its_own_share():

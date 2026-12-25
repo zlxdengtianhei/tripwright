@@ -167,20 +167,8 @@ class _Work:
         return "check", {"plan": plan, "fixes": self.run.brought.get("fixes", 0) + 1}
 
     async def _save(self) -> tuple[str, dict[str, Any]]:
-        trip = await self._read()
-        missing = await run_in_threadpool(self.planner.missing_days, trip, self._needs, self._plan)
-        if missing and not self.run.brought.get("missing_asked"):
-            wrong = [f"{date}: this day is missing" for date in missing]
-            plan = await self._planned({"plan": self._plan.model_dump(), "problems": wrong, "do": asking.FIX})
-            await self._note(brought={**self.run.brought, "plan": plan, "missing_asked": True})
-            trip = await self._read()
-            missing = await run_in_threadpool(self.planner.missing_days, trip, self._needs, self._plan)
-            if not missing:
-                return "check", {}
-        found = await run_in_threadpool(self.planner.problems, self.run, trip, self._needs, self._plan)
         try:
-            await run_in_threadpool(self.planner.save, self.run, self.run.brought["items"], self._needs, self._plan, found,
-                                    counted=not missing)
+            await run_in_threadpool(self.planner.save, self.run, self.run.brought["items"], self._needs, self._plan)
         except Refused as refused:  # the trip was changed after the check
             return "fix", {"wrong": [f"The trip service does not take this plan: {refused}"]}
         return "", {}

@@ -37,3 +37,11 @@ def test_map_queries_hold_only_clean_short_places(boot, planning, chart, tmp_pat
     with sqlite3.connect(tmp_path / "site" / "places.sqlite") as db:
         kept = db.execute("SELECT name, city FROM places").fetchall()
     assert ("", "example bay, door code 4711") not in kept and ("old mill", "example bay") in kept
+
+
+def test_making_a_trip_checks_the_time_zone_only_for_an_allowed_area(boot, planning, chart):  # noqa: F811
+    with boot() as client:
+        who = Traveler(client, "lea")
+        who.make("sea", areas=["Example Bay, door code 4711", "Example Bay"])
+        assert not any("4711" in asked for asked in chart.asked)
+        assert "Example Bay" in chart.asked

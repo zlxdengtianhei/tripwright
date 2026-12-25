@@ -6,7 +6,6 @@ both or neither, and does neither twice.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -35,8 +34,6 @@ WAYS = 600  # travel times in one question
 CHECKS = 30  # lines under "still to check"
 SOMEWHERE = {"住处", "住宿", "住宿地", "酒店", "旅馆", "宾馆", "民宿", "公寓", "hotel", "thehotel", "yourhotel", "hostel", "accommodation",
              "youraccommodation", "lodging", "apartment", "home"}
-_FREE_DAY = re.compile(r"(?:留空|空着|不排|不用排|休息|自由活动|随便逛|leave\b.{0,30}\b(?:free|empty|open)\b|"
-                       r"keep\b.{0,30}\b(?:free|empty|open)\b|free\s+day|day\s+off|empty\s+day|rest\s+day)", re.I)
 
 
 class Stopped(Exception):
@@ -191,7 +188,7 @@ class TripPlanner:
         """What the program finds, and what the engine says to it: everything the engine writes on the way is rolled back."""
         kept = {day["date"]: days.kept_lines(trip.plan, day) for day in trip.plan["days"]}
         composed = self._composed(trip, needs, plan)
-        missing = checks.missing_days(composed.days, trip.dates, kept, _free_days_for(trip))
+        missing = checks.missing_days(composed.days, trip.dates, kept)
         found = checks.problems(plan, trip.dates, kept, needs, trip.finds, self._spots(trip), self._ticket_at(trip), self._cites(trip),
                                 missing=missing)
         try:
@@ -201,15 +198,9 @@ class TripPlanner:
             found.append(Problem("refused", {"why": str(refused)}))
         return found
 
-    def missing_days(self, trip: Trip, needs: Needs, plan: Plan) -> list[str]:
-        """Days the traveler wanted filled that the plan still leaves empty, judged by the plan that will be saved."""
-        kept = {day["date"]: days.kept_lines(trip.plan, day) for day in trip.plan["days"]}
-        return checks.missing_days(self._composed(trip, needs, plan).days, trip.dates, kept, _free_days_for(trip))
-
-    def save(self, run: Run, items: Sequence[str], needs: Needs, plan: Plan, found: Sequence[Problem], *, counted: bool = True) -> None:
-        """The plan as a new version, once. ``found``: what is still wrong with it. ``Refused`` when the trip was changed
-        meanwhile and the engine does not take the plan any more. ``counted``: False when a day the traveler wanted was
-        still not planned, so this use is kept."""
+    def save(self, run: Run, items: Sequence[str], needs: Needs, plan: Plan) -> None:
+        """The plan as a new version, once. ``Refused`` when the trip was changed meanwhile and the engine does not take
+        the plan any more. A day that would be saved empty is reported and does not use a plan."""
         with self.workspace.writing:
             if (now := self.runs.last(run.ledger)) is None or now.id != run.id or not now.is_open:
                 raise Stopped
@@ -222,10 +213,14 @@ class TripPlanner:
             if not self._is_saved(run):
                 trip = self.read(run, items)
                 composed = self._composed(trip, needs, plan)
+                kept = {day["date"]: days.kept_lines(trip.plan, day) for day in trip.plan["days"]}
+                missing = checks.missing_days(composed.days, trip.dates, kept)
+                found = checks.problems(plan, trip.dates, kept, needs, trip.finds, self._spots(trip), self._ticket_at(trip),
+                                        self._cites(trip), missing=missing)
                 with all_or_nothing(self.store):
                     proposal = self._propose(run, trip, composed, self._to_check(trip, needs, plan, composed, found))
                     handle_commit(self.service, run.ledger, proposal["draft_id"], f"{PLANNED}:{run.id}:{trip.version}", accept_unverified=True)
-                    if counted:
+                    if not missing:
                         self.allowance.take(trip.user_id, PLAN, run.id, run.origin)
             self.runs.end(run, "done")
 
@@ -303,25 +298,6 @@ class TripPlanner:
 def _is_place(find: dict[str, str]) -> bool:
     """Whether this find is a place to look up at all; the map services may still be refused after the query filter."""
     return find["kind"] != "tip"
-
-
-def _free_days_for(trip: Trip) -> list[str]:
-    free: set[str] = set()
-    for item in trip.requests.values():
-        text = str(item.get("text") or "")
-        if not _FREE_DAY.search(text):
-            continue
-        scope = item.get("scope") or {}
-        start, end = scope.get("start"), scope.get("end")
-        if start and end and start in trip.dates and end in trip.dates:
-            free.update(date for date in trip.dates if start <= date <= end)
-        else:
-            free.update(date for date in trip.dates if date in text)
-    return sorted(free)
-
-
-def _free_days(trip: Trip) -> list[str]:
-    return _free_days_for(trip)
 
 
 def storable(plan: Plan, cities: Sequence[str] = ()) -> Plan:

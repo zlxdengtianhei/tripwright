@@ -271,9 +271,9 @@ async def _post(provider: str, client: httpx.AsyncClient | None, url: str, paylo
     client = client or httpx.AsyncClient()
     try:
         return await client.post(url, json=payload, headers=headers, timeout=timeout_s)
-    except httpx.TransportError as exc:
-        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
-            raise ProviderUnavailable(provider, _redact(str(exc), secrets), retryable=True, secrets=secrets) from None
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+        raise ProviderUnavailable(provider, _redact(str(exc), secrets), retryable=True, secrets=secrets) from None
+    except httpx.RequestError as exc:
         raise AnswerLost(provider, type(exc).__name__, retryable=True) from None
     except Exception as exc:
         raise ProviderUnavailable(provider, _redact(str(exc), secrets), retryable=True, secrets=secrets) from None
@@ -712,18 +712,9 @@ class SpendLedger:
         return f"user:{user_id}:cost:{moment:%Y-%m-%d}", f"site:cost:{moment:%Y-%m-%d}", f"user:{user_id}:rate:{moment:%Y-%m-%dT%H:%M}"
 
     def _account_total(self, user_id: str, account_keys: list[str], user_key: str, day: str) -> float:
-        """Today's spend counted once per receipt, both sides of a joined account included; old totals keys with no
-        receipt still count."""
+        """Today's spend from receipts touching the person's account or sign-ins."""
         wanted = set(account_keys) | {user_key}
-        total, new_on = 0.0, {key: 0.0 for key in wanted}
-        for row in self.backend.receipts(day=day):
-            recorded = wanted & set(row["keys"])
-            if recorded:
-                total += row["amount"]
-                for key in recorded:
-                    new_on[key] += row["amount"]
-        legacy = max((self.backend.get(key) - new_on[key] for key in wanted), default=0.0)
-        return total + max(0.0, legacy)
+        return sum(row["amount"] for row in self.backend.receipts(day=day) if wanted & set(row["keys"]))
 
     def _run_total(self, run: str) -> float:
         return sum(row["amount"] for row in self.backend.receipts(run=run))
@@ -779,8 +770,7 @@ class SpendLedger:
                     run_total = self._run_total(run)
                     if run_total + estimated_cost_usd > run_limit_usd:
                         raise BudgetExceededError(kind="run_cost", user_id=user_id, limit=run_limit_usd, current=run_total, unit="USD/run")
-                for key in (user_key, *account_keys):
-                    self._add(user_id, key, estimated_cost_usd)
+                self._add(user_id, user_key, estimated_cost_usd)
                 self.backend.increment(site_key, estimated_cost_usd)
                 keys = [site_key] if user_id in self._erased else [user_key, *account_keys, site_key]
                 receipt_id = secrets.token_hex(8)
@@ -823,7 +813,8 @@ class SpendLedger:
                 delta = actual_cost_usd - row["amount"]
                 if delta:
                     for key in row["keys"]:
-                        self.backend.increment(key, delta)
+                        if not key.startswith("account:"):
+                            self.backend.increment(key, delta)
                 self.backend.update_receipt(receipt_id, amount=actual_cost_usd, status="settled")
 
     def refund(self, receipt_id: str) -> None:
@@ -833,7 +824,8 @@ class SpendLedger:
                 if row is None or row["status"] != "reserved":
                     return
                 for key in row["keys"]:
-                    self.backend.increment(key, -row["amount"])
+                    if not key.startswith("account:"):
+                        self.backend.increment(key, -row["amount"])
                 self.backend.delete_receipt(receipt_id)
 
 IMAGE_TOKENS = 2_000  # more than either vendor counts for one screenshot
@@ -1007,7 +999,7 @@ class ModelRouter:
         receipt = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at, own_pace=own_pace,
                                                 run=run, run_limit_usd=run_limit_usd)
         errors: list[str] = []
-        answered = in_flight = False  # a vendor error counts as a question with no charge; a lost answer may cost
+        answered = in_flight = lost = False  # a vendor error counts as a question with no charge; a lost answer may cost
         try:
             for index, name in enumerate(candidates):
                 provider = self.providers[name]
@@ -1032,6 +1024,7 @@ class ModelRouter:
                     in_flight = True
                     response = await self._call(provider, request)
                 except AnswerLost:
+                    lost = True
                     raise
                 except ProviderError as exc:
                     in_flight = False
@@ -1059,15 +1052,17 @@ class ModelRouter:
                 self._telemetry("success", request, response)
                 return response
         except BaseException:  # also when the caller stopped waiting
+            if not lost:
+                if answered:
+                    self.ledger.settle(receipt, 0.0)
+                elif not in_flight:
+                    self.ledger.refund(receipt)
+            raise
+        if not lost:
             if answered:
                 self.ledger.settle(receipt, 0.0)
             elif not in_flight:
                 self.ledger.refund(receipt)
-            raise
-        if answered:
-            self.ledger.settle(receipt, 0.0)
-        elif not in_flight:
-            self.ledger.refund(receipt)
         raise ProviderUnavailable("model_router", "; ".join(errors) or "no configured provider", retryable=True)
 
     def _circuit_open(self, name: str) -> bool:

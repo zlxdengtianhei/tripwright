@@ -102,8 +102,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "The site looks for text that resembles a password, a card, ID or booking number or a door code, and leaves out the entry that holds it. "
         "It cannot recognize every one, and can miss common forms. "),
     "privacy.plans.places": (
-        "攻略和安排里的地名和城市会发给 komoot 的 Photon 和 OpenStreetMap 查位置，不带是谁查的。查到的地名、城市和坐标存下来给所有行程共用，不记是谁的，删行程时不删。",
-        " To find places on the map, we send their names and cities to komoot’s Photon and to OpenStreetMap, without saying who asks. The name, "
+        "攻略和安排里的地名和城市会发给 komoot 的 Photon 和 OpenStreetMap 查位置，不带是谁查的。地名是程序从文字里认的，认错的时候，发出去的会是你写的几个字，例如“和姑姑去的博物馆”。像门禁码、电话、网址的，还有长句，不发。"
+        "查到的地名、城市和坐标存下来给所有行程共用，不记是谁的，删行程时不删。",
+        " To find places on the map, we send their names and cities to komoot’s Photon and to OpenStreetMap, without saying who asks. The site picks the names out of the text. When it picks wrongly, it sends a few words of yours, such as “museum with my aunt”. It does not send long sentences or anything that looks like a door code, a phone number or a web address. The name, "
         "the city and the position are kept and used for every trip. They do not say whose they were, and stay when a trip is deleted."),
     "privacy.plans.count": (
         "免费的次数按登录方式数：我们记每种登录方式用掉了几次，存的是打乱后的值。删掉账号以后再留 30 天，免得删号重来又从头算。"
@@ -159,13 +160,11 @@ TEXT: dict[str, tuple[str, str]] = {
     "privacy.delete.note": (
         '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在账号页（点页面上方你的名字）最下面点“删掉我的账号”。都是当场删，删了找不回来。'
         "万一有内容没清掉，页面会告诉你，服务器每小时再清一次，直到清完。"
-        "删行程，会删掉它的所有版本、你说过的话、要求、页面、上传的攻略和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接、"
-        "使用次数和当天的花费，这些应用也马上读不到你的行程。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
+        "删行程，会删掉它的所有版本、你说过的话、要求、页面、上传的攻略和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接，这些应用也马上读不到你的行程。当天让模型花了多少钱，按打乱后的登录方式再留两天，免得删号重来又从头算。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
         "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
         "“Delete my account” at the bottom of your account page (your name at the top). Both happen at once and cannot be undone. If something could not "
         "be cleared, the page says so and the server tries again every hour until all is gone. Deleting a trip removes all its "
-        "versions, what you said, requests, pages, uploaded guides and pasted replies. Deleting your account removes all trips, ways to sign in, "
-        "connections to AI apps, usage counts and what the model cost that day; those apps can no longer read your trips. Requests "
+        "versions, what you said, requests, pages, uploaded guides and pasted replies. Deleting your account removes all trips, ways to sign in and connections to AI apps; those apps can no longer read your trips. What the model cost that day is kept for two more days under a scrambled form of how you signed in, so that deleting the account does not start the count again. Requests "
         "already carried from one trip into another stay with the other one. Older backups "
         "keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
     "privacy.contact.email": (
@@ -521,14 +520,14 @@ TEXT: dict[str, tuple[str, str]] = {
     "account.ways": ("登录方式", "Ways to sign in"),
     "delete.account.link": ("删掉我的账号", "Delete my account"),
     "delete.account.title": ("删掉你的账号？", "Delete your account?"),
-    "delete.account.what": ("这些会一起删掉，还有使用次数和当天的花费：", "All of this is deleted, with usage counts and what the model cost today:"),
+    "delete.account.what": ("这些会一起删掉：", "All of this is deleted:"),
     "delete.account.trips": ("{n} 趟行程", "Trips ({n})"),
     "delete.account.ways": ("{n} 种登录方式", "Ways to sign in ({n})"),
     "delete.account.apps": ("{n} 个连着的 AI 应用，马上断开", "Connected AI apps, disconnected at once ({n})"),
     "delete.account.again": ("以后用同样的方式登录，会是一个全新的空账号。", "Signing in the same way later starts a new, empty account."),
     "delete.account.kept": (
-        "旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
-        "Older backups keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
+        "当天让模型花了多少钱，按打乱后的登录方式再留两天。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
+        "What the model cost today is kept for two more days under a scrambled form of how you signed in. Older backups keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
     "delete.account.counted": (
         "用掉的免费次数再留 30 天，存的是打乱后的登录编号，免得删号重来又从头算。",
         " How much of the free use you had is kept for 30 more days, under a scrambled form of your sign-in, so that deleting the account "

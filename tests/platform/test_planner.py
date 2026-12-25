@@ -533,7 +533,8 @@ def test_deleting_the_account_does_not_start_the_count_again_until_thirty_days_l
         ended(nora)
         second.join(nora)
         page = nora.browser.get("/account/delete").text
-        assert "30 more days" in page
+        assert "30 more days" in page and "kept for two more days under a scrambled form" in page
+        assert "All of this is deleted:" in page and "usage counts and what the model cost" not in page
         confirm(nora.browser, "/account/delete", words="delete my account")
         counted = rows(tmp_path / "site", "cloud.sqlite", "SELECT owner, payload FROM allowance")
         assert counted and nora.user_id not in str(counted) and "nora" not in str(counted)
@@ -630,6 +631,9 @@ def test_switched_off_the_site_is_as_it_was(boot, planning, chart, monkeypatch, 
 
 def test_the_privacy_page_says_what_is_sent_and_counted(boot, planning, chart):  # noqa: F811
     with boot() as client:
-        for lang, words in (("en", ("Photon", "OpenStreetMap", "30 days", "one network in a day")), ("zh", ("Photon", "OpenStreetMap", "30 天", "同一个网络一天里"))):
+        for lang, words in (
+            ("en", ("Photon", "OpenStreetMap", "30 days", "one network in a day", "When it picks wrongly, it sends a few words of yours", "kept for two more days under a scrambled form")),
+            ("zh", ("Photon", "OpenStreetMap", "30 天", "同一个网络一天里", "地名是程序从文字里认的，认错的时候，发出去的会是你写的几个字", "按打乱后的登录方式再留两天")),
+        ):
             page = client.get(f"/privacy?lang={lang}").text
             assert all(word in page[page.index('id="plans"'):] for word in words)

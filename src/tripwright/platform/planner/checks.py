@@ -102,13 +102,11 @@ def is_about(find: dict[str, str], stop: Stop, there: Where | None, here: Where 
             or (there is not None and here is not None and kilometres(there, here) < SAME_PLACE_KM))
 
 
-def missing_days(days: Iterable[dict[str, Any]], dates: Iterable[str], kept: Mapping[str, list[Line]],
-                 free: Iterable[str] = ()) -> list[str]:
-    """Days the traveler asked to have filled and that the saved days and kept stops leave empty; free days do not count."""
+def missing_days(days: Iterable[dict[str, Any]], dates: Iterable[str], kept: Mapping[str, list[Line]]) -> list[str]:
+    """Days that the saved days and kept stops leave empty."""
     planned = {day["date"]: bool(day.get("anchors")) or any(track.get("blocks") for option in day.get("plans") or []
                                                              for track in option.get("tracks") or []) for day in days}
-    left_free = set(free)
-    return [date for date in dates if date not in left_free and not planned.get(date) and not kept.get(date)]
+    return [date for date in dates if not planned.get(date) and not kept.get(date)]
 
 
 def problems(plan: Plan, dates: list[str], kept: Mapping[str, list[Line]], needs: Needs, finds: Mapping[str, dict[str, str]],

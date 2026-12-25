@@ -6,6 +6,7 @@ import pytest
 
 from tripwright.platform.model_router import (
     BYOK_GUIDANCE,
+    AnswerLost,
     CLAUDE_HAIKU_MODEL,
     CLAUDE_SONNET_MODEL,
     DEFAULT_MODEL_PRICING,
@@ -18,6 +19,7 @@ from tripwright.platform.model_router import (
     ModelResponse,
     ModelRouter,
     ProviderError,
+    ProviderUnavailable,
     RedisSpendBackend,
     SpendLedger,
     SqliteSpendBackend,
@@ -507,6 +509,38 @@ def test_gemini_gets_the_same_conversation_as_claude_and_its_tool_call_comes_bac
     assert result == {"role": "user", "parts": [{"functionResponse": {"name": "saved", "response": {"result": "closed on Sunday"}}}]}
 
     assert run(router.complete("multimodal", asked, **shape)).stop_reason == "refusal"
+
+
+def test_a_request_that_broke_after_sending_may_be_charged_but_an_unsent_one_is_not():
+    import httpx
+    from tripwright.platform.model_router import _post
+
+    request = httpx.Request("POST", "https://example.org")
+
+    class Broken:
+        def __init__(self, error):
+            self.error = error
+        async def post(self, *args, **kwargs):
+            raise self.error
+
+    with pytest.raises(AnswerLost):
+        run(_post("claude_platform", Broken(httpx.DecodingError("bad gzip", request=request)), "https://example.org", {}, {}, 1.0, []))
+    with pytest.raises(AnswerLost):
+        run(_post("claude_platform", Broken(httpx.TooManyRedirects("too many", request=request)), "https://example.org", {}, {}, 1.0, []))
+    with pytest.raises(ProviderUnavailable):
+        run(_post("claude_platform", Broken(httpx.ConnectError("offline", request=request)), "https://example.org", {}, {}, 1.0, []))
+
+
+def test_a_lost_answer_after_an_error_answer_keeps_its_reservation():
+    claude = FakeProvider("claude_platform", "anthropic",
+                          error=ProviderError("claude_platform", "server error", status_code=500, retryable=True))
+    vertex = FakeProvider("gcp_vertex", "vertex", error=AnswerLost("gcp_vertex", "lost"))
+    router = router_with(claude, vertex)
+    with pytest.raises(AnswerLost):
+        run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    receipt, = router.ledger.backend.receipts()
+    assert receipt["status"] == "reserved" and receipt["amount"] > 0
+    assert router.ledger.run_total("") == pytest.approx(receipt["amount"])
 
 
 def test_receipts_reserve_settle_refund_and_expire_in_the_ledger(tmp_path):

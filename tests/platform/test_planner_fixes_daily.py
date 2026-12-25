@@ -41,16 +41,14 @@ def test_a_small_remaining_share_plans_a_shorter_answer(boot, planning, chart, t
         assert planning.asked == ["requests", "plan", "check"]
 
 
-def test_a_legacy_user_daily_key_still_counts_toward_the_persons_limit(boot, planning, chart, tmp_path):  # noqa: F811
+def test_an_old_account_total_key_does_not_count_toward_the_persons_limit_today(boot, planning, chart):  # noqa: F811
     with boot() as client:
         who = ready(Traveler(client, "lea"))
         user = who.user_id
         from tripwright.platform.model_router import SpendLedger
         ledger = next(counter for counter in client.app.state.erasure.counters if isinstance(counter, SpendLedger))
-        for key in ledger.keys(user)[:2]:
-            ledger.backend.increment(key, 1.0)
-    with boot() as client:
-        who = Traveler(client, "lea")
+        ledger.backend.increment(ledger._account_keys(user)[0], 1.0)
         press(who)
-        assert ended(who)["error"] == "your_day_spent"
-        assert planning.asked == []
+        result = ended(who)
+        assert result["state"] == "done" and result["error"] is None
+        assert planning.asked == ["requests", "plan", "check"]
