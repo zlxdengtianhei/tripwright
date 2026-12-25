@@ -351,7 +351,7 @@ return r.json();
 load().catch(function(){});
 }).catch(function(err){
 if(errBox){errBox.textContent=err&&err.message?err.message:words.unknown;errBox.hidden=false;}
-});
+}).then(function(){busyAll(form,false);});
 }
 });
 var input=app.querySelector("[data-guide-files-input]");

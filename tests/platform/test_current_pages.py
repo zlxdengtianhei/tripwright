@@ -377,9 +377,9 @@ function reply(data,status){return {ok:(status||200)<400,status:status||200,head
   app.dataset={trip:'sea',watch:'0',signature:'',words:JSON.stringify({pollError:'poll',unknown:'unknown',deleteFailed:'del {detail}',retryFailed:'ret {detail}',states:{},kinds:{},errors:{},filesPages:'{done}/{total}',deleteFile:'del',page:'{n}',body:'b',edit:'e',save:'s',deletePage:'dp',retryPage:'rp',textEmpty:'t',edited:'ed',finds:'f',noFinds:'nf',usedAt:'u',notUsed:'nu',imageAlt:'i',limits:'{used}/{total}/{mb}',queued:'q',sending:'{percent}',resume:'r',done:'d',failedLabel:'fl',failed:'{detail}',retry:'retry',empty:'empty'})};
   const alertEl=el(),uploadList=el(),filesBox=el(),filesEmpty=el(),pagesBox=el(),pagesEmpty=el(),limitsEl=el();
   app.querySelector=function(sel){const map={'[data-guide-alert]':alertEl,'[data-guide-upload-list]':uploadList,'[data-guide-files]':filesBox,'[data-guide-files-empty]':filesEmpty,'[data-guide-pages]':pagesBox,'[data-guide-pages-empty]':pagesEmpty,'[data-guide-limits]':limitsEl};return map[sel]||null;};
-  app.addEventListener=function(){};
+  app.addEventListener=function(type,fn){this.handlers=this.handlers||{};this.handlers[type]=fn;};
   const document={querySelector:function(sel){return sel==='[data-guide-app]'?app:null;},createElement:function(){return el();}};
-  let holdGet=true,deleteMode=false,releaseDelete=null;
+  let holdGet=true,deleteMode=false,releaseDelete=null,patchFail=false;
   const pend=[];
   const empty={files:[],pages:[],limits:{trip_pages:300,trip_pages_left:300,file_bytes:524288000}};
   function fetchStub(url,opts){
@@ -392,6 +392,7 @@ function reply(data,status){return {ok:(status||200)<400,status:status||200,head
       if(holdGet)return new Promise(function(resolve){pend.push(function(){resolve(reply(empty));});});
       return Promise.resolve(reply(empty));
     }
+    if(method==='PATCH'&&patchFail)return Promise.resolve(reply({error:'privacy_blocked',detail:'privacy blocked'},422));
     return Promise.resolve(reply({},200));
   }
   let hook=null;const window={};window.__twGuideTestHook=function(h){hook=h;};
@@ -417,6 +418,17 @@ function reply(data,status){return {ok:(status||200)<400,status:status||200,head
   if(button.disabled!==true)throw new Error('delete button not disabled during fetch');
   releaseDelete();for(let n=0;n<20;n++)await tick();
   if(button.disabled!==false)throw new Error('delete button not restored after fetch');
+  patchFail=true;
+  const saveBtn={disabled:false},editError={hidden:true,textContent:''},editArea={value:'password: violet-Pelican-77'};
+  const editForm={dataset:{pageId:'page1'},matches:function(sel){return sel==='[data-guide-edit]';},
+    querySelector:function(sel){if(sel==='textarea[name=text]')return editArea;if(sel==='[data-guide-edit-error]')return editError;return null;},
+    querySelectorAll:function(sel){return sel==='button'?[saveBtn]:[];}};
+  if(!app.handlers||!app.handlers.submit)throw new Error('submit handler missing');
+  app.handlers.submit({target:editForm,preventDefault:function(){}});
+  if(saveBtn.disabled!==true)throw new Error('edit save button not disabled during fetch');
+  for(let n=0;n<20;n++)await tick();
+  if(saveBtn.disabled!==false)throw new Error('edit save button not restored after failed save');
+  if(editError.hidden!==false||!editError.textContent)throw new Error('edit failure message not shown');
 
   function buttonEl(){return {disabled:false};}
   const startBtn=buttonEl(),stopBtn=buttonEl();
