@@ -24,6 +24,8 @@ var startForm=sec.querySelector("[data-plan-start]");
 var stopForm=sec.querySelector("[data-plan-stop]");
 var startBtn=startForm?startForm.querySelector("button"):null;
 var timer=null;
+function busy(form,on){if(!form)return;Array.prototype.forEach.call(form.querySelectorAll("button"),function(b){b.disabled=!!on;});}
+function busyActions(on){busy(startForm,on);busy(stopForm,on);}
 function isOpen(s){return s==="waiting"||s==="working";}
 var wasOpen=isOpen(sec.dataset.state||"idle");
 function fill(text,value){return String(text).replace("{detail}",String(value||"")).replace("{percent}",String(value||""));}
@@ -70,13 +72,16 @@ return fetch(url,{method:"POST",credentials:"same-origin",headers:{"Accept":"app
 }
 if(startForm){startForm.addEventListener("submit",function(e){
 e.preventDefault();
-post("/api/v1/trips/"+encodeURIComponent(trip)+"/plan").then(function(s){render(s);}).catch(function(err){showDetail(err.message);});
+busyActions(true);
+post("/api/v1/trips/"+encodeURIComponent(trip)+"/plan").then(function(s){render(s);},function(err){showDetail(err.message);}).then(function(){busyActions(false);});
 });}
 if(stopForm){stopForm.addEventListener("submit",function(e){
 e.preventDefault();
-post("/api/v1/trips/"+encodeURIComponent(trip)+"/plan/stop").then(function(s){render(s);}).catch(function(err){showDetail(err.message);});
+busyActions(true);
+post("/api/v1/trips/"+encodeURIComponent(trip)+"/plan/stop").then(function(s){render(s);},function(err){showDetail(err.message);}).then(function(){busyActions(false);});
 });}
 if(isOpen(sec.dataset.state||"idle")){wasOpen=true;schedule();}
+if(typeof window!=="undefined"&&window.__twPlanTestHook){window.__twPlanTestHook({busyActions:busyActions});}
 })();"""
 
 
@@ -120,10 +125,11 @@ def render_planning(frame: Frame, trip_id: str, status: dict[str, Any], allowanc
     tid = escape(trip_id)
     start_label = say("plan.restart") if state in ("done", "failed", "stopped") else say("plan.start")
     open_now = state in OPEN
+    can_start = bool(allowance.get("unlimited")) or int(allowance.get("plans_left") or 0) > 0
     start_form = (
-        f'<form class="btnrow" method="post" action="/trips/{tid}/plan/start" data-plan-start>'
+        f'<form class="btnrow" method="post" action="/trips/{tid}/plan/start" data-plan-start{" hidden" if open_now else ""}>'
         f'<button class="btn primary">{escape(start_label)}</button></form>'
-    )
+    ) if can_start else ""
     stop_form = (
         f'<form method="post" action="/trips/{tid}/plan/stop" data-plan-stop{"" if open_now else " hidden"}>'
         f'<button class="btn">{say("plan.stop")}</button></form>'

@@ -32,8 +32,11 @@ var pagesEmpty=app.querySelector("[data-guide-pages-empty]");
 var limitsEl=app.querySelector("[data-guide-limits]");
 var pollTimer=null;
 var loading=null;
+var reloadWanted=false;
 var lastSig=app.dataset.signature||"";
 function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined&&text!==null)e.textContent=String(text);return e;}
+function busy(button,on){if(button)button.disabled=!!on;}
+function busyAll(node,on){if(node&&node.querySelectorAll)Array.prototype.forEach.call(node.querySelectorAll("button"),function(b){b.disabled=!!on;});}
 function clear(node){while(node&&node.firstChild)node.removeChild(node.firstChild);}
 function fill(text,values){
 var out=String(text);
@@ -242,18 +245,22 @@ var mb=Math.round((limits.file_bytes||0)/(1024*1024));
 limitsEl.textContent=fill(words.limits,{used:used,total:total,mb:mb});
 }
 function renderOverview(data){
+showAlert("");
 var files=data.files||[],pages=data.pages||[];
 renderFiles(files);renderPages(pages);renderLimits(data.limits||{},pages.length);
 lastSig=signature(files);
 if(needsPolling(files)){schedulePoll();}
 }
 function load(){
-if(loading)return loading;
+if(loading){reloadWanted=true;return loading;}
 loading=fetch("/api/v1/trips/"+encodeURIComponent(tid)+"/guides",{credentials:"same-origin",headers:{"Accept":"application/json"}})
 .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
 .then(function(data){renderOverview(data);})
 .catch(function(){showAlert(words.pollError);throw new Error(words.pollError);});
-var done=function(){loading=null;};
+var done=function(){
+loading=null;
+if(reloadWanted){reloadWanted=false;load().catch(function(){});}
+};
 loading.then(done,done);
 return loading;
 }
@@ -273,29 +280,33 @@ schedulePoll();
 })
 .catch(function(){schedulePoll();});
 }
-function doDelete(url){
+function doDelete(url,button){
 showAlert("");
+busy(button,true);
 fetch(url,{method:"DELETE",credentials:"same-origin"})
 .then(function(r){if(!r.ok)return failure(r).then(function(err){throw err;});return null;})
-.then(function(){return load();})
-.catch(function(err){showAlert(fill(words.deleteFailed,{detail:err&&err.message?err.message:words.unknown}));});
+.then(function(){return load().catch(function(){showAlert(words.pollError);});})
+.catch(function(err){showAlert(fill(words.deleteFailed,{detail:err&&err.message?err.message:words.unknown}));})
+.then(function(){busy(button,false);});
 }
-function doRetry(pid){
+function doRetry(pid,button){
 showAlert("");
+busy(button,true);
 fetch("/api/v1/guides/pages/"+encodeURIComponent(pid)+"/retry",{method:"POST",credentials:"same-origin"})
 .then(function(r){if(!r.ok)return failure(r).then(function(err){throw err;});return r.json();})
-.then(function(){return load();})
-.catch(function(err){showAlert(fill(words.retryFailed,{detail:err&&err.message?err.message:words.unknown}));});
+.then(function(){return load().catch(function(){showAlert(words.pollError);});})
+.catch(function(err){showAlert(fill(words.retryFailed,{detail:err&&err.message?err.message:words.unknown}));})
+.then(function(){busy(button,false);});
 }
 app.addEventListener("click",function(e){
 var target=e.target;
 if(!target||!target.closest)return;
 var fileBtn=target.closest("[data-guide-file-delete]");
-if(fileBtn){doDelete("/api/v1/guides/files/"+encodeURIComponent(fileBtn.dataset.guideFileDelete));return;}
+if(fileBtn){doDelete("/api/v1/guides/files/"+encodeURIComponent(fileBtn.dataset.guideFileDelete),fileBtn);return;}
 var pageBtn=target.closest("[data-guide-page-delete]");
-if(pageBtn){doDelete("/api/v1/guides/pages/"+encodeURIComponent(pageBtn.dataset.guidePageDelete));return;}
+if(pageBtn){doDelete("/api/v1/guides/pages/"+encodeURIComponent(pageBtn.dataset.guidePageDelete),pageBtn);return;}
 var retryBtn=target.closest("[data-guide-page-retry]");
-if(retryBtn){doRetry(retryBtn.dataset.guidePageRetry);return;}
+if(retryBtn){doRetry(retryBtn.dataset.guidePageRetry,retryBtn);return;}
 });
 app.addEventListener("submit",function(e){
 var form=e.target;
@@ -309,6 +320,7 @@ var value=field?field.value.trim():"";
 if(!value)return;
 if(box){box.hidden=true;box.textContent="";}
 var body=isLink?{url:value}:{text:value};
+busyAll(form,true);
 fetch("/api/v1/trips/"+encodeURIComponent(tid)+"/guides/text",{
 method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify(body)
 }).then(function(r){
@@ -319,7 +331,7 @@ if(field)field.value="";
 load().catch(function(){});
 }).catch(function(err){
 if(box){box.textContent=err&&err.message?err.message:words.unknown;box.hidden=false;}
-});
+}).then(function(){busyAll(form,false);});
 return;
 }
 if(form.matches("[data-guide-edit]")){
@@ -328,6 +340,7 @@ var area=form.querySelector("textarea[name=text]");
 var errBox=form.querySelector("[data-guide-edit-error]");
 var pid=form.dataset.pageId;
 if(errBox){errBox.hidden=true;errBox.textContent="";}
+busyAll(form,true);
 fetch("/api/v1/guides/pages/"+encodeURIComponent(pid),{
 method:"PATCH",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},
 body:JSON.stringify({text:area?area.value:""})
@@ -352,6 +365,7 @@ if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length){addFiles(e
 });
 }
 if(app.dataset.watch==="1"){schedulePoll();}
+if(typeof window!=="undefined"&&window.__twGuideTestHook){window.__twGuideTestHook({load:load,showAlert:showAlert,doDelete:doDelete});}
 })();"""
 
 
@@ -491,7 +505,8 @@ def render_guides(frame: Frame, trip_id: str, overview: dict[str, Any], *, trip_
     pages = overview.get("pages") or []
     limits = overview.get("limits") or {}
     total_pages = int(limits.get("trip_pages") or 0)
-    used_pages = max(0, total_pages - int(limits.get("trip_pages_left") or total_pages))
+    left_pages = limits.get("trip_pages_left")
+    used_pages = max(0, total_pages - int(left_pages)) if left_pages is not None else len(pages)
     file_mb = int(round(int(limits.get("file_bytes") or 0) / (1024 * 1024)))
     words_json = escape(json.dumps(words(frame), ensure_ascii=False), quote=True)
     watching = any(file.get("state") in ("waiting", "reading") for file in files)
@@ -501,9 +516,9 @@ def render_guides(frame: Frame, trip_id: str, overview: dict[str, Any], *, trip_
         f'{say("guides.title")} · {trip_title} · TripWright' if trip_title else f'{say("guides.title")} · TripWright',
         f'<p class="crumb guide-crumb"><a href="/trips/{tid}">{say("guides.back")}</a></p>'
         f'<div class="guide-hero"><h1>{say("guides.title")}</h1>{plan_button}</div>'
-        f'<p class="alert" data-guide-alert role="alert" hidden></p>'
         f'<section class="panel guide-section" data-guide-app data-trip="{tid}" data-watch="{"1" if watching else "0"}" '
         f'data-signature="{escape(_signature(files))}" data-words="{words_json}">'
+        f'<p class="alert" data-guide-alert role="alert" hidden></p>'
         f'<section class="guide-upload"><h2>{say("guides.upload.title")}</h2>'
         f'<p class="muted small">{say("guides.upload.types")}</p>'
         f'<label class="dropzone" data-guide-drop><input id="guide-files" data-guide-files-input type="file" multiple '

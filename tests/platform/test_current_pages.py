@@ -114,6 +114,9 @@ def test_trip_page_shows_allowance_panel_sources_and_guides_entry_in_both_langua
         assert "Free plans left: 0. Free changes left: 5." in en and "免费排行程还剩 0 次" in zh
         assert "Your free plan is used" in en and 'href="/connect"' in en
         assert 'name="plan"' not in page(nora, "/", "en")
+        assert re.search(r'<form[^>]*data-plan-start', en) is None
+        refused_start = nora.browser.post("/trips/sea/plan/start", headers={**HTML, "Origin": ORIGIN}, follow_redirects=False)
+        assert refused_start.status_code == 409 and "Your free plan has been used" in refused_start.text
         assert "免费的排行程次数用完了" in zh and 'href="/connect"' in zh
 
 
@@ -151,7 +154,10 @@ def test_no_script_plan_routes_start_and_stop_and_reject_another_account(boot, p
         begun = nora.browser.post("/trips/sea/plan/start", headers={"Origin": ORIGIN}, follow_redirects=False)
         assert begun.status_code == 303 and begun.headers["location"] == "/trips/sea#plan"
         until(lambda: nora.browser.get("/api/v1/trips/sea/plan").json()["state"] == "working", seconds=15)
-        assert "Planning this trip…" in page(nora, "/trips/sea", "en")
+        working = page(nora, "/trips/sea", "en")
+        assert "Planning this trip…" in working
+        assert re.search(r'<form[^>]*data-plan-start[^>]*\bhidden\b', working)
+        assert not re.search(r'<form[^>]*data-plan-stop[^>]*\bhidden\b', working)
         stopped = nora.browser.post("/trips/sea/plan/stop", headers={"Origin": ORIGIN}, follow_redirects=False)
         assert stopped.status_code == 303 and stopped.headers["location"] == "/trips/sea#plan"
         planning.holding = False
@@ -192,6 +198,31 @@ def test_guides_only_page_has_no_plan_button_and_no_plan_panel(boot, gemini, mon
         assert 'id="plan"' not in page(nora, "/trips/sea", "en")
 
 
+def test_planning_ssr_hides_start_while_working_and_when_no_free_plans_left():
+    view = pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True)
+    working = pages.render_planning(view, "sea", {"state": "working", "step": "draft", "detail": None},
+                                     {"plans_left": 1, "changes_left": 5, "unlimited": False})
+    assert re.search(r'<form[^>]*data-plan-start[^>]*\bhidden\b', working)
+    assert re.search(r'<form[^>]*data-plan-stop[^>]*>', working)
+    assert not re.search(r'<form[^>]*data-plan-stop[^>]*\bhidden\b', working)
+    out = pages.render_planning(view, "sea", {"state": "idle", "detail": None},
+                                {"plans_left": 0, "changes_left": 5, "unlimited": False})
+    assert re.search(r'<form[^>]*data-plan-start', out) is None
+    assert re.search(r'<form[^>]*data-plan-stop[^>]*\bhidden\b', out)
+
+
+def test_guides_limits_show_full_usage_when_trip_pages_left_is_zero():
+    overview = {"files": [], "pages": [],
+                "limits": {"trip_pages": 300, "trip_pages_left": 0, "file_bytes": 500 * 1024 * 1024}}
+    zh = pages.Frame(lang="zh", user_name="Nora", can_sign_in=True, apps=True)
+    en = pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True)
+    assert "已用 300／上限 300 页" in pages.render_guides(zh, "sea", overview)
+    assert "300 used of 300" in pages.render_guides(en, "sea", overview)
+    empty = {"files": [], "pages": [],
+             "limits": {"trip_pages": 300, "trip_pages_left": 300, "file_bytes": 500 * 1024 * 1024}}
+    assert "已用 0／上限 300 页" in pages.render_guides(zh, "sea", empty)
+
+
 # --- the guides page ---------------------------------------------------------------------------------------------------
 
 
@@ -222,6 +253,7 @@ def test_guides_page_shows_uploads_phone_help_files_pages_find_stops_and_actions
             missing = [word for word in words if word not in text]
             assert not missing, (lang, missing)
             assert 'data-guide-app' in text and 'type="file"' in text and "multiple" in text
+            assert text.index("data-guide-app") < text.index("data-guide-alert") < text.index("function twUtf8Base64")
             assert ".pdf" in text and ".docx" in text and ".zip" in text and ".heic" in text
             assert "data-guide-drop" in text and "data-guide-link" in text and "data-guide-text" in text
             assert 'name="url"' in text and 'name="text"' in text
@@ -325,3 +357,98 @@ def test_frontend_tus_metadata_matches_server_parser_and_inline_scripts_parse(bo
         path.write_text(body, encoding="utf-8")
         checked = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
         assert checked.returncode == 0, (number, checked.stderr)
+
+def test_frontend_guides_reload_race_alert_clear_and_busy_buttons_under_node(tmp_path):
+    node = shutil.which("node") or ("/root/.local/bin/node" if Path("/root/.local/bin/node").is_file() else None)
+    if not node:
+        pytest.skip("node is not installed")
+    from tripwright.platform.pages.guides import GUIDE_SCRIPT
+    from tripwright.platform.pages.planning import PLANNING_SCRIPT
+
+    harness = r"""
+const fs=require('fs'),vm=require('vm');
+const guideScript=fs.readFileSync(process.argv[2],'utf8');
+const planScript=fs.readFileSync(process.argv[3],'utf8');
+function tick(){return new Promise(function(r){setImmediate(r);});}
+function el(){return {hidden:false,textContent:'',className:'',dataset:{},children:[],firstChild:null,appendChild:function(c){this.children.push(c);this.firstChild=this.children[0];},removeChild:function(c){this.children=this.children.filter(function(x){return x!==c;});this.firstChild=this.children[0]||null;}};}
+function reply(data,status){return {ok:(status||200)<400,status:status||200,headers:{get:function(){return null;}},json:function(){return Promise.resolve(data);}};}
+(async function(){
+  const app=el();
+  app.dataset={trip:'sea',watch:'0',signature:'',words:JSON.stringify({pollError:'poll',unknown:'unknown',deleteFailed:'del {detail}',retryFailed:'ret {detail}',states:{},kinds:{},errors:{},filesPages:'{done}/{total}',deleteFile:'del',page:'{n}',body:'b',edit:'e',save:'s',deletePage:'dp',retryPage:'rp',textEmpty:'t',edited:'ed',finds:'f',noFinds:'nf',usedAt:'u',notUsed:'nu',imageAlt:'i',limits:'{used}/{total}/{mb}',queued:'q',sending:'{percent}',resume:'r',done:'d',failedLabel:'fl',failed:'{detail}',retry:'retry',empty:'empty'})};
+  const alertEl=el(),uploadList=el(),filesBox=el(),filesEmpty=el(),pagesBox=el(),pagesEmpty=el(),limitsEl=el();
+  app.querySelector=function(sel){const map={'[data-guide-alert]':alertEl,'[data-guide-upload-list]':uploadList,'[data-guide-files]':filesBox,'[data-guide-files-empty]':filesEmpty,'[data-guide-pages]':pagesBox,'[data-guide-pages-empty]':pagesEmpty,'[data-guide-limits]':limitsEl};return map[sel]||null;};
+  app.addEventListener=function(){};
+  const document={querySelector:function(sel){return sel==='[data-guide-app]'?app:null;},createElement:function(){return el();}};
+  let holdGet=true,deleteMode=false,releaseDelete=null;
+  const pend=[];
+  const empty={files:[],pages:[],limits:{trip_pages:300,trip_pages_left:300,file_bytes:524288000}};
+  function fetchStub(url,opts){
+    const method=(opts&&opts.method)||'GET';
+    if(method==='DELETE'){
+      if(deleteMode)return new Promise(function(resolve){releaseDelete=function(){resolve(reply(null,204));};});
+      return Promise.resolve(reply(null,204));
+    }
+    if(method==='GET'){
+      if(holdGet)return new Promise(function(resolve){pend.push(function(){resolve(reply(empty));});});
+      return Promise.resolve(reply(empty));
+    }
+    return Promise.resolve(reply({},200));
+  }
+  let hook=null;const window={};window.__twGuideTestHook=function(h){hook=h;};
+  const ctx={window:window,document:document,fetch:fetchStub,localStorage:{getItem:function(){return null;},setItem:function(){},removeItem:function(){}},Promise:Promise,setTimeout:setTimeout,clearTimeout:clearTimeout,console:console};
+  vm.createContext(ctx);vm.runInContext(guideScript,ctx);
+  if(!hook)throw new Error('guide hook missing');
+  alertEl.hidden=false;alertEl.textContent='old';
+  hook.load();
+  if(pend.length!==1)throw new Error('first load did not fetch');
+  hook.load();
+  if(pend.length!==1)throw new Error('second load should wait while first is in flight');
+  pend.shift()();
+  for(let n=0;n<20&&pend.length<1;n++)await tick();
+  if(pend.length!==1)throw new Error('reloadWanted did not start the second fetch');
+  if(alertEl.hidden!==true)throw new Error('successful overview did not clear the alert');
+  pend.shift()();
+  for(let n=0;n<20&&pend.length>0;n++)await tick();
+  await tick();await tick();
+  holdGet=false;deleteMode=true;
+  const button={disabled:false};
+  hook.doDelete('/api/v1/guides/files/x',button);
+  await tick();
+  if(button.disabled!==true)throw new Error('delete button not disabled during fetch');
+  releaseDelete();for(let n=0;n<20;n++)await tick();
+  if(button.disabled!==false)throw new Error('delete button not restored after fetch');
+
+  function buttonEl(){return {disabled:false};}
+  const startBtn=buttonEl(),stopBtn=buttonEl();
+  function form(button){return {hidden:false,buttons:[button],querySelector:function(sel){return sel==='button'?button:null;},querySelectorAll:function(){return this.buttons;},addEventListener:function(type,fn){this.handler=fn;}};}
+  const startForm=form(startBtn),stopForm=form(stopBtn);
+  const statusEl={textContent:''},detailEl={hidden:true,textContent:''};
+  const sec={dataset:{trip:'sea',state:'idle',words:JSON.stringify({states:{idle:'idle',waiting:'wait',working:'work',done:'done',failed:'fail',stopped:'stop'},steps:{_:'step'},start:'start',restart:'restart',pollError:'poll'})},querySelector:function(sel){const map={'[data-plan-status]':statusEl,'[data-plan-detail]':detailEl,'[data-plan-start]':startForm,'[data-plan-stop]':stopForm};return map[sel]||null;}};
+  const document2={querySelector:function(sel){return sel==='[data-plan-section]'?sec:null;}};
+  let planHook=null,releasePlan=null;
+  const planFetch=function(){return new Promise(function(resolve){releasePlan=function(){resolve({ok:true,status:202,json:function(){return Promise.resolve({state:'waiting',step:null,detail:null});}});};});};
+  const window2={};window2.__twPlanTestHook=function(h){planHook=h;};
+  const ctx2={window:window2,document:document2,fetch:planFetch,Promise:Promise,setTimeout:function(){return 1;},clearTimeout:function(){},console:console,location:{reload:function(){}}};
+  vm.createContext(ctx2);vm.runInContext(planScript,ctx2);
+  if(!planHook||!startForm.handler||!stopForm.handler)throw new Error('plan hook or submit handlers missing');
+  planHook.busyActions(true);
+  if(!startBtn.disabled||!stopBtn.disabled)throw new Error('plan busyActions(true) did not disable buttons');
+  planHook.busyActions(false);
+  if(startBtn.disabled||stopBtn.disabled)throw new Error('plan busyActions(false) did not restore buttons');
+  startForm.handler({preventDefault:function(){}});
+  await tick();
+  if(!startBtn.disabled||!stopBtn.disabled)throw new Error('plan submit did not disable buttons during fetch');
+  releasePlan();for(let n=0;n<20;n++)await tick();
+  if(startBtn.disabled||stopBtn.disabled)throw new Error('plan submit did not restore buttons');
+  if(startForm.hidden!==true||stopForm.hidden!==false)throw new Error('plan render after start wrong');
+  console.log('FRONTEND_HOOKS_OK');
+})().catch(function(err){console.error(err&&err.stack||err);process.exit(1);});
+"""
+    (tmp_path / "guide.js").write_text(GUIDE_SCRIPT, encoding="utf-8")
+    (tmp_path / "plan.js").write_text(PLANNING_SCRIPT, encoding="utf-8")
+    path = tmp_path / "harness.js"
+    path.write_text(harness, encoding="utf-8")
+    checked = subprocess.run([node, str(path), str(tmp_path / "guide.js"), str(tmp_path / "plan.js")],
+                             capture_output=True, text=True)
+    assert checked.returncode == 0, checked.stderr
+    assert "FRONTEND_HOOKS_OK" in checked.stdout
