@@ -664,6 +664,7 @@ def build_cloud_routes(
     quota = Quota(limiter)
     mcp_url = auth_service.oauth_config.normalized_resource
     apps_for_all = auth_service.oauth_config.app_accounts is None
+    plans: PlanRequests | None = None
     # a model answers sentences on the page of a trip
     asks_model = (trip_workspace is not None and model_router is not None
                   and any(p.configured() for p in model_router.providers.values()))
@@ -735,7 +736,12 @@ def build_cloud_routes(
         others = []
         if not trips and oauth_login is not None and {one.provider for one in auth_service.list_identities(user.user_id)} == {"email"}:
             others = [label for _, label in oauth_login.outside_providers()]
-        return pages.render_dashboard(view, trips, just_deleted=request.query_params.get("deleted", ""), other_sign_ins=others, **kept)
+        can_plan = False
+        if plans is not None and planner is not None:
+            left = planner.allowance.left(user.user_id)
+            can_plan = bool(left.get("unlimited")) or int(left.get("plans_left") or 0) > 0
+        return pages.render_dashboard(view, trips, just_deleted=request.query_params.get("deleted", ""), other_sign_ins=others,
+                                      can_plan=can_plan, **kept)
 
     async def account(request):
         """For the person at the website: an AI app's token does not open it. It offers what this account cannot be opened
@@ -1371,9 +1377,9 @@ def build_cloud_routes(
                 return changes.undo(user_id, tid, int(fields["version"]), lang=lang)
             raise WorkspaceError("decision must be adopt, discard or undo", code="invalid_decision", status_code=400)
 
-        def web_page(action):
+        def web_page(action, scope: str | None = None):
             """A page of a signed-in traveler: find who asks, hand over, and answer a missing trip with a page."""
-            scope = "trip:read" if action is web_trip_detail else "trip:write"
+            scope = scope or ("trip:read" if action is web_trip_detail else "trip:write")
 
             @wraps(action)
             async def handler(request: Request) -> Response:
@@ -1419,14 +1425,60 @@ def build_cloud_routes(
             return await trip_page(request, user, tid)
 
         async def trip_page(request: Request, user, tid: str, *, error: str = "", facts: dict[str, Any] | None = None,
-                            values: dict[str, str] | None = None, status: int = 200) -> Response:
+                            values: dict[str, str] | None = None, status: int = 200, plan_error: str = "") -> Response:
             detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
+            left = await run_in_threadpool(planner.allowance.left, user.user_id) if planner is not None else None
             asked = None
             if changes is not None:
                 asked = pages.Asked(changes.vendor, draft=changes.waiting(user.user_id, tid),
-                                    undo=await run_in_threadpool(changes.undoable, user.user_id, tid) is not None)
+                                    undo=await run_in_threadpool(changes.undoable, user.user_id, tid) is not None,
+                                    changes_left=left.get("changes_left") if left is not None else None,
+                                    unlimited=bool(left.get("unlimited")) if left is not None else False)
+            guides_count = None
+            if guides is not None:
+                overview = await run_in_threadpool(guides.overview, user.user_id, tid)
+                guides_count = len(overview.get("pages") or [])
+            planning = None
+            allowance = None
+            if plans is not None and planner is not None:
+                planning = plans.shown(request, await run_in_threadpool(planner.status, user.user_id, tid))
+                allowance = left
             view = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
-            return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked), status)
+            return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked,
+                                                  guides_count=guides_count, planning=planning, allowance=allowance,
+                                                  plan_error=plan_error), status)
+
+        async def web_plan_start(request: Request, user) -> Response:
+            tid = request.path_params["trip_id"]
+            try:
+                _, remember = await plans.start(request, user.user_id, tid)
+            except WorkspaceError as exc:
+                if exc.status_code == 404:
+                    raise
+                return await trip_page(request, user, tid, plan_error=plans.say(request, exc.code, getattr(exc, "facts", {}) or {}),
+                                       status=exc.status_code)
+            response = RedirectResponse(f"/trips/{tid}#plan", status_code=303, headers=private_headers())
+            remember(response)
+            return response
+
+        async def web_plan_stop(request: Request, user) -> Response:
+            tid = request.path_params["trip_id"]
+            try:
+                await run_in_threadpool(planner.stop, user.user_id, tid)
+            except WorkspaceError as exc:
+                if exc.status_code == 404:
+                    raise
+                return await trip_page(request, user, tid, plan_error=plans.say(request, exc.code, getattr(exc, "facts", {}) or {}),
+                                       status=exc.status_code)
+            return RedirectResponse(f"/trips/{tid}#plan", status_code=303, headers=private_headers())
+
+        async def web_guides_page(request: Request, user) -> Response:
+            tid = request.path_params["trip_id"]
+            detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
+            overview = await run_in_threadpool(guides.overview, user.user_id, tid)
+            view = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}/guides")
+            return private_page(pages.render_guides(view, tid, overview, trip_title=str(detail.get("title") or ""),
+                                                    plans_on=plans is not None))
 
         async def web_change(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
@@ -1537,8 +1589,13 @@ def build_cloud_routes(
         ]
         if guides is not None:
             routes += build_guide_routes(guides, limited=limited, require_user=_require_workspace_user)
+            routes.append(Route("/trips/{trip_id:str}/guides", limited(web_page(web_guides_page, "trip:read")), methods=["GET"]))
         if plans is not None:
             routes += build_plan_routes(plans, limited=limited, require_user=_require_workspace_user)
+            routes += [
+                Route("/trips/{trip_id:str}/plan/start", limited(web_page(web_plan_start), 30), methods=["POST"]),
+                Route("/trips/{trip_id:str}/plan/stop", limited(web_page(web_plan_stop), 30), methods=["POST"]),
+            ]
     return routes
 
 
