@@ -481,6 +481,15 @@ def test_another_site_cannot_write_with_the_browsers_session(site, path):
 # --- the trip's own clock, and refusals people can read --------------------------------------------------------------
 
 
+def test_a_new_trip_can_begin_with_something_it_must_have(site):
+    """It has no plan yet that could fail to have it; adding the same request a moment later always worked."""
+    nora = Traveler(site, "nora")
+    nora.make("lake", requirements=["We must go bouldering once", "A room with a view"])
+    wants = nora.requests_of("lake")
+    assert {text: want["strength"] for text, want in wants.items()} == {"We must go bouldering once": "must", "A room with a view": "prefer"}
+    assert [day["date"] for day in nora.browser.get("/api/v1/trips/lake").json()["plan"]["days"]] == ["2030-05-01", "2030-05-02"]
+
+
 def test_a_new_trip_keeps_the_time_of_the_place_it_goes_to(site):
     class Atlas:
         async def search(self, text, limit=5, **_):

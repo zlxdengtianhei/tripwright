@@ -25,7 +25,7 @@ import math
 import re
 import unicodedata
 from datetime import datetime, timedelta
-from functools import cache
+from functools import cache, lru_cache
 from importlib.resources import files
 from zoneinfo import ZoneInfo
 
@@ -33,6 +33,7 @@ import yaml
 
 from tripwright import segments
 from tripwright.catalog import day_of
+from tripwright.events import GUIDE
 
 SHORT = 6  # informative words up to which a question is short (coverage rule) rather than long (best weight)
 COVERAGE = 0.5
@@ -52,7 +53,9 @@ WORDS = {
                booking="预订里存的", checked="（{checked}）", user="你", someone="", unknown="时刻不明",
                shot="{date} 你发的截图第 {shot} 张的转写", shot_no_number="{date} 你发的截图（第几张没记下）的转写",
                shot_no_date="你发的截图（哪天没记下）的转写",
-               shot_no_date_number="你发的截图第 {shot} 张的转写（哪天没记下）", received="{date} 收到"),
+               shot_no_date_number="你发的截图第 {shot} 张的转写（哪天没记下）", received="{date} 收到",
+               guide="{date} 你传的攻略「{file}」第 {n} {unit}（{whose}）", guide_units=dict(i="张", p="页", t="段"),
+               guide_theirs="别人写的，没核过", guide_edited="文字你改过"),
     "en": dict(said="{who}words, {when}", page="{host}, read {when}", connector="{host}, from a connected tool, {when}", snippet="{host} search snippet, read {when} (not a check)",
                lookup="{source}, fetched {when}", expired="expired, look again", not_in_force="no longer in force",
                plan="stored in the plan", booking="stored in the bookings", checked=" ({checked})", user="your ", someone="",
@@ -60,13 +63,22 @@ WORDS = {
                shot_no_number="your screenshot of {date} (number not recorded), transcribed",
                shot_no_date="your screenshot (day not recorded), transcribed",
                shot_no_date_number="your screenshot, number {shot}, transcribed (day not recorded)",
-               received="received {date}"),
+               received="received {date}",
+               guide="your guide “{file}” of {date}, {unit} {n} ({whose})", guide_units=dict(i="image", p="page", t="part"),
+               guide_theirs="someone else's words, not checked", guide_edited="you edited the text"),
 }
 # Q20 (2026-11-23): a screenshot's transcript says which screenshot it is. The host names it in `native_ref` when it
 # sends the transcription: `screenshot:<YYYY-MM-DD>#<n>` (n counts the screenshots the user sent that day). A host that
 # knows only one of the two sends `screenshot:<date>` or `screenshot:#<n>`; the day it has not recorded stays unstated
 # rather than taken from the day the message arrived.
 SHOT_REF = re.compile(r"screenshot:(?:(\d{4}-\d{2}-\d{2}))?(?:#(\d+))?")
+# A page of a guide uploaded on the website (channel GUIDE): the page's own id, whether it is an image, a page or a part
+# of a text, its number in the file, which piece of a long page this is, and the file as the user named it.
+GUIDE_REF = re.compile(r"guide:([\w-]+):([ipt])(\d+)(?:\.(\d+))?:(.*)", re.S)
+
+
+def guide_ref(page: str, unit: str, n: int, file: str, piece: int = 0) -> str:
+    return f"guide:{page}:{unit}{n}{f'.{piece}' if piece else ''}:{file}"
 
 
 @cache
@@ -84,10 +96,14 @@ def scale(term: str) -> float:
     return 1.0
 
 
+# The accents that decomposing a letter sets free, as one pattern: asking about every character took most of the time.
+MARKS = re.compile(f"[{''.join(chr(code) for code in range(0x300, 0x1F000) if unicodedata.combining(chr(code)))}]+")
+
+
 def fold(text: str) -> str:
     """Lower case without accents (ö → o, ß → ss), the full-width forms made plain."""
     text = unicodedata.normalize("NFKC", str(text)).casefold().replace("ß", "ss")
-    return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
+    return MARKS.sub("", unicodedata.normalize("NFKD", text))
 
 
 def tokens(text: str) -> set[str]:
@@ -160,7 +176,12 @@ def name_forms() -> dict:
                 spaced.setdefault(folded, key)
             else:
                 latin.setdefault(folded, key)
-    return dict(cjk=cjk, latin=latin, spaced=list(spaced.items()), longest=max((len(form) for form in cjk), default=0))
+    spaced_begin: dict[str, list[tuple[str, str]]] = {}
+    for form, key in spaced.items():
+        spaced_begin.setdefault(form[:3], []).append((form, key))
+    # `begin` and `spaced_begin`: how the names start, so a long text is compared with the few that can be in it
+    return dict(cjk=cjk, latin=latin, spaced=list(spaced.items()), longest=max((len(form) for form in cjk), default=0),
+                begin={form[:2] for form in cjk}, spaced_begin=spaced_begin)
 
 
 def names_in(text: str) -> set[str]:
@@ -174,11 +195,14 @@ def names_in(text: str) -> set[str]:
         key = forms["latin"].get(word)
         if key:
             hits.add(f"§name:{key}")
-    for form, key in forms["spaced"]:
-        if form in folded:
-            hits.add(f"§name:{key}")
+    for start in {folded[at:at + 3] for at in range(len(folded) - 2)} & forms["spaced_begin"].keys():
+        for form, key in forms["spaced_begin"][start]:
+            if form in folded:
+                hits.add(f"§name:{key}")
     for run in CJK.findall(folded):
         for start in range(len(run)):
+            if run[start:start + 2] not in forms["begin"]:
+                continue
             for length in range(min(forms["longest"], len(run) - start), 1, -1):
                 key = forms["cjk"].get(run[start:start + length])
                 if key:
@@ -329,7 +353,8 @@ def said_time(store, owner: str, event_id: str | None) -> str | None:
     except Exception:
         return None
     ref = (event.get("receipt") or {}).get("native_ref") or ""
-    return ref.partition("@")[2] or (event.get("receipt") or {}).get("received_at")
+    named = "" if GUIDE_REF.match(ref) else ref.partition("@")[2]  # a guide's reference ends in a file name, which may hold an @
+    return named or (event.get("receipt") or {}).get("received_at")
 
 
 def corpus(store, owner: str, plan: dict | None, *, at: datetime, zone: str | None, language: str) -> list[dict]:
@@ -405,6 +430,14 @@ def corpus(store, owner: str, plan: dict | None, *, at: datetime, zone: str | No
                 synthetic=bool(record.get("synthetic")) or str(record.get("source", "")).startswith("demo:"))
     for event in store.all("events", owner):
         receipt, received = event.get("receipt") or {}, event.get("received") or {}
+        if received.get("channel") == GUIDE and (origin := GUIDE_REF.match(receipt.get("native_ref") or "")):
+            # found whether or not a record was taken from it: one line taken from a page is not what the page says
+            day = day_of(receipt.get("received_at"), zone)
+            if not (text := received.get("text")):
+                continue  # deleted by the traveler
+            add("guide", event["id"], text, guide_phrase(origin, day, edited=receipt.get("nature") == "user_verbatim", language=language),
+                f"{origin[5]} {text}", event=event["id"], day=day)
+            continue
         if event["id"] in taken or receipt.get("nature") not in ("user_verbatim", "screenshot_extraction", "voice_transcript", "paste"):
             continue
         text = received.get("text") or receipt.get("received_text") or ""
@@ -417,6 +450,13 @@ def corpus(store, owner: str, plan: dict | None, *, at: datetime, zone: str | No
         else:
             add("said", event["id"], text, w["said"].format(who=w["user"], when=when), text, event=event["id"], day=day_of(said, zone))
     return entries
+
+
+def guide_phrase(origin: re.Match, day: str | None, *, edited: bool, language: str = "zh") -> str:
+    """Which page of which guide, and whose words they are: they were written by a stranger, for the user to judge."""
+    w = WORDS["en" if language == "en" else "zh"]
+    return w["guide"].format(date=(day or "")[5:], file=origin[5], n=origin[3], unit=w["guide_units"][origin[2]],
+                             whose=w["guide_edited" if edited else "guide_theirs"])
 
 
 def shot_origin(native_ref: str | None) -> dict:
@@ -449,10 +489,21 @@ def query_terms(text: str, plan: dict | None, *, at: datetime, zone: str | None)
             | dates_in(text, at, zone))
 
 
+@lru_cache(maxsize=1024)
+def text_terms(text: str) -> frozenset[str]:
+    """The words of a text that depend on nothing but the text. Kept, because a trip without a repository is cut again for
+    every message, and 60 uploaded pages made that two thirds of a second. ``forget_texts`` empties it."""
+    return frozenset(tokens(text) | groups_in(text) | names_in(text))
+
+
+def forget_texts() -> None:
+    """Something was deleted; its words must not stay in memory."""
+    text_terms.cache_clear()
+
+
 def entry_terms(entry: dict, plan: dict | None, *, zone: str | None = None) -> set[str]:
     """What one entry is searched by: the same words over its `haystack`, its days, and its own place."""
-    terms = (tokens(entry["haystack"]) | groups_in(entry["haystack"]) | names_in(entry["haystack"])
-             | places_in(entry["haystack"], plan) | dates_in(entry["haystack"], None, zone)
+    terms = (places_in(entry["haystack"], plan) | dates_in(entry["haystack"], None, zone) | text_terms(entry["haystack"])
              | entry.get("days", set()))
     if entry["found"] == "place":
         terms.add(f"§place:{entry['id']}")

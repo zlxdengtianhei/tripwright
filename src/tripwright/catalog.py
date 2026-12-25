@@ -17,7 +17,7 @@ The budget is MAX_LINES rows and MAX_CHARS characters, counting the lines of `om
 600-entry reading of 2026-11-24 showed that listing the plan, places and what the user said first left no row for a
 web check): first the rows are cut shorter (LEVELS); then the plan and the bookings of today and the two days either
 side of it are listed first, all of them; then every other class (places, what the user said [fact, item, decision,
-message], checks, web checks, lookups) gets an equal share of what is left, taking inside the class the best match
+message], checks, web checks, lookups, pages of uploaded guides) gets an equal share of what is left, taking inside the class the best match
 to the message first, then the newest; then what is left of the room goes to the rest of the rows (including the
 plan and bookings of other days) by match, then newest. What does not fit is counted per kind and day in `omitted`
 (`list`: the argument that expands it, `n`: how many are not listed); over OMIT_GROUPS groups it is counted per kind.
@@ -27,13 +27,13 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-KIND_ORDER = ["place", "plan", "booking", "fact", "item", "decision", "check", "web", "lookup", "said"]
+KIND_ORDER = ["place", "plan", "booking", "fact", "item", "decision", "check", "web", "lookup", "said", "guide"]
 MAX_LINES, MAX_CHARS = 150, 9000
 WHOLE, CUT, MERGE = 90, 56, 24
 LEVELS = ((WHOLE, CUT), (40, 40), (32, 32), (24, 24))  # (whole up to, else cut to) at each level of shortening
 EXPIRED_HOURS = 48
 NEAR_DAYS = 2  # the days either side of today whose plan and bookings are listed first
-CLASSES = ("place", "said", "check", "web", "lookup")  # what shares the room left after the plan near today
+CLASSES = ("place", "said", "check", "web", "lookup", "guide")  # what shares the room left after the plan near today
 OMIT_GROUPS = 30  # the most lines `omitted` takes; the rows get what is left of the budget
 OMIT_CHARS = 1200
 EXPAND_LIMIT = 60  # rows `query(kind="saved", arguments={list})` returns

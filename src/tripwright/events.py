@@ -7,6 +7,14 @@ from tripwright.storage import Store, encode, identifier, now
 
 SourceNature = Literal["user_verbatim", "host_restatement", "screenshot_extraction", "agent_inference"]
 NATURES = {"user_verbatim", "host_restatement", "screenshot_extraction", "agent_inference"}
+# The channel of a guide the user handed over as a file. It is stored and searched like any message, but nobody said it
+# in the conversation: it answers no question, and a draft made before it arrived is still a draft of all that was said.
+GUIDE = "guide_upload"
+
+
+def spoken(event: dict) -> bool:
+    """Whether an event is a message of the conversation: not a change record, and not a page of an uploaded guide."""
+    return "received" in event and event["received"].get("channel") != GUIDE
 
 
 class Events:

@@ -40,9 +40,13 @@ class Frame:
 
     lang: str
     switch: dict[str, str] | None = None
-    user_name: str | None = None
+    user_name: str | None = None  # None: nobody is signed in; empty: an account without a name
     can_sign_in: bool = False
     apps: bool = True  # this server lets the reader connect an AI app
+
+    @property
+    def signed_in(self) -> bool:
+        return self.user_name is not None
 
     @property
     def say(self) -> Say:
@@ -82,16 +86,17 @@ def _current(yes: bool, value: str = "page") -> str:
 
 
 def _navigation(frame: Frame, current: str) -> str:
-    first = ("/", "nav.trips") if frame.user_name else ("/example", "nav.example")
-    opens = [first, ("/connect", "nav.connect")] if frame.apps and (frame.user_name or not frame.can_sign_in) else [first]
+    first = ("/", "nav.trips") if frame.signed_in else ("/example", "nav.example")
+    opens = [first, ("/connect", "nav.connect")] if frame.apps and (frame.signed_in or not frame.can_sign_in) else [first]
     links = "".join(f'<a href="{href}"{_current(href == current)}>{frame.say(key)}</a>' for href, key in opens)
     return f'<nav class="site-nav" aria-label="{frame.say("nav.label")}">{links}</nav>'
 
 
 def _account(frame: Frame, current: str) -> str:
-    if frame.user_name:
-        return (f'<a class="btn account" href="/account" aria-label="{frame.say("nav.account", name=frame.user_name)}"'
-                f'{_current(current == "/account")}><span>{escape(frame.user_name)}</span></a>')
+    if frame.signed_in:
+        label = f' aria-label="{frame.say("nav.account", name=frame.user_name)}"' if frame.user_name else ""
+        return (f'<a class="btn account" href="/account"{label}{_current(current == "/account")}>'
+                f'<span>{escape(frame.user_name) if frame.user_name else frame.say("nav.account.unnamed")}</span></a>')
     if frame.can_sign_in and current != "/auth/login":
         return f'<a class="btn" href="/auth/login">{frame.say("nav.sign_in")}</a>'
     return ""
@@ -117,3 +122,8 @@ def document(frame: Frame, title: str, body: str, *, current: str = "", door: bo
         f'<header class="top"><div class="bar wrap site-bar">{bar}</div></header>'
         f'<main id="main" class="{column}">{body}</main>{footer}{script}</body></html>'
     )
+
+
+def door(frame: Frame, title: str, body: str, *, kind: str = "", outside: bool = False, current: str = "") -> str:
+    """A page with one thing to do on it. ``outside`` puts it in front of the whole site."""
+    return document(frame, f"{title} · TripWright", f'<div class="door {kind}"><h1>{escape(title)}</h1>{body}</div>', door=outside, current=current)

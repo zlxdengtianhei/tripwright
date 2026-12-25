@@ -1113,7 +1113,7 @@ class Tripwright:
                                                from_user=from_user, language=language)
             if opening is not None and recalled["found"]:
                 # what the repository holds beyond the ledger (the ledger is in consider): places, plan, bookings, checks
-                shown = recall.lines(recalled, language, limit=2, kinds=("place", "plan", "booking", "web", "lookup", "said"))
+                shown = recall.lines(recalled, language, limit=2, kinds=("place", "plan", "booking", "web", "lookup", "said", "guide"))
                 opening = opening + shown
                 # what the opening lines carry is not listed twice
                 recalled = dict(recalled, found=[entry for entry in recalled["found"] if entry["id"] not in {line["id"] for line in shown}])

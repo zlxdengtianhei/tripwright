@@ -6,6 +6,7 @@ repository mode, the head the index was built from and the operations not yet in
 """
 from __future__ import annotations
 
+from tripwright.events import spoken
 from tripwright.ledger import Ledger
 from tripwright.storage import Store, now
 
@@ -13,8 +14,9 @@ UNSYNCED = ("received", "pending_sync")
 
 
 def received_events(store: Store, owner: str) -> list[dict]:
-    """Messages in the order they were received (change records share the events table and are skipped)."""
-    return [event for event in store.all("events", owner) if "received" in event]
+    """Messages in the order they were received (change records and pages of uploaded guides share the events table and
+    are skipped)."""
+    return [event for event in store.all("events", owner) if spoken(event)]
 
 
 def repo_head(store: Store, owner: str) -> dict | None:

@@ -14,7 +14,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, unquote, urlencode
 
 from starlette.concurrency import run_in_threadpool
@@ -41,6 +41,9 @@ from tripwright.platform.identity_providers import (
 )
 from tripwright.platform.locale import LANGUAGES, negotiate
 from tripwright.platform.usage import SIGN_IN, UsageLog
+
+if TYPE_CHECKING:
+    from tripwright.platform.email_login import EmailSignIn
 
 SESSION_COOKIE_NAME = "tw_session"
 BROWSER_COOKIE_NAME = "tw_signin"
@@ -211,9 +214,11 @@ class OAuthLoginService:
         clock: Callable[[], float] | None = None,
         revocation_store: Any | None = None,
         usage: UsageLog | None = None,
+        by_email: EmailSignIn | None = None,
     ) -> None:
         self.auth = auth
         self._usage = usage
+        self.by_email = by_email  # None: this server sends no emails, and no page offers a code by email
         self.origin = origin.rstrip("/")
         # The public address decides, not request headers: behind a tunnel the app itself only sees http.
         self.secure_cookies = self.origin.startswith("https://")
@@ -397,8 +402,9 @@ def not_invited() -> Response:
                         status_code=403, headers=private_headers())
 
 
-def _render_login_html(service: OAuthLoginService, request: Request, *, next_path: str, error: str = "") -> str:
-    """The sign-in page. ``error`` is an error code; the page has the sentence for it."""
+def sign_in_page(service: OAuthLoginService, request: Request, *, next_path: str, error: str = "",
+                 facts: dict[str, Any] | None = None, address: str = "") -> str:
+    """``error`` is an error code; the page has the sentence for it, which ``facts`` fill. ``address`` was typed before."""
     query = urlencode({"next": safe_next_path(next_path)})
     return pages.render_login(
         pages.Frame(negotiate(request), {lang: f"/auth/login?{query}&lang={lang}" for lang in LANGUAGES}, can_sign_in=True,
@@ -406,6 +412,9 @@ def _render_login_html(service: OAuthLoginService, request: Request, *, next_pat
         providers=service.outside_providers(),
         next_path=safe_next_path(next_path),
         error=error,
+        facts=facts,
+        by_email=service.by_email is not None,
+        address=address,
         test_accounts=LocalTestIdentityProvider.name in service.providers,
     )
 
@@ -414,7 +423,7 @@ def build_browser_auth_routes(
     service: OAuthLoginService, *, limited: Callable[..., Any], show: Callable[[str, int], Response]
 ) -> list[Route]:
     def show_login(request: Request, next_path: str, exc: AuthError | None = None) -> Response:
-        return show(_render_login_html(service, request, next_path=next_path, error=exc.code if exc else ""),
+        return show(sign_in_page(service, request, next_path=next_path, error=exc.code if exc else ""),
                     exc.status_code if exc else 200)
 
     def set_cookie(response: Response, name: str, value: str, max_age: int) -> None:
@@ -504,7 +513,8 @@ def build_browser_auth_routes(
                 "user": user.to_dict(),
                 "provider": claims.provider,
                 "scopes": list(claims.scopes),
-                "identities": [i.to_dict() for i in service.auth.list_identities(claims.user_id)],
+                # An app was allowed to use trips. How the person signs in, with their email address, is not part of that.
+                "identities": [] if claims.client_id else [i.to_dict() for i in service.auth.list_identities(claims.user_id)],
             },
             status_code=200,
             headers=private_headers(),

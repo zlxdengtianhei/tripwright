@@ -8,6 +8,7 @@ from typing import Any
 
 from tripwright.platform.change_model import HIDDEN, outgoing
 from tripwright.platform.pages.changes import WAIT_SCRIPT, Asked, ask_section
+from tripwright.platform.pages.email import either
 from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
@@ -172,7 +173,7 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, lead: str =
 
 def render_example(frame: Frame) -> str:
     say, detail = frame.say, example_trip(frame.lang)
-    start = f'<p class="start"><a class="btn primary" href="/auth/login">{say("home.start")}</a></p>' if frame.can_sign_in and not frame.user_name else ""
+    start = f'<p class="start"><a class="btn primary" href="/auth/login">{say("home.start")}</a></p>' if frame.can_sign_in and not frame.signed_in else ""
     body = _trip_view(frame, detail, before=f'<p class="notice">{say("example.note")}</p>', aside_after=start)
     return document(frame, f'{detail["title"]} · TripWright', body, current="/example")
 
@@ -241,7 +242,8 @@ def _in_language(title: Any, lang: str) -> str:
 
 
 def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted: str = "", error: str = "",
-                     values: dict[str, str] | None = None) -> str:
+                     values: dict[str, str] | None = None, other_sign_ins: list[str] = ()) -> str:
+    """``other_sign_ins`` names those that someone with a new, empty account may have used before; their trips are there."""
     say, kept = frame.say, {name: escape(value) for name, value in (values or {}).items()}
     rows = "".join(
         f'<li><a href="/trips/{escape(trip["trip_id"])}"><b>{escape(str(trip["title"]))}</b><span data-trip-version="V{int(trip.get("version") or 0)}">'
@@ -252,7 +254,8 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted:
         ])) + "</span></a></li>"
         for trip in trips
     )
-    listing = f'<ul class="triplist">{rows}</ul>' if rows else f'<p>{say("trips.empty")}</p>'
+    before = f'<p class="notice">{say("trips.empty.before", others=either(frame, other_sign_ins))}</p>' if other_sign_ins else ""
+    listing = f'<ul class="triplist">{rows}</ul>' if rows else f'<p>{say("trips.empty")}</p>{before}'
     form = (
         f'<section class="panel"><h2>{say("trips.new")}</h2>{form_error(frame, error)}'
         f'<form class="fields" method="post" action="/trips/new" data-create-trip-form="1">'

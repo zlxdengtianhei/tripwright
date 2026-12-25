@@ -1,6 +1,6 @@
 # Run a site where people sign in
 
-`python -m tripwright.platform.cloud_server` serves one website and one `/mcp` address for many people. Each person signs in with GitHub or Google and sees only their own trips. AI apps get access through a browser sign-in; nobody copies a key. For a personal service with one secret address, use [SETUP.md](SETUP.md) instead.
+`python -m tripwright.platform.cloud_server` serves one website and one `/mcp` address for many people. Each person signs in with GitHub, Google or a code sent to their email address, and sees only their own trips. AI apps get access through a browser sign-in; nobody copies a key. For a personal service with one secret address, use [SETUP.md](SETUP.md) instead.
 
 ## Settings
 
@@ -11,12 +11,17 @@
 | `TRIPWRIGHT_DATA_DIR` | A persistent directory. It holds the signing key, accounts, app connections and trips; losing it signs everyone out and loses their trips. |
 | `TRIPWRIGHT_GITHUB_CLIENT_ID`, `TRIPWRIGHT_GITHUB_CLIENT_SECRET` | From a GitHub OAuth App with callback `<origin>/auth/oauth/github/callback`. |
 | `TRIPWRIGHT_GOOGLE_CLIENT_ID`, `TRIPWRIGHT_GOOGLE_CLIENT_SECRET` | From a Google OAuth web client with redirect URI `<origin>/auth/oauth/google/callback`. |
+| `TRIPWRIGHT_SMTP_HOST`, `TRIPWRIGHT_SMTP_PORT`, `TRIPWRIGHT_SMTP_USERNAME`, `TRIPWRIGHT_SMTP_PASSWORD`, `TRIPWRIGHT_EMAIL_FROM` | Optional. The mail server that sends the sign-in codes, and the address they come from, for example `TripWright <code@mail.example.com>`. The port is `587` when not set. See [Sign in by email](#sign-in-by-email). |
+| `TRIPWRIGHT_EMAIL_ADDRESS_HOUR`, `TRIPWRIGHT_EMAIL_NETWORK_HOUR`, `TRIPWRIGHT_EMAIL_SITE_DAY` | Optional limits on those emails: `3` an hour to one address, `10` an hour asked for from one network, `40` in 24 hours for the whole site. |
 | `TRIPWRIGHT_CONTACT_EMAIL` | Optional. Where people can write to you; the privacy page shows it. Without it, that page points to this project's GitHub issues. |
-| `TRIPWRIGHT_AI_APP_ACCOUNTS` | Optional. The only accounts that may connect an AI app, separated by commas, each as `provider:id`: `github:1234567` (`gh api users/<name> --jq .id` prints the number). Without it, every signed-in account may. Set but empty, nobody may. The website is not affected. An account taken off the list loses the apps it connected at once, after a restart. |
+| `TRIPWRIGHT_AI_APP_ACCOUNTS` | Optional. The only accounts that may connect an AI app, separated by commas, each as `provider:id`: `github:1234567` (`gh api users/<name> --jq .id` prints the number), or `email:nora@example.com` as their account page shows it. Without it, every signed-in account may. Set but empty, nobody may. The website is not affected. An account taken off the list loses the apps it connected at once, after a restart. |
 | `TRIPWRIGHT_TG_BOT_TOKEN` | Optional. The token @BotFather gave for your bot; it opens the site inside Telegram. |
 | `TRIPWRIGHT_WECHAT_APP_ID`, `TRIPWRIGHT_WECHAT_APP_SECRET` | Optional. From your WeChat mini program or test account; people then sign in from the mini program. See [docs/WECHAT.md](../docs/WECHAT.md). |
 | `TRIPWRIGHT_ANTHROPIC_API_KEY` | Optional. An Anthropic API key; people can then change a trip on its page by writing one sentence. See [docs/WEBSITE_CHANGES.md](../docs/WEBSITE_CHANGES.md). |
-| `TRIPWRIGHT_MODEL_DAILY_USD`, `TRIPWRIGHT_MODEL_DAILY_ASKS` | Optional limits on that key: `2` US dollars a day for the whole site and `15` sentences a day for one person. Set a limit at Anthropic too. |
+| `TRIPWRIGHT_VERTEX_API_KEY`, `TRIPWRIGHT_GCP_PROJECT` | Optional. A Google Cloud API key for Vertex AI and the project it belongs to; people can then upload guides, which Gemini reads, and without an Anthropic key Gemini also changes trips from one sentence. See [docs/WEBSITE_GUIDES.md](../docs/WEBSITE_GUIDES.md) for the limits and the switch. The site then also plans whole trips; `TRIPWRIGHT_PLANNER=0` switches that off. See [docs/WEBSITE_PLANS.md](../docs/WEBSITE_PLANS.md). |
+| `TRIPWRIGHT_FREE_PLANS`, `TRIPWRIGHT_FREE_CHANGES`, `TRIPWRIGHT_FREE_PLANS_BROWSER`, `TRIPWRIGHT_FREE_PLANS_NETWORK` | Optional limits while the site plans trips: `1` plan and `5` changes from one sentence for an account, `2` plans from one browser in 30 days, `5` from one network in 24 hours. |
+| `TRIPWRIGHT_UNLIMITED_ACCOUNTS` | Optional. Accounts those limits do not apply to, written like `TRIPWRIGHT_AI_APP_ACCOUNTS`. Put your own here. |
+| `TRIPWRIGHT_MODEL_DAILY_USD`, `TRIPWRIGHT_MODEL_DAILY_ASKS` | Optional limits on both keys together: `2` US dollars a day for the whole site; and `15` sentences a day for one person. Set a limit at each vendor too. |
 
 The image built from `deploy/Dockerfile.cloud` contains the interactive trip view that `/app/` and the Telegram button open. Without the image, build `apps/web-shell` (`pnpm install && pnpm run build`) and set `TRIPWRIGHT_WEB_SHELL_DIST` to its `dist` directory; otherwise `/app/` answers 404 and nobody can sign in from Telegram.
 
@@ -30,6 +35,20 @@ Do not set `TRIPWRIGHT_SITE_PASSCODE` on this site. The passcode page stands in 
 
 - **Back up every night, encrypted, to another machine.** The site does not do this itself, and its privacy page (`/privacy`) tells people that it happens. [Nightly backup](#nightly-backup) below sets it up in four steps; the last one, restoring once, shows that it works.
 - **Read `/privacy` as your own statement.** It describes this software and the site at trip.guiming.net. Change what differs on yours in `src/tripwright/platform/pages/text.py`, such as how long backups are kept and how people reach you.
+
+## Sign in by email
+
+With a mail server set, the sign-in page has a field for an email address. The site sends a 6-digit code to it; the code works once, for 10 minutes, in the browser that asked, and ends after 5 wrong tries. An address that is new here gets a new account. Without `TRIPWRIGHT_SMTP_HOST` the field is not there.
+
+- **Port.** `465` and `2465` use TLS from the start, every other port STARTTLS. The site signs in to the mail server only over TLS. Many hosting companies block outgoing `25`, `465` and `587`; take `2465` or `2587` there if the mail service has them.
+- **Sender.** Its domain needs the SPF, DKIM and DMARC records that your mail service names, or the codes land in spam.
+- **Limits.** They are counted in `identities.sqlite`, so a restart does not reset them. Keep the daily one below the quota of your mail service.
+- **Bounces.** The site does not write to a domain that is not in the DNS, but it cannot see an email come back. Watch the bounce rate on the page of your mail service: many of them stop an account that has too many.
+- **Temporary addresses** are refused by the list in `src/tripwright/platform/disposable_domains.txt`. Its first lines say where it comes from.
+- **When emails fail** the log says `an email was not sent:` with the kind and the server's number, for example `SMTPAuthenticationError 535`. The other ways to sign in go on working.
+- **To turn it off**, take out `TRIPWRIGHT_SMTP_HOST` and restart; the other lines may stay. People who have no other way to sign in are then locked out until it is back.
+
+`/privacy` says that a service sends these emails for you, without its name. If you have to name it, add it to `privacy.account.note` in `src/tripwright/platform/pages/text.py`.
 
 ## Connect an AI app
 

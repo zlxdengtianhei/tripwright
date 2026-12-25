@@ -19,6 +19,7 @@ from starlette.routing import Route
 from tripwright.platform import pages
 from tripwright.platform.auth import AuthError, TokenClaims, UnifiedAuthService, User, refuse_app_token
 from tripwright.platform.identity_providers import VerifiedExternalAccount
+from tripwright.platform.locale import negotiate
 from tripwright.platform.oauth_login import OAuthLoginService, private_headers, safe_next_path
 from tripwright.platform.telegram import LINK_PATH, WEBHOOK_PATH, TelegramBot
 from tripwright.platform.wechat import WeChatMiniProgram
@@ -57,6 +58,12 @@ def build_mini_app_routes(
         if login is not None:
             return login.admit(account)
         return auth.authenticate_identity(account.provider, account.external_id, display_name=account.display_name)
+
+    def ways(user: User) -> list[str]:
+        return [identity.provider for identity in auth.list_identities(user.user_id)]
+
+    def called(user: User, view: pages.Frame) -> str:
+        return pages.account_name(view, auth.shown_name(user), ways(user))
 
     def with_token(user: User, provider: str) -> Response:
         token = auth.issue_access_token(user.user_id, provider=provider, scopes=auth.oauth_config.scopes_supported)
@@ -121,7 +128,7 @@ def build_mini_app_routes(
                 owner = auth.link_code_owner(code, asked_by=claims.user_id)
         except AuthError as exc:
             return _error(exc)
-        return JSONResponse({"account": owner.display_name, "waiting": agreed}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"account": called(owner, pages.Frame(negotiate(request))), "waiting": agreed}, headers={"Cache-Control": "no-store"})
 
     def signed_in(action: Callable[..., Any]) -> Callable[..., Any]:
         async def handler(request: Request) -> Response:
@@ -129,7 +136,7 @@ def build_mini_app_routes(
             if refused is not None:
                 return refused
             user = auth.get_user(claims.user_id)
-            view = frame(request, user_name=user.display_name, path=LINK_PATH)
+            view = frame(request, user_name=auth.shown_name(user), path=LINK_PATH)
             try:
                 refuse_app_token(claims)
                 return await action(request, claims, user, view)
@@ -140,9 +147,6 @@ def build_mini_app_routes(
 
     def to_page(**query: str) -> Response:
         return RedirectResponse(f"{LINK_PATH}?{urlencode(query)}", 303, headers=private_headers())
-
-    def ways(user: User) -> list[str]:
-        return [identity.provider for identity in auth.list_identities(user.user_id)]
 
     async def new_link(request: Request, claims: TokenClaims, user: User, view: pages.Frame) -> Response:
         fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
@@ -159,16 +163,16 @@ def build_mini_app_routes(
         if claimed is not None and claimed[1].user_id == user.user_id:
             if mine:  # both sides are one account now
                 return RedirectResponse("/", 303, headers=private_headers())
-            waiting = show(pages.render_link_sent(view, owner=owner.display_name))
+            waiting = show(pages.render_link_sent(view, owner=called(owner, view)))
         elif mine and claimed is not None:
-            return show(pages.render_link_confirm(view, code=record.code, provider=claimed[0], name=claimed[1].display_name))
+            return show(pages.render_link_confirm(view, code=record.code, provider=claimed[0], name=called(claimed[1], view)))
         elif mine:
             to = request.query_params.get("to", "")
             bot = await run_in_threadpool(telegram.username) if telegram is not None and to == "telegram" else None
             waiting = show(pages.render_link_code(view, code=record.code, to=to, bot=bot))
         else:
             owner = auth.link_code_owner(code, asked_by=user.user_id)
-            return show(pages.render_link_offer(view, code=record.code, owner=owner.display_name, ways=ways(owner)))
+            return show(pages.render_link_offer(view, code=record.code, owner=called(owner, view), ways=ways(owner)))
         waiting.headers["Refresh"] = _WAIT_S
         return waiting
 

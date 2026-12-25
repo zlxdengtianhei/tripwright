@@ -6,6 +6,7 @@ import pytest
 
 from tripwright.platform.model_router import (
     BYOK_GUIDANCE,
+    AnswerLost,
     CLAUDE_HAIKU_MODEL,
     CLAUDE_SONNET_MODEL,
     DEFAULT_MODEL_PRICING,
@@ -18,6 +19,7 @@ from tripwright.platform.model_router import (
     ModelResponse,
     ModelRouter,
     ProviderError,
+    ProviderUnavailable,
     RedisSpendBackend,
     SpendLedger,
     SqliteSpendBackend,
@@ -257,7 +259,7 @@ def test_claude_credit_exhaustion_400_402_fallback_and_cache_token_billing_and_v
         VertexAIProvider,
     )
 
-    assert DEFAULT_MODEL_PRICING[VERTEX_FAST_MODEL] == (0.10, 0.40)
+    assert DEFAULT_MODEL_PRICING[VERTEX_FAST_MODEL] == (0.25, 1.50)
 
     def vok(_req):
         return httpx.Response(
@@ -450,11 +452,128 @@ def test_what_a_deleted_account_used_is_forgotten_and_its_last_answer_is_not_wri
     with ledger.one_ask("usr_ab"):
         ledger.check_and_reserve("usr_ab", 0.5)
     with pytest.raises(ConnectionError), ledger.one_ask("usr_a"):
-        ledger.check_and_reserve("usr_a", 0.5)
+        receipt = ledger.check_and_reserve("usr_a", 0.5)
         ledger.erase("usr_a")
-        ledger.settle("usr_a", 0.5, 0.2)
+        ledger.settle(receipt, 0.2)
         raise ConnectionError
     day = ledger.keys("usr_a")[0].rsplit(":", 1)[1]
     assert [backend.get(f"user:usr_a:{what}:{day}") for what in ("cost", "asks")] == [0, 0]
     assert [backend.get(f"user:usr_ab:{what}:{day}") for what in ("cost", "asks")] == [0.5, 1]
     assert backend.get(f"site:cost:{day}") == pytest.approx(0.7)
+
+
+def test_gemini_gets_the_same_conversation_as_claude_and_its_tool_call_comes_back_with_its_signature():
+    """One lookup and the answer after it, with a picture: the caller writes it once, for either vendor."""
+    import json
+
+    import httpx
+    from tripwright.platform.model_router import VertexAIProvider
+
+    sent = []
+    answers = [
+        {"candidates": [{"finishReason": "STOP", "content": {"parts": [
+            {"text": "The picture names a café.", "thought": True},
+            {"functionCall": {"name": "saved", "args": {"text": "Sperl"}}, "thoughtSignature": "sig-1"}]}}],
+         "usageMetadata": {"promptTokenCount": 1000, "cachedContentTokenCount": 400, "candidatesTokenCount": 20, "thoughtsTokenCount": 80}},
+        {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"days": 1}'}]}}], "usageMetadata": {"promptTokenCount": 10}},
+        {"candidates": [{"finishReason": "SAFETY"}], "usageMetadata": {"promptTokenCount": 10}},
+    ]
+
+    def google(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=answers[len(sent) - 1])
+
+    router = ModelRouter({"gcp_vertex": VertexAIProvider(api_key="g-test", client=httpx.AsyncClient(transport=httpx.MockTransport(google)))},
+                         ledger=SpendLedger(MemorySpendBackend(), site_daily_limit_usd=2.0, user_rate_per_minute=100))
+    schema = {"type": "object", "properties": {"days": {"type": "integer"}}, "required": ["days"]}
+    shape = {"system_prefix": "sys", "effort": "low", "output_schema": schema,
+             "tools": [{"name": "saved", "description": "look up", "input_schema": {"type": "object"}}]}
+    asked = [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/webp", "data": "QUJD" * 100_000}},
+                                          {"type": "text", "text": "Plan one day"}]}]
+
+    first = run(router.complete("multimodal", asked, **shape))
+    call = first.content[0]
+    assert (first.stop_reason, first.text, call["name"], call["input"]) == ("tool_use", "", "saved", {"text": "Sperl"})
+    assert (first.input_tokens, first.cache_read_input_tokens, first.output_tokens) == (600, 400, 100)  # thinking is paid for too
+    assert sent[0]["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "image/webp"
+    assert sent[0]["generationConfig"]["responseJsonSchema"] == schema
+    assert sent[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+    assert sent[0]["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"] == {"type": "object"}
+
+    asked += [{"role": "assistant", "content": first.content},
+              {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": "closed on Sunday"}]}]
+    second = run(router.complete("multimodal", asked, **shape))
+    assert (second.stop_reason, second.text) == ("end_turn", '{"days": 1}')
+    model, result = sent[1]["contents"][1:]
+    assert model == {"role": "model", "parts": [{"functionCall": {"name": "saved", "args": {"text": "Sperl"}}, "thoughtSignature": "sig-1"}]}
+    assert result == {"role": "user", "parts": [{"functionResponse": {"name": "saved", "response": {"result": "closed on Sunday"}}}]}
+
+    assert run(router.complete("multimodal", asked, **shape)).stop_reason == "refusal"
+
+
+def test_a_request_that_broke_after_sending_may_be_charged_but_an_unsent_one_is_not():
+    import httpx
+    from tripwright.platform.model_router import _post
+
+    request = httpx.Request("POST", "https://example.org")
+
+    class Broken:
+        def __init__(self, error):
+            self.error = error
+        async def post(self, *args, **kwargs):
+            raise self.error
+
+    with pytest.raises(AnswerLost):
+        run(_post("claude_platform", Broken(httpx.DecodingError("bad gzip", request=request)), "https://example.org", {}, {}, 1.0, []))
+    with pytest.raises(AnswerLost):
+        run(_post("claude_platform", Broken(httpx.TooManyRedirects("too many", request=request)), "https://example.org", {}, {}, 1.0, []))
+    with pytest.raises(ProviderUnavailable):
+        run(_post("claude_platform", Broken(httpx.ConnectError("offline", request=request)), "https://example.org", {}, {}, 1.0, []))
+
+
+def test_a_lost_answer_after_an_error_answer_keeps_its_reservation():
+    claude = FakeProvider("claude_platform", "anthropic",
+                          error=ProviderError("claude_platform", "server error", status_code=500, retryable=True))
+    vertex = FakeProvider("gcp_vertex", "vertex", error=AnswerLost("gcp_vertex", "lost"))
+    router = router_with(claude, vertex)
+    with pytest.raises(AnswerLost):
+        run(router.complete("fast", messages(), system_prefix="stable prefix", input_tokens=100))
+    receipt, = router.ledger.backend.receipts()
+    assert receipt["status"] == "reserved" and receipt["amount"] > 0
+    assert router.ledger.run_total("") == pytest.approx(receipt["amount"])
+
+
+def test_receipts_reserve_settle_refund_and_expire_in_the_ledger(tmp_path):
+    backend = SqliteSpendBackend(tmp_path / "spend.sqlite")
+    ledger = SpendLedger(backend, site_daily_limit_usd=2.0, account_daily_limit_usd=1.0, user_rate_per_minute=100)
+    first = ledger.check_and_reserve("u1", 0.2, run="r1", run_limit_usd=0.4)
+    assert ledger.run_questions("r1") == 1 and ledger.run_total("r1") == pytest.approx(0.2)
+    ledger.settle(first, 0.1)
+    assert ledger.run_total("r1") == pytest.approx(0.1)
+    second = ledger.check_and_reserve("u1", 0.2, run="r1", run_limit_usd=0.4)
+    ledger.refund(second)
+    assert ledger.run_questions("r1") == 1
+    with pytest.raises(BudgetExceededError) as caught:
+        ledger.check_and_reserve("u1", 0.35, run="r1", run_limit_usd=0.4)
+    assert caught.value.kind == "run_cost"
+    with pytest.raises(TypeError):
+        ledger.settle(first, 0.1, 0.2)
+    with pytest.raises(TypeError):
+        ledger.refund(first, now=None)
+    with backend._lock:
+        backend._conn.execute("UPDATE receipts SET at = at - ?", (3 * 86400,))
+    ledger.expire()
+    assert backend.receipts() == []
+    backend.close()
+
+
+def test_a_deleted_account_leaves_no_account_id_in_a_later_receipt(tmp_path):
+    backend = SqliteSpendBackend(tmp_path / "spend.sqlite")
+    ledger = SpendLedger(backend, site_daily_limit_usd=2.0, account_daily_limit_usd=1.0, user_rate_per_minute=100)
+    ledger.erase("usr_gone")
+    receipt = ledger.check_and_reserve("usr_gone", 0.2, run="r1")
+    ledger.settle(receipt, 0.1)
+    assert backend.get(ledger.keys("usr_gone")[1]) == pytest.approx(0.1)
+    backend.close()
+    data = b"".join(path.read_bytes() for path in tmp_path.glob("spend.sqlite*"))
+    assert b"usr_gone" not in data

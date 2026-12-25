@@ -27,6 +27,7 @@ PHONE = (
     re.compile(r"(?<![\w.,:/-])0[0-9]{1,4}(?:[ /-][0-9]{2,}){1,4}(?![0-9:.,])"),
     re.compile(r"(?<![0-9])1[3-9][0-9](?:[ -]?[0-9]{4}){2}(?![0-9])"),
 )
+WEB_ADDRESS = re.compile(r"(?i)(?:https?://|www\.)[^\s，。]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s]*)?\b")
 POLICY_WORD = "private policy word"
 
 # What a public page may never carry, whatever the plan says (the user, 2026-12-12: privacy is not the main burden; the
@@ -143,6 +144,7 @@ def identity_numbers(text: str) -> list[str]:
 # category → whether a line carries it; the categories a scan looks for are a policy's `blocks`
 DETECTORS = {
     "email": lambda line: bool(EMAIL.search(line)),
+    "web address": lambda line: bool(WEB_ADDRESS.search(line)),
     "order-like identifier": lambda line: any(pattern.search(line) for pattern in ORDER),
     "credential": lambda line: any(pattern.search(line) for pattern in CREDENTIAL),
     "secret in loose words": lambda line: any(pattern.search(line) for pattern in LOOSE)

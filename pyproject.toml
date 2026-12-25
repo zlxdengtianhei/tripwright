@@ -32,9 +32,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2", "jsonschema>=4.26"]
-# The hosted site only; a personal install does not need them.
-cloud = ["psycopg[binary,pool]>=3.2", "redis>=6"]
+dev = ["pytest>=9.2", "jsonschema>=4.26", "tripwright[cloud]"]
+# The hosted site only; a personal install does not need them. Pillow, pi-heif (iPhone photos, decoding only) and pypdfium2 read
+# uploaded guides; all three have permissive licenses.
+cloud = [
+    "pi-heif>=1.4",
+    "pillow>=12.1",
+    "psycopg[binary,pool]>=3.2",
+    "pypdfium2>=5.16",
+    "redis>=6",
+]
 
 [project.urls]
 Homepage = "https://trip.guiming.net"

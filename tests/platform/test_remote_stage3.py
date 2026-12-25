@@ -1,13 +1,12 @@
 """Offline contracts for the isolated Cloud instance and personal HTTP coexistence."""
 import base64
 import hashlib
-import logging
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 from starlette.applications import Starlette
@@ -18,9 +17,6 @@ from starlette.testclient import TestClient
 from tripwright.genui.expr import eval_ast
 from tripwright.platform.cloud_server import build_staging_app_from_env, read_secret_env
 from tripwright.platform.hosting import create_cloud_app
-from tripwright.platform.magic_delivery import (
-    SmtpMagicDelivery, StagingInboxDelivery, WebhookMagicDelivery, hash_recipient, mask_email,
-)
 from tripwright.platform.model_router import ModelResponse, ModelRouter
 from tripwright.platform.staging_seed import OWNER, TRIP_ID, seed_staging
 from tripwright.platform.valkey_limiter import InMemoryRateLimiter, ValkeyRateLimiter, create_rate_limiter
@@ -36,7 +32,6 @@ def isolated(tmp_path, monkeypatch):
             monkeypatch.delenv(f"TRIPWRIGHT_{name}{suffix}", raising=False)
     monkeypatch.setenv("TRIPWRIGHT_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("TRIPWRIGHT_STAGING_SEED", "1")
-    monkeypatch.setenv("TRIPWRIGHT_EXPOSE_TOKEN_IN_STAGING", "1")
     monkeypatch.setenv("TRIPWRIGHT_PUBLIC_ORIGIN", "https://winter.example")
     return tmp_path
 
@@ -93,61 +88,6 @@ def test_child_lifecycle_and_state(tmp_path):
         assert c.get("/").json() == "open"
         assert events == ["start"]
     assert events == ["start", "stop"]
-
-
-def test_inbox_is_bounded_and_production_response_is_blind(caplog):
-    caplog.set_level(logging.INFO)
-    inbox = StagingInboxDelivery()
-    address = "fiction@example.test"
-    assert mask_email(address) == "f***@example.test"
-    assert hash_recipient(address.upper()) == hashlib.sha256(address.encode()).hexdigest()[:8]
-    inbox.deliver(address, "https://winter.example/", "fiction", expires_in_seconds=60)
-    for i in range(50):
-        inbox.deliver("new@example.test", "https://winter.example/", str(i), expires_in_seconds=30)
-    assert inbox.pop_latest_for(address) is None
-    assert inbox.pop_latest_for("new@example.test")["token"] == "49"
-    with TestClient(create_cloud_app(magic_delivery=inbox)) as c:
-        response = c.post("/api/v1/auth/magic/start", json={"email": address})
-        assert response.json() == dict(ok=True, channel="staging_inbox", delivered=True, expires_in_seconds=600)
-        assert inbox.pop_latest_for(address)["token"].startswith("twm_")
-        assert "twm_" not in caplog.text and address not in caplog.text
-
-
-@pytest.mark.parametrize("host", ["127.0.0.1", "10.1.1.1", "100.64.1.1", "169.254.1.1", "[::1]", "[::ffff:127.0.0.1]"])
-def test_webhook_blocks_private_ips(host):
-    webhook = WebhookMagicDelivery(f"https://{host}/hook")
-    with patch("httpx.Client.post") as post, pytest.raises(ValueError):
-        webhook.deliver("guest@example.test", "https://winter.example/", "demo", expires_in_seconds=20)
-    post.assert_not_called()
-
-
-def test_webhook_pins_address_and_rejects_mixed_dns():
-    webhook = WebhookMagicDelivery("https://mail.example/hook")
-    records = [(None, None, None, None, ("8.8.8.8", 443))]
-    with patch("socket.getaddrinfo", return_value=records), patch("httpx.Client.post") as post:
-        webhook.deliver("guest@example.test", "https://winter.example/", "demo", expires_in_seconds=20)
-        assert post.call_args.args[0].host == "8.8.8.8"
-        assert post.call_args.kwargs["headers"]["Host"] == "mail.example"
-        records.append((None, None, None, None, ("127.0.0.1", 443)))
-        with pytest.raises(ValueError):
-            webhook.deliver("guest@example.test", "https://winter.example/", "demo", expires_in_seconds=20)
-        assert post.call_count == 1
-
-
-def test_smtp_requires_private_file(tmp_path):
-    path = tmp_path / "fixture"
-    path.write_text("demo\n")
-    path.chmod(0o644)
-    with pytest.raises(ValueError):
-        SmtpMagicDelivery("mail.example", 587, "guest", path, "demo@example.test")
-    path.chmod(0o600)
-    with patch("smtplib.SMTP") as smtp:
-        delivery = SmtpMagicDelivery("mail.example", 587, "guest", path, "demo@example.test")
-        delivery.deliver("guest@example.test", "https://winter.example/", "demo", expires_in_seconds=20)
-        session = smtp.return_value.__enter__.return_value
-        session.starttls.assert_called_once()
-        session.login.assert_called_once_with("guest", "demo")
-        session.send_message.assert_called_once()
 
 
 def test_atomic_local_quota_and_spend(monkeypatch):
@@ -287,16 +227,8 @@ def test_live_requires_authority_and_budget():
         assert provider.calls == 1
 
 
-def test_magic_and_copy_bridge(client, caplog):
-    caplog.set_level(logging.INFO)
-    email = "jonas@example.test"
-    start = client.post("/api/v1/auth/magic/start", json={"email": email}).json()
-    hint = start["staging_delivery_hint"]
-    assert hint["magic_url"].startswith("https://winter.example/app/#")
-    verify = "/api/v1/auth/magic/verify"
-    headers = _bearer(client.post(verify, json=hint).json()["access_token"])
-    assert client.post(verify, json=hint).status_code == 401
-    assert email not in caplog.text and "twm_" not in caplog.text
+def test_copy_bridge(client):
+    headers = _bearer(_token(client.app))
     base = "/api/v1/copy-bridge/" + TRIP_ID
     assert client.post(base + "/export", headers=headers).status_code == 200
     reply = client.post(base + "/import", json={"raw_text": "核对雪场开放时间。"}, headers=headers)
@@ -322,35 +254,18 @@ def test_admin_health_and_idempotent_seed(client, isolated):
     health = client.get("/admin/health", headers=_bearer(token))
     assert health.status_code == 200 and token not in health.text and str(isolated) not in health.text
     payload = health.json()
-    assert payload["database"]["backend"] == "sqlite" and len(payload["database"]["table_rows"]) == 23
+    assert payload["database"]["backend"] == "sqlite" and len(payload["database"]["table_rows"]) == 24
     assert payload["rate_limiter"]["backend"] == "memory"
     assert payload["metrics"]["hosted_pages_active"] == 4 and payload["metrics"]["pending_bridge_imports"] == 1
 
 
 def test_forbidden_values_never_appear_in_preview_errors(client):
     endpoint = "/api/v1/canvases/compile"
-    for sentinel in ("twm_fictional_proof", "rediss://user:fake@winter.example",
-                     "postgresql://user:fake@winter.example"):
+    for sentinel in ("rediss://user:fake@winter.example", "postgresql://user:fake@winter.example"):
         doc = {"slug": "bad", "title": sentinel, "blocks": [{"type": "markdown_note", "body": "sample"}]}
         result = client.post(endpoint, json={"format": "pagedoc", "doc": doc})
         assert result.status_code == 422 and sentinel not in result.text
     assert client.post(endpoint, json={"doc": "x" * 65536}).status_code == 413
-
-
-def test_staging_exposure_requires_inbox_and_explicit_flag():
-    delivery = Mock()
-    delivery.deliver.return_value = {"delivered": True, "channel": "webhook", "token": "fictional-proof"}
-    with TestClient(create_cloud_app(magic_delivery=delivery, expose_token_in_staging=True)) as c:
-        path = "/api/v1/auth/magic/start"
-        data = {"email": "visitor@example.test"}
-        response = c.post(path, json=data)
-        assert response.status_code == 200 and "fictional-proof" not in response.text
-        assert "staging_delivery_hint" not in response.json()
-        delivery.deliver.side_effect = RuntimeError("fictional-failure")
-        response = c.post(path, json=data)
-        assert response.status_code == 502 and "fictional-failure" not in response.text
-        token = delivery.deliver.call_args.args[2]
-        assert c.post("/api/v1/auth/magic/verify", json={"token": token}).status_code == 401
 
 
 def test_file_precedence_and_spa(isolated, monkeypatch):
@@ -382,8 +297,8 @@ def test_http_merge_enforces_anonymous_proof_in_cloud_server(isolated, monkeypat
         guest = auth.create_anonymous_session(display_name="Guest Rider")
         anon_id = guest["user"]["user_id"]
         anon_proof = guest["anon_session_token"]
-        owner = auth.authenticate_identity("web_magic", "owner@example.test", display_name="Owner")
-        write_tok = auth.issue_access_token(owner.user_id, provider="web_magic", scopes=("trip:read", "trip:write"))
+        owner = auth.authenticate_identity("github", "1001", display_name="Owner")
+        write_tok = auth.issue_access_token(owner.user_id, provider="github", scopes=("trip:read", "trip:write"))
         # Missing or forged proof must be rejected with 403
         assert c.post("/api/v1/auth/merge", headers=_bearer(write_tok), json={"anon_user_id": anon_id}).status_code == 403
         assert c.post(

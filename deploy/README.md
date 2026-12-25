@@ -51,7 +51,7 @@ The image starts as root so its entrypoint can give a named or platform volume t
 
 ## A site where people sign in
 
-The settings above run a personal service opened by one secret address. To run a site where each visitor signs in with GitHub or Google and connects AI apps through OAuth, see [ACCOUNTS.md](ACCOUNTS.md).
+The settings above run a personal service opened by one secret address. To run a site where each visitor signs in with GitHub, Google or a code by email and connects AI apps through OAuth, see [ACCOUNTS.md](ACCOUNTS.md).
 
 ## Who can connect
 

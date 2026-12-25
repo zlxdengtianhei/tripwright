@@ -13,7 +13,7 @@ All three calls are `POST /api/v1/trips/{trip_id}/changes` with a JSON object. T
 
 `trip` is the object `GET /api/v1/trips/{trip_id}` returns. `undo` says whether the current version is a change accepted here and nothing came after it.
 
-**Before the first sentence, tell the traveler where it goes:** the sentence and the trip, notes included, are sent to Anthropic's model. The site leaves out text that resembles a password, a door code, or a booking, card or ID number, but it does not catch everything. The website says this above the button (`ask.sends`).
+**Before the first sentence, tell the traveler where it goes:** the sentence and the trip, notes included, are sent to the model of Anthropic or Google, whichever the site has a key for. The site leaves out text that resembles a password, a door code, or a booking, card or ID number, but it does not catch everything. The website says this above the button (`ask.sends`).
 
 ## The draft
 
@@ -53,9 +53,19 @@ The body is `{"error": code, "detail": message}`; `detail` can be shown as it is
 | 422 | `refused`, `too_long`, `unreadable` | against what is settled; too long for the model; characters that cannot be stored |
 | 422 | `privacy_blocked` | looks like a password, a card or an ID number, which a trip does not take |
 | 422 | `kept_from_model` | looks like a password, a door code, or a booking, card or ID number: it is not sent to the model |
+| 409 | `no_changes_left` | the free changes of this account are used, on a site that also [plans trips](WEBSITE_PLANS.md); it is said before the model is asked |
 | 429 | `budget_spent`, `ask_limit`, `too_fast` | the site's money for the day, this person's sentences for the day, or too many in a minute |
 | 503 | `model_unavailable` | no usable answer, or a site without a model key |
 
 ## Running it
 
-The site offers this when `TRIPWRIGHT_ANTHROPIC_API_KEY` (or `…_FILE`) is set. `TRIPWRIGHT_MODEL_DAILY_USD` (2) limits what the site spends in a UTC day and `TRIPWRIGHT_MODEL_DAILY_ASKS` (15) how many sentences one person gets an answer to. Both counts are kept in `spend.sqlite` in the data folder, so a restart does not reset them.
+The site offers this when it has a key for a model:
+
+| Set | Model | On the 21 test sentences, December 2026 |
+| --- | --- | --- |
+| `TRIPWRIGHT_ANTHROPIC_API_KEY` (or `…_FILE`) | Claude Haiku 5.5, medium effort | the first 20, twice: all right; about $0.0008 a sentence |
+| `TRIPWRIGHT_VERTEX_API_KEY` (or `…_FILE`) and `TRIPWRIGHT_GCP_PROJECT` | Gemini 3.8 Flash, low effort | 20 of 21, twice; the miss moved one stop more than asked; about $0.01 a sentence |
+
+With both keys the sentences go to Anthropic, and Google only reads [uploaded guides](WEBSITE_GUIDES.md). The pages name the company that reads them. An answer that does not come within 40 seconds is asked for once more.
+
+`TRIPWRIGHT_MODEL_DAILY_USD` (2) limits what the site spends in a UTC day and `TRIPWRIGHT_MODEL_DAILY_ASKS` (15) how many sentences one person gets an answer to. Both counts are kept in `spend.sqlite` in the data folder, so a restart does not reset them.

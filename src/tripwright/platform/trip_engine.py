@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from tripwright import trips
+from tripwright import recall, trips
+from tripwright.events import GUIDE, spoken
 from tripwright.platform.trip_index import FIRST_TRIP, TRIP_ID, CloudTripIndex, TripRecord
 from tripwright.ports.storage import StoragePort
 from tripwright.query import QueryRouter
@@ -103,6 +104,37 @@ class TravelerTrips(Tripwright):
                 "drafts": [plan(row) for row in self.store.all("drafts", ledger)],
                 "canvases": [page(row) for row in self.store.all("canvases", ledger)],
             })
+
+    # --- pages of uploaded guides -------------------------------------------------------
+
+    def keep_guide_page(self, owner: str, page: str, texts: dict[str, str], *, edited: bool = False) -> None:
+        """Store what one page says where every message is stored, so ``query(kind="saved")`` finds it in any app. ``texts``
+        maps the reference of each piece (``recall.guide_ref``) to its words. What was stored of this page before goes.
+
+        Not through ``turn``: that also prepares an answer, which nobody reads here. It took a tenth of a second a page,
+        with the store locked, and left a context behind that every later message had to read."""
+        nature = "user_verbatim" if edited else "screenshot_extraction"
+        with self.store.transaction():
+            self.forget_guide_pages(owner, {page})
+            for ref, text in texts.items():
+                self.events.receive(owner, text, nature=nature, channel=GUIDE, native_ref=ref)
+
+    def forget_guide_pages(self, owner: str, pages: set[str]) -> None:
+        """Take the words of these pages out of the trip. A record an app took from one of them stays, as its own words; the
+        message it names then stays too, without its text."""
+        with self.store.transaction():
+            cited = {(record.get("source") or {}).get("event") for table in ("items", "facts", "decisions", "pending_checks", "undecided")
+                     for record in self.store.all(table, owner)}
+            before, kept = self.store.all("events", owner), []
+            for event in before:
+                ref = recall.GUIDE_REF.match((event.get("received") or {}).get("native_ref") or "")
+                if ref is None or ref[1] not in pages or spoken(event):
+                    kept.append(event)
+                elif event["id"] in cited:
+                    kept.append({**event, "received": {**event["received"], "text": ""}, "receipt": {**event["receipt"], "received_text": ""}})
+            if kept != before:
+                self.store.replace(owner, {"events": kept})
+                recall.forget_texts()
 
     # --- tools --------------------------------------------------------------------------
 

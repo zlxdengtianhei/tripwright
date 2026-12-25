@@ -248,7 +248,7 @@ class Index:
                 return f"{base}/{layout.evidence_path(looked_up)}"
             except (TypeError, ValueError):
                 return ""
-        if found == "said":
+        if found in ("said", "guide"):
             return (raw if raw is not None else layout.raw_paths(files)).get(record_id.rsplit("-", 1)[-1], "")
         return ""
 
@@ -342,7 +342,7 @@ class Index:
             # no file, or the record's line in it is not known yet (`line: 0`: written but not committed): a line of
             # that file would be a guess at another record's text, so this row carries no snippet until it is known
             return "", 0
-        if entry["found"] == "said":
+        if entry["found"] in ("said", "guide"):
             head_end = text.find("\n---\n", 4)
             if text.startswith("---\n") and head_end >= 0:
                 return text[head_end + 5:].rstrip("\n"), text[:head_end + 5].count("\n") + 1

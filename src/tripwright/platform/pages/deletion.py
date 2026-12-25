@@ -32,8 +32,10 @@ def render_delete_trip(frame: Frame, detail: dict[str, Any], *, which: str, chan
     ))
 
 
-def render_delete_account(frame: Frame, *, account: str, trips: list[str], ways: list[str], apps: list[str], problem: str = "") -> str:
-    """``trips``, ``ways`` (to sign in) and ``apps`` are names. ``problem`` is "words" or "changed"."""
+def render_delete_account(frame: Frame, *, account: str, trips: list[str], ways: list[str], apps: list[str], problem: str = "",
+                          counted: bool = False) -> str:
+    """``trips``, ``ways`` (to sign in) and ``apps`` are names. ``problem`` is "words" or "changed". ``counted``: something is
+    kept of what the account used for free."""
     say, lang = frame.say, 0 if frame.lang == "zh" else 1
 
     def line(key: str, names: list[str]) -> str:
@@ -45,7 +47,7 @@ def render_delete_account(frame: Frame, *, account: str, trips: list[str], ways:
     return _page(frame, say("delete.account.title"), (
         f'{alert}<p>{say("delete.account.what")}</p>'
         f'<ul>{line("delete.account.trips", trips)}{line("delete.account.ways", known)}{line("delete.account.apps", apps)}</ul>'
-        f'<p><b>{say("delete.forever")}</b> {say("delete.account.again")}</p><p class="muted small">{say("delete.account.kept")}</p>'
+        f'<p><b>{say("delete.forever")}</b> {say("delete.account.again")}</p><p class="muted small">{say("delete.account.kept")}{say("delete.account.counted") if counted else ""}</p>'
         f'<form class="fields" method="post" action="/account/delete"><input type="hidden" name="account" value="{escape(account)}">'
         f'<label>{say("delete.account.type", words=words)}<input name="words" autocomplete="off" autocapitalize="off" required></label>'
         f'<div class="choices"><a class="btn primary" href="/account">{say("delete.account.no")}</a>'

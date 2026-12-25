@@ -180,6 +180,7 @@ def test_a_change_to_a_word_table_rebuilds_the_index(tmp_path, monkeypatch):
         monkeypatch.setattr(recall, "table", lambda: table)
         recall.name_forms.cache_clear()
         recall.cjk_table_forms.cache_clear()
+        recall.forget_texts()
         scan = recall.search(store, OWNER, plan, "船运", at=at, zone=zone, language="zh", limit=8)
         fast = recall.search(store, OWNER, plan, "船运", at=at, zone=zone, language="zh", limit=8, repository=repo)
         assert scan["found"], "the scan cuts the entry with the new table"

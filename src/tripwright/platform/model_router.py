@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import math
 import os
 import socket
 import sqlite3
 import threading
+import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -31,22 +33,22 @@ haiku_max_input_tokens = HAIKU_MAX_INPUT_TOKENS
 CLAUDE_HAIKU_MODEL = "claude-haiku-5-5"
 CLAUDE_SONNET_MODEL = "claude-sonnet-5-6"
 CLAUDE_OPUS_MODEL = "claude-opus-5-6"
-# gemini-3.8-flash is intentionally not used: its price doubles on 2027-01-01.
 VERTEX_FAST_MODEL = "gemini-3.1-flash-lite"
-VERTEX_REASONING_MODEL = "gemini-4-hydrogen"
+VERTEX_REASONING_MODEL = "gemini-3.8-flash"  # gemini-4-hydrogen costs the same, but answered 2 of 15 calls in December 2026
 VERTEX_MULTIMODAL_MODEL = "gemini-3.1-flash-lite"
 DEFAULT_SITE_DAILY_LIMIT_USD = 2.00
 BYOK_GUIDANCE = "请改用免费 `/mcp` 通道或自带 BYOK Key"
 
 # USD per million input and output tokens. Claude prices are the list prices of December 2026
 # (platform.claude.com/docs/en/about-claude/pricing); Haiku's hold for prompts up to 100,000 tokens, which
-# HAIKU_MAX_INPUT_TOKENS keeps to. The others are conservative placeholders. Deployments can replace them.
+# HAIKU_MAX_INPUT_TOKENS keeps to. Gemini prices are those of the global endpoint in December 2026, thinking included in the
+# output (cloud.google.com/vertex-ai/generative-ai/pricing). The last one is a placeholder. Deployments can replace them.
 DEFAULT_MODEL_PRICING = {
     CLAUDE_HAIKU_MODEL: (0.10, 0.50),
     CLAUDE_SONNET_MODEL: (2.00, 10.00),
     CLAUDE_OPUS_MODEL: (4.00, 20.00),
-    VERTEX_FAST_MODEL: (0.10, 0.40),
-    VERTEX_REASONING_MODEL: (1.20, 5.00),
+    VERTEX_FAST_MODEL: (0.25, 1.50),
+    VERTEX_REASONING_MODEL: (1.50, 7.50),  # from 2027-01-01; half of it until then
     "openai-compatible": (0.50, 2.00),
 }
 # A cached input token costs this share of the input price; every other model takes a tenth.
@@ -262,6 +264,24 @@ class ModelProvider(Protocol):
     async def complete(self, request: ModelRequest) -> ModelResponse: ...
 
 
+async def _post(provider: str, client: httpx.AsyncClient | None, url: str, payload: dict[str, Any], headers: dict[str, str],
+                timeout_s: float, secrets: list[str | None]) -> httpx.Response:
+    """Send one request. ``ProviderUnavailable`` means it never arrived; ``AnswerLost`` that it may have, and may be charged."""
+    close_client = client is None
+    client = client or httpx.AsyncClient()
+    try:
+        return await client.post(url, json=payload, headers=headers, timeout=timeout_s)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+        raise ProviderUnavailable(provider, _redact(str(exc), secrets), retryable=True, secrets=secrets) from None
+    except httpx.RequestError as exc:
+        raise AnswerLost(provider, type(exc).__name__, retryable=True) from None
+    except Exception as exc:
+        raise ProviderUnavailable(provider, _redact(str(exc), secrets), retryable=True, secrets=secrets) from None
+    finally:
+        if close_client:
+            await client.aclose()
+
+
 class AnthropicMessagesProvider:
     name = "claude_platform"
     vendor = "anthropic"
@@ -299,19 +319,7 @@ class AnthropicMessagesProvider:
             raise ProviderUnavailable(self.name, "API key is not configured", retryable=True)
         payload = self.build_payload(request)
         headers = {"x-api-key": self.api_key or "", "anthropic-version": "2026-10-21", "content-type": "application/json"}
-        close_client = self.client is None
-        client = self.client or httpx.AsyncClient()
-        try:
-            response = await client.post(f"{self.base_url}/v1/messages", json=payload, headers=headers, timeout=request.timeout_s)
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            raise ProviderUnavailable(self.name, _redact(str(exc), [self.api_key]), retryable=True, secrets=[self.api_key]) from None
-        except httpx.TransportError as exc:
-            raise AnswerLost(self.name, type(exc).__name__, retryable=True) from None
-        except Exception as exc:
-            raise ProviderUnavailable(self.name, _redact(str(exc), [self.api_key]), retryable=True, secrets=[self.api_key]) from None
-        finally:
-            if close_client:
-                await client.aclose()
+        response = await _post(self.name, self.client, f"{self.base_url}/v1/messages", payload, headers, request.timeout_s, [self.api_key])
         if response.status_code >= 400:
             body_preview = response.text[:500]
             retryable = (
@@ -342,9 +350,17 @@ class AnthropicMessagesProvider:
             raise AnswerLost(self.name, "the answer cannot be read", retryable=True) from None
 
 
+_THINKING = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
+_GEMINI_STOPS = {"STOP": "end_turn", "MAX_TOKENS": "max_tokens"}  # every other reason is Gemini declining to answer
+
+
 class VertexAIProvider:
+    """Gemini on Google Cloud. Messages, tools and answers have the shape the Claude provider uses; only this class knows
+    how Gemini writes them. ``signature`` in a block is Gemini's, and has to come back with it in the next request."""
+
     name = "gcp_vertex"
     vendor = "vertex"
+    structured = True
 
     def __init__(
         self,
@@ -352,7 +368,7 @@ class VertexAIProvider:
         *,
         access_token: str | None = None,
         project: str | None = None,
-        location: str = "europe-west1",
+        location: str = "global",
         client: httpx.AsyncClient | None = None,
     ):
         self.api_key = api_key if api_key is not None else os.environ.get("GOOGLE_API_KEY")
@@ -364,22 +380,23 @@ class VertexAIProvider:
     def configured(self) -> bool:
         return bool(self.api_key or self.access_token)
 
+    def _url(self, model: str) -> str:
+        host = "aiplatform.googleapis.com" if self.location == "global" else f"{self.location}-aiplatform.googleapis.com"
+        return f"https://{host}/v1/projects/{self.project}/locations/{self.location}/publishers/google/models/{model}:generateContent"
+
     def build_payload(self, request: ModelRequest) -> dict[str, Any]:
-        contents = []
-        for message in request.messages:
-            role = "model" if message.get("role") == "assistant" else "user"
-            content = message.get("content", "")
-            if isinstance(content, list):
-                parts = content
-            else:
-                parts = [{"text": str(content)}]
-            contents.append({"role": role, "parts": parts})
-        payload: dict[str, Any] = {
-            "contents": contents,
-            "generationConfig": {"maxOutputTokens": request.max_output_tokens},
-        }
+        config: dict[str, Any] = {"maxOutputTokens": request.max_output_tokens}
+        if request.effort:
+            config["thinkingConfig"] = {"thinkingLevel": _THINKING[request.effort]}
+        if request.output_schema:
+            config |= {"responseMimeType": "application/json", "responseJsonSchema": request.output_schema}
+        called: dict[str, str] = {}
+        payload: dict[str, Any] = {"contents": [_to_gemini(message, called) for message in request.messages], "generationConfig": config}
         if request.system_prefix:
             payload["systemInstruction"] = {"parts": [{"text": request.system_prefix}]}
+        if request.tools:
+            payload["tools"] = [{"functionDeclarations": [
+                {"name": tool["name"], "description": tool["description"], "parametersJsonSchema": tool["input_schema"]} for tool in request.tools]}]
         return payload
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
@@ -387,38 +404,70 @@ class VertexAIProvider:
             raise ProviderUnavailable(self.name, "GCP Vertex credentials are not configured", retryable=True)
         if request.cache_control is not None:
             raise ProviderError(self.name, "Anthropic cache_control must never be sent to Vertex", retryable=False)
-        payload = self.build_payload(request)
-        url = f"https://{self.location}-aiplatform.googleapis.com/v1/projects/{self.project}/locations/{self.location}/publishers/google/models/{request.model}:generateContent"
-        if self.api_key:
-            headers = {"x-goog-api-key": self.api_key, "content-type": "application/json"}
-        else:
-            headers = {"authorization": f"Bearer {self.access_token}", "content-type": "application/json"}
-        close_client = self.client is None
-        client = self.client or httpx.AsyncClient(timeout=60)
-        try:
-            response = await client.post(url, json=payload, headers=headers)
-        except Exception as exc:
-            raise ProviderUnavailable(self.name, _redact(str(exc), [self.api_key, self.access_token]), retryable=True, secrets=[self.api_key, self.access_token]) from None
-        finally:
-            if close_client:
-                await client.aclose()
+        secrets_ = [self.api_key, self.access_token]
+        headers = {"x-goog-api-key": self.api_key} if self.api_key else {"authorization": f"Bearer {self.access_token}"}
+        response = await _post(self.name, self.client, self._url(request.model), self.build_payload(request),
+                               {**headers, "content-type": "application/json"}, request.timeout_s, secrets_)
         if response.status_code >= 400:
             retryable = response.status_code == 429 or response.status_code >= 500
-            raise ProviderError(self.name, response.text[:500], status_code=response.status_code, retryable=retryable, secrets=[self.api_key, self.access_token]) from None
-        data = response.json()
-        candidates = data.get("candidates", [])
-        parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
-        text = "".join(part.get("text", "") for part in parts)
-        usage = data.get("usageMetadata", {})
-        return ModelResponse(
-            provider=self.name,
-            model=request.model,
-            text=text,
-            input_tokens=int(usage.get("promptTokenCount", request.input_tokens)),
-            output_tokens=int(usage.get("candidatesTokenCount", 0)),
-            cost_usd=0.0,
-            raw=data,
-        )
+            raise ProviderError(self.name, response.text[:500], status_code=response.status_code, retryable=retryable, secrets=secrets_) from None
+        try:
+            data = response.json()
+            first = (data.get("candidates") or [{}])[0]
+            content = _from_gemini(first.get("content", {}).get("parts") or [])
+            usage = data.get("usageMetadata", {})
+            cached = int(usage.get("cachedContentTokenCount", 0) or 0)
+            stop = _GEMINI_STOPS.get(first.get("finishReason", "STOP" if content else ""), "refusal")
+            return ModelResponse(
+                provider=self.name,
+                model=request.model,
+                text="".join(block["text"] for block in content if block["type"] == "text"),
+                input_tokens=int(usage.get("promptTokenCount", request.input_tokens)) - cached,
+                output_tokens=int(usage.get("candidatesTokenCount", 0) or 0) + int(usage.get("thoughtsTokenCount", 0) or 0),
+                cost_usd=0.0,
+                cache_read_input_tokens=cached,
+                raw=data,
+                stop_reason="tool_use" if any(block["type"] == "tool_use" for block in content) else stop,
+                content=content,
+            )
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise AnswerLost(self.name, "the answer cannot be read", retryable=True) from None
+
+
+def _to_gemini(message: dict[str, Any], called: dict[str, str]) -> dict[str, Any]:
+    """``called`` collects the name of each tool call: a result carries only the call's id, and Gemini wants the name."""
+    content = message.get("content", "")
+    parts = []
+    for block in content if isinstance(content, list) else [{"type": "text", "text": str(content)}]:
+        if block["type"] == "tool_use":
+            called[block["id"]] = block["name"]
+            part: dict[str, Any] = {"functionCall": {"name": block["name"], "args": block["input"]}}
+        elif block["type"] == "tool_result":
+            part = {"functionResponse": {"name": called[block["tool_use_id"]], "response": {"result": block["content"]}}}
+        elif block["type"] == "image":
+            part = {"inlineData": {"mimeType": block["source"]["media_type"], "data": block["source"]["data"]}}
+        else:
+            part = {"text": block["text"]}
+        if block.get("signature"):
+            part["thoughtSignature"] = block["signature"]
+        parts.append(part)
+    return {"role": "model" if message.get("role") == "assistant" else "user", "parts": parts}
+
+
+def _from_gemini(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    blocks = []
+    for part in parts:
+        if part.get("thought"):
+            continue
+        if "functionCall" in part:
+            call = part["functionCall"]
+            block = {"type": "tool_use", "id": call.get("id") or secrets.token_hex(6), "name": call["name"], "input": call.get("args") or {}}
+        else:
+            block = {"type": "text", "text": part.get("text", "")}
+        if part.get("thoughtSignature"):
+            block["signature"] = part["thoughtSignature"]
+        blocks.append(block)
+    return blocks
 
 
 class OpenAICompatibleProvider:
@@ -484,33 +533,40 @@ class SpendBackend(Protocol):
 class MemorySpendBackend:
     def __init__(self):
         self.values: dict[str, float] = {}
+        self._receipts: dict[str, dict[str, Any]] = {}
 
-    def get(self, key: str) -> float:
-        return self.values.get(key, 0.0)
-
+    def get(self, key: str) -> float: return self.values.get(key, 0.0)
     def increment(self, key: str, amount: float) -> float:
         self.values[key] = self.values.get(key, 0.0) + amount
         return self.values[key]
-
     def expire(self) -> None:
-        """Gone with the process."""
-
+        self._receipts = {key: row for key, row in self._receipts.items() if row["at"] >= time.time() - 2 * 86400}
     def erase(self, prefix: str) -> None:
         self.values = {key: amount for key, amount in self.values.items() if not key.startswith(prefix)}
-
+    @contextmanager
+    def transaction(self) -> Iterator[None]: yield
+    def add_receipt(self, row: dict[str, Any]) -> None: self._receipts[row["id"]] = dict(row)
+    def get_receipt(self, key: str) -> dict[str, Any] | None: return dict(self._receipts[key]) if key in self._receipts else None
+    def update_receipt(self, key: str, **values: Any) -> None: self._receipts.get(key, {}).update(values)
+    def delete_receipt(self, key: str) -> None: self._receipts.pop(key, None)
+    def receipts(self, *, run: str | None = None, day: str | None = None) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._receipts.values()
+                if (run is None or row["run"] == run) and (day is None or row["day"] == day)]
 
 class SqliteSpendBackend:
-    """Totals in a file, so a restart does not hand out the day's money again. Only the limits of the day read them, so
-    what is older than yesterday is deleted."""
+    """Totals and receipts in a file, so a restart does not hand out the day's money again. Totals older than yesterday
+    go; receipts stay two days."""
 
     def __init__(self, path: str | Path):
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
-        self._conn.execute("PRAGMA busy_timeout=2000")
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA secure_delete=ON")
+        for sql in ("PRAGMA busy_timeout=2000", "PRAGMA journal_mode=WAL", "PRAGMA secure_delete=ON"):
+            self._conn.execute(sql)
         self._conn.execute("CREATE TABLE IF NOT EXISTS totals (key TEXT PRIMARY KEY, amount REAL NOT NULL, "
                            "day TEXT NOT NULL DEFAULT CURRENT_DATE) WITHOUT ROWID")
+        self._conn.execute("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, run TEXT NOT NULL DEFAULT '', "
+                           "day TEXT NOT NULL, at REAL NOT NULL, keys TEXT NOT NULL, amount REAL NOT NULL, status TEXT NOT NULL)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS receipts_run ON receipts(run)")
 
     def get(self, key: str) -> float:
         with self._lock:
@@ -526,104 +582,205 @@ class SqliteSpendBackend:
     def expire(self) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM totals WHERE day < date('now', '-1 day')")
+            self._conn.execute("DELETE FROM receipts WHERE at < ?", (time.time() - 2 * 86400,))
 
     def erase(self, prefix: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM totals WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
             self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    _COLS = "id, run, day, at, keys, amount, status"
+
+    @staticmethod
+    def _receipt(row: tuple[Any, ...]) -> dict[str, Any]:
+        return {"id": row[0], "run": row[1], "day": row[2], "at": row[3], "keys": json.loads(row[4]), "amount": row[5], "status": row[6]}
+
+    def add_receipt(self, row: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute("INSERT INTO receipts (id, run, day, at, keys, amount, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                               (row["id"], row["run"], row["day"], row["at"], json.dumps(row["keys"]), row["amount"], row["status"]))
+
+    def get_receipt(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(f"SELECT {self._COLS} FROM receipts WHERE id = ?", (key,)).fetchone()
+        return self._receipt(row) if row else None
+
+    def update_receipt(self, key: str, **values: Any) -> None:
+        if "keys" in values:
+            values["keys"] = json.dumps(values["keys"])
+        with self._lock:
+            if values:
+                self._conn.execute(f"UPDATE receipts SET {', '.join(f'{name} = ?' for name in values)} WHERE id = ?",
+                                   (*values.values(), key))
+
+    def delete_receipt(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM receipts WHERE id = ?", (key,))
+
+    def receipts(self, *, run: str | None = None, day: str | None = None) -> list[dict[str, Any]]:
+        where, values = [], []
+        if run is not None:
+            where.append("run = ?"); values.append(run)
+        if day is not None:
+            where.append("day = ?"); values.append(day)
+        with self._lock:
+            return [self._receipt(row) for row in self._conn.execute(
+                f"SELECT {self._COLS} FROM receipts" + (f" WHERE {' AND '.join(where)}" if where else ""), values).fetchall()]
+
     def close(self) -> None:
         self._conn.close()
 
 
-class RedisSpendBackend:
-    """Redis/Valkey adapter for SpendLedger; the client only needs GET, INCRBYFLOAT, SCAN and DEL."""
+class RedisSpendBackend(MemorySpendBackend):
+    """Redis/Valkey totals plus receipts held beside them in this process; the hosted site uses SqliteSpendBackend."""
 
     def __init__(self, client: Any, *, prefix: str = "tripwright:spend:"):
-        self.client = client
-        self.prefix = prefix
+        super().__init__()
+        self.client, self.prefix = client, prefix
 
-    def _key(self, key: str) -> str:
-        return self.prefix + key
-
+    def _key(self, key: str) -> str: return self.prefix + key
     def get(self, key: str) -> float:
         value = self.client.get(self._key(key))
-        if value is None:
-            return 0.0
-        if isinstance(value, bytes):
-            value = value.decode("utf-8")
-        return float(value)
-
+        return float(value.decode() if isinstance(value, bytes) else value) if value is not None else 0.0
     def increment(self, key: str, amount: float) -> float:
         value = self.client.incrbyfloat(self._key(key), amount)
-        if isinstance(value, bytes):
-            value = value.decode("utf-8")
-        return float(value)
-
-    def expire(self) -> None:
-        """Not done: these keys have no date. The hosted site keeps its totals in SqliteSpendBackend."""
-
+        return float(value.decode() if isinstance(value, bytes) else value)
     def erase(self, prefix: str) -> None:
         for key in list(self.client.scan_iter(match=self._key(prefix) + "*")):
             self.client.delete(key)
 
-
 class SpendLedger:
-    """User rate/day limits plus the site-wide hard daily circuit breaker."""
+    """Run, account and site limits, request rate, and receipts for what was reserved and settled."""
 
-    def __init__(
-        self,
-        backend: SpendBackend | None = None,
-        *,
-        site_daily_limit_usd: float = DEFAULT_SITE_DAILY_LIMIT_USD,
-        user_daily_limit_usd: float | None = None,
-        user_rate_per_minute: int = 30,
-        user_daily_asks: int | None = None,
-    ):
-        self.user_daily_asks = user_daily_asks
-        self.backend = backend or MemorySpendBackend()
-        self.site_daily_limit_usd = site_daily_limit_usd
-        self.user_daily_limit_usd = user_daily_limit_usd
-        self.user_rate_per_minute = user_rate_per_minute
+    def __init__(self, backend: SpendBackend | None = None, *, site_daily_limit_usd: float = DEFAULT_SITE_DAILY_LIMIT_USD,
+                 account_daily_limit_usd: float | None = None, user_daily_limit_usd: float | None = None,
+                 user_rate_per_minute: int = 30, user_daily_asks: int | None = None, auth: Any | None = None,
+                 unlimited: Iterable[str] = frozenset()):
+        self.user_daily_asks, self.backend = user_daily_asks, backend or MemorySpendBackend()
+        self.site_daily_limit_usd, self.account_daily_limit_usd, self.user_daily_limit_usd = site_daily_limit_usd, account_daily_limit_usd, user_daily_limit_usd
+        self.user_rate_per_minute, self._auth, self._unlimited = user_rate_per_minute, auth, frozenset(unlimited)
         self._erased: set[str] = set()
+        self._lock = threading.RLock()
 
     def erase(self, user_id: str) -> None:
-        """Forget what one account used. A sentence of it that the model is still answering is not written down again;
-        the site's own total keeps the money, without saying whose it was."""
-        self._erased.add(user_id)
-        self.backend.erase(f"user:{user_id}:")
+        """Forget what the account id used; a reserved question keeps its other keys, so the site's total still holds the
+        money without saying whose it was. Counts under sign-in digests stay for the daily limit."""
+        with self._lock:
+            self._erased.add(user_id)
+            prefixes = (f"user:{user_id}:", f"account:{user_id}:")
+            for prefix in prefixes:
+                self.backend.erase(prefix)
+            for row in self.backend.receipts():
+                if any(key.startswith(prefixes) for key in row["keys"]):
+                    keys = [key for key in row["keys"] if not key.startswith(prefixes)]
+                    self.backend.update_receipt(row["id"], keys=keys) if keys else self.backend.delete_receipt(row["id"])
+            self.backend.erase(prefixes[0])  # flush what the rewritten receipts left in the journal
 
-    def expire(self) -> None:
-        self.backend.expire()
-
+    def expire(self) -> None: self.backend.expire()
     def _add(self, user_id: str, key: str, amount: float) -> float:
         return 0.0 if user_id in self._erased else self.backend.increment(key, amount)
 
+    def _identities(self, user_id: str) -> list[Any]:
+        return list(self._auth.list_identities(user_id)) if self._auth is not None else []
+
+    def _account_keys(self, user_id: str, now: datetime | None = None) -> list[str]:
+        identities = self._identities(user_id)
+        if not identities:
+            names = [user_id]
+        else:
+            from tripwright.platform.allowance import sign_in_digest
+            key = self._auth.derive_key("allowance/v1")
+            names = [sign_in_digest(key, one.provider, one.external_id) for one in identities]
+        return [f"account:{name}:cost:{(now or datetime.now(timezone.utc)).strftime('%Y-%m-%d')}" for name in names]
+
+    def _is_unlimited(self, user_id: str) -> bool:
+        return user_id in self._unlimited or any(f"{one.provider}:{one.external_id}" in self._unlimited for one in self._identities(user_id))
+
     def keys(self, user_id: str, now: datetime | None = None) -> tuple[str, str, str]:
         moment = now or datetime.now(timezone.utc)
-        day = moment.strftime("%Y-%m-%d")
-        minute = moment.strftime("%Y-%m-%dT%H:%M")
-        return f"user:{user_id}:cost:{day}", "site:cost:" + day, f"user:{user_id}:rate:{minute}"
+        return f"user:{user_id}:cost:{moment:%Y-%m-%d}", f"site:cost:{moment:%Y-%m-%d}", f"user:{user_id}:rate:{moment:%Y-%m-%dT%H:%M}"
 
-    def check_and_reserve(self, user_id: str, estimated_cost_usd: float, *, now: datetime | None = None) -> float:
-        user_key, site_key, rate_key = self.keys(user_id, now)
-        rate = self._add(user_id, rate_key, 1)
-        if rate > self.user_rate_per_minute:
-            raise BudgetExceededError(kind="user_rate", user_id=user_id, limit=self.user_rate_per_minute, current=rate, unit="requests/minute")
-        user_total = self.backend.get(user_key)
-        site_total = self.backend.get(site_key)
-        if self.user_daily_limit_usd is not None and user_total + estimated_cost_usd > self.user_daily_limit_usd:
-            raise BudgetExceededError(kind="user_daily_cost", user_id=user_id, limit=self.user_daily_limit_usd, current=user_total, unit="USD/day")
-        if site_total + estimated_cost_usd > self.site_daily_limit_usd:
-            raise BudgetExceededError(kind="site_daily_cost", user_id=user_id, limit=self.site_daily_limit_usd, current=site_total, unit="USD/day")
-        self._add(user_id, user_key, estimated_cost_usd)
-        self.backend.increment(site_key, estimated_cost_usd)
-        return estimated_cost_usd
+    def _account_total(self, user_id: str, account_keys: list[str], user_key: str, day: str) -> float:
+        """Today's spend from receipts touching the person's account or sign-ins."""
+        wanted = set(account_keys) | {user_key}
+        return sum(row["amount"] for row in self.backend.receipts(day=day) if wanted & set(row["keys"]))
+
+    def _run_total(self, run: str) -> float:
+        return sum(row["amount"] for row in self.backend.receipts(run=run))
+
+    def run_total(self, run: str) -> float:
+        with self._lock: return self._run_total(run)
+
+    def run_questions(self, run: str) -> int:
+        with self._lock: return len(self.backend.receipts(run=run))
+
+    def left_limits(self, user_id: str, *, now: datetime | None = None, run: str | None = None,
+                    run_limit_usd: float | None = None) -> dict[str, float]:
+        moment = now or datetime.now(timezone.utc)
+        day = moment.strftime("%Y-%m-%d")
+        user_key, site_key, _ = self.keys(user_id, moment)
+        account_keys = self._account_keys(user_id, moment) if self.account_daily_limit_usd is not None else []
+        with self._lock:
+            left = {"site_daily_cost": self.site_daily_limit_usd - self.backend.get(site_key)}
+            if self.account_daily_limit_usd is not None and not self._is_unlimited(user_id):
+                left["account_daily_cost"] = self.account_daily_limit_usd - self._account_total(user_id, account_keys, user_key, day)
+            if self.user_daily_limit_usd is not None:
+                left["user_daily_cost"] = self.user_daily_limit_usd - self.backend.get(user_key)
+            if run is not None and run_limit_usd is not None:
+                left["run_cost"] = run_limit_usd - self._run_total(run)
+            return left
+
+    def remaining(self, user_id: str, *, now: datetime | None = None, run: str | None = None, run_limit_usd: float | None = None) -> float:
+        return min(self.left_limits(user_id, now=now, run=run, run_limit_usd=run_limit_usd).values())
+
+    def check_and_reserve(self, user_id: str, estimated_cost_usd: float, *, now: datetime | None = None, own_pace: bool = False,
+                          run: str | None = None, run_limit_usd: float | None = None) -> str:
+        """One transaction: check the run, account and site caps, reserve the highest price, and write a receipt."""
+        moment = now or datetime.now(timezone.utc)
+        day = moment.strftime("%Y-%m-%d")
+        user_key, site_key, rate_key = self.keys(user_id, moment)
+        account_keys = self._account_keys(user_id, moment) if self.account_daily_limit_usd is not None else []
+        with self._lock:
+            with self.backend.transaction():
+                rate = 0 if own_pace else self._add(user_id, rate_key, 1)
+                if rate > self.user_rate_per_minute:
+                    raise BudgetExceededError(kind="user_rate", user_id=user_id, limit=self.user_rate_per_minute, current=rate, unit="requests/minute")
+                site_total = self.backend.get(site_key)
+                if site_total + estimated_cost_usd > self.site_daily_limit_usd:
+                    raise BudgetExceededError(kind="site_daily_cost", user_id=user_id, limit=self.site_daily_limit_usd, current=site_total, unit="USD/day")
+                if self.account_daily_limit_usd is not None and not self._is_unlimited(user_id):
+                    account_total = self._account_total(user_id, account_keys, user_key, day)
+                    if account_total + estimated_cost_usd > self.account_daily_limit_usd:
+                        raise BudgetExceededError(kind="account_daily_cost", user_id=user_id, limit=self.account_daily_limit_usd, current=account_total, unit="USD/day")
+                user_total = self.backend.get(user_key)
+                if self.user_daily_limit_usd is not None and user_total + estimated_cost_usd > self.user_daily_limit_usd:
+                    raise BudgetExceededError(kind="user_daily_cost", user_id=user_id, limit=self.user_daily_limit_usd, current=user_total, unit="USD/day")
+                if run is not None and run_limit_usd is not None:
+                    run_total = self._run_total(run)
+                    if run_total + estimated_cost_usd > run_limit_usd:
+                        raise BudgetExceededError(kind="run_cost", user_id=user_id, limit=run_limit_usd, current=run_total, unit="USD/run")
+                self._add(user_id, user_key, estimated_cost_usd)
+                self.backend.increment(site_key, estimated_cost_usd)
+                keys = [site_key] if user_id in self._erased else [user_key, *account_keys, site_key]
+                receipt_id = secrets.token_hex(8)
+                self.backend.add_receipt({"id": receipt_id, "run": run or "", "day": day, "at": moment.timestamp(),
+                                          "keys": keys, "amount": estimated_cost_usd, "status": "reserved"})
+                return receipt_id
 
     @contextmanager
     def one_ask(self, user_id: str, *, now: datetime | None = None) -> Iterator[None]:
-        """Count one thing a person asked for, however many requests it takes. It is not counted when it fails without having
-        cost anything; an answer that was no use costs the site the same as a good one."""
+        """Count one thing a person asked for, however many requests it takes."""
         now = now or datetime.now(timezone.utc)
         spent = self.keys(user_id, now)[0]
         before = self.backend.get(spent)
@@ -631,7 +788,7 @@ class SpendLedger:
         try:
             yield
         except BaseException:
-            if self.user_daily_asks is not None and self.backend.get(spent) - before < 1e-9:  # sums of floats
+            if self.user_daily_asks is not None and self.backend.get(spent) - before < 1e-9:
                 self._add(user_id, self._asks_key(user_id, now), -1)
             raise
 
@@ -645,17 +802,33 @@ class SpendLedger:
             raise BudgetExceededError(kind="user_daily_asks", user_id=user_id, limit=self.user_daily_asks, current=used - 1, unit="asks/day")
 
     def _asks_key(self, user_id: str, now: datetime | None) -> str:
-        return f"user:{user_id}:asks:{(now or datetime.now(timezone.utc)).strftime('%Y-%m-%d')}"
+        return f"user:{user_id}:asks:{(now or datetime.now(timezone.utc)):%Y-%m-%d}"
 
-    def settle(self, user_id: str, reserved_cost_usd: float, actual_cost_usd: float, *, now: datetime | None = None) -> None:
-        user_key, site_key, _ = self.keys(user_id, now)
-        delta = actual_cost_usd - reserved_cost_usd
-        if delta:
-            self._add(user_id, user_key, delta)
-            self.backend.increment(site_key, delta)
+    def settle(self, receipt_id: str, actual_cost_usd: float) -> None:
+        with self._lock:
+            with self.backend.transaction():
+                row = self.backend.get_receipt(receipt_id)
+                if row is None or row["status"] != "reserved":
+                    return
+                delta = actual_cost_usd - row["amount"]
+                if delta:
+                    for key in row["keys"]:
+                        if not key.startswith("account:"):
+                            self.backend.increment(key, delta)
+                self.backend.update_receipt(receipt_id, amount=actual_cost_usd, status="settled")
 
-    def refund(self, user_id: str, reserved_cost_usd: float, *, now: datetime | None = None) -> None:
-        self.settle(user_id, reserved_cost_usd, 0.0, now=now)
+    def refund(self, receipt_id: str) -> None:
+        with self._lock:
+            with self.backend.transaction():
+                row = self.backend.get_receipt(receipt_id)
+                if row is None or row["status"] != "reserved":
+                    return
+                for key in row["keys"]:
+                    if not key.startswith("account:"):
+                        self.backend.increment(key, -row["amount"])
+                self.backend.delete_receipt(receipt_id)
+
+IMAGE_TOKENS = 2_000  # more than either vendor counts for one screenshot
 
 
 def estimate_input_tokens(messages: list[dict[str, Any]], system_prefix: str = "") -> int:
@@ -666,12 +839,31 @@ def estimate_input_tokens(messages: list[dict[str, Any]], system_prefix: str = "
         if isinstance(value, str):
             return sum(0.25 if ord(char) < 128 else 1.0 for char in value)
         if isinstance(value, dict):
-            return sum(units(item) for item in value.values())
+            return IMAGE_TOKENS if value.get("type") == "image" else sum(units(item) for item in value.values())
         if isinstance(value, (list, tuple)):
             return sum(units(item) for item in value)
         return units(str(value)) if value is not None else 0
 
     return max(1, math.ceil(units(system_prefix) + units(messages)))
+
+
+def input_token_bound(messages: list[dict[str, Any]], system_prefix: str = "", tools: list[dict[str, Any]] | None = None,
+                      output_schema: dict[str, Any] | None = None) -> int:
+    """A close upper bound on the input tokens of one request: one token cannot stand for more than one character of the
+    serialized text (non-ASCII text is not counted as three bytes here; images count as ``IMAGE_TOKENS``). Used to reserve
+    the highest possible cost before sending without blocking a normal Chinese trip on three times its size."""
+    def chars_of(value: Any) -> int:
+        if isinstance(value, str):
+            return len(json.dumps(value, ensure_ascii=False))
+        if isinstance(value, dict):
+            if value.get("type") == "image":
+                return IMAGE_TOKENS
+            return 2 + sum(chars_of(str(key)) + chars_of(item) + 1 for key, item in value.items())
+        if isinstance(value, (list, tuple)):
+            return 2 + sum(chars_of(item) + 1 for item in value)
+        return len(str(value)) if value is not None else 0
+
+    return max(1, chars_of(system_prefix) + chars_of(messages) + chars_of(tools) + chars_of(output_schema))
 
 
 def cost_for(
@@ -731,6 +923,22 @@ class ModelRouter:
         self._circuit_open_until: dict[str, float] = {}
         self.telemetry: list[dict[str, Any]] = []
 
+    @property
+    def vendor(self) -> str:
+        """The vendor that is asked first, and so the one that reads what a traveler writes."""
+        return self.providers[self._candidates("fast")[0]].vendor
+
+    def price(self, tier: Tier, input_tokens: int, output_tokens: int) -> float:
+        """What a request of this size costs in US dollars at the vendor that is asked first."""
+        name = self._candidates(tier)[0]
+        return cost_for(self._model_for(name, tier, input_tokens, self.providers[name]), input_tokens, output_tokens, self.pricing)
+
+    def highest_cost(self, tier: Tier, messages: list[dict[str, Any]], *, system_prefix: str = "", tools: list[dict[str, Any]] | None = None,
+                     output_schema: dict[str, Any] | None = None, max_output_tokens: int = 0) -> float:
+        """The most a call of this size and this output limit can cost, at any provider it may ask."""
+        tokens = input_token_bound(messages, system_prefix, tools, output_schema)
+        return max((self._estimate_for(name, tier, tokens, max_output_tokens) for name in self._candidates(tier)), default=0.0)
+
     def register_provider(self, name: str, provider: ModelProvider, *, first: bool = False) -> None:
         self.providers[name] = provider
         if name in self.provider_order:
@@ -756,17 +964,21 @@ class ModelRouter:
         output_schema: dict[str, Any] | None = None,
         effort: str | None = None,
         timeout_s: float = 60.0,
+        own_pace: bool = False,
+        run: str | None = None,
+        run_limit_usd: float | None = None,
     ) -> ModelResponse:
         shape = {"tools": tools, "output_schema": output_schema, "effort": effort, "timeout_s": timeout_s}
         if tier not in ("fast", "reasoning", "multimodal"):
             raise ValueError("tier must be fast, reasoning or multimodal")
         estimated = estimate_input_tokens([messages, tools, output_schema], system_prefix)
+        bound = input_token_bound(messages, system_prefix, tools, output_schema)
         if input_tokens is not None:
             if int(input_tokens) < 0:
                 raise ValueError("input_tokens must be >= 0")
-            tokens = max(int(input_tokens), estimated)
+            tokens = max(int(input_tokens), estimated, bound)
         else:
-            tokens = estimated
+            tokens = max(estimated, bound)
         if max_output_tokens <= 0:
             raise ValueError("max_output_tokens must be > 0")
         if byok is not None:
@@ -784,9 +996,10 @@ class ModelRouter:
             raise ProviderUnavailable("model_router", "no model providers are registered", retryable=True)
         estimates = [self._estimate_for(name, tier, tokens, max_output_tokens) for name in candidates]
         asked_at = datetime.now(timezone.utc)  # an answer after midnight settles the day it was reserved on
-        reserved = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at)
+        receipt = self.ledger.check_and_reserve(user_id, max(estimates, default=0.0), now=asked_at, own_pace=own_pace,
+                                                run=run, run_limit_usd=run_limit_usd)
         errors: list[str] = []
-        sent = False  # a request is out, or was answered: from there on the vendor may charge
+        answered = in_flight = lost = False  # a vendor error counts as a question with no charge; a lost answer may cost
         try:
             for index, name in enumerate(candidates):
                 provider = self.providers[name]
@@ -808,12 +1021,15 @@ class ModelRouter:
                     continue
                 request = self._request(name, tier, model, messages, system_prefix, max_output_tokens, tokens, **shape)
                 try:
-                    sent = True
+                    in_flight = True
                     response = await self._call(provider, request)
                 except AnswerLost:
+                    lost = True
                     raise
                 except ProviderError as exc:
-                    sent = False  # refused or never reached: no charge
+                    in_flight = False
+                    if exc.status_code not in (None, 429, 503, 529):
+                        answered = True
                     errors.append(str(exc))
                     retryable = exc.retryable or exc.status_code == 429 or (exc.status_code is not None and exc.status_code >= 500)
                     self._telemetry("fallback", request, None, provider=name, reason="retryable_error" if retryable else "provider_error", status_code=exc.status_code)
@@ -832,14 +1048,21 @@ class ModelRouter:
                     cache_read_input_tokens=response.cache_read_input_tokens,
                 )
                 response.cost_usd = actual
-                self.ledger.settle(user_id, reserved, actual, now=asked_at)
+                self.ledger.settle(receipt, actual)
                 self._telemetry("success", request, response)
                 return response
         except BaseException:  # also when the caller stopped waiting
-            if not sent:
-                self.ledger.refund(user_id, reserved, now=asked_at)
+            if not lost:
+                if answered:
+                    self.ledger.settle(receipt, 0.0)
+                elif not in_flight:
+                    self.ledger.refund(receipt)
             raise
-        self.ledger.refund(user_id, reserved, now=asked_at)
+        if not lost:
+            if answered:
+                self.ledger.settle(receipt, 0.0)
+            elif not in_flight:
+                self.ledger.refund(receipt)
         raise ProviderUnavailable("model_router", "; ".join(errors) or "no configured provider", retryable=True)
 
     def _circuit_open(self, name: str) -> bool:

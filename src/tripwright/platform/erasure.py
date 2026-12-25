@@ -22,6 +22,7 @@ from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
+from tripwright import recall
 from tripwright.platform.auth import UnifiedAuthService
 from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.model_router import SpendLedger
@@ -39,7 +40,8 @@ class Erasure:
                  usage: UsageLog | None = None, spend: SpendLedger | None = None) -> None:
         self.auth, self.workspace, self.bridge = auth, workspace, bridge
         self.counters = [counter for counter in (usage, spend) if counter is not None]
-        self.on_trip_gone: list[Callable[[str], None]] = []  # called with the ledger key, for what is kept in memory
+        self.on_trip_gone: list[Callable[[str], None]] = []  # called with the ledger key, for what is kept in memory or in files
+        self.on_leaving: list[Callable[[str], None]] = []  # called with the account while its sign-ins are still known
         self.on_expire: list[Callable[[], None]] = [workspace.index.expire, *(counter.expire for counter in self.counters)]
         self._one_at_a_time = threading.Lock()
 
@@ -51,6 +53,10 @@ class Erasure:
         return self._try(lambda: all(trip.ledger_key != record.ledger_key for trip in self.workspace.index.erased())) is True
 
     def account(self, user_id: str) -> bool:
+        with self._one_at_a_time:  # same order as finish: cleanup first, then writing
+            with self.workspace.writing:
+                for prepare in self.on_leaving:
+                    prepare(user_id)
         gone = set(self.auth.erase_account(user_id))
         self.finish()
         return self._try(lambda: gone.isdisjoint(self.auth.erased_accounts())
@@ -85,6 +91,7 @@ class Erasure:
 
     def _clear_trip(self, trip: ErasedTrip) -> None:
         self.workspace.store.erase(trip.ledger_key)
+        recall.forget_texts()
         self.bridge.erase(trip.user_id, trip.trip_id, until=trip.erased_at)
         for forget in self.on_trip_gone:
             forget(trip.ledger_key)
@@ -95,6 +102,7 @@ class Erasure:
             self.workspace.index.erase_users([user_id])  # notes each trip
         for ledger in self._without_a_trip(user_id):
             self.workspace.store.erase(ledger)
+        recall.forget_texts()
         self.bridge.erase(user_id)
         for counter in self.counters:
             counter.erase(user_id)

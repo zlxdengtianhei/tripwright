@@ -405,6 +405,7 @@ def test_no_usable_answer_leaves_the_trip_alone_and_says_so(site, claude, script
 
 def test_the_day_has_a_budget_that_a_restart_does_not_reset(claude, boot, monkeypatch):  # noqa: F811
     monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD", "0.007")
+    monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD_ACCOUNT", "0.007")  # one person's share is not what this test checks
     with boot() as site:
         nora = Traveler(site, "nora")
         sea(nora)
@@ -449,7 +450,7 @@ def fails(error: Exception):
 
 @pytest.mark.parametrize("script", [["refusal"], ["max_tokens", "refusal"], [answer(SWIM, say=""), answer(say="I changed it")],
                                     [[{"type": "tool_use", "id": "t1", "name": "weather", "input": {"place": "Bay", "date": "2030-06-01"}}], 529],
-                                    [fails(httpx.ReadTimeout("late"))], [fails(httpx.RemoteProtocolError("cut off"))]])
+                                    [fails(httpx.ReadTimeout("late"))] * 2, [fails(httpx.RemoteProtocolError("cut off"))] * 2])
 def test_an_answer_that_was_paid_for_counts_even_when_it_is_no_use(claude, boot, monkeypatch, script):  # noqa: F811
     monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_ASKS", "1")
     with boot() as site:
@@ -492,10 +493,18 @@ def test_a_request_nobody_waits_for_any_more_stays_paid_for(monkeypatch):
 def test_an_answer_that_never_came_stays_paid_for(site, claude):
     nora = Traveler(site, "nora")
     sea(nora)
-    claude.script = [fails(httpx.ReadTimeout("late"))]
+    claude.script = [fails(httpx.ReadTimeout("late"))] * 2
     assert ask(nora).json()["error"] == "model_unavailable"
     spent = routing.SqliteSpendBackend(str(next(iter(site.app.state.trip_workspace.index._conn.execute("PRAGMA database_list")))[2]).replace("trips_index", "spend"))
     assert spent.get("site:cost:" + datetime.now(timezone.utc).strftime("%Y-%m-%d")) > 0
+
+
+def test_an_answer_that_does_not_come_is_asked_for_once_more(site, claude):
+    nora = Traveler(site, "nora")
+    sea(nora)
+    claude.script = [fails(httpx.ReadTimeout("late")), answer(SWIM)]
+    assert ask(nora).json()["draft"]["outcome"] == "change"
+    assert claude.requests[0] == claude.requests[1]
 
 
 def test_a_site_without_a_model_offers_only_the_forms(boot, monkeypatch):  # noqa: F811
@@ -506,6 +515,7 @@ def test_a_site_without_a_model_offers_only_the_forms(boot, monkeypatch):  # noq
         page = nora.browser.get("/trips/sea", headers=HTML).text
         assert 'name="sentence"' not in page and 'name="add_block_text"' in page
         assert ask(nora).json()["error"] == "model_unavailable"
+        assert 'id="model"' not in nora.browser.get("/privacy").text
 
 
 # --- what is sent, and who may ask -----------------------------------------------------------------------------------
@@ -668,6 +678,34 @@ def test_the_page_says_where_a_sentence_goes_before_it_is_sent(site, claude, lan
     assert page.index('name="sentence"') < page.index(told) < page.index('<div class="ask-go">')
     link = re.search(r'href="(/privacy#(\w+))"', page[page.index(told):])
     assert f'id="{link[2]}"' in nora.browser.get("/privacy").text
+
+
+class FakeGemini(FakeClaude):
+    """aiplatform.googleapis.com, with the same script of answers."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.model = request.url.path
+        said = super().__call__(request).json()["content"][-1]["text"]
+        return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": said}]}}],
+                                         "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 500}})
+
+
+def test_with_only_a_key_for_gemini_gemini_answers_and_the_pages_name_google(boot, monkeypatch):  # noqa: F811
+    gemini, real = FakeGemini(), httpx.AsyncClient
+    monkeypatch.setenv("TRIPWRIGHT_VERTEX_API_KEY", "test-key-of-the-site")
+    monkeypatch.setenv("TRIPWRIGHT_GUIDES", "0")
+    monkeypatch.setattr(routing.httpx, "AsyncClient", lambda **kwargs: real(transport=httpx.MockTransport(gemini)))
+    with boot() as site:
+        nora = Traveler(site, "nora")
+        sea(nora)
+        gemini.script = [answer(SWIM)]
+        assert [line["after"]["what"] for line in ask(nora).json()["draft"]["changes"]] == ["Swim in the bay"]
+        assert gemini.model.endswith("/gemini-3.8-flash:generateContent")
+        assert gemini.requests[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+        assert "Google’s model" in ask(nora, "Note: the door code is 0815").json()["detail"]
+        for lang in ("zh", "en"):
+            page = nora.browser.get("/trips/sea", headers={**HTML, "Accept-Language": lang}).text + nora.browser.get(f"/privacy?lang={lang}").text
+            assert "Google" in page and "Anthropic" not in page and "{" + "company}" not in page and 'id="guides"' not in page
 
 
 def test_a_door_code_in_the_sentence_is_not_sent_and_the_form_that_takes_it_is_named(site, claude):

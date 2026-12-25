@@ -9,7 +9,7 @@ from tripwright.storage import TABLES, UNSET
 
 
 CORE_TABLES = TABLES
-PLATFORM_TABLES = ("users", "user_identities", "short_links")
+PLATFORM_TABLES = ("users", "user_identities", "short_links", "allowance")
 ALL_TABLES = CORE_TABLES + PLATFORM_TABLES
 
 
