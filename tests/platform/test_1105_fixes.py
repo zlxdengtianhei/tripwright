@@ -195,6 +195,10 @@ def test_example_has_real_vienna_coordinates_inline_map_and_three_views():
     places = {place["id"]: place for place in example["plan"]["places"]}
     assert places["hbf"]["coords"] == [48.1851, 16.3765]
     assert places["square"]["coords"] == [48.2085, 16.3731] and places["market"]["coords"] == [48.1987, 16.3637]
+    assert places["wrenkh"]["coords"] == [48.2089, 16.3709]
+    assert places["boulderbar"]["coords"] == [48.1840, 16.3826]
+    assert places["musikverein"]["coords"] == [48.2006, 16.3728]
+    assert places["khm"]["coords"] == [48.2038, 16.3618]
     for lang in ("zh", "en"):
         frame = pages.Frame(lang=lang, can_sign_in=True, apps=True)
         day, table, route = (pages.render_example(frame, view=view) for view in ("day", "table", "route"))
@@ -333,22 +337,39 @@ def test_login_offers_google_github_and_email_code_and_account_names_bound_chann
 # --- 11:05 polish: clustered map pins, labels, first-screen map, phone tabs, clean copy ---------------------------------
 
 
-def test_map_clusters_same_place_labels_places_and_keeps_grid_and_direction():
+def test_map_clusters_same_place_labels_places_and_uses_real_basemap_tiles():
     body = pages.render_example(pages.Frame(lang="en", can_sign_in=True, apps=True))
     pins = re.findall(r'data-pin="([^"]+)" data-numbers="([^"]+)"', body)
-    assert pins and pins[0] == ("a1 c3", "1,9")
-    assert len({numbers for _, numbers in pins}) == 3  # three distinct places, not four overlapping circles
-    assert 'data-numbers="1,9"' in body and ">1,9</text>" in body
-    assert 'class="map-zoom"' not in body and 'class="map-grid"' in body and 'class="map-line"' in body and 'class="map-arrow"' in body
-    for label in ("Vienna Central Station", "Stephansplatz", "Naschmarkt"):
-        assert f'class="map-label"' in body and label in body
+    assert pins and pins[0] == ("a1 c3", "1·9")
+    assert len({numbers for _, numbers in pins}) == 7  # seven distinct real Vienna places
+    assert 'data-numbers="1·9"' in body and ">1·9</text>" in body
+    assert 'class="map-zoom"' not in body and 'class="map-grid"' not in body
+    assert 'class="map-tile"' in body and 'class="map-line"' in body and 'class="map-line-shadow"' in body and 'class="map-arrow"' in body
+    assert "https://a.basemaps.cartocdn.com/rastertiles/voyager/" in body or "https://b.basemaps.cartocdn.com/rastertiles/voyager/" in body or "https://c.basemaps.cartocdn.com/rastertiles/voyager/" in body
+    assert "https://www.openstreetmap.org/copyright" in body and "https://carto.com/attributions" in body
+    assert "© OpenStreetMap" in body and "© CARTO" in body
+    for label in ("Vienna Central Station", "Stephansplatz", "Wrenkh", "Boulderbar Hauptbahnhof", "Musikverein",
+                  "Kunsthistorisches Museum", "Naschmarkt"):
+        assert 'class="map-label"' in body and label in body
     zh = pages.render_example(pages.Frame(lang="zh", can_sign_in=True, apps=True))
-    for label in ("维也纳中央车站", "圣斯蒂芬广场", "纳旭市场"):
+    for label in ("维也纳中央车站", "圣斯蒂芬广场", "Wrenkh 素食餐馆", "Boulderbar 抱石馆", "维也纳金色大厅",
+                  "维也纳艺术史博物馆", "纳旭市场"):
         assert label in zh
-    assert zh.count('class="map-label"') >= 3
+    assert zh.count('class="map-label"') >= 7
     # Every pin gets an explicit text-anchor so edge labels are clipped only on the page side, never cut by the map.
     assert 'text-anchor="end"' in body and 'text-anchor="start"' in body
 
+
+def test_home_example_excerpt_maps_only_thursdays_stops_with_real_tiles_and_credit():
+    home = pages.render_home(pages.Frame(lang="en", can_sign_in=True, apps=True), one_sentence=True)
+    pins = re.findall(r'data-pin="([^"]+)" data-numbers="([^"]+)"', home)
+    assert sorted(pins) == [("b1", "4"), ("b3", "6")]  # Thursday 11 Feb shows only stops 4 and 6
+    for other in ("a1", "a2", "a3", "c1", "c2", "c3"):
+        assert f'data-pin="{other}' not in home
+    assert 'class="map-tile"' in home and "basemaps.cartocdn.com/rastertiles/voyager/" in home
+    assert "https://www.openstreetmap.org/copyright" in home and "https://carto.com/attributions" in home
+    assert "© OpenStreetMap" in home and "© CARTO" in home
+    assert 'class="map-grid"' not in home
 
 def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_scroll_to_stops():
     frame = pages.Frame(lang="en", can_sign_in=True, apps=True)

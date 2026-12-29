@@ -187,10 +187,11 @@ def example_excerpt(frame: Frame) -> str:
     say, detail = frame.say, example_trip(frame.lang)
     days = _numbered(detail["plan"])
     day, stops = days[SHOWN_DAY]
-    all_stops = [stop for _, day_stops in days for stop in day_stops]
-    mini = _map_svg(say, all_stops, small=True)
+    mini = _map_svg(say, stops, small=True, osm_only=True)
     extra = {"b2": [f'<small class="want-mark">{say("home.sample.want")}</small>']}
-    preview = (f'<a class="example-map-link" href="/example" aria-label="{escape(say("trips.example.title"))}">{mini}</a>' if mini else "")
+    template = escape(say("trip.route.selected", n="{n}"), quote=True)
+    preview = (f'<div class="example-map-link" role="group" data-route-map data-selected-template="{template}" '
+               f'aria-label="{escape(say("trips.example.title"))}">{mini}</div>' if mini else "")
     flow = (f'<div class="excerpt-flow">{stop_list(say, stops, extra_by_stop=extra)}</div>')
     diff = (
         f'<div class="preview home-preview"><p class="preview-say">{say("home.preview.say")}</p>'
@@ -248,6 +249,17 @@ def _pending_checks(detail: dict[str, Any], stops: list[Stop]) -> tuple[dict[str
 
 
 TRIP_VIEW_SCRIPT = """(function(){
+function tileState(el){
+if(el.dataset.fallback&&!el.dataset.swapped&&el.complete&&el.naturalWidth>0&&el.naturalWidth<300){
+el.dataset.swapped="1";el.src=el.dataset.fallback;return;
+}
+if(el.complete&&el.naturalWidth===0)el.style.display="none";
+}
+Array.prototype.forEach.call(document.querySelectorAll(".map-tile"),function(el){
+tileState(el);
+el.addEventListener("load",function(){tileState(el);});
+el.addEventListener("error",function(){el.style.display="none";});
+});
 function pinKeys(pin){return (pin.dataset.pin||"").split(/\\s+/).filter(function(k){return k;});}
 function stopNodes(){return document.querySelectorAll("[data-stop-key],[data-stop],[data-route-stop]");}
 function visible(el){return !!(el&&(el.getClientRects?el.getClientRects().length:el.offsetParent));}
@@ -335,55 +347,94 @@ var on=other===button;other.classList.toggle("active",on);other.setAttribute("ar
 })();"""
 
 
-def _map_svg(say: Say, stops: list[Stop], *, small: bool = False) -> str:
-    """A dependency-free inline SVG route map: overlapping stops share one numbered node, places get short labels,
-    and the line shows the order of travel. No external tile or script."""
+def _mercator_xy(lat: float, lon: float, zoom: int) -> tuple[float, float]:
+    """Web Mercator pixel position at ``zoom`` with 256-pixel tiles."""
+    scale = 256.0 * (2 ** zoom)
+    x = (lon + 180.0) / 360.0 * scale
+    lat = max(-85.05112878, min(85.05112878, lat))
+    rad = math.radians(lat)
+    y = (1.0 - math.log(math.tan(rad) + 1.0 / math.cos(rad)) / math.pi) / 2.0 * scale
+    return x, y
+
+
+def _map_fit(coords: list[tuple[float, float]], width: int, height: int) -> tuple[int, float, float]:
+    """The largest integer zoom (3..16) whose span fits with 64px side and 48px top/bottom margins; one place is z=14."""
+    unique = list(dict.fromkeys((round(lat, 6), round(lon, 6)) for lat, lon in coords))
+    if len(unique) <= 1:
+        zoom, cx, cy = 14, 0.0, 0.0
+    else:
+        zoom = 3
+        for candidate in range(16, 2, -1):
+            pts = [_mercator_xy(lat, lon, candidate) for lat, lon in unique]
+            xs, ys = [pt[0] for pt in pts], [pt[1] for pt in pts]
+            if max(xs) - min(xs) <= width - 128 and max(ys) - min(ys) <= height - 96:
+                zoom = candidate
+                break
+        cx, cy = 0.0, 0.0
+    pts = [_mercator_xy(lat, lon, zoom) for lat, lon in unique]
+    xs, ys = [pt[0] for pt in pts], [pt[1] for pt in pts]
+    cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+    return zoom, cx, cy
+
+
+def _label_width(label: str) -> float:
+    return sum(13.0 if ord(ch) > 127 else 7.2 for ch in label)
+
+
+def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, osm_only: bool = False) -> str:
+    """A real Web Mercator basemap (CARTO Voyager raster tiles) with an aligned SVG route and pin overlay.
+    The tiles are plain <img> elements positioned in percentages, so the street map and the SVG stay aligned at
+    every width; a tile that fails to load is hidden by TRIP_VIEW_SCRIPT and the teal field shows the route."""
     points = [stop for stop in stops if stop.coords]
     if not points:
         return ""
-    lats = [stop.coords[0] for stop in points if stop.coords]
-    lons = [stop.coords[1] for stop in points if stop.coords]
-    min_lat, max_lat, min_lon, max_lon = min(lats), max(lats), min(lons), max(lons)
-    span_lat, span_lon = max_lat - min_lat, max_lon - min_lon
-    width, height = (260, 150) if small else (360, 300)
-    margin = 32 if small else 34
+    width, height = (480, 280) if small else (640, 560)
+    zoom, center_x, center_y = _map_fit([stop.coords for stop in points if stop.coords], width, height)
 
     def project(stop: Stop) -> tuple[float, float]:
         lat, lon = stop.coords or (0.0, 0.0)
-        x = width / 2 if span_lon < 1e-9 else margin + (lon - min_lon) / span_lon * (width - 2 * margin)
-        y = height / 2 if span_lat < 1e-9 else margin + (max_lat - lat) / span_lat * (height - 2 * margin)
-        return round(x, 1), round(y, 1)
+        wx, wy = _mercator_xy(lat, lon, zoom)
+        return round(wx - center_x + width / 2.0, 1), round(wy - center_y + height / 2.0, 1)
 
+    # Tiles covering the canvas, clamped to the world.
+    left_x, top_y = center_x - width / 2.0, center_y - height / 2.0
+    max_tile = 2 ** zoom - 1
+    tx0, tx1 = math.floor(left_x / 256.0), math.floor((left_x + width - 0.01) / 256.0)
+    ty0, ty1 = math.floor(top_y / 256.0), math.floor((top_y + height - 0.01) / 256.0)
+    tiles = []
+    for ty in range(ty0, ty1 + 1):
+        for tx in range(tx0, tx1 + 1):
+            if not (0 <= tx <= max_tile and 0 <= ty <= max_tile):
+                continue
+            sub = "abc"[(tx + ty) % 3]
+            url = f"https://{sub}.basemaps.cartocdn.com/rastertiles/voyager/{zoom}/{tx}/{ty}@2x.png"
+            fallback = f"https://tile.openstreetmap.de/{zoom}/{tx}/{ty}.png"
+            left_pct = (tx * 256.0 - left_x) / width * 100.0
+            top_pct = (ty * 256.0 - top_y) / height * 100.0
+            source = fallback if osm_only else url
+            extra = f'data-carto="{url}"' if osm_only else f'data-fallback="{fallback}"'
+            tiles.append(
+                f'<img class="map-tile" src="{source}" {extra} alt="" loading="eager" decoding="async" '
+                f'referrerpolicy="no-referrer" style="left:{left_pct:.3f}%;top:{top_pct:.3f}%;'
+                f'width:{256.0 / width * 100.0:.3f}%;height:{256.0 / height * 100.0:.3f}%">'
+            )
+
+    # One cluster per shared coordinate; order follows the day.
     clusters: list[dict[str, Any]] = []
+    by_coord: dict[tuple[float, float], dict[str, Any]] = {}
     for stop in points:
-        x, y = project(stop)
-        found = None
-        for cluster in clusters:
-            first = cluster["stops"][0].coords or (0.0, 0.0)
-            same = stop.coords is not None and abs(stop.coords[0] - first[0]) < 1e-9 and abs(stop.coords[1] - first[1]) < 1e-9
-            if same or math.hypot(x - cluster["x"], y - cluster["y"]) < 14:
-                found = cluster
-                break
-        if found is not None:
-            count = len(found["stops"])
-            found["x"] = (found["x"] * count + x) / (count + 1)
-            found["y"] = (found["y"] * count + y) / (count + 1)
-            found["stops"].append(stop)
+        key = (round(stop.coords[0], 5), round(stop.coords[1], 5)) if stop.coords else (0.0, 0.0)
+        if key in by_coord:
+            by_coord[key]["stops"].append(stop)
         else:
-            clusters.append({"stops": [stop], "x": x, "y": y})
-    where = {}
-    for number, cluster in enumerate(clusters):
-        for stop in cluster["stops"]:
-            where[stop.key] = number
+            x, y = project(stop)
+            cluster = {"stops": [stop], "x": x, "y": y}
+            by_coord[key] = cluster
+            clusters.append(cluster)
 
-    radius = 9 if small else 10
-    grid_step = 24 if small else 30
-    grid = "".join(f'<line x1="{x}" y1="0" x2="{x}" y2="{height}"/>' for x in range(grid_step, width, grid_step))
-    grid += "".join(f'<line x1="0" y1="{y}" x2="{width}" y2="{y}"/>' for y in range(grid_step, height, grid_step))
     route: list[tuple[float, float]] = []
-    for stop in points:
-        cluster = clusters[where[stop.key]]
-        point = (round(cluster["x"], 1), round(cluster["y"], 1))
+    for cluster in clusters:
+        point = (cluster["x"], cluster["y"])
         if not route or route[-1] != point:
             route.append(point)
     line = " ".join(f"{x},{y}" for x, y in route)
@@ -393,52 +444,88 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False) -> str:
         length = math.hypot(x2 - x1, y2 - y1)
         if length > 0:
             ux, uy = (x2 - x1) / length, (y2 - y1) / length
-            size = 6 if small else 8
-            tip = (x2 - ux * (radius + 2), y2 - uy * (radius + 2))
+            size = 10 if not small else 8
+            reach = 18 if not small else 16
+            tip = (x2 - ux * reach, y2 - uy * reach)
             base = (tip[0] - ux * size, tip[1] - uy * size)
             px, py = -uy * size * 0.55, ux * size * 0.55
             arrow = (f'<polygon class="map-arrow" points="{tip[0]:.1f},{tip[1]:.1f} '
                      f'{base[0] + px:.1f},{base[1] + py:.1f} {base[0] - px:.1f},{base[1] - py:.1f}"></polygon>')
-    pins, labels = [], []
+
+    pins, labels, placed = [], [], []
     for cluster in clusters:
-        cx, cy = round(cluster["x"], 1), round(cluster["y"], 1)
+        cx, cy = cluster["x"], cluster["y"]
         members = cluster["stops"]
-        numbers = ",".join(str(stop.number) for stop in members)
+        numbers_text = "·".join(str(stop.number) for stop in members)
         keys = " ".join(stop.key for stop in members)
         label = next((stop.place_name.strip() for stop in members if stop.place_name.strip()), "")
         if not label:
             label = members[0].what.strip().split(" · ")[0]
-        label = label if len(label) <= 24 else label[:23] + "…"
-        box_w = max(radius * 2, round(len(numbers) * 7.2 + (10 if small else 12)))
-        aria = f"{numbers}. {escape(label)}"
+        label = label if len(label) <= 30 else label[:29] + "…"
+        booked = any(stop.fixed for stop in members)
         meal = all(stop.kind == "meal" and not stop.fixed for stop in members)
+        kind_class = "meal" if meal else ("booked" if booked else "visit")
         if meal:
-            shape = (f'<rect class="pin-dot meal" x="{cx - box_w / 2:.1f}" y="{cy - radius}" width="{box_w}" '
-                     f'height="{radius * 2}" rx="6"></rect>')
+            shape = (f'<rect class="pin-dot meal" x="{cx - 12:.1f}" y="{cy - 12:.1f}" width="24" height="24" rx="6"></rect>')
+            half = 12.0
+        elif len(members) > 1:
+            box_w = max(28.0, len(numbers_text) * 8.2 + 15.0)
+            shape = (f'<rect class="pin-dot {kind_class}" x="{cx - box_w / 2:.1f}" y="{cy - 12:.1f}" '
+                     f'width="{box_w:.1f}" height="24" rx="10"></rect>')
+            half = box_w / 2.0
         else:
-            shape = (f'<circle class="pin-dot{" booked" if any(stop.fixed for stop in members) else ""}" '
-                     f'cx="{cx:.1f}" cy="{cy:.1f}" r="{radius}"></circle>')
+            shape = f'<circle class="pin-dot {kind_class}" cx="{cx:.1f}" cy="{cy:.1f}" r="12"></circle>'
+            half = 12.0
+        aria = f"{numbers_text}. {escape(label)}"
+        halo = f'<circle class="pin-halo" cx="{cx:.1f}" cy="{cy:.1f}" r="18"></circle>'
         pins.append(
-            f'<g class="route-pin" data-pin="{escape(keys)}" data-numbers="{escape(numbers)}" tabindex="0" role="button" aria-label="{aria}">'
-            f'<title>{aria}</title>{shape}'
-            f'<text x="{cx}" y="{cy + 4.2:.1f}" text-anchor="middle">{escape(numbers)}</text></g>'
+            f'<g class="route-pin {kind_class}" data-pin="{escape(keys)}" data-numbers="{escape(numbers_text)}" '
+            f'tabindex="0" role="button" aria-label="{aria}"><title>{aria}</title>{halo}{shape}'
+            f'<text x="{cx:.1f}" y="{cy + 4.5:.1f}" text-anchor="middle">{escape(numbers_text)}</text></g>'
         )
         if label:
-            left = cx >= width / 2
-            tx = cx - box_w / 2 - 4 if left else cx + box_w / 2 + 4
-            ty = max(11, min(height - 4, cy + 4))
+            text_w = _label_width(label)
+            gap = 6.0
+            right_x, left_x = cx + half + gap, cx - half - gap
+            prefer_left = cx >= width / 2
+            if prefer_left and left_x - text_w >= 4:
+                tx, anchor = left_x, "end"
+            elif not prefer_left and right_x + text_w <= width - 4:
+                tx, anchor = right_x, "start"
+            elif right_x + text_w <= width - 4:
+                tx, anchor = right_x, "start"
+            elif left_x - text_w >= 4:
+                tx, anchor = left_x, "end"
+            elif cx < width / 2:
+                tx, anchor = max(4.0, min(width - 4 - text_w, right_x)), "start"
+            else:
+                tx, anchor = min(width - 4, max(4 + text_w, left_x)), "end"
+            x0, x1 = (tx, tx + text_w) if anchor == "start" else (tx - text_w, tx)
+            ty = cy + 4.5
+            for offset in (0.0, -18.0, 18.0, -36.0, 36.0):
+                candidate_y = max(14.0, min(height - 8.0, ty + offset))
+                if not any(abs(candidate_y - oy) < 17 and x0 < ox1 and x1 > ox0 for ox0, ox1, oy in placed):
+                    ty = candidate_y
+                    break
+            placed.append((x0, x1, ty))
             labels.append(
-                f'<text class="map-label" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{"end" if left else "start"}">{escape(label)}</text>'
+                f'<text class="map-label" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}">{escape(label)}</text>'
             )
-    return (
-        f'<svg class="route-map{" mini" if small else ""}" viewBox="0 0 {width} {height}" '
-        f'preserveAspectRatio="xMidYMid slice" role="img" '
-        f'aria-label="{escape(say("trip.route.title"))}"><rect class="map-bg" x="0" y="0" width="{width}" height="{height}"></rect>'
-        f'<g class="map-grid" aria-hidden="true">{grid}</g>'
-        + (f'<polyline class="map-line" points="{line}"></polyline>{arrow}' if line else "")
-        + "".join(pins) + "".join(labels) + "</svg>"
-    )
 
+    credit = (
+        '<span class="map-credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" '
+        'rel="noopener noreferrer">© OpenStreetMap</a> · '
+        '<a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">© CARTO</a></span>'
+    )
+    return (
+        f'<div class="map-frame" style="aspect-ratio:{width}/{height}">'
+        f'<div class="map-tiles" aria-hidden="true">{"".join(tiles)}</div>'
+        f'<svg class="route-map{" mini" if small else ""}" viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet" role="img" '
+        f'aria-label="{escape(say("trip.route.title"))}">'
+        + (f'<polyline class="map-line-shadow" points="{line}"></polyline>'
+           f'<polyline class="map-line" points="{line}"></polyline>{arrow}' if line else "")
+        + "".join(pins) + "".join(labels) + "</svg>" + credit + "</div>"
+    )
 
 def _route_panel(say: Say, stops: list[Stop]) -> str:
     svg = _map_svg(say, stops)
@@ -785,7 +872,7 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted:
     body = (
         f'<h1>{say("trips.title")}</h1>{done}'
         f'<section class="part" id="my-trips"><h2>{say("trips.mine")}</h2>{listing}{connect}</section>'
-        f'{example_card}{form}{deleted_html}<script>{DASHBOARD_SCRIPT}</script>'
+        f'{example_card}{form}{deleted_html}<script>{DASHBOARD_SCRIPT}</script><script>{TRIP_VIEW_SCRIPT}</script>'
     )
     return document(frame, f'{say("trips.title")} · TripWright', body, current="/", narrow=True)
 

@@ -740,9 +740,19 @@ def test_a_stop_opens_in_a_map(site):
 
 
 def test_the_example_links_its_real_places_only(site):
-    expected = ["48.1851%2C16.3765", "48.2085%2C16.3731", "48.1987%2C16.3637", "48.1851%2C16.3765"]
+    expected = [
+        "48.1851%2C16.3765",  # 1: Wien Hauptbahnhof
+        "48.2085%2C16.3731",  # 2: Stephansplatz
+        "48.2089%2C16.3709",  # 3: Wrenkh
+        "48.184%2C16.3826",  # 4: Boulderbar Hauptbahnhof
+        "48.2006%2C16.3728",  # 6: Musikverein
+        "48.2038%2C16.3618",  # 7: Kunsthistorisches Museum
+        "48.1987%2C16.3637",  # 8: Naschmarkt
+        "48.1851%2C16.3765",  # 9: Wien Hauptbahnhof
+    ]
     for address in ("/example?lang=zh", "/example/table?lang=zh", "/example/route?lang=zh"):
         links = map_links(site.get(address).text)
+        assert len(links) == 8, address
         assert {words for _, words in links} == {"地图 ↗"}, address
         coords = [address.rsplit("=", 1)[1] for address, _ in links]
         assert coords == expected, address

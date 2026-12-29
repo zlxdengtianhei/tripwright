@@ -32,7 +32,7 @@ async function connect() {
     if (message.method === 'Log.entryAdded' && message.params.entry.source === 'security') problems.push(message.params.entry.text)
     if (message.method === 'Network.requestWillBeSent') {
       const url = message.params.request.url
-      if (url.startsWith('http') && !url.startsWith(origin)) problems.push('request to another host: ' + url)
+      if (url.startsWith('http') && !url.startsWith(origin) && !/^https:\/\/([abc]\.basemaps\.cartocdn\.com|tile\.openstreetmap\.de)\//.test(url)) problems.push('request to another host: ' + url)
     }
   }
   const send = (method, params = {}) => new Promise((done, failed) => {
