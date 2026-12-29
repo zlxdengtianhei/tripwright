@@ -130,7 +130,10 @@ class _Work:
     async def go(self) -> None:
         steps: dict[str, Callable[[], Awaitable[tuple[str, dict[str, Any]]]]] = {
             "requests": self._requests, "places": self._places, "draft": self._draft, "check": self._check, "fix": self._fix, "save": self._save}
+        was_waiting = self.run.state == "waiting"
         await self._note(state="working")
+        if was_waiting and self.run.brought.get("require_guides") and not await run_in_threadpool(self.planner.guides.has_usable_guides, self.run.ledger):
+            raise _GivenUp("guides_failed")
         while self.run.is_open:
             following, brought = await steps[self.run.step]()
             if following:

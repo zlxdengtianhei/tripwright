@@ -14,6 +14,7 @@ from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.planning import render_planning
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
+from tripwright.platform.place_time import query_allowed
 from tripwright.platform.planner.places import clean_area, clean_place_name
 from tripwright.render.links import google_search
 
@@ -55,15 +56,19 @@ def _in_maps(plan: dict[str, Any], day: dict[str, Any], line: dict[str, Any]) ->
             if isinstance(coords, (list, tuple)) and len(coords) == 2:
                 out.append((name, google_search(f"{coords[0]},{coords[1]}")))
                 continue
-            short = clean_place_name(place.get("name_local") or place.get("name") or "")
+            raw = str(place.get("name_local") or place.get("name") or "")
+            if outgoing(raw) == HIDDEN or not query_allowed(raw, ""):
+                continue
+            short = clean_place_name(raw)
             if short:
                 out.append((name, google_search(short)))
         return tuple(out)
     if line.get("kind") not in ("visit", "meal"):
         return ()  # a rest, a ride, or words that must not go to a map service
-    if outgoing(str(line.get("place") or "")) == HIDDEN or outgoing(str(line.get("text") or "")) == HIDDEN:
+    raw = str(line.get("place") or "")
+    if outgoing(raw) == HIDDEN or outgoing(str(line.get("text") or "")) == HIDDEN or not query_allowed(raw, ""):
         return ()
-    short = clean_place_name(line.get("place") or "")
+    short = clean_place_name(raw)
     if not short:
         return ()  # free activity prose without an explicit place gets no map search link
     title = plan.get("title")

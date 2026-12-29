@@ -38,6 +38,14 @@ Name = tuple[str, str]  # a place and its city; an empty place is the city itsel
 _ABBREVIATION = re.compile(r"\b(?:St|Dr|Mr|Mrs|Ms|No|Ave|Rd|Str|Mt|Blvd)\.", re.I)
 _SENTENCE = re.compile(r"[。！？!?；;\n]")
 _LIST = re.compile(r"[、，,]")
+_BARE_ACTIVITY = {
+    "hiking", "skiing", "swim", "swimming", "snorkeling", "snorkelling", "walking", "jogging", "cycling",
+    "climbing", "surfing", "camping", "relaxing", "shopping", "dining", "brunch", "lunch", "dinner", "breakfast",
+    "自由活动", "午餐", "晚餐", "早餐", "休息",
+}
+_ZH_ACTION_CLAUSE = re.compile(
+    r"^(?:乘坐|沿着|徒步|骑行|步行|驾车)|^(?:在|从).*(?:出发|前往|沿着|挑战|沐浴|漫步|欣赏|游览|参观|体验|并)"
+)
 
 
 def clean_place_name(value: Any) -> str:
@@ -53,7 +61,12 @@ def clean_place_name(value: Any) -> str:
     probe = _ABBREVIATION.sub(lambda match: match.group(0)[:-1], text)
     if _SENTENCE.search(probe) or _LIST.search(text) or re.search(r"\.(?:\s|$)", probe):
         return ""
-    if len(text) > 60 or len(text.split()) > 6 or sum("\u3400" <= char <= "\u9fff" for char in text) > 16:
+    cjk = sum("\u3400" <= char <= "\u9fff" for char in text)
+    if text.casefold() in _BARE_ACTIVITY:
+        return ""
+    if len(text) > 60 or len(text.split()) > 7 or cjk > 12:
+        return ""
+    if cjk >= 6 and _ZH_ACTION_CLAUSE.search(text):
         return ""
     return text
 

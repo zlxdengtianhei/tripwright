@@ -3,10 +3,11 @@ version switching, soft-deleted trips, the signed-in home, inline guides, exampl
 from __future__ import annotations
 
 import re
-from urllib.parse import unquote
+import threading
+from urllib.parse import unquote, urlsplit
 
 import pytest
-from plan_fakes import chart, planning  # noqa: F401
+from plan_fakes import chart, planning, stop  # noqa: F401
 from test_guides import until
 from test_erasure import holding, press as press_page
 from test_planner import Traveler, adopt, ended, left, one_change, press, ready, stops, trip, boot  # noqa: F401
@@ -928,3 +929,114 @@ def test_1105_round2_merging_accounts_survives_soft_deleted_same_id_clash(boot, 
         active = {item["title"] for item in owner.browser.get("/api/v1/trips").json()["trips"]}
         deleted = {item["title"] for item in owner.browser.app.state.trip_workspace.list_deleted_trips(owner.user_id)}
         assert active | deleted == {"Bergen", "Lofoten"}
+
+# --- 12-29 judge round 4: map place privacy, waiting-delete race and place guard calibration --------------------------
+
+
+JUDGE4_NAMES = (
+    "Tower of London", "The British Museum", "St. Stephen’s Cathedral", "Ski Museum", "Walk of Fame",
+    "大观园", "望京SOHO", "海港博物馆", "哈尔施塔特", "Naschmarkt", "British Museum", "Westminster Abbey",
+    "St. Paul’s Cathedral", "Museum of the City of New York",
+    "Beijing", "Nanjing", "Reading", "北京大兴国际机场航站楼", "从化温泉度假区",
+)
+JUDGE4_BAD = (
+    "从码头出发沿海岸线漫步欣赏落日", "Walk along the old town to the river", "滑雪、攀岩、徒步",
+    "在雪场挑战经典雪道并沐浴阳光。", "在什么什么滑雪场挑战经典雪道，并沐浴阳光、雪景、滑雪、攀岩、徒步",
+    "在雪场挑战经典雪道并沐浴阳光", "乘坐缆车前往山顶观景台", "Hiking", "Skiing", "Swim", "Swimming",
+    "Ski down the slopes and enjoy the sunshine", "Hiking, kayaking and skiing",
+    "在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景",
+)
+
+
+def test_judge4_a3_structured_names_survive_and_misplaced_activities_get_no_map_links_in_both_paths(boot, planning, chart):  # noqa: F811
+    for text in JUDGE4_NAMES:
+        assert clean_place_name(text) == text, text
+    plan, day = {"title": "Trip", "areas": [], "places": []}, {"area": ""}
+    for text in JUDGE4_NAMES:
+        maps = trip_pages._in_maps(plan, day, {"kind": "visit", "text": "Stop", "place": text})
+        assert maps and unquote(maps[0][1]).split("query=", 1)[1] == text, text
+    for text in JUDGE4_BAD:
+        assert clean_place_name(text) == "", text
+        assert trip_pages._in_maps(plan, day, {"kind": "visit", "text": "Do the activity", "place": text}) == (), text
+    with boot() as client:
+        nora = Traveler(client, "judge4places")
+        indexed = nora.make("indexed", areas=["Oslo"])["plan"]
+        indexed["places"] = [{"id": f"p{i}", "name": text, "name_local": text, "area": "Oslo"}
+                             for i, text in enumerate(JUDGE4_BAD)]
+        indexed["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
+            dict(id=f"x{i}", kind="visit", start=f"{8 + i:02}:00", end=f"{8 + i:02}:30", text="Look", place=f"p{i}")
+            for i in range(len(JUDGE4_BAD))]
+        nora.save(nora.call("turn", {"text": "Add the stops"}), indexed)
+        assert all(queries == [] for queries in map_queries(nora, "indexed").values())
+        who = Traveler(client, "judge4agent")
+        who.make("land")
+        def respond(body):
+            made = planning.plan_of(body)
+            for entry in made["days"]:
+                entry["stops"] = [stop(f"{8 + i:02}:00", f"{8 + i:02}:30", text, text="Look around")
+                                  for i, text in enumerate(JUDGE4_BAD)]
+            return made
+        for text in JUDGE4_BAD:
+            chart.nowhere.add(text)
+        planning.plans = [respond] * 6
+        assert press(who, "land").status_code == 202
+        assert ended(who, "land")["state"] == "done"
+        assert all(queries == [] for queries in map_queries(who, "land").values())
+
+
+def test_judge4_manual_place_privacy_blocks_door_code_map_links_on_all_three_pages(boot):
+    name = "Flat door code 4711"
+    with boot() as client:
+        for mode in ("form", "api"):
+            who = Traveler(client, "judge4private" + mode)
+            plan = who.make("stay" + mode)["plan"]
+            day = plan["days"][0]["date"]
+            payload = dict(day_date=day, add_block_text="Check in", add_block_place=name, block_start="15:00")
+            if mode == "form":
+                response = who.browser.post(f"/trips/stay{mode}/ai-edit", data=payload, follow_redirects=False)
+                assert response.status_code == 303, response.text
+            else:
+                response = who.browser.post(f"/api/v1/trips/stay{mode}/ai-edit", json=payload)
+                assert response.status_code == 200, response.text
+            saved = who.browser.get(f"/api/v1/trips/stay{mode}").json()["plan"]
+            assert any(place.get("name_local") == name or place.get("name") == name for place in saved["places"])
+            for suffix, queries in map_queries(who, f"stay{mode}").items():
+                assert queries == [] and not any("4711" in unquote(q) for q in queries), (mode, suffix, queries)
+            for suffix in ("", "/table", "/route"):
+                body = page(who, f"/trips/stay{mode}{suffix}", "en")
+                assert "4711" not in unquote(" ".join(re.findall(r'google\.com/maps/search/[^"]*', body))), (mode, suffix)
+
+
+def test_judge4_waiting_delete_before_working_transition_fails_closed_without_charging(boot, planning, chart, monkeypatch):  # noqa: F811
+    guide = "* Royal Garden / Example Bay / sight\nNo cars allowed"
+    form = dict(areas="Example Bay", start="2030-07-12", end="2030-07-13", plan="true")
+    with boot() as client:
+        who = Traveler(client, "judge4race")
+        runs = client.app.state.planner.runs
+        original = runs.change
+        before, resume = threading.Event(), threading.Event()
+
+        def pause_transition(run, **fields):
+            if run.state == "waiting" and fields.get("state") == "working":
+                before.set()
+                resume.wait(8)
+            return original(run, **fields)
+
+        monkeypatch.setattr(runs, "change", pause_transition)
+        try:
+            response = who.browser.post("/trips/new", data={**form, "guide_text": guide}, follow_redirects=False)
+            path = urlsplit(response.headers["location"]).path
+            tid = path.split("/")[-1]
+            assert before.wait(6)
+            overview = who.browser.get("/api/v1" + path + "/guides").json()
+            file, = overview["files"]
+            assert file["pages_done"] == 1 and left(who)["total_left"] == 5
+            deletion = who.browser.delete("/api/v1/guides/files/" + file["id"])
+            assert deletion.status_code == 204
+            assert who.browser.get("/api/v1" + path + "/guides").json()["pages"] == []
+            assert planning.asked == []
+        finally:
+            resume.set()
+        result = ended(who, tid)
+        assert result["state"] == "failed" and result["error"] == "guides_failed", result
+        assert planning.asked == [] and left(who)["total_left"] == 5
