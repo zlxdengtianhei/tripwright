@@ -1,6 +1,7 @@
 """Pages about trips: the list, one trip, the fictional example, and the read-only overview behind a passcode."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from html import escape
@@ -31,6 +32,7 @@ class Stop:
     maps: tuple[tuple[str, str], ...] = ()  # (name, address) of its places; without a name: the stop's own words, to search for
     source: str = ""  # which guide page the stop cites, as the planner wrote it
     coords: tuple[float, float] | None = None  # latitude, longitude when the place is known
+    place_name: str = ""  # short place name for the map label, when the stop has a known place
 
     @property
     def pin(self) -> str:
@@ -95,10 +97,12 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
             named = [places.get(line.get("place")), line.get("text"), None if line.get("text") else " / ".join(options)]
             place = place_by_id.get(line.get("place") or line.get("destination") or "")
             coords = tuple(place["coords"]) if place and isinstance(place.get("coords"), (list, tuple)) and len(place["coords"]) == 2 else None
+            place_name = str(place.get("name") or place.get("name_local") or "") if place else ""
             stops.append(Stop(number, str(line.get("id") or ""), str(start or ""), fixed,
                               " · ".join(dict.fromkeys(str(part) for part in named if part)),
                               " · ".join(filter(None, [", ".join(who), line.get("note")])), hard=line in (day.get("anchors") or []),
-                              maps=_in_maps(plan, day, line), source=str(line.get("source") or ""), coords=coords))
+                              maps=_in_maps(plan, day, line), source=str(line.get("source") or ""), coords=coords,
+                              place_name=place_name))
         days.append((day, stops))
     return days
 
@@ -123,12 +127,12 @@ def stop_list(say: Say, stops: list[Stop], *, guides_href: str = "", checks_by_s
     checks_by_stop, extra_by_stop = checks_by_stop or {}, extra_by_stop or {}
     rows = []
     for stop in stops:
-        anchor = f' id="stop-{escape(stop.id)}"' if stop.id else ""
+        anchor = f' id="stop-{escape(stop.key)}"'
         pending = "".join(f'<small class="pending-check">{say("trip.checks.inline", question=question)}</small>'
                           for question in checks_by_stop.get(stop.id, []))
         extra = "".join(extra_by_stop.get(stop.id, []))
         rows.append(
-            f'<li{anchor}>{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
+            f'<li{anchor} data-stop-key="{escape(stop.key)}">{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
             f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{source(stop)}{_map_links(say, stop)}{pending}{extra}</span></li>'
         )
     return '<ol class="stops">' + "".join(rows) + "</ol>"
@@ -239,25 +243,46 @@ Array.prototype.forEach.call(buttons,function(other){var on=other===button;other
 Array.prototype.forEach.call(panels,function(panel){panel.hidden=panel.dataset.viewPanel!==button.dataset.viewTab;});
 });});
 });
-document.querySelectorAll("[data-route-map]").forEach(function(root){
-var stops=root.querySelectorAll("[data-route-stop]");
-var pins=root.querySelectorAll("[data-pin]");
-var label=root.querySelector("[data-route-selected]");
-function pick(key){
-Array.prototype.forEach.call(stops,function(stop){stop.classList.toggle("active",stop.dataset.routeStop===key);});
-Array.prototype.forEach.call(pins,function(pin){pin.classList.toggle("active",pin.dataset.pin===key);});
-if(label){var tpl=root.dataset.selectedTemplate||"";var number=key;if(stops.length){var found=root.querySelector('[data-route-stop="'+String(key).replace(/"/g,'')+'"]');if(found&&found.dataset.number)number=found.dataset.number;}label.textContent=tpl.replace("{n}",String(number));}
+function pinKeys(pin){return (pin.dataset.pin||"").split(/\\s+/).filter(function(k){return k;});}
+function clearSelection(){
+Array.prototype.forEach.call(document.querySelectorAll("[data-pin]"),function(pin){pin.classList.remove("active");});
+Array.prototype.forEach.call(document.querySelectorAll("[data-stop-key],[data-route-stop]"),function(stop){stop.classList.remove("active");});
+Array.prototype.forEach.call(document.querySelectorAll("[data-route-selected]"),function(label){label.textContent="";});
 }
+function selectPin(root,pin){
+var keys=pinKeys(pin);
+var same=keys.length&&keys.every(function(k){return pin.classList.contains("active");});
+if(same){clearSelection();return;}
+clearSelection();
+var numbers=pin.dataset.numbers||"";
+Array.prototype.forEach.call(document.querySelectorAll("[data-pin]"),function(other){
+var overlap=pinKeys(other).some(function(k){return keys.indexOf(k)!==-1;});
+if(overlap)other.classList.add("active");
+});
+Array.prototype.forEach.call(document.querySelectorAll("[data-stop-key],[data-route-stop]"),function(stop){
+var k=stop.dataset.stopKey||stop.dataset.routeStop;
+if(k&&keys.indexOf(k)!==-1)stop.classList.add("active");
+});
+var tpl=root.dataset.selectedTemplate||"";
+Array.prototype.forEach.call(document.querySelectorAll("[data-route-selected]"),function(label){
+label.textContent=tpl?tpl.replace("{n}",numbers):"";
+});
+var first=String(keys[0]||"").replace(/"/g,"");
+if(!first)return;
+var all=document.querySelectorAll('[data-stop-key="'+first+'"], [data-route-stop="'+first+'"]');
+var target=null;
+for(var i=0;i<all.length;i++){if(all[i].offsetParent!==null){target=all[i];break;}}
+if(target&&target.offsetParent!==null&&target.scrollIntoView)target.scrollIntoView({block:"center"});
+}
+document.querySelectorAll("[data-route-map]").forEach(function(root){
 root.addEventListener("click",function(e){
 var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
-if(pin){pick(pin.dataset.pin);return;}
-var stop=e.target&&e.target.closest?e.target.closest("[data-route-stop]"):null;
-if(stop){pick(stop.dataset.routeStop);}
+if(pin){selectPin(root,pin);}
 });
 root.addEventListener("keydown",function(e){
 if(e.key!=="Enter"&&e.key!==" ")return;
 var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
-if(pin){e.preventDefault();pick(pin.dataset.pin);}
+if(pin){e.preventDefault();selectPin(root,pin);}
 });
 });
 })();"""
@@ -291,37 +316,99 @@ var on=other===button;other.classList.toggle("active",on);other.setAttribute("ar
 
 
 def _map_svg(say: Say, stops: list[Stop], *, small: bool = False) -> str:
-    """A dependency-free inline SVG route map: pins are numbered like the stops, with no external tile or script."""
+    """A dependency-free inline SVG route map: overlapping stops share one numbered node, places get short labels,
+    and the line shows the order of travel. No external tile or script."""
     points = [stop for stop in stops if stop.coords]
     if not points:
         return ""
     lats = [stop.coords[0] for stop in points if stop.coords]
     lons = [stop.coords[1] for stop in points if stop.coords]
     min_lat, max_lat, min_lon, max_lon = min(lats), max(lats), min(lons), max(lons)
-    span_lat = max(max_lat - min_lat, 0.001)
-    span_lon = max(max_lon - min_lon, 0.001)
-    width, height = (220, 110) if small else (320, 190)
-    margin = 16 if small else 24
-    def xy(stop: Stop) -> tuple[float, float]:
+    span_lat, span_lon = max_lat - min_lat, max_lon - min_lon
+    width, height = (260, 150) if small else (360, 220)
+    margin = 32 if small else 34
+
+    def project(stop: Stop) -> tuple[float, float]:
         lat, lon = stop.coords or (0.0, 0.0)
-        x = margin + (lon - min_lon) / span_lon * (width - 2 * margin)
-        y = margin + (max_lat - lat) / span_lat * (height - 2 * margin)
+        x = width / 2 if span_lon < 1e-9 else margin + (lon - min_lon) / span_lon * (width - 2 * margin)
+        y = height / 2 if span_lat < 1e-9 else margin + (max_lat - lat) / span_lat * (height - 2 * margin)
         return round(x, 1), round(y, 1)
-    coords = [xy(stop) for stop in points]
-    line = " ".join(f"{x},{y}" for x, y in coords)
-    radius = 6 if small else 9
-    pins = []
-    for stop, (x, y) in zip(points, coords, strict=True):
-        label = escape(stop.what[:70])
+
+    clusters: list[dict[str, Any]] = []
+    for stop in points:
+        x, y = project(stop)
+        found = None
+        for cluster in clusters:
+            first = cluster["stops"][0].coords or (0.0, 0.0)
+            same = stop.coords is not None and abs(stop.coords[0] - first[0]) < 1e-9 and abs(stop.coords[1] - first[1]) < 1e-9
+            if same or math.hypot(x - cluster["x"], y - cluster["y"]) < 14:
+                found = cluster
+                break
+        if found is not None:
+            count = len(found["stops"])
+            found["x"] = (found["x"] * count + x) / (count + 1)
+            found["y"] = (found["y"] * count + y) / (count + 1)
+            found["stops"].append(stop)
+        else:
+            clusters.append({"stops": [stop], "x": x, "y": y})
+    where = {}
+    for number, cluster in enumerate(clusters):
+        for stop in cluster["stops"]:
+            where[stop.key] = number
+
+    radius = 9 if small else 10
+    grid_step = 24 if small else 30
+    grid = "".join(f'<line x1="{x}" y1="0" x2="{x}" y2="{height}"/>' for x in range(grid_step, width, grid_step))
+    grid += "".join(f'<line x1="0" y1="{y}" x2="{width}" y2="{y}"/>' for y in range(grid_step, height, grid_step))
+    route: list[tuple[float, float]] = []
+    for stop in points:
+        cluster = clusters[where[stop.key]]
+        point = (round(cluster["x"], 1), round(cluster["y"], 1))
+        if not route or route[-1] != point:
+            route.append(point)
+    line = " ".join(f"{x},{y}" for x, y in route)
+    arrow = ""
+    if len(route) >= 2:
+        (x1, y1), (x2, y2) = route[-2], route[-1]
+        length = math.hypot(x2 - x1, y2 - y1)
+        if length > 0:
+            ux, uy = (x2 - x1) / length, (y2 - y1) / length
+            size = 6 if small else 8
+            tip = (x2 - ux * (radius + 2), y2 - uy * (radius + 2))
+            base = (tip[0] - ux * size, tip[1] - uy * size)
+            px, py = -uy * size * 0.55, ux * size * 0.55
+            arrow = (f'<polygon class="map-arrow" points="{tip[0]:.1f},{tip[1]:.1f} '
+                     f'{base[0] + px:.1f},{base[1] + py:.1f} {base[0] - px:.1f},{base[1] - py:.1f}"></polygon>')
+    pins, labels = [], []
+    for cluster in clusters:
+        cx, cy = round(cluster["x"], 1), round(cluster["y"], 1)
+        members = cluster["stops"]
+        numbers = ",".join(str(stop.number) for stop in members)
+        keys = " ".join(stop.key for stop in members)
+        label = next((stop.place_name.strip() for stop in members if stop.place_name.strip()), "")
+        if not label:
+            label = members[0].what.strip().split(" · ")[0]
+        label = label if len(label) <= 24 else label[:23] + "…"
+        box_w = max(radius * 2, round(len(numbers) * 7.2 + (10 if small else 12)))
+        aria = f"{numbers}. {escape(label)}"
         pins.append(
-            f'<g class="route-pin" data-pin="{escape(stop.key)}" tabindex="0" role="button" aria-label="{stop.number}. {label}">'
-            f'<title>{stop.number}. {label}</title><circle class="pin-dot" cx="{x}" cy="{y}" r="{radius}"></circle>'
-            f'<text x="{x}" y="{y + (3 if small else 4)}" text-anchor="middle">{stop.number}</text></g>'
+            f'<g class="route-pin" data-pin="{escape(keys)}" data-numbers="{escape(numbers)}" tabindex="0" role="button" aria-label="{aria}">'
+            f'<title>{aria}</title><rect class="pin-dot" x="{cx - box_w / 2:.1f}" y="{cy - radius}" width="{box_w}" height="{radius * 2}" rx="{radius}"></rect>'
+            f'<text x="{cx}" y="{cy + 4.2:.1f}" text-anchor="middle">{escape(numbers)}</text></g>'
         )
+        if label:
+            left = cx >= width / 2
+            tx = cx - box_w / 2 - 4 if left else cx + box_w / 2 + 4
+            ty = max(11, min(height - 4, cy + 4))
+            labels.append(
+                f'<text class="map-label" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{"end" if left else "start"}">{escape(label)}</text>'
+            )
     return (
         f'<svg class="route-map{" mini" if small else ""}" viewBox="0 0 {width} {height}" role="img" '
         f'aria-label="{escape(say("trip.route.title"))}"><rect class="map-bg" x="0" y="0" width="{width}" height="{height}"></rect>'
-        f'<polyline class="map-line" points="{line}"></polyline>{"".join(pins)}</svg>'
+        f'<g class="map-grid" aria-hidden="true">{grid}</g>'
+        + (f'<polyline class="map-line" points="{line}"></polyline>{arrow}' if line else "")
+        + "".join(pins) + "".join(labels) + "</svg>"
     )
 
 
@@ -342,6 +429,20 @@ def _route_panel(say: Say, stops: list[Stop]) -> str:
         f'<div class="route-inner" data-route-map data-selected-template="{template}">'
         f'{svg}{note}<p class="muted small route-selected" data-route-selected aria-live="polite"></p>'
         f'<ol class="route-stops">{"".join(rows)}</ol></div>'
+    )
+
+
+def _map_panel(say: Say, stops: list[Stop]) -> str:
+    """The interactive route map always shown beside the day view, whether or not there is a full route view below."""
+    svg = _map_svg(say, stops)
+    if not svg:
+        return ""
+    template = escape(say("trip.route.selected", n="{n}"), quote=True)
+    title = say("trip.map.panel")
+    return (
+        f'<section class="trip-map-panel" aria-label="{escape(title)}"><h2>{escape(title)}</h2>'
+        f'<div class="route-inner" data-route-map data-map-panel data-selected-template="{template}">'
+        f'{svg}<p class="muted small route-selected" data-route-selected aria-live="polite"></p></div></section>'
     )
 
 
@@ -419,12 +520,14 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str 
     elif open_now:
         plan_body = ""
     else:
-        plan_body = f'<p class="notice empty-plan">{say("trips.empty.plan")}</p>'
+        plan_body = f'<p class="notice empty-plan">{say("trips.empty.plan" if planning is not None else "trips.empty.plan.manual")}</p>'
     wants = want_list(say, detail, stops) if detail.get("items") else f'<p class="muted">{say("trip.wants.none")}</p>'
     checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants links">{check_rows}</ul></section>' if check_rows else ""
+    map_panel = _map_panel(say, stops) if any(stop.coords for stop in stops) else ""
+    split_class = "split with-map" if map_panel else "split"
     return (
         f'{before}<h1>{escape(str(detail.get("title") or ""))}{status_badge}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{sub_note}'
-        f'<div class="split"><section>{left_before}<h2>{say("trip.plan")}</h2>{plan_body}</section><div class="aside">{aside_before}'
+        f'<div class="{split_class}">{map_panel}<section class="split-main">{left_before}<h2>{say("trip.plan")}</h2>{plan_body}</section><div class="aside">{aside_before}'
         f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{aside_after}</div></div>'
     )
 
@@ -550,7 +653,7 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted:
     if rows:
         listing = f'<ul class="triplist">{"".join(rows)}</ul>'
     else:
-        listing = f'<p>{say("trips.empty")}</p><p class="notice">{say("trips.empty.new")}</p>{before}'
+        listing = f'<p class="notice">{say("trips.empty.new")}</p>{before}'
     plan_label = (say("trips.plan.unlimited") if unlimited
                   else say("trips.plan", left=plans_left if plans_left is not None else 0, total=total))
     travelers = kept.get("travelers", "1")

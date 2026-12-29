@@ -312,3 +312,64 @@ def test_login_offers_google_github_and_email_code_and_account_names_bound_chann
         adding = pages.render_account(pages.Frame(lang="en", user_name="Omar", apps=True), ways=["dev_local"],
                                       more_sign_ins=[("github", "GitHub")], add_email=True, connected_apps="")
         assert "Add another way to sign in" in adding and "Add GitHub" in adding and "Add an email address" in adding
+
+
+# --- 11:05 polish: clustered map pins, labels, first-screen map, phone tabs, clean copy ---------------------------------
+
+
+def test_map_clusters_same_place_labels_places_and_keeps_grid_and_direction():
+    body = pages.render_example(pages.Frame(lang="en", can_sign_in=True, apps=True))
+    pins = re.findall(r'data-pin="([^"]+)" data-numbers="([^"]+)"', body)
+    assert pins and pins[0] == ("a1 c3", "1,9")
+    assert len({numbers for _, numbers in pins}) == 3  # three distinct places, not four overlapping circles
+    assert 'data-numbers="1,9"' in body and ">1,9</text>" in body
+    assert 'class="map-zoom"' not in body and 'class="map-grid"' in body and 'class="map-line"' in body and 'class="map-arrow"' in body
+    for label in ("Vienna Central Station", "Stephansplatz", "Naschmarkt"):
+        assert f'class="map-label"' in body and label in body
+    zh = pages.render_example(pages.Frame(lang="zh", can_sign_in=True, apps=True))
+    for label in ("维也纳中央车站", "圣斯蒂芬广场", "纳旭市场"):
+        assert label in zh
+    assert zh.count('class="map-label"') >= 3
+    # Every pin gets an explicit text-anchor so edge labels are clipped only on the page side, never cut by the map.
+    assert 'text-anchor="end"' in body and 'text-anchor="start"' in body
+
+
+def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_scroll_to_stops():
+    body = pages.render_example(pages.Frame(lang="en", can_sign_in=True, apps=True))
+    assert 'class="split with-map"' in body
+    assert body.index('class="trip-map-panel"') < body.index('class="split-main"')
+    panel = body[body.index('class="trip-map-panel"'):body.index('class="split-main"')]
+    assert 'data-route-map' in panel and 'data-map-panel' in panel and 'class="route-map"' in panel
+    assert 'data-pin="a1 c3"' in panel
+    assert 'data-view-panel="day"' in body and 'data-view-panel="route"' in body and 'data-view-panel="table"' in body
+    assert 'scrollIntoView' in body and 'data-stop-key="a1"' in body and 'data-stop-key="c3"' in body
+    css = layout.stylesheet()
+    assert '.split.with-map{grid-template-areas:"main map" "main aside"' in css
+    assert '.split.with-map{grid-template-areas:"map" "main" "aside"}' in css
+
+
+def test_phone_view_tabs_are_short_and_stay_on_one_line():
+    for lang, words in (("zh", ("按天", "一张表", "按路线")), ("en", ("By day", "Table", "Route"))):
+        body = pages.render_example(pages.Frame(lang=lang, can_sign_in=True, apps=True))
+        tabs = re.findall(r'<button[^>]*class="view-tab"[^>]*>([^<]+)</button>', body)
+        assert tabs == list(words), (lang, tabs)
+        assert "（默认）" not in body and "(default)" not in body
+    css = layout.stylesheet()
+    assert ".view-tabs{display:flex;flex-wrap:nowrap" in css
+    assert "white-space:nowrap;min-width:0;cursor:pointer" in css
+    assert ".view-tabs{gap:var(--step-1)}" in css and ".view-tab{flex:1 1 0;padding:0 var(--step-2)}" in css
+
+
+def test_empty_plan_copy_points_to_the_plan_panel_only_when_planning_is_on_and_home_says_no_trips_once():
+    view = pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True)
+    plan = {"title": "Sea", "start": "2030-05-01", "end": "2030-05-02", "areas": [], "places": [], "people": [], "days": []}
+    manual = pages.render_trip(view, detail_with(plan), planning=None, allowance=None)
+    assert "Add a stop below yourself" in manual and "Plan this trip" not in manual and "排行程" not in manual
+    with_plan = pages.render_trip(view, detail_with(plan), planning={"state": "idle"}, allowance={"total_left": 5, "total": 5, "unlimited": False})
+    assert "Use the “Plan this trip” panel above" in with_plan
+    zh_view = pages.Frame(lang="zh", user_name="Nora", can_sign_in=True, apps=True)
+    assert "排行程”面板" in pages.render_trip(zh_view, detail_with(plan), planning={"state": "idle"}, allowance={"total_left": 5, "total": 5, "unlimited": False})
+    home_en = pages.render_dashboard(view, [])
+    home_zh = pages.render_dashboard(zh_view, [])
+    assert "<p>No trips yet</p>" not in home_en and home_en.count("No trips yet") == 1
+    assert "<p>还没有行程</p>" not in home_zh and home_zh.count("还没有行程") == 1

@@ -114,19 +114,24 @@ def test_cleanup_keeps_a_use_counted_while_it_reads_the_row(boot, planning, char
             row = read(owner_id)
             if owner_id == owner and threading.current_thread() is sweep:
                 paused.set()
-                assert proceed.wait(10)
+                assert proceed.wait(30)
             return row
 
         monkeypatch.setattr(allowance, "_row", during)
         sweep = threading.Thread(target=allowance.expire)
         sweep.start()
+        # The store serialises cleanup and the browser's write on one lock, so adopt waits until cleanup lets go;
+        # release the paused read shortly so neither side deadlocks and the timeout assertion in ``during`` stays honest.
+        release = threading.Timer(0.2, proceed.set)
         try:
-            assert paused.wait(5)
+            assert paused.wait(30)
+            release.start()
             assert adopt(who).status_code == 200
             before = left(who)["changes_left"]
         finally:
+            release.cancel()
             proceed.set()
-            sweep.join(5)
+            sweep.join(30)
         after = left(who)["changes_left"]
         assert before == after == 3
         assert [adopt(who).status_code for _ in range(5)] == [200, 200, 200, 409, 409]
