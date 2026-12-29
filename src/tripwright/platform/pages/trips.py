@@ -312,8 +312,12 @@ var frame=root.querySelector(".map-frame");
 if(!frame)return;
 var active=root.querySelector(".route-pin.active")||pin;
 var fr=frame.getBoundingClientRect(),pr=active.getBoundingClientRect();
-if(pr.top<0||pr.bottom>window.innerHeight||fr.bottom<80||fr.top>window.innerHeight-40){
+var topBar=document.querySelector(".top");
+var safeTop=topBar?Math.max(0,topBar.getBoundingClientRect().bottom):0;
+if(pr.top<safeTop||pr.bottom>window.innerHeight||fr.bottom<safeTop+80||fr.top>window.innerHeight-40){
 if(frame.scrollIntoView)frame.scrollIntoView({block:"center"});
+pr=active.getBoundingClientRect();
+if(pr.top<safeTop){window.scrollBy(0,pr.top-safeTop-16);}
 }
 }
 document.querySelectorAll("[data-route-map]").forEach(function(root){

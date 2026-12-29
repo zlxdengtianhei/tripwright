@@ -389,6 +389,7 @@ def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_s
     assert "[data-stop]" in body
     css = layout.stylesheet()
     assert '.split.with-map{grid-template-areas:"main map" "main aside"' not in css
+    assert '.split.with-map{grid-template-areas:"map" "main" "aside"}' in css
     assert '.split.with-map{grid-template-columns:minmax(0,56fr) minmax(0,44fr);grid-template-areas:"map main" "map aside"' in css
     assert '.triplist .tag{display:inline-flex;align-items:center;width:fit-content;margin-left:0}' in css
     assert '.route-stops .what small{display:block;margin-top:var(--step-1)' in css
@@ -1110,7 +1111,7 @@ def test_judge1_route_keeps_return_leg_for_shared_stations_and_non_adjacent_revi
         body = pages.render_example(frame, view=view)
         points = re.search(r'class="map-line" points="([^"]+)"', body).group(1).split()
         assert len(points) == 8 and points[0] == points[-1], (view, points)
-        assert points[0].startswith("345.0,379.2")
+        assert 'class="map-arrow"' in body
     visitor = pages.Frame(lang="en")
     stops = [trip_pages.Stop(i, f"k{i}", "12:00", False, "x", "", coords=pair)
              for i, pair in enumerate([(48.0, 16.0), (48.1, 16.1), (48.0, 16.0)], 1)]

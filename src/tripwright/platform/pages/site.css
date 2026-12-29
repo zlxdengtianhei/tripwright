@@ -207,6 +207,7 @@ textarea{resize:vertical}
 .map-line{fill:none;stroke:var(--accent);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
 .map-arrow{fill:var(--accent);stroke:var(--ground);stroke-width:1}
 .route-pin{cursor:pointer;pointer-events:auto}
+.route-pin:not([role="button"]){cursor:default}
 .route-pin .pin-halo{fill:var(--accent);opacity:0;pointer-events:none}
 .route-pin.active .pin-halo{opacity:.28}
 .route-pin .pin-dot{fill:var(--ground);stroke:var(--accent);stroke-width:2.5}
