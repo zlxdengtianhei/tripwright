@@ -525,9 +525,10 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str 
     checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants links">{check_rows}</ul></section>' if check_rows else ""
     map_panel = _map_panel(say, stops) if any(stop.coords for stop in stops) else ""
     split_class = "split with-map" if map_panel else "split"
+    plan_heading = "" if open_now and not stops else f'<h2>{say("trip.plan")}</h2>'
     return (
         f'{before}<h1>{escape(str(detail.get("title") or ""))}{status_badge}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{sub_note}'
-        f'<div class="{split_class}">{map_panel}<section class="split-main">{left_before}<h2>{say("trip.plan")}</h2>{plan_body}</section><div class="aside">{aside_before}'
+        f'<div class="{split_class}">{map_panel}<section class="split-main">{left_before}{plan_heading}{plan_body}</section><div class="aside">{aside_before}'
         f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{aside_after}</div></div>'
     )
 
@@ -634,9 +635,11 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted:
         tid = escape(str(trip["trip_id"]))
         badges = ""
         if str(trip["trip_id"]) in planning_ids or trip.get("planning"):
-            badges += f' <span class="tag updating">{say("trips.planning")}</span>'
+            badges += f'<span class="tag updating">{say("trips.planning")}</span>'
         if str(trip["trip_id"]) in updating_ids or trip.get("updating"):
-            badges += f' <span class="tag updating">{say("trips.updating")}</span>'
+            badges += f'<span class="tag updating">{say("trips.updating")}</span>'
+        if badges:
+            badges = f'<span class="trip-tags">{badges}</span>'
         meta = " · ".join(filter(None, [
             date_span(str(trip.get("start") or ""), str(trip.get("end") or ""), frame.lang),
             _count(say, int(trip["days_count"])) if trip.get("days_count") else say("trip.unsaved"),

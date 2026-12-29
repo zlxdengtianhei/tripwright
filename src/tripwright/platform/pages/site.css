@@ -87,6 +87,8 @@ textarea{resize:vertical}
 .triplist li{border-bottom:1px solid var(--line)}
 .triplist a{display:flex;align-items:center;justify-content:space-between;gap:var(--step-4);min-height:44px;padding:var(--step-4) 0;text-decoration:none}
 .triplist .trip-row{display:grid;gap:var(--step-1);min-width:0}
+.triplist .trip-tags{display:flex;flex-wrap:wrap;gap:var(--step-2);justify-self:start;max-width:100%}
+.triplist .tag{display:inline-flex;align-items:center;width:fit-content;margin-left:0}
 .triplist .go{flex:none;color:var(--ink-2);font-size:var(--heading-3-size)}
 .triplist b{font-size:var(--heading-3-size);text-decoration:underline;text-underline-offset:3px}
 .triplist span{display:block;color:var(--ink-2);font-size:var(--body-size)}
@@ -287,6 +289,7 @@ input[type="date"]{max-width:100%;min-width:0;box-sizing:border-box;-webkit-appe
 .route-stop{display:grid;grid-template-columns:28px 3.6em minmax(0,1fr);gap:var(--step-3);padding:var(--step-2);border-bottom:1px solid var(--line);cursor:pointer}
 .route-stop.active{background:var(--water);outline:2px solid var(--pin)}
 .route-stop .what{min-width:0}
+.route-stops .what small{display:block;margin-top:var(--step-1);color:var(--ink-2);font-size:var(--label-size)}
 .route-stop .t{font-family:var(--time-font);font-weight:var(--time-weight);font-variant-numeric:tabular-nums;line-height:28px}
 
 @media(max-width:600px){

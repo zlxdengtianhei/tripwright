@@ -58,6 +58,7 @@ def test_planning_page_while_working_shows_four_steps_progress_elapsed_stop_and_
     assert body.count('data-plan-step="') == 4
     assert 'aria-current="step"' in body and 'data-plan-stop' in body
     assert 'class="day-block"' not in body and "Nothing planned yet." not in body and 'id="2030-05-02"' not in body
+    assert "<h2>Day by day</h2>" not in body  # no orphaned heading while no day has finished
 
 
 def test_only_days_with_arrangements_are_rendered_until_the_trip_is_planned():
@@ -346,6 +347,8 @@ def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_s
     css = layout.stylesheet()
     assert '.split.with-map{grid-template-areas:"main map" "main aside"' in css
     assert '.split.with-map{grid-template-areas:"map" "main" "aside"}' in css
+    assert '.triplist .tag{display:inline-flex;align-items:center;width:fit-content;margin-left:0}' in css
+    assert '.route-stops .what small{display:block;margin-top:var(--step-1)' in css
 
 
 def test_phone_view_tabs_are_short_and_stay_on_one_line():
