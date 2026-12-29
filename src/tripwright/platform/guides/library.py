@@ -212,19 +212,12 @@ class Guides:
         files = sum(file.state == "unpacking" for file in self.store.files(ledger))
         return files + sum(page.state in ("waiting", "reading") and page.error not in ("budget_spent", "your_day_spent") for page in self.store.pages(ledger))
 
-    def batch_state(self, ledger: str, file_ids: Sequence[str]) -> str:
-        """How a batch of just-uploaded files turned out: usable (one finished), failed (all failed), pending or gone."""
-        wanted = set(file_ids)
-        files = [file for file in self.store.files(ledger) if file.id in wanted]
-        if not files:
-            return "gone"
-        pages = self.store.pages(ledger)
-        shown = [_shown_file(file, [page for page in pages if page.file == file.id]) for file in files]
-        if any(item["state"] == "done" for item in shown):
-            return "usable"
-        if any(item["state"] in ("waiting", "reading") for item in shown):
-            return "pending"
-        return "failed" if all(item["state"] == "failed" for item in shown) else "pending"
+    def has_usable_guides(self, ledger: str) -> bool:
+        """True only when at least one guide page of this trip actually finished with readable text or finds."""
+        return any(
+            page.state == "done" and bool((page.text or "").strip() or page.finds)
+            for page in self.store.pages(ledger)
+        )
 
     def lookup(self, user_id: str, trip_id: str, text: str = "", *, limit: int | None = None, language: str = "zh") -> list[dict[str, str]]:
         """What the guides of a trip say about ``text``, the best match first; without ``text`` everything, in the order of
@@ -270,7 +263,7 @@ def _shown_file(file: File, pages: list[Page]) -> dict[str, Any]:
     elif states & {"waiting", "reading"}:
         waits = next((page.error for page in pages if page.state == "waiting" and page.error), "")
         state, error = "reading", file.error or waits
-    elif "done" in states or file.repeated:
+    elif "done" in states or (file.repeated and not pages):
         state, error = "done", file.error
     else:
         state, error = "failed", file.error or next((page.error for page in pages), "empty")

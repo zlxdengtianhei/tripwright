@@ -14,7 +14,7 @@ from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.planning import render_planning
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
-from tripwright.platform.planner.places import clean_area, clean_place_name, landmark_from_text
+from tripwright.platform.planner.places import clean_area, clean_place_name
 from tripwright.render.links import google_search
 
 
@@ -44,27 +44,28 @@ class Stop:
 
 
 def _in_maps(plan: dict[str, Any], day: dict[str, Any], line: dict[str, Any]) -> tuple[tuple[str, str], ...]:
-    """Where a stop is on the map: coordinates when known, otherwise a cleaned short place name; never a long sentence."""
+    """Where a stop is on the map from structured places only: coordinates when known, otherwise a short place name."""
     places = {place.get("id"): place for place in plan.get("places") or []}
     known = [places[one] for one in dict.fromkeys([line.get("place"), line.get("destination"), *(line.get("options") or [])]) if one in places]
-    out = []
-    for place in known[:3]:
-        name = str(place.get("name") or place.get("name_local") or "")
-        coords = place.get("coords")
-        if isinstance(coords, (list, tuple)) and len(coords) == 2:
-            out.append((name, google_search(f"{coords[0]},{coords[1]}")))
-            continue
-        short = clean_place_name(place.get("name_local") or place.get("name") or "")
-        if short:
-            out.append((name, google_search(short)))
-    if out:
+    if known:
+        out = []
+        for place in known[:3]:
+            name = str(place.get("name") or place.get("name_local") or "")
+            coords = place.get("coords")
+            if isinstance(coords, (list, tuple)) and len(coords) == 2:
+                out.append((name, google_search(f"{coords[0]},{coords[1]}")))
+                continue
+            short = clean_place_name(place.get("name_local") or place.get("name") or "")
+            if short:
+                out.append((name, google_search(short)))
         return tuple(out)
-    if line.get("kind") not in ("visit", "meal") or outgoing(str(line.get("text"))) == HIDDEN:
+    if line.get("kind") not in ("visit", "meal"):
         return ()  # a rest, a ride, or words that must not go to a map service
-    words = str(line.get("text") or "")
-    short = clean_place_name(line.get("place") or "") or landmark_from_text(words)
+    if outgoing(str(line.get("place") or "")) == HIDDEN or outgoing(str(line.get("text") or "")) == HIDDEN:
+        return ()
+    short = clean_place_name(line.get("place") or "")
     if not short:
-        return ()  # an activity-only sentence with no clean place name gets no garbage search link
+        return ()  # free activity prose without an explicit place gets no map search link
     title = plan.get("title")
     near = ""
     for area in [day.get("area"), *(plan.get("areas") or [])]:
@@ -571,6 +572,7 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[
         f'<div class="pair"><label>{say("trip.add.day")}<select name="day_date">{day_options}</select></label>'
         f'<label>{say("trip.add.time")}<input type="time" name="block_start" value="{kept("block_start")}" required></label></div>'
         f'<label>{say("trip.add.what")}<input name="add_block_text" maxlength="300" value="{kept("add_block_text")}" placeholder="{say("trip.add.eg")}" required></label>'
+        f'<label>{say("trip.add.place")}<input name="add_block_place" maxlength="120" value="{kept("add_block_place")}" placeholder="{say("trip.add.place.eg")}"></label>'
         f'<div><button class="btn primary">{say("trip.add.go")}</button></div></form></div>'
         f'<div class="edit-block"><h3>{say("trip.want")}</h3><form class="fields" {action}>'
         f'<label>{say("trip.want.what")}<input name="add_requirement" maxlength="300" value="{kept("add_requirement")}" placeholder="{say("trip.want.eg")}" required></label>'

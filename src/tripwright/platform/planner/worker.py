@@ -86,11 +86,10 @@ class PlanWorker:
         return run.state == "working" or time.time() - run.asked_at > GUIDES_S or not self.planner.guides.unread(run.ledger)
 
     def _guides_failed(self, run: Run) -> bool:
-        """A plan that was asked to use the guides of a brand-new trip stops if none of them could be read."""
+        """When a trip was created with guides, never start planning unless at least one guide page finished with usable content."""
         if run.state != "waiting" or not (run.brought or {}).get("require_guides"):
             return False
-        ids = (run.brought or {}).get("guide_files") or []
-        return bool(ids) and self.planner.guides.batch_state(run.ledger, ids) == "failed"
+        return not self.planner.guides.has_usable_guides(run.ledger)
 
     async def _guarded(self, run: Run) -> None:
         if run.deadline <= 0:

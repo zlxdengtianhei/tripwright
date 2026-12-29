@@ -12,12 +12,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from html import unescape
+from urllib.parse import unquote
 
 import pytest
 from oauth_fakes import Browser, FakeVendor, free_port, serve
 from starlette.testclient import TestClient
 from test_oauth_server import configure, connect_ai_app
 
+from tripwright.platform.pages import trips as trip_pages
 from tripwright.platform.cloud_server import build_staging_app_from_env
 from tripwright.platform.typed_requests import strength
 from tripwright.platform.usage import AI_APP, UsageLog
@@ -711,24 +713,30 @@ def map_links(page: str) -> list[tuple[str, str]]:
 
 def test_a_stop_opens_in_a_map(site):
     nora = Traveler(site, "nora")
-    plan = plan_of("sea", "Sea", text="Visit Naschmarkt")
+    plan = plan_of("sea", "Sea", text="Look at the market")
     plan["places"] = [{"id": name, "name": name.title(), "name_local": local, "area": "Example Bay", **more} for name, local, more in (
-        ("pier", "Seebrücke & Co", {}), ("rock", "Fels", {"coords": [48.1, 16.25]}))]
+        ("pier", "Seebrücke & Co", {}), ("rock", "Fels", {"coords": [48.1, 16.25]}),
+        ("market", "Naschmarkt", {}), ("anna", "Anna's", {}))]
     track = plan["days"][0]["plans"][0]["tracks"][0]["blocks"]
+    track[0]["place"] = "market"
     track += [{"id": f"b{n}", "start": f"{10 + n}:00", "end": f"{10 + n}:30", "kind": kind, **more} for n, (kind, more) in enumerate((
         ("visit", {"place": "pier", "text": "Look at the boats"}), ("visit", {"place": "rock"}), ("flex", {"text": "Nap"}),
-        ("meal", {"text": "Dinner <b>at</b> Anna's (booked)"}), ("visit", {"text": "Flat, door code 4711"}),
-        ("visit", {"text": "Swim"})), 2)]
+        ("meal", {"place": "anna", "text": "Dinner <b>at</b> Anna's (booked)"}),
+        ("visit", {"text": "Flat, door code 4711"}),
+        ("visit", {"text": "Swim"}), ("visit", {"text": "Dinner at no venue"}),
+        ("visit", {"text": "乘坐缆车前往山顶观景台"})), 2)]
+    assert trip_pages._in_maps(plan, plan["days"][0],
+                               {"kind": "visit", "place": "Flat, door code 4711", "text": "Flat, door code 4711"}) == ()
     nora.save(nora.call("turn", {"text": "The sea"}), plan)
     search = "https://www.google.com/maps/search/?api=1&query="
     expected = [
-        (search + "Naschmarkt%20Example%20Bay", "Search in Maps ↗"), (search + "Seebr%C3%BCcke%20%26%20Co", "Maps ↗"),
-        (search + "48.1%2C16.25", "Maps ↗"), (search + "Anna%27s%20Example%20Bay", "Search in Maps ↗")]
+        (search + "Naschmarkt", "Maps ↗"), (search + "Seebr%C3%BCcke%20%26%20Co", "Maps ↗"),
+        (search + "48.1%2C16.25", "Maps ↗"), (search + "Anna%27s", "Maps ↗")]
     for address in ("/trips/sea", "/trips/sea/table", "/trips/sea/route"):
         found = map_links(nora.browser.get(address, headers={"Accept-Language": "en"}).text)
         assert found == expected, address
-    # A pure activity phrase gets no map search link on any view.
-    assert not any("Swim" in address for address, _ in expected)
+        assert not any(any(word in unquote(url) for word in ("Swim", "Dinner at no venue", "乘坐缆车", "4711", "Flat", "Nap"))
+                       for url, _ in found), address
 
 
 def test_the_example_links_its_real_places_only(site):

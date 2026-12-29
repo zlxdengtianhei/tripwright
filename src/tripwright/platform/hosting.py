@@ -1377,6 +1377,7 @@ def build_cloud_routes(
                     request.path_params["trip_id"],
                     day_date=str(body["day_date"]) if body.get("day_date") else None,
                     add_block_text=str(body["add_block_text"]) if body.get("add_block_text") else None,
+                    add_block_place=str(body["add_block_place"]) if body.get("add_block_place") else None,
                     block_start=str(body["block_start"]) if body.get("block_start") else None,
                     add_requirement=str(body["add_requirement"]) if body.get("add_requirement") else None,
                     remove_block=str(body["remove_block"]) if body.get("remove_block") else None,
@@ -1486,21 +1487,18 @@ def build_cloud_routes(
             return wants
 
         async def _add_create_guides(user_id: str, trip_id: str, fields: dict[str, str],
-                                     files: list[tuple[str, str, bytes]]) -> tuple[list[str], int, int, list[str]]:
-            """Take the guides of a new trip, independent of each other. Returns errors, attempted, added and file ids."""
+                                     files: list[tuple[str, str, bytes]]) -> tuple[list[str], int, int]:
+            """Take the guides of a new trip, independent of each other. Returns errors, attempted and added."""
             if guides is None:
-                return [], 0, 0, []
+                return [], 0, 0
             errors: list[str] = []
             attempted = added = 0
-            file_ids: list[str] = []
 
             async def take(action, *args) -> None:
                 nonlocal added
                 try:
-                    file = await run_in_threadpool(action, *args)
+                    await run_in_threadpool(action, *args)
                     added += 1
-                    if file is not None and getattr(file, "id", ""):
-                        file_ids.append(file.id)
                 except WorkspaceError as exc:
                     errors.append(exc.code)
 
@@ -1526,10 +1524,9 @@ def build_cloud_routes(
                     await run_in_threadpool(lambda f=file, d=data: guides.store.original(f).write_bytes(d))
                     await run_in_threadpool(guides.complete, file)
                     added += 1
-                    file_ids.append(file.id)
                 except WorkspaceError as exc:
                     errors.append(exc.code)
-            return errors, attempted, added, file_ids
+            return errors, attempted, added
 
         async def web_create_trip(request: Request, user) -> Response:
             fields, files = await _read_form(request)
@@ -1551,14 +1548,13 @@ def build_cloud_routes(
             except WorkspaceError as exc:
                 trips = await run_in_threadpool(trip_workspace.list_trips, user.user_id)
                 return private_page(dashboard(request, user, trips, error=exc.code, values=fields), exc.status_code)
-            guide_errors, attempted_guides, added_guides, guide_file_ids = await _add_create_guides(
+            guide_errors, attempted_guides, added_guides = await _add_create_guides(
                 user.user_id, detail["trip_id"], fields, files)
             all_guides_failed = attempted_guides > 0 and added_guides == 0
             planning, remember = None, None
             if plans is not None and fields.get("plan") == "true" and not all_guides_failed:
                 planning, remember = await plans.start_new(
-                    request, user.user_id, detail["trip_id"],
-                    require_guides=attempted_guides > 0, guide_files=guide_file_ids)
+                    request, user.user_id, detail["trip_id"], require_guides=attempted_guides > 0)
             location = f"/trips/{detail['trip_id']}"
             params: dict[str, str] = {}
             if guide_errors:
@@ -1736,7 +1732,7 @@ def build_cloud_routes(
         async def web_edit_trip(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
             tid = request.path_params["trip_id"]
-            names = ("day_date", "add_block_text", "block_start", "add_requirement", "remove_block")
+            names = ("day_date", "add_block_text", "add_block_place", "block_start", "add_requirement", "remove_block")
             try:
                 await run_in_threadpool(trip_workspace.ai_edit_trip, user.user_id, tid,
                                         **{name: fields.get(name) or None for name in names}, lang=negotiate(request))

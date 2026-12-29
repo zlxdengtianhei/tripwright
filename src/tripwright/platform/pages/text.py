@@ -995,6 +995,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "trip.add.time": ("几点", "Time"),
     "trip.add.what": ("做什么，写一句话", "What, in one sentence"),
     "trip.add.eg": ("例如：去听一场音乐会", "For example: go to a concert"),
+    "trip.add.place": ("地点（选填，用于地图打开）", "Place (optional, for Maps)"),
+    "trip.add.place.eg": ("例如：维也纳艺术史博物馆", "e.g. Kunsthistorisches Museum"),
     "trip.add.go": ("加上", "Add"),
     "trip.want": ("记一条要求", "Record a request"),
     "trip.want.what": ("想要什么，或不想要什么", "What you want, or do not want"),

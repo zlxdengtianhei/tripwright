@@ -27,6 +27,14 @@ def page(who: Traveler, address: str, lang: str = "en") -> str:
     return answer.text
 
 
+def map_queries(who: Traveler, trip_id: str) -> dict[str, list[str]]:
+    found = {}
+    for suffix in ("", "/table", "/route"):
+        body = page(who, f"/trips/{trip_id}{suffix}", "en")
+        found[suffix] = [unquote(q) for q in re.findall(r'google\.com/maps/search/[^"]*?query=([^"]+)', body)]
+    return found
+
+
 def detail_with(plan: dict, *, version: int = 1) -> dict:
     return {"trip_id": "sea", "title": plan["title"], "version": version, "plan": plan,
             "items": [], "usages": [], "pending_checks": [], "canvases": []}
@@ -75,18 +83,13 @@ def test_only_days_with_arrangements_are_rendered_until_the_trip_is_planned():
 
 
 def test_ski_long_sentence_becomes_a_short_place_or_no_link_at_all():
-    plan = {"title": "Alps", "areas": ["滑雪、攀岩、徒步"], "places": []}
-    day = {"area": "滑雪、攀岩、徒步"}
+    plan = {"title": "Alps", "areas": ["Alps"], "places": []}
+    day = {"area": "Alps"}
     sentence = "在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景"
-    maps = trip_pages._in_maps(plan, day, {"kind": "visit", "text": sentence})
-    assert maps and len(maps) == 1
-    url = unquote(maps[0][1])
-    assert "哈尔施塔特" in url
-    for bad in ("滑雪", "攀岩", "徒步", "挑战", "沐浴"):
-        assert bad not in url
+    assert trip_pages._in_maps(plan, day, {"kind": "visit", "text": sentence}) == ()
     assert trip_pages._in_maps(plan, day, {"kind": "visit", "text": "滑雪、攀岩、徒步"}) == ()
-    assert clean_place_name(sentence) == "哈尔施塔特" and clean_place_name("滑雪、攀岩、徒步") == ""
-    assert clean_area("滑雪、攀岩、徒步") == "" and clean_area("维也纳、滑雪") == "维也纳"
+    assert clean_place_name(sentence) == "" and clean_place_name("滑雪、攀岩、徒步") == ""
+    assert clean_area("滑雪、攀岩、徒步") == "" and clean_area("维也纳、滑雪") == "" and clean_area("维也纳") == "维也纳"
     known = {"title": "X", "places": [{"id": "p1", "name": "Wien Hauptbahnhof", "coords": [48.1851, 16.3765]}]}
     linked = trip_pages._in_maps(known, day, {"kind": "visit", "text": "Train", "place": "p1"})
     assert "48.1851" in unquote(linked[0][1]) and "16.3765" in unquote(linked[0][1])
@@ -419,35 +422,35 @@ def test_1105_1_empty_plan_start_stop_sync_and_honest_note():
 
 
 def test_1105_2_map_filter_blocks_activity_sentences_but_keeps_real_landmarks(boot):
+    plan = {"title": "Trip", "areas": ["Oslo"], "places": []}
+    day = {"area": "Oslo"}
     for bad in ("Hiking", "Skiing", "Swim", "Swimming", "Ski down the slopes and enjoy the sunshine",
                 "Hiking, kayaking and skiing", "Walk along the old town to the river", "从码头出发沿海岸线漫步欣赏落日"):
-        assert clean_place_name(bad) == "", bad
-    assert clean_place_name("Visit St. Stephen’s Cathedral") == "St. Stephen’s Cathedral"
-    assert clean_place_name("St. Stephen’s Cathedral") == "St. Stephen’s Cathedral"
-    assert clean_place_name("Wien Hauptbahnhof") == "Wien Hauptbahnhof"
-    assert clean_place_name("Naschmarkt") == "Naschmarkt"
-    assert clean_place_name("在海港博物馆看展") == "海港博物馆"
-    plan = {"title": "Oslo", "areas": ["Oslo"], "places": []}
-    day = {"area": "Oslo"}
-    for bad in ("Ski down the slopes and enjoy the sunshine", "Hiking, kayaking and skiing",
-                "从码头出发沿海岸线漫步欣赏落日"):
         assert trip_pages._in_maps(plan, day, {"kind": "visit", "text": bad}) == (), bad
-    landmark = trip_pages._in_maps(plan, day, {"kind": "visit", "text": "Visit St. Stephen’s Cathedral"})
+    for garbage in ("Ski down the slopes and enjoy the sunshine", "Hiking, kayaking and skiing",
+                    "在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景"):
+        assert clean_place_name(garbage) == "", garbage
+    for good in ("St. Stephen’s Cathedral", "Wien Hauptbahnhof", "Naschmarkt", "海港博物馆"):
+        assert clean_place_name(good) == good
+    landmark = trip_pages._in_maps(plan, day, {"kind": "visit", "text": "See the church", "place": "St. Stephen’s Cathedral"})
     assert landmark and "St. Stephen’s Cathedral" in unquote(landmark[0][1])
-    museum = trip_pages._in_maps(plan, day, {"kind": "visit", "text": "在海港博物馆看展"})
+    museum = trip_pages._in_maps(plan, day, {"kind": "visit", "text": "Look around", "place": "海港博物馆"})
     assert museum and "海港博物馆" in unquote(museum[0][1])
     with boot() as client:
         nora = Traveler(client, "mapcase")
         saved = nora.make("shore", areas=["Oslo"])["plan"]
-        samples = ["Ski down the slopes and enjoy the sunshine", "Hiking, kayaking and skiing",
-                   "从码头出发沿海岸线漫步欣赏落日", "Visit St. Stephen’s Cathedral", "在海港博物馆看展"]
+        saved["places"] = [{"id": "sp0", "name": "St. Stephen’s Cathedral", "name_local": "St. Stephen’s Cathedral", "area": "Oslo"},
+                           {"id": "sp1", "name": "海港博物馆", "name_local": "海港博物馆", "area": "Oslo"}]
+        samples = [("Ski down the slopes and enjoy the sunshine", None), ("Hiking, kayaking and skiing", None),
+                   ("从码头出发沿海岸线漫步欣赏落日", None), ("See the church", "sp0"), ("Look around", "sp1")]
         saved["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
-            dict(id="k" + str(i), kind="visit", start=f"{10 + i}:00", end=f"{10 + i}:40", text=t) for i, t in enumerate(samples)]
+            dict(id="k" + str(i), kind="visit", start=f"{10 + i}:00", end=f"{10 + i}:40", text=t,
+                 **({"place": place} if place else {})) for i, (t, place) in enumerate(samples)]
         nora.save(nora.call("turn", {"text": "Explore"}), saved)
         body = page(nora, "/trips/shore", "en")
         urls = list(dict.fromkeys(unquote(q) for q in re.findall(r'google\.com/maps/search/[^"]*?query=([^"]+)', body)))
         assert not any("sunshine" in q or "Hiking" in q or "出发" in q for q in urls), urls
-        assert any("St. Stephen’s Cathedral" in q for q in urls) and any("海港博物馆" in q for q in urls), urls
+        assert urls == ["St. Stephen’s Cathedral", "海港博物馆"], urls
 
 
 def test_1105_3_exhausted_copy_uses_combined_five_and_home_shows_zero(boot, planning, chart, one_change):  # noqa: F811
@@ -609,34 +612,103 @@ def test_1105_8_independent_view_pages_single_route_map_table_rows_and_home_anch
 # --- 12-29 review round 2: the last four blockers and the account-merge soft-delete clash ------------------------------
 
 
-def test_1105_round2_map_free_text_is_structural_and_never_leaks_activity_prose(boot):
-    from tripwright.platform.planner.places import landmark_from_text
-    bad = ("沿着河岸慢跑半小时再返回酒店", "乘坐缆车到山顶俯瞰峡湾全景", "Board the ferry and admire the fjord views",
-           "Rent bikes and pedal along the waterfront", "Snorkeling", "Hiking", "Swim", "Swimming", "Skiing",
-           "Walk along the old town to the river", "Hiking, kayaking and skiing", "Ski down the slopes and enjoy the sunshine",
-           "从码头出发沿海岸线漫步欣赏落日")
-    for text in bad:
-        assert landmark_from_text(text) == "", text
-        assert trip_pages._in_maps({"title": "Oslo", "areas": ["Oslo"], "places": []}, {"area": "Oslo"},
-                                   {"kind": "visit", "text": text}) == (), text
-    for text, short in (("Visit St. Stephen’s Cathedral", "St. Stephen’s Cathedral"), ("St. Stephen’s Cathedral", "St. Stephen’s Cathedral"),
-                        ("Wien Hauptbahnhof", "Wien Hauptbahnhof"), ("Naschmarkt", "Naschmarkt"),
-                        ("在海港博物馆看展", "海港博物馆"), ("海港博物馆", "海港博物馆"),
-                        ("在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景", "哈尔施塔特"), ("哈尔施塔特", "哈尔施塔特")):
-        assert landmark_from_text(text) == short, text
+D22_ACTIVITIES = ("乘坐缆车前往山顶观景台", "徒步穿越森林公园", "自由活动", "午餐", "Brunch",
+                  "Board the ferry and admire the fjord views", "Snorkeling",
+                  "在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景", "滑雪、攀岩、徒步")
+D22_PLACES = ("Tower of London", "The British Museum", "St. Stephen’s Cathedral", "Ski Museum", "Walk of Fame",
+              "Wien Hauptbahnhof", "Naschmarkt", "Seebrücke & Co", "Anna's", "海港博物馆", "哈尔施塔特",
+              "大观园", "望京SOHO")
+D22_GARBAGE = ("在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景", "Ski down the slopes and enjoy the sunshine",
+               "滑雪、攀岩、徒步", "今天上午先去博物馆参观然后去附近餐厅吃午饭")
+
+
+def test_d22_a3_free_text_activities_and_generics_get_no_map_links(boot):
     with boot() as client:
-        nora = Traveler(client, "structural")
-        plan = nora.make("shore", areas=["Oslo"])["plan"]
-        samples = [*bad[:5], "St. Stephen’s Cathedral", "在海港博物馆看展", "哈尔施塔特", "Naschmarkt"]
+        nora = Traveler(client, "d22a3free")
+        plan = nora.make("hill", areas=["Oslo"])["plan"]
         plan["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
-            dict(id="k" + str(i), kind="visit", start=f"{10 + i}:00", end=f"{10 + i}:40", text=t) for i, t in enumerate(samples)]
-        nora.save(nora.call("turn", {"text": "Explore"}), plan)
-        for suffix in ("", "/table", "/route"):
-            body = page(nora, "/trips/shore" + suffix, "en")
-            urls = [unquote(q) for q in re.findall(r'google\.com/maps/search/[^"]*?query=([^"]+)', body)]
-            assert not any(any(part in q for part in ("慢跑", "缆车", "俯瞰", "ferry", "admire", "Rent bikes", "Snorkeling", "Oslo Oslo")) for q in urls), urls
-            for good in ("St. Stephen’s Cathedral", "海港博物馆", "哈尔施塔特", "Naschmarkt"):
-                assert any(good in q for q in urls), (suffix, good, urls)
+            dict(id=f"s{i}", kind="meal" if text in ("午餐", "Brunch") else "visit",
+                 start=f"{9 + i:02}:00", end=f"{9 + i:02}:30", text=text)
+            for i, text in enumerate(D22_ACTIVITIES)]
+        nora.save(nora.call("turn", {"text": "Add the morning stops"}), plan)
+        for suffix, queries in map_queries(nora, "hill").items():
+            assert queries == [], (suffix, queries)
+
+
+def test_d22_a3_structured_place_names_survive_cleanly(boot):
+    for text in D22_PLACES:
+        assert clean_place_name(text) == text, text
+    plan = {"title": "Trip", "areas": ["Oslo"], "places": []}
+    day = {"area": "Oslo"}
+    for text in D22_PLACES:
+        maps = trip_pages._in_maps(plan, day, {"kind": "visit", "text": "Stop", "place": text})
+        assert maps and unquote(maps[0][1]).split("query=", 1)[1] == f"{text} Oslo", text
+    with boot() as client:
+        nora = Traveler(client, "d22a3names")
+        indexed = nora.make("indexed", areas=["Oslo"])["plan"]
+        indexed["places"] = [{"id": f"p{i}", "name": text, "name_local": text, "area": "Oslo"}
+                             for i, text in enumerate(D22_PLACES)]
+        indexed["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
+            dict(id=f"b{i}", kind="visit", start=f"{8 + i:02}:00", end=f"{8 + i:02}:30", text="Stop", place=f"p{i}")
+            for i in range(len(D22_PLACES))]
+        nora.save(nora.call("turn", {"text": "Add the indexed stops"}), indexed)
+        expected = [text for text in D22_PLACES]
+        for suffix, queries in map_queries(nora, "indexed").items():
+            assert queries == expected, (suffix, queries)
+
+
+def test_d22_a3_sentence_or_list_in_place_is_blocked_and_never_searches_place_id(boot):
+    for text in D22_GARBAGE:
+        assert clean_place_name(text) == "", text
+    plan = {"title": "Oslo", "areas": ["Oslo"], "places": []}
+    day = {"area": "Oslo"}
+    for text in D22_GARBAGE:
+        assert trip_pages._in_maps(plan, day, {"kind": "visit", "text": "Do the activity", "place": text}) == (), text
+    with boot() as client:
+        nora = Traveler(client, "d22a3garbage")
+        bad_places = nora.make("badids", areas=["Oslo"])["plan"]
+        bad_places["places"] = [{"id": f"p{i}", "name": text, "name_local": text, "area": "Oslo"}
+                                for i, text in enumerate(D22_GARBAGE)]
+        bad_places["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
+            dict(id=f"x{i}", kind="visit", start=f"{9 + i:02}:00", end=f"{9 + i:02}:30", text="Look", place=f"p{i}")
+            for i in range(len(D22_GARBAGE))]
+        nora.save(nora.call("turn", {"text": "Add the stops"}), bad_places)
+        for suffix, queries in map_queries(nora, "badids").items():
+            assert queries == [], (suffix, queries)
+            assert not any(f"p{i}" in q for i in range(len(D22_GARBAGE)) for q in queries), (suffix, queries)
+
+
+def test_d22_a3_manual_add_place_field_makes_a_map_link_and_privacy_is_checked(boot):
+    with boot() as client:
+        nora = Traveler(client, "d22a3manual")
+        detail = nora.make("manual", areas=["Example Bay"])
+        day = detail["plan"]["days"][0]["date"]
+        en, zh = page(nora, "/trips/manual", "en"), page(nora, "/trips/manual", "zh")
+        assert 'name="add_block_place"' in en and "Place (optional, for Maps)" in en
+        assert "地点（选填，用于地图打开）" in zh
+        added = nora.browser.post("/trips/manual/ai-edit", data={
+            "day_date": day, "block_start": "14:00", "add_block_text": "Look around the market",
+            "add_block_place": "Naschmarkt"}, follow_redirects=False)
+        assert added.status_code == 303, added.text
+        api = nora.browser.post("/api/v1/trips/manual/ai-edit", json={
+            "day_date": day, "block_start": "16:00", "add_block_text": "Dinner somewhere nice", "add_block_place": "Anna's"})
+        assert api.status_code == 200, api.text
+        plain = nora.browser.post("/api/v1/trips/manual/ai-edit", json={
+            "day_date": day, "block_start": "18:00", "add_block_text": "Free walk after dinner"})
+        assert plain.status_code == 200, plain.text
+        detail = nora.browser.get("/api/v1/trips/manual").json()
+        blocks = {block["text"]: block for block in detail["plan"]["days"][0]["plans"][0]["tracks"][0]["blocks"]}
+        places = {place["id"]: place for place in detail["plan"]["places"]}
+        assert blocks["Look around the market"]["place"] == "Naschmarkt"
+        assert blocks["Dinner somewhere nice"]["place"] == "Anna's"
+        assert places[blocks["Look around the market"]["place"]]["name_local"] == "Naschmarkt"
+        assert places[blocks["Dinner somewhere nice"]["place"]]["name_local"] == "Anna's"
+        assert not blocks["Free walk after dinner"].get("place")
+        for suffix, queries in map_queries(nora, "manual").items():
+            assert queries == ["Naschmarkt", "Anna's"], (suffix, queries)
+        blocked = nora.browser.post("/api/v1/trips/manual/ai-edit", json={
+            "day_date": day, "block_start": "19:00", "add_block_text": "Stop", "add_block_place": "password: hunter3333"})
+        assert blocked.status_code == 422 and blocked.json()["error"] == "privacy_blocked"
 
 
 @pytest.mark.parametrize("name,content", [("empty.txt", b""), ("notes.txt", b"    "), ("memo.md", b"\n\t\n")])
@@ -678,6 +750,126 @@ def test_1105_round2_async_all_guides_failed_stops_plan_without_charging(boot, p
         landed = nora.browser.get(f"/trips/{tid}", headers=HTML)
         assert "data-plan-detail" in landed.text and "no free use was taken" in landed.text
         assert nora.browser.get(f"/api/v1/trips/{tid}/plan").json()["error"] == "guides_failed"
+
+
+@pytest.mark.parametrize("case", ["single", "duplicate_zip"])
+def test_d22_a8_blurred_picture_or_duplicate_zip_never_plans_or_charges(boot, planning, chart, case):  # noqa: F811
+    from guide_pictures import zipped
+    from test_planner import ended
+    with boot() as client:
+        nora = Traveler(client, "d22pic" + case)
+        image = planning.draw("blurred")
+        upload = ("photo.png", image, "image/png")
+        if case == "duplicate_zip":
+            upload = ("album.zip", zipped({"one.png": image, "two.png": image}), "application/zip")
+        response = nora.browser.post(
+            "/trips/new", data={"areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02", "plan": "true"},
+            files={"guide_file": upload}, follow_redirects=False)
+        assert response.status_code == 303, response.text
+        tid = response.headers["location"].split("/")[2].split("?")[0]
+        result = ended(nora, tid)
+        assert result["state"] == "failed" and result["error"] == "guides_failed", result
+        assert left(nora)["total_left"] == 5 and planning.asked == []
+        report = nora.browser.get(f"/api/v1/trips/{tid}/guides").json()
+        assert report["pages"] and all(page["state"] == "failed" for page in report["pages"])
+        assert report["files"] and report["files"][0]["state"] == "failed"
+        if case == "duplicate_zip":
+            assert report["files"][0]["repeated"] == 1 and report["files"][0]["pages_done"] == 0
+
+
+def test_d22_a8_waiting_over_600s_without_a_done_page_never_plans_or_charges(boot, planning, chart):  # noqa: F811
+    from test_planner import ended, status
+    from tripwright.platform.planner.worker import GUIDES_S
+    with boot() as client:
+        nora = Traveler(client, "d22delay")
+        planning.hold.clear()
+        try:
+            response = nora.browser.post(
+                "/trips/new", data={"areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02", "plan": "true"},
+                files={"guide_file": ("photo.png", planning.draw("blurred"), "image/png")}, follow_redirects=False)
+            assert response.status_code == 303, response.text
+            tid = response.headers["location"].split("/")[2].split("?")[0]
+            until(lambda: planning.waiting > 0)
+            assert status(nora, tid)["state"] == "waiting"
+            runs = client.app.state.planner.runs
+            run, = runs.open_runs()
+            runs.change(run, asked_at=run.asked_at - GUIDES_S - 1)
+            result = ended(nora, tid)
+        finally:
+            planning.hold.set()
+        assert result["state"] == "failed" and result["error"] == "guides_failed", result
+        assert left(nora)["total_left"] == 5 and planning.asked == []
+
+
+@pytest.mark.parametrize("error", ["budget_spent", "your_day_spent"])
+def test_d22_a8_budget_paused_waiting_guides_never_plan_or_charge(boot, planning, chart, error):  # noqa: F811
+    from test_planner import ended
+    with boot() as client:
+        nora = Traveler(client, "d22budget" + error)
+        planning.hold.clear()
+        try:
+            response = nora.browser.post(
+                "/trips/new", data={"areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02", "plan": "true"},
+                files={"guide_file": ("guide.txt", b"* The old mill / Example Bay / sight\nShut on Mondays", "text/plain")},
+                follow_redirects=False)
+            assert response.status_code == 303, response.text
+            tid = response.headers["location"].split("/")[2].split("?")[0]
+            until(lambda: planning.waiting > 0)
+            guides = client.app.state.guides
+            ledger = client.app.state.trip_workspace.index.get(nora.user_id, tid).ledger_key
+            pages = guides.store.pages(ledger)
+            assert pages
+            for guide_page in pages:
+                assert guides.store.change_page(guide_page, state="waiting", error=error, not_before=1e12)
+            assert guides.unread(ledger) == 0
+            result = ended(nora, tid)
+        finally:
+            planning.hold.set()
+        assert result["state"] == "failed" and result["error"] == "guides_failed", result
+        assert left(nora)["total_left"] == 5 and planning.asked == []
+
+
+def test_d22_a8_deleting_all_guides_while_waiting_never_plans_or_charges(boot, planning, chart):  # noqa: F811
+    from test_planner import ended
+    with boot() as client:
+        nora = Traveler(client, "d22gone")
+        planning.hold.clear()
+        try:
+            response = nora.browser.post(
+                "/trips/new", data={"areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02", "plan": "true"},
+                files={"guide_file": ("guide.txt", b"* The old mill / Example Bay / sight\nShut on Mondays", "text/plain")},
+                follow_redirects=False)
+            assert response.status_code == 303, response.text
+            tid = response.headers["location"].split("/")[2].split("?")[0]
+            until(lambda: planning.waiting > 0)
+            files = nora.browser.get(f"/api/v1/trips/{tid}/guides").json()["files"]
+            assert files
+            for file in files:
+                assert nora.browser.delete(f"/api/v1/guides/files/{file['id']}").status_code == 204
+            ledger = client.app.state.trip_workspace.index.get(nora.user_id, tid).ledger_key
+            assert client.app.state.guides.store.pages(ledger) == [] and client.app.state.guides.unread(ledger) == 0
+            result = ended(nora, tid)
+        finally:
+            planning.hold.set()
+        assert result["state"] == "failed" and result["error"] == "guides_failed", result
+        assert left(nora)["total_left"] == 5 and planning.asked == []
+
+
+@pytest.mark.parametrize("with_guide", [True, False])
+def test_d22_a8_valid_guide_or_no_guide_still_plans_and_charges_once(boot, planning, chart, with_guide):  # noqa: F811
+    from test_planner import ended
+    with boot() as client:
+        nora = Traveler(client, "d22ok" + str(with_guide))
+        data = {"areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02", "plan": "true"}
+        extra = {"files": {"guide_file": ("guide.txt", b"* The old mill / Example Bay / sight\nShut on Mondays", "text/plain")}} if with_guide else {}
+        response = nora.browser.post("/trips/new", data=data, follow_redirects=False, **extra)
+        assert response.status_code == 303, response.text
+        tid = response.headers["location"].split("/")[2].split("?")[0]
+        if with_guide:
+            until(lambda: any(page["state"] == "done" for page in nora.browser.get(f"/api/v1/trips/{tid}/guides").json()["pages"]))
+        result = ended(nora, tid)
+        assert result["state"] == "done" and result["error"] is None, result
+        assert left(nora)["total_left"] == 4 and "plan" in planning.asked and "check" in planning.asked
 
 
 def test_1105_round2_table_and_route_stop_anchors_have_real_unique_targets(boot, planning, chart, one_change):  # noqa: F811

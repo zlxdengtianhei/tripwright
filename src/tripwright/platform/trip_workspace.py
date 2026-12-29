@@ -27,6 +27,7 @@ from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import PendingImportRecord
 from tripwright.platform.pages.text import day_label
 from tripwright.platform.place_time import time_zone_of
+from tripwright.platform.planner.places import clean_place_name
 from tripwright.platform.trip_engine import TravelerTrips
 from tripwright.platform.trip_index import TRIP_ID, CloudTripIndex, NameTaken, TripRecord
 from tripwright.platform.typed_requests import as_items, receive
@@ -282,7 +283,7 @@ def _room_for(plan: dict[str, Any], day: dict[str, Any], people: list[str], star
                              facts={"when": clash.line.when, "what": clash.line.what, "free": free}) from None
 
 
-def _with_block(plan: dict[str, Any], day: dict[str, Any], *, text: str, start: str | None, lang: str) -> dict[str, Any]:
+def _with_block(plan: dict[str, Any], day: dict[str, Any], *, text: str, start: str | None, lang: str, place: str = "") -> dict[str, Any]:
     """The day with the traveler's sentence added as written, in time order. No model reads it."""
     day = copy.deepcopy(day)
     if not day.get("plans"):
@@ -293,7 +294,7 @@ def _with_block(plan: dict[str, Any], day: dict[str, Any], *, text: str, start: 
     tracks[0]["blocks"] = sorted(
         [*(tracks[0].get("blocks") or []), {
             "id": f"add{secrets.token_hex(3)}", "start": day_slots.clock(begins), "end": day_slots.clock(ends),
-            "kind": "visit", "text": text,
+            "kind": "visit", "text": text, **({"place": place} if place else {}),
         }],
         key=lambda block: str(block.get("start") or ""),
     )
@@ -470,6 +471,7 @@ class CloudTripWorkspace:
         *,
         day_date: str | None = None,
         add_block_text: str | None = None,
+        add_block_place: str | None = None,
         block_start: str | None = None,
         add_requirement: str | None = None,
         remove_block: str | None = None,
@@ -480,9 +482,11 @@ class CloudTripWorkspace:
         rec = self.require_trip(user_id, trip_id)
         want = (add_requirement or "").strip()
         sentence = (add_block_text or "").strip()
+        raw_place = (add_block_place or "").strip()
+        place = clean_place_name(raw_place)
         if not (sentence or want or remove_block):
             raise WorkspaceError("Say what to change", code="invalid_instruction", status_code=400)
-        acceptable([text for text in (sentence, want) if text])
+        acceptable([text for text in (sentence, want, raw_place, place) if text])
 
         owner = self._tenant_key(user_id, rec.trip_id)
         with self.writing, all_or_nothing(self.store):
@@ -492,12 +496,21 @@ class CloudTripWorkspace:
                 raise WorkspaceError("Trip has no committed plan yet", code="empty_plan", status_code=400)
             prev_ver = int(before.get("number") or 0)
             day = None
+            place_patch = None
             said = "\n".join(filter(None, [sentence, want if want not in sentence else ""]))
             if remove_block:
                 day, removed = _without_block(plan, remove_block)
                 said = word("removed", lang, what=removed)
             elif sentence:
-                day = _with_block(plan, _target_day(plan, day_date), text=sentence, start=block_start, lang=lang)
+                target = _target_day(plan, day_date)
+                place_id = ""
+                if place:
+                    existing = {str(entry.get("id")): entry for entry in plan.get("places") or []}
+                    place_id = next((pid for pid, entry in existing.items() if entry.get("name_local") == place or entry.get("name") == place), place)
+                    if place_id not in existing:
+                        area = str(target.get("area") or next((entry for entry in plan.get("areas") or [] if entry), "") or plan.get("title") or "")
+                        place_patch = {"id": place_id, "name": place, "name_local": place, "area": area}
+                day = _with_block(plan, target, text=sentence, start=block_start, lang=lang, place=place_id)
             t, items = receive(self.service, owner, said, as_items([want] if want else []))
             p = handle_propose(
                 self.service,
@@ -505,6 +518,7 @@ class CloudTripWorkspace:
                 ctx_id=t["ctx_id"],
                 base_version=t.get("base_version", prev_ver),
                 days=[day] if day is not None else None,
+                **(({"places": [place_patch]}) if place_patch else {}),
                 changes={"items": items} if items else None,
             )
             if not p.get("draft_id") or p.get("refusals"):
