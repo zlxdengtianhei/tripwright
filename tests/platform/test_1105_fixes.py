@@ -345,9 +345,10 @@ def test_map_clusters_same_place_labels_places_and_uses_real_basemap_tiles():
     assert 'data-numbers="1·9"' in body and ">1·9</text>" in body
     assert 'class="map-zoom"' not in body and 'class="map-grid"' not in body
     assert 'class="map-tile"' in body and 'class="map-line"' in body and 'class="map-line-shadow"' in body and 'class="map-arrow"' in body
-    assert "https://a.basemaps.cartocdn.com/rastertiles/voyager/" in body or "https://b.basemaps.cartocdn.com/rastertiles/voyager/" in body or "https://c.basemaps.cartocdn.com/rastertiles/voyager/" in body
-    assert "https://www.openstreetmap.org/copyright" in body and "https://carto.com/attributions" in body
-    assert "© OpenStreetMap" in body and "© CARTO" in body
+    assert "https://tile.openstreetmap.de/" in body and "cartocdn" not in body and "© CARTO" not in body
+    assert "data-fallback" not in body and "data-carto" not in body
+    assert 'referrerpolicy="strict-origin-when-cross-origin"' in body
+    assert "https://www.openstreetmap.org/copyright" in body and "© OpenStreetMap" in body
     for label in ("Vienna Central Station", "Stephansplatz", "Wrenkh", "Boulderbar Hauptbahnhof", "Musikverein",
                   "Kunsthistorisches Museum", "Naschmarkt"):
         assert 'class="map-label"' in body and label in body
@@ -366,9 +367,8 @@ def test_home_example_excerpt_maps_only_thursdays_stops_with_real_tiles_and_cred
     assert sorted(pins) == [("b1", "4"), ("b3", "6")]  # Thursday 11 Feb shows only stops 4 and 6
     for other in ("a1", "a2", "a3", "c1", "c2", "c3"):
         assert f'data-pin="{other}' not in home
-    assert 'class="map-tile"' in home and "basemaps.cartocdn.com/rastertiles/voyager/" in home
-    assert "https://www.openstreetmap.org/copyright" in home and "https://carto.com/attributions" in home
-    assert "© OpenStreetMap" in home and "© CARTO" in home
+    assert 'class="map-tile"' in home and "https://tile.openstreetmap.de/" in home and "cartocdn" not in home
+    assert "https://www.openstreetmap.org/copyright" in home and "© OpenStreetMap" in home and "© CARTO" not in home
     assert 'class="map-grid"' not in home
 
 def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_scroll_to_stops():

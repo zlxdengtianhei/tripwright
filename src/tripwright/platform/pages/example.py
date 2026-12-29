@@ -22,12 +22,12 @@ _DAYS = [
     ("2027-02-10", ("到维也纳，在旧城走走", "Arrive, and a walk in the old town"), [
         ("a1", "13:10", "fixed", ("火车到站，先寄存行李", "Train arrives; leave the bags at the station"), ("已订票", "Ticket booked"), "hbf"),
         ("a2", "14:30", "estimated", ("从这里逛旧城，走到河边", "Walk through the old town to the river"), None, "square"),
-        ("a3", "18:30", "estimated", ("Wrenkh 素食餐馆，素食可点", "Wrenkh vegetarian restaurant, with vegetarian dishes"), None, "wrenkh"),
+        ("a3", "18:30", "estimated", ("晚饭，素食可点", "Dinner, with vegetarian dishes"), None, "wrenkh"),
     ]),
     ("2027-02-11", ("抱石，下午休息", "Bouldering, then a free afternoon"), [
-        ("b1", "10:00", "estimated", ("Boulderbar 抱石馆，租鞋", "Boulderbar Hauptbahnhof; rent shoes there"), ("你说过这里周四 9:00 开门", "You said it opens at 9:00 on Thursdays"), "boulderbar"),
+        ("b1", "10:00", "estimated", ("抱石，现场租鞋", "Bouldering; rent shoes there"), ("你说过这里周四 9:00 开门", "You said it opens at 9:00 on Thursdays"), "boulderbar"),
         ("b2", "13:00", "estimated", ("回住处，下午不排", "Back to the room; nothing planned this afternoon"), None),
-        ("b3", "19:30", "fixed", ("维也纳金色大厅音乐会", "Concert at the Musikverein"), ("已订票，提前 20 分钟到", "Ticket booked; be there 20 minutes early"), "musikverein"),
+        ("b3", "19:30", "fixed", ("晚间音乐会", "Evening concert"), ("已订票，提前 20 分钟到", "Ticket booked; be there 20 minutes early"), "musikverein"),
     ]),
     ("2027-02-12", ("看一个展，坐车回家", "One exhibition, then home"), [
         ("c1", "10:30", "estimated", ("维也纳艺术史博物馆", "Kunsthistorisches Museum"), None, "khm"),

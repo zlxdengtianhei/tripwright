@@ -142,10 +142,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "not carry your account."),
     "privacy.map": ("页面地图", "Maps on the page"),
     "privacy.map.note": (
-        "页面上的地图底图从 CARTO 加载公开地图瓦片（OpenStreetMap 数据）；CARTO 瓦片取不到时退回 OpenStreetMap 德国镜像。请求只包含公开地图块的编号，不发送你的文字、账号或行程内容。",
-        "The map basemap on the page loads public map tiles from CARTO (OpenStreetMap data), falling back to the OpenStreetMap "
-        "Germany mirror when CARTO tiles cannot be fetched. The requests carry only public tile numbers, not your text, account "
-        "or trip content."),
+        "页面上的地图底图向 OpenStreetMap 德国瓦片服务（tile.openstreetmap.de）加载公开街道瓦片。请求只包含公开地图块的编号，不发送你的文字、账号或行程内容。",
+        "The map basemap on the page loads public street tiles from the OpenStreetMap Germany tile service "
+        "(tile.openstreetmap.de). The requests carry only public tile numbers, not your text, account or trip content."),
     "privacy.count": ("使用次数", "Usage counts"),
     "privacy.count.note": (
         "我们按天数每个账号用了几次，用来知道有多少人在用。不记网络地址、浏览器型号和内容，13 个月后不再保留。",

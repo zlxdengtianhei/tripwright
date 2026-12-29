@@ -237,7 +237,7 @@ textarea{resize:vertical}
 .plan-progress{accent-color:var(--accent)}
 .ask-left{margin:var(--step-2) 0}
 .fields label.check{display:flex;align-items:center;gap:var(--step-2);min-height:44px}
-.fields label.check input[type=checkbox]{width:18px;height:18px;flex:0 0 auto;accent-color:var(--accent);margin:2px 0 0;padding:0;border:0;background:transparent;min-height:auto}
+.fields label.check input[type=checkbox]{width:18px;height:18px;flex:0 0 auto;accent-color:var(--accent);margin:0;padding:0;border:0;background:transparent;min-height:auto}
 .guide-hero{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--step-2) var(--step-4);margin:var(--step-2) 0}
 .guide-hero h1{margin:0}
 .guide-crumb a{display:inline-flex;align-items:center;min-height:44px}

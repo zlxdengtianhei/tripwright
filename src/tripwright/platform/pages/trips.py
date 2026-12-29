@@ -187,7 +187,7 @@ def example_excerpt(frame: Frame) -> str:
     say, detail = frame.say, example_trip(frame.lang)
     days = _numbered(detail["plan"])
     day, stops = days[SHOWN_DAY]
-    mini = _map_svg(say, stops, small=True, osm_only=True)
+    mini = _map_svg(say, stops, small=True)
     extra = {"b2": [f'<small class="want-mark">{say("home.sample.want")}</small>']}
     template = escape(say("trip.route.selected", n="{n}"), quote=True)
     preview = (f'<div class="example-map-link" role="group" data-route-map data-selected-template="{template}" '
@@ -249,15 +249,8 @@ def _pending_checks(detail: dict[str, Any], stops: list[Stop]) -> tuple[dict[str
 
 
 TRIP_VIEW_SCRIPT = """(function(){
-function tileState(el){
-if(el.dataset.fallback&&!el.dataset.swapped&&el.complete&&el.naturalWidth>0&&el.naturalWidth<300){
-el.dataset.swapped="1";el.src=el.dataset.fallback;return;
-}
-if(el.complete&&el.naturalWidth===0)el.style.display="none";
-}
 Array.prototype.forEach.call(document.querySelectorAll(".map-tile"),function(el){
-tileState(el);
-el.addEventListener("load",function(){tileState(el);});
+if(el.complete&&el.naturalWidth===0)el.style.display="none";
 el.addEventListener("error",function(){el.style.display="none";});
 });
 function pinKeys(pin){return (pin.dataset.pin||"").split(/\\s+/).filter(function(k){return k;});}
@@ -357,8 +350,8 @@ def _mercator_xy(lat: float, lon: float, zoom: int) -> tuple[float, float]:
     return x, y
 
 
-def _map_fit(coords: list[tuple[float, float]], width: int, height: int) -> tuple[int, float, float]:
-    """The largest integer zoom (3..16) whose span fits with 64px side and 48px top/bottom margins; one place is z=14."""
+def _map_fit(coords: list[tuple[float, float]], width: int, height: int, *, vertical_margin: float = 48.0) -> tuple[int, float, float]:
+    """The largest integer zoom (3..16) whose span fits with 64px side and the given top/bottom margins; one place is z=14."""
     unique = list(dict.fromkeys((round(lat, 6), round(lon, 6)) for lat, lon in coords))
     if len(unique) <= 1:
         zoom, cx, cy = 14, 0.0, 0.0
@@ -367,7 +360,7 @@ def _map_fit(coords: list[tuple[float, float]], width: int, height: int) -> tupl
         for candidate in range(16, 2, -1):
             pts = [_mercator_xy(lat, lon, candidate) for lat, lon in unique]
             xs, ys = [pt[0] for pt in pts], [pt[1] for pt in pts]
-            if max(xs) - min(xs) <= width - 128 and max(ys) - min(ys) <= height - 96:
+            if max(xs) - min(xs) <= width - 128 and max(ys) - min(ys) <= height - 2 * vertical_margin:
                 zoom = candidate
                 break
         cx, cy = 0.0, 0.0
@@ -381,15 +374,16 @@ def _label_width(label: str) -> float:
     return sum(13.0 if ord(ch) > 127 else 7.2 for ch in label)
 
 
-def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, osm_only: bool = False) -> str:
-    """A real Web Mercator basemap (CARTO Voyager raster tiles) with an aligned SVG route and pin overlay.
+def _map_svg(say: Say, stops: list[Stop], *, small: bool = False) -> str:
+    """A real Web Mercator basemap (OpenStreetMap Germany raster tiles) with an aligned SVG route and pin overlay.
     The tiles are plain <img> elements positioned in percentages, so the street map and the SVG stay aligned at
     every width; a tile that fails to load is hidden by TRIP_VIEW_SCRIPT and the teal field shows the route."""
     points = [stop for stop in stops if stop.coords]
     if not points:
         return ""
     width, height = (480, 280) if small else (640, 560)
-    zoom, center_x, center_y = _map_fit([stop.coords for stop in points if stop.coords], width, height)
+    zoom, center_x, center_y = _map_fit([stop.coords for stop in points if stop.coords], width, height,
+                                        vertical_margin=48.0 if small else 64.0)
 
     def project(stop: Stop) -> tuple[float, float]:
         lat, lon = stop.coords or (0.0, 0.0)
@@ -406,16 +400,12 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, osm_only: bool
         for tx in range(tx0, tx1 + 1):
             if not (0 <= tx <= max_tile and 0 <= ty <= max_tile):
                 continue
-            sub = "abc"[(tx + ty) % 3]
-            url = f"https://{sub}.basemaps.cartocdn.com/rastertiles/voyager/{zoom}/{tx}/{ty}@2x.png"
-            fallback = f"https://tile.openstreetmap.de/{zoom}/{tx}/{ty}.png"
+            url = f"https://tile.openstreetmap.de/{zoom}/{tx}/{ty}.png"
             left_pct = (tx * 256.0 - left_x) / width * 100.0
             top_pct = (ty * 256.0 - top_y) / height * 100.0
-            source = fallback if osm_only else url
-            extra = f'data-carto="{url}"' if osm_only else f'data-fallback="{fallback}"'
             tiles.append(
-                f'<img class="map-tile" src="{source}" {extra} alt="" loading="eager" decoding="async" '
-                f'referrerpolicy="no-referrer" style="left:{left_pct:.3f}%;top:{top_pct:.3f}%;'
+                f'<img class="map-tile" src="{url}" alt="" loading="eager" decoding="async" '
+                f'referrerpolicy="strict-origin-when-cross-origin" style="left:{left_pct:.3f}%;top:{top_pct:.3f}%;'
                 f'width:{256.0 / width * 100.0:.3f}%;height:{256.0 / height * 100.0:.3f}%">'
             )
 
@@ -483,7 +473,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, osm_only: bool
             f'tabindex="0" role="button" aria-label="{aria}"><title>{aria}</title>{halo}{shape}'
             f'<text x="{cx:.1f}" y="{cy + 4.5:.1f}" text-anchor="middle">{escape(numbers_text)}</text></g>'
         )
-        if label:
+        if label and not (small and len(clusters) >= 5):
             text_w = _label_width(label)
             gap = 6.0
             right_x, left_x = cx + half + gap, cx - half - gap
@@ -502,8 +492,9 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, osm_only: bool
                 tx, anchor = min(width - 4, max(4 + text_w, left_x)), "end"
             x0, x1 = (tx, tx + text_w) if anchor == "start" else (tx - text_w, tx)
             ty = cy + 4.5
+            floor_y = height - 8.0 if small else height - 44.0
             for offset in (0.0, -18.0, 18.0, -36.0, 36.0):
-                candidate_y = max(14.0, min(height - 8.0, ty + offset))
+                candidate_y = max(14.0, min(floor_y, ty + offset))
                 if not any(abs(candidate_y - oy) < 17 and x0 < ox1 and x1 > ox0 for ox0, ox1, oy in placed):
                     ty = candidate_y
                     break
@@ -514,8 +505,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, osm_only: bool
 
     credit = (
         '<span class="map-credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" '
-        'rel="noopener noreferrer">© OpenStreetMap</a> · '
-        '<a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">© CARTO</a></span>'
+        'rel="noopener" aria-label="© OpenStreetMap contributors">© OpenStreetMap</a></span>'
     )
     return (
         f'<div class="map-frame" style="aspect-ratio:{width}/{height}">'
