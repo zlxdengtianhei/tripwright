@@ -347,7 +347,8 @@ def test_map_clusters_same_place_labels_places_and_uses_real_basemap_tiles():
     assert 'class="map-tile"' in body and 'class="map-line"' in body and 'class="map-line-shadow"' in body and 'class="map-arrow"' in body
     assert "https://tile.openstreetmap.de/" in body and "cartocdn" not in body and "© CARTO" not in body
     assert "data-fallback" not in body and "data-carto" not in body
-    assert 'referrerpolicy="strict-origin-when-cross-origin"' in body
+    assert '<meta name="referrer" content="strict-origin-when-cross-origin">' in body
+    assert '<img class="map-tile"' not in body and "background-image:url('https://tile.openstreetmap.de/" in body
     assert "https://www.openstreetmap.org/copyright" in body and "© OpenStreetMap" in body
     for label in ("Vienna Central Station", "Stephansplatz", "Wrenkh", "Boulderbar Hauptbahnhof", "Musikverein",
                   "Kunsthistorisches Museum", "Naschmarkt"):
@@ -387,10 +388,11 @@ def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_s
     assert 'scrollIntoView' in body and 'data-stop-key="a1"' in body and 'data-stop-key="c3"' in body
     assert "[data-stop]" in body
     css = layout.stylesheet()
-    assert '.split.with-map{grid-template-areas:"main map" "main aside"' in css
-    assert '.split.with-map{grid-template-areas:"map" "main" "aside"}' in css
+    assert '.split.with-map{grid-template-areas:"main map" "main aside"' not in css
+    assert '.split.with-map{grid-template-columns:minmax(0,56fr) minmax(0,44fr);grid-template-areas:"map main" "map aside"' in css
     assert '.triplist .tag{display:inline-flex;align-items:center;width:fit-content;margin-left:0}' in css
     assert '.route-stops .what small{display:block;margin-top:var(--step-1)' in css
+    assert 'box-shadow:inset' not in css and '.trip-table tr.active td:first-child{border-left:4px solid var(--accent)}' in css
 
 
 def test_phone_view_tabs_are_short_and_stay_on_one_line():
@@ -1097,3 +1099,86 @@ def test_judge4_waiting_delete_before_working_transition_fails_closed_without_ch
         result = ended(who, tid)
         assert result["state"] == "failed" and result["error"] == "guides_failed", result
         assert planning.asked == [] and left(who)["total_left"] == 5
+
+
+# --- 12-29 judge round 1 (D4): map pin hits, stop focus, return leg, cross-ocean zoom, offline tiles and home link ----
+
+
+def test_judge1_route_keeps_return_leg_for_shared_stations_and_non_adjacent_revisits():
+    frame = pages.Frame(lang="en", can_sign_in=True, apps=True)
+    for view in ("day", "table", "route"):
+        body = pages.render_example(frame, view=view)
+        points = re.search(r'class="map-line" points="([^"]+)"', body).group(1).split()
+        assert len(points) == 8 and points[0] == points[-1], (view, points)
+        assert points[0].startswith("345.0,379.2")
+    visitor = pages.Frame(lang="en")
+    stops = [trip_pages.Stop(i, f"k{i}", "12:00", False, "x", "", coords=pair)
+             for i, pair in enumerate([(48.0, 16.0), (48.1, 16.1), (48.0, 16.0)], 1)]
+    svg = trip_pages._map_svg(visitor.say, stops)
+    points = re.search(r'class="map-line" points="([^"]+)"', svg).group(1).split()
+    assert len(points) == 3 and points[0] == points[-1], points
+    assert 'class="map-arrow"' in svg
+
+
+def test_judge1_cross_ocean_zoom_reaches_world_scale_and_tiles_stay_in_range():
+    coords = [(35.68, 139.76), (37.77, -122.42)]
+    for width, height, margin in ((640, 560, 64.0), (640, 420, 64.0)):
+        zoom, cx, cy = trip_pages._map_fit(coords, width, height, vertical_margin=margin)
+        assert 0 <= zoom <= 1, (width, height, zoom)
+        for lat, lon in coords:
+            wx, wy = trip_pages._mercator_xy(lat, lon, zoom)
+            x, y = wx - cx + width / 2.0, wy - cy + height / 2.0
+            assert margin <= x <= width - margin and margin <= y <= height - margin, (width, height, x, y)
+    visitor = pages.Frame(lang="en")
+    stops = [trip_pages.Stop(i, f"k{i}", "12:00", False, "x", "", coords=pair) for i, pair in enumerate(coords, 1)]
+    svg = trip_pages._map_svg(visitor.say, stops)
+    for z, tx, ty in re.findall(r'tile\.openstreetmap\.de/(\d+)/(\d+)/(\d+)\.png', svg):
+        z, tx, ty = int(z), int(tx), int(ty)
+        assert 0 <= z <= 1 and 0 <= tx < (1 << z) and 0 <= ty < (1 << z), (z, tx, ty)
+    centers = [(float(x), float(y)) for x, y in
+               re.findall(r'<circle class="pin-dot [^"]*" cx="([^"]+)" cy="([^"]+)"', svg)]
+    assert len(centers) == 2
+    assert all(20.0 <= x <= 620.0 and 20.0 <= y <= 540.0 for x, y in centers), centers
+
+
+def test_judge1_visitor_home_tiles_are_css_backgrounds_with_zero_script_and_map_link():
+    home = pages.render_home(pages.Frame(lang="en", can_sign_in=True, apps=True), one_sentence=True)
+    assert "<script" not in home
+    assert 'class="map-tile"' in home and '<img class="map-tile"' not in home
+    assert "background-image:url('https://tile.openstreetmap.de/" in home
+    assert '<a class="map-cover-link" href="/example"' in home
+    credit = re.search(r'<span class="map-credit">(.*?)</span>', home).group(1)
+    assert 'href="https://www.openstreetmap.org/copyright"' in credit and credit.count("<a ") == 1
+    assert home.count('<span class="map-credit">') == 1
+    for group in re.findall(r'<g class="route-pin[^>]*>', home):
+        assert 'role="button"' not in group and 'tabindex="0"' not in group, group
+    dashboard = pages.render_dashboard(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True), [])
+    mini_groups = re.findall(r'<g class="route-pin[^>]*>', dashboard)
+    assert mini_groups and all('role="button"' not in group and 'tabindex="0"' not in group for group in mini_groups)
+
+
+def test_judge1_privacy_names_openstreetmap_germany_tiles_and_network_facts_without_carto():
+    for lang, marker in (("zh", "来源页面"), ("en", "referring page")):
+        body = pages.render_privacy(pages.Frame(lang=lang, can_sign_in=True, apps=True))
+        assert "tile.openstreetmap.de" in body and marker in body and "IP" in body
+        assert "CARTO" not in body and "cartocdn" not in body
+
+
+def test_judge1_site_browser_tile_whitelist_is_strict_node_regex():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    script_path = Path(__file__).with_name("site_browser.mjs")
+    source = script_path.read_text(encoding="utf-8")
+    match = re.search(r"const EXTERNAL_TILE = (/[^\n]+/)\n", source)
+    assert match, "site_browser.mjs must keep the named EXTERNAL_TILE regex"
+    pattern = match.group(1)
+    if not shutil.which("node"):
+        pytest.skip("node is needed to evaluate the browser whitelist")
+    script = (
+        f"const re = {pattern};"
+        "if (!re.test('https://tile.openstreetmap.de/14/8936/5682.png')) process.exit(1);"
+        "if (re.test('https://tile.openstreetmap.de/unrelated.svg')) process.exit(1);"
+        "if (re.test('http://tile.openstreetmap.de/14/8936/5682.png')) process.exit(1);"
+    )
+    subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)

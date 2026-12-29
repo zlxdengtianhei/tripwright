@@ -1,4 +1,4 @@
-"""A fictional trip, in the same shape as a stored one, so visitors see the real trip page. No real venue, price or person."""
+"""A fictional traveler and plans in the same shape as a stored trip, so visitors see the real trip page; places with map links are real Vienna venues and coordinates."""
 from __future__ import annotations
 
 from typing import Any

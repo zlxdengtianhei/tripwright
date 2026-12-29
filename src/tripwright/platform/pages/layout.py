@@ -121,7 +121,7 @@ def document(frame: Frame, title: str, body: str, *, current: str = "", door: bo
     script = f"<script>{_COPY_SCRIPT}</script>" if "data-copy" in body else ""
     return (
         f'<!doctype html><html lang="{HTML_LANG[frame.lang]}" data-language="{frame.lang}"><head><meta charset="utf-8">'
-        f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)}</title>'
+        f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin"><title>{escape(title)}</title>'
         f'{icon}<style>{stylesheet()}</style></head><body><a class="skip" href="#main">{say("nav.skip")}</a>'
         f'<header class="top"><div class="bar wrap site-bar">{bar}</div></header>'
         f'<main id="main" class="{column}">{body}</main>{footer}{script}</body></html>'
