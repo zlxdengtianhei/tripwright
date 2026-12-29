@@ -44,7 +44,9 @@ answers; do not write ids in it. `requests` lists the ids of the requests it ans
 - `kind`: `booked` for a ticket the traveler has, `travel` for a ride to another city or an airport without a ticket, `rest` \
 for time that stays free, otherwise `visit` or `meal`. A meal names the restaurant in `place`. A `travel` stop names in \
 `place` where it ends.
-- `place` holds one real place, its name in full and no code like BER. Leave it empty for a rest, and for where they sleep when they have not said which house. \
+- `place` holds one real place, its short local name in full and no code like BER, for the map. Never put a sentence, a verb \
+phrase or a list of activities there (not "在…挑战…并沐浴…", not "滑雪、攀岩、徒步"): put what to do in `text`. Leave `place` empty for a \
+rest, or for a walk or activity with no single named venue, and for where they sleep when they have not said which house. \
 "[?]" in an upload is a letter that could not be read: write the name as it really is.
 - `city` is one of `trip.cities` when the stop is in it, spelled the same way."""
 

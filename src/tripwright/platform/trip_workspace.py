@@ -27,6 +27,7 @@ from tripwright.platform.copy_bridge import CopyBridge
 from tripwright.platform.copy_bridge_store import PendingImportRecord
 from tripwright.platform.pages.text import day_label
 from tripwright.platform.place_time import time_zone_of
+from tripwright.platform.planner.places import clean_place_name
 from tripwright.platform.trip_engine import TravelerTrips
 from tripwright.platform.trip_index import TRIP_ID, CloudTripIndex, NameTaken, TripRecord
 from tripwright.platform.typed_requests import as_items, receive
@@ -56,7 +57,8 @@ _WORDS = {
     "keep": ("这一趟也照用：{what}", "This holds on this trip too: {what}"),
     "leave": ("这一趟先不用：{what}", "Not on this trip: {what}"),
     "removed": ("去掉这条安排：{what}", "Remove this from the plan: {what}"),
-    "undo": ("撤回刚才在网站上采用的改动，回到第 {n} 版。", "Take back the change just accepted on the website: return to version {n}."),
+    "undo": ("在网站上切回第 {n} 版。", "Switched on the website back to version {n}."),
+    "switch": ("在网站上切换到第 {n} 版。", "Switched on the website to version {n}."),
     "planned": ("在网站上点了“排行程”。", "Asked the website to plan this trip."),
     "planned.why": ("网站照要求和攻略排好了整趟行程", "The website planned the whole trip from the requests and the guides"),
     "planned.off_map": ("没在地图上查到这些地方，去之前核一下位置：{names}", "Not found on the map; check where they are before you go: {names}"),
@@ -281,7 +283,7 @@ def _room_for(plan: dict[str, Any], day: dict[str, Any], people: list[str], star
                              facts={"when": clash.line.when, "what": clash.line.what, "free": free}) from None
 
 
-def _with_block(plan: dict[str, Any], day: dict[str, Any], *, text: str, start: str | None, lang: str) -> dict[str, Any]:
+def _with_block(plan: dict[str, Any], day: dict[str, Any], *, text: str, start: str | None, lang: str, place: str = "") -> dict[str, Any]:
     """The day with the traveler's sentence added as written, in time order. No model reads it."""
     day = copy.deepcopy(day)
     if not day.get("plans"):
@@ -292,7 +294,7 @@ def _with_block(plan: dict[str, Any], day: dict[str, Any], *, text: str, start: 
     tracks[0]["blocks"] = sorted(
         [*(tracks[0].get("blocks") or []), {
             "id": f"add{secrets.token_hex(3)}", "start": day_slots.clock(begins), "end": day_slots.clock(ends),
-            "kind": "visit", "text": text,
+            "kind": "visit", "text": text, **({"place": place} if place else {}),
         }],
         key=lambda block: str(block.get("start") or ""),
     )
@@ -358,6 +360,37 @@ class CloudTripWorkspace:
             )
         return out
 
+    def list_deleted_trips(self, user_id: str) -> list[dict[str, Any]]:
+        """Trips this account soft-deleted: still fully stored, shown under Recently deleted on the home page."""
+        out = []
+        for rec in self.index.list_deleted_for(user_id):
+            cur = self.service.versions.current(rec.ledger_key)
+            plan = cur.get("plan") or {}
+            out.append({
+                **rec.to_dict(),
+                "title": plan.get("title") or rec.title,
+                "start": plan.get("start"),
+                "end": plan.get("end"),
+                "version": cur.get("number", 0),
+                "days_count": len(plan.get("days") or []),
+                "deleted_at": rec.deleted_at,
+            })
+        return out
+
+    def soft_delete_trip(self, user_id: str, trip_id: str) -> TripRecord:
+        rec = self.require_trip(user_id, trip_id)
+        self.index.soft_delete(rec)
+        return rec
+
+    def restore_trip(self, user_id: str, trip_id: str) -> dict[str, Any]:
+        rec = self.index.get(user_id, trip_id, include_deleted=True)
+        if rec is None:
+            raise WorkspaceError("Trip not found", code="trip_not_found", status_code=404)
+        if rec.deleted_at is None:
+            raise WorkspaceError("Trip is not deleted", code="not_deleted", status_code=409)
+        self.index.restore(rec)
+        return self.get_trip_detail(user_id, trip_id)
+
     def create_trip(
         self,
         user_id: str,
@@ -379,12 +412,21 @@ class CloudTripWorkspace:
         if len(wants) > LINES:
             raise WorkspaceError(f"A new trip takes at most {LINES} requests", code="too_long", status_code=422)
         acceptable([clean_title, traveler_name, initial_note or "", *wants, *(areas or [])])
+        explicit_id = bool(trip_id)
         tid = trip_id.strip().lower() if trip_id else _safe_slug(clean_title, fallback="trip")
         if not TRIP_ID.fullmatch(tid):
             raise WorkspaceError("trip_id must match [a-z0-9._-]{1,48}", code="invalid_trip_id", status_code=400)
         _date_range(start, end)
-        if self.index.get(user_id, tid) is not None:
-            raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409)
+        if explicit_id:
+            existing = self.index.get(user_id, tid, include_deleted=True)
+            if existing is not None:
+                if existing.deleted_at is not None:
+                    raise WorkspaceError("Trip ID is in Recently deleted; restore or delete it forever first",
+                                         code="trip_in_trash", status_code=409)
+                raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409)
+        else:
+            while self.index.get(user_id, tid, include_deleted=True) is not None:
+                tid = _safe_slug(clean_title, fallback="trip")
         plan = _build_initial_plan(
             trip_id=tid,
             title=clean_title,
@@ -399,6 +441,10 @@ class CloudTripWorkspace:
         try:
             record = self.index.open(user_id, tid, clean_title)
         except NameTaken:
+            existing = self.index.get(user_id, tid, include_deleted=True)
+            if existing is not None and existing.deleted_at is not None:
+                raise WorkspaceError("Trip ID is in Recently deleted; restore or delete it forever first",
+                                     code="trip_in_trash", status_code=409) from None
             raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409) from None
         owner = record.ledger_key
         try:
@@ -425,6 +471,7 @@ class CloudTripWorkspace:
         *,
         day_date: str | None = None,
         add_block_text: str | None = None,
+        add_block_place: str | None = None,
         block_start: str | None = None,
         add_requirement: str | None = None,
         remove_block: str | None = None,
@@ -435,9 +482,11 @@ class CloudTripWorkspace:
         rec = self.require_trip(user_id, trip_id)
         want = (add_requirement or "").strip()
         sentence = (add_block_text or "").strip()
+        raw_place = (add_block_place or "").strip()
+        place = clean_place_name(raw_place)
         if not (sentence or want or remove_block):
             raise WorkspaceError("Say what to change", code="invalid_instruction", status_code=400)
-        acceptable([text for text in (sentence, want) if text])
+        acceptable([text for text in (sentence, want, raw_place, place) if text])
 
         owner = self._tenant_key(user_id, rec.trip_id)
         with self.writing, all_or_nothing(self.store):
@@ -447,12 +496,21 @@ class CloudTripWorkspace:
                 raise WorkspaceError("Trip has no committed plan yet", code="empty_plan", status_code=400)
             prev_ver = int(before.get("number") or 0)
             day = None
+            place_patch = None
             said = "\n".join(filter(None, [sentence, want if want not in sentence else ""]))
             if remove_block:
                 day, removed = _without_block(plan, remove_block)
                 said = word("removed", lang, what=removed)
             elif sentence:
-                day = _with_block(plan, _target_day(plan, day_date), text=sentence, start=block_start, lang=lang)
+                target = _target_day(plan, day_date)
+                place_id = ""
+                if place:
+                    existing = {str(entry.get("id")): entry for entry in plan.get("places") or []}
+                    place_id = next((pid for pid, entry in existing.items() if entry.get("name_local") == place or entry.get("name") == place), place)
+                    if place_id not in existing:
+                        area = str(target.get("area") or next((entry for entry in plan.get("areas") or [] if entry), "") or plan.get("title") or "")
+                        place_patch = {"id": place_id, "name": place, "name_local": place, "area": area}
+                day = _with_block(plan, target, text=sentence, start=block_start, lang=lang, place=place_id)
             t, items = receive(self.service, owner, said, as_items([want] if want else []))
             p = handle_propose(
                 self.service,
@@ -460,6 +518,7 @@ class CloudTripWorkspace:
                 ctx_id=t["ctx_id"],
                 base_version=t.get("base_version", prev_ver),
                 days=[day] if day is not None else None,
+                **(({"places": [place_patch]}) if place_patch else {}),
                 changes={"items": items} if items else None,
             )
             if not p.get("draft_id") or p.get("refusals"):
@@ -482,7 +541,9 @@ class CloudTripWorkspace:
         one; nothing is overwritten. The trips move last, so an interrupted join is finished by joining again."""
         for old, new in self.index.names_in(from_user_id, to_user_id).items():
             pages = {_page_slug(old, page): _page_slug(new, page) for page in ("schedule", "evidence")}
-            record = self.require_trip(from_user_id, old)
+            record = self.index.get(from_user_id, old, include_deleted=True)
+            if record is None:
+                continue
             self.service.rename_stored(record, new, pages)
             bridge.rename_trip(from_user_id, old, new)
             self.index.rename(record, new)

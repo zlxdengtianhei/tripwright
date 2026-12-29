@@ -29,6 +29,7 @@ from tripwright.platform.model_router import AnswerLost, BudgetExceededError, Ha
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, acceptable, all_or_nothing, word
 from tripwright.platform.typed_requests import as_items, receive
 from tripwright.repo import snapshot
+from tripwright.version_brief import change_sentence
 from tripwright.storage import Erased
 
 log = logging.getLogger("tripwright.trip_changes")
@@ -90,6 +91,48 @@ class TripChanges:
     def undoable(self, user_id: str, trip_id: str) -> int | None:
         """The version an undo returns to, while the current version is one accepted here."""
         return self._made_from(self.service.versions.current(self.workspace.require_trip(user_id, trip_id).ledger_key))
+
+    def list_versions(self, user_id: str, trip_id: str, *, lang: str = "zh") -> list[dict[str, Any]]:
+        """Every saved version, newest first, with the current one marked. Nothing is deleted when switching."""
+        ledger = self.workspace.require_trip(user_id, trip_id).ledger_key
+        ascending = sorted(self.store.all("versions", ledger), key=lambda version: int(version.get("number") or 0))
+        current = int(self.service.versions.current(ledger).get("number") or 0)
+        out, previous = [], None
+        for version in ascending:
+            plan = version.get("plan") or {}
+            number = int(version.get("number") or 0)
+            out.append({
+                "number": number,
+                "id": version.get("id"),
+                "committed_at": version.get("committed_at"),
+                "restored_from": version.get("restored_from"),
+                "current": number == current,
+                "title": plan.get("title") or "",
+                "days_count": len(plan.get("days") or []),
+                "summary": change_sentence(previous, plan if version.get("plan") else None, lang),
+            })
+            previous = plan if version.get("plan") else previous
+        return list(reversed(out))
+
+    def switch_version(self, user_id: str, trip_id: str, version: int, *, lang: str = "zh") -> dict[str, Any]:
+        """Switch to any saved version (older or newer). The chosen plan is saved as a new head version; every version stays."""
+        ledger = self.workspace.require_trip(user_id, trip_id).ledger_key
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise WorkspaceError("version must be a number", code="invalid_version", status_code=400)
+        with self.workspace.writing, all_or_nothing(self.store):
+            versions = {int(one.get("number") or 0): one for one in self.store.all("versions", ledger)}
+            target = versions.get(version)
+            if target is None or not target.get("plan"):
+                raise WorkspaceError("No such saved version", code="version_not_found", status_code=404)
+            current = self.service.versions.current(ledger)
+            if int(current.get("number") or 0) == version:
+                return self.workspace.get_trip_detail(user_id, trip_id)
+            said = word("switch", lang, n=version)
+            turn = handle_turn(self.service, ledger, said)
+            closed = self.workspace.checks_closed(ledger, [one for one in versions.values() if int(one.get("number") or 0) > version], said)
+            handle_propose(self.service, ledger, ctx_id=turn["ctx_id"], restore_version=version,
+                           **({"changes": {"resolve_pending": closed}} if closed else {}))
+        return self.workspace.get_trip_detail(user_id, trip_id)
 
     async def draft(self, user_id: str, trip_id: str, sentence: str, *, lang: str = "zh") -> dict[str, Any]:
         sentence = " ".join((sentence or "").split())

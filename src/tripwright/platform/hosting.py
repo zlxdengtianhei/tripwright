@@ -78,6 +78,11 @@ _UNLISTED_MIN_LENGTH = 10
 
 _INLINE_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 _SCRIPT_SRC_ATTR_RE = re.compile(r"\bsrc\s*=", re.IGNORECASE)
+PLAN_ERROR_CODES = frozenset({
+    "no_plans_left", "already_planning", "browser_full", "network_full", "empty_plan", "budget_spent",
+    "your_day_spent", "too_large", "took_too_long", "model_unavailable", "refused", "expired", "other",
+    "guides_failed",
+})
 _SCRIPT_JSON_TYPE_RE = re.compile(r"""\btype\s*=\s*["']?\s*application/(?:json|ld\+json)\b""", re.IGNORECASE)
 _PASSCODE_MAX_FAILURES = 10
 _PASSCODE_WINDOW_S = 60.0
@@ -736,12 +741,34 @@ def build_cloud_routes(
         others = []
         if not trips and oauth_login is not None and {one.provider for one in auth_service.list_identities(user.user_id)} == {"email"}:
             others = [label for _, label in oauth_login.outside_providers()]
-        can_plan = False
+        can_plan, plans_left, unlimited, total = False, None, False, 5
+        planning_ids, updating_ids = set(), set()
         if plans is not None and planner is not None:
             left = planner.allowance.left(user.user_id)
-            can_plan = bool(left.get("unlimited")) or int(left.get("plans_left") or 0) > 0
+            unlimited = bool(left.get("unlimited"))
+            plans_left = left.get("total_left") if left.get("total_left") is not None else left.get("plans_left")
+            total = int(left.get("total") or planner.allowance.limits.total)
+            can_plan = unlimited or int(plans_left or 0) > 0
+        for trip in trips:
+            tid = str(trip.get("trip_id") or "")
+            if planner is not None:
+                try:
+                    if planner.status(user.user_id, tid).get("state") in ("waiting", "working"):
+                        planning_ids.add(tid)
+                except WorkspaceError:
+                    pass
+            if changes is not None:
+                try:
+                    if changes.waiting(user.user_id, tid):
+                        updating_ids.add(tid)
+                except WorkspaceError:
+                    pass
+        deleted = trip_workspace.list_deleted_trips(user.user_id) if trip_workspace is not None else []
         return pages.render_dashboard(view, trips, just_deleted=request.query_params.get("deleted", ""), other_sign_ins=others,
-                                      can_plan=can_plan, **kept)
+                                      can_plan=can_plan, plans_left=plans_left, unlimited=unlimited, total=total,
+                                      deleted_trips=deleted, planning_ids=planning_ids, updating_ids=updating_ids,
+                                      just_restored=request.query_params.get("restored", ""),
+                                      just_purged=request.query_params.get("purged", ""), guides_on=guides is not None, **kept)
 
     async def account(request):
         """For the person at the website: an AI app's token does not open it. It offers what this account cannot be opened
@@ -762,9 +789,10 @@ def build_cloud_routes(
         view = frame(request, user_name=auth_service.shown_name(user), path="/account")
         apps = pages.render_connected_apps(view, auth_service.connected_apps(user.user_id),
                                            just_ended=request.query_params.get("disconnected") == "1")
+        allowance = planner.allowance.left(user.user_id) if planner is not None else None
         return private_page(pages.render_account(view, ways=ways, addresses=addresses, connected_apps=apps, more_sign_ins=more,
                                                  add_email=add_email, mini_apps=mini_apps, enter_code=enter_code,
-                                                 can_delete=erasure is not None))
+                                                 can_delete=erasure is not None, allowance=allowance))
 
     async def root(request):
         if require_login and trip_workspace is not None:
@@ -788,10 +816,19 @@ def build_cloud_routes(
         name = signed_in_name(request)
         return (public_page if name is None else private_page)(render(frame(request, user_name=name), **values))
 
-    async def example(request):
+    async def _example(request: Request, view: str) -> HTMLResponse:
         if usage is not None and request.query_params.get("ref"):  # a post may link straight here
             usage.note_visit(request.query_params["ref"])
-        return about(request, pages.render_example)
+        return about(request, pages.render_example, view=view)
+
+    async def example(request: Request) -> HTMLResponse:
+        return await _example(request, "day")
+
+    async def example_table(request: Request) -> HTMLResponse:
+        return await _example(request, "table")
+
+    async def example_route(request: Request) -> HTMLResponse:
+        return await _example(request, "route")
 
     async def connect(request):
         if oauth_login is not None and signed_in_name(request) is None:  # the address is for people with an account
@@ -1220,6 +1257,8 @@ def build_cloud_routes(
         *build_oauth_server_routes(auth_service, oauth_login, limited=limited),
         Route("/", limited(root)),
         Route("/example", limited(example)),
+        Route("/example/table", limited(example_table)),
+        Route("/example/route", limited(example_route)),
         Route("/connect", limited(connect)),
         Route("/privacy", limited(privacy)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),
@@ -1338,6 +1377,7 @@ def build_cloud_routes(
                     request.path_params["trip_id"],
                     day_date=str(body["day_date"]) if body.get("day_date") else None,
                     add_block_text=str(body["add_block_text"]) if body.get("add_block_text") else None,
+                    add_block_place=str(body["add_block_place"]) if body.get("add_block_place") else None,
                     block_start=str(body["block_start"]) if body.get("block_start") else None,
                     add_requirement=str(body["add_requirement"]) if body.get("add_requirement") else None,
                     remove_block=str(body["remove_block"]) if body.get("remove_block") else None,
@@ -1375,7 +1415,9 @@ def build_cloud_routes(
                 return changes.discard(user_id, tid, draft_id)
             if decision == "undo" and str(fields.get("version") or "").isdecimal():
                 return changes.undo(user_id, tid, int(fields["version"]), lang=lang)
-            raise WorkspaceError("decision must be adopt, discard or undo", code="invalid_decision", status_code=400)
+            if decision == "switch" and str(fields.get("version") or "").isdecimal():
+                return changes.switch_version(user_id, tid, int(fields["version"]), lang=lang)
+            raise WorkspaceError("decision must be adopt, discard, undo or switch", code="invalid_decision", status_code=400)
 
         def web_page(action, scope: str | None = None):
             """A page of a signed-in traveler: find who asks, hand over, and answer a missing trip with a page."""
@@ -1396,44 +1438,172 @@ def build_cloud_routes(
                                         exc.status_code)
             return handler
 
+        def auto_title(areas: list[str], start: str, end: str, lang: str) -> str:
+            try:
+                days = (datetime.fromisoformat(end).date() - datetime.fromisoformat(start).date()).days + 1
+            except (TypeError, ValueError):
+                days = 1
+            days = max(1, days)
+            places = ("、" if lang == "zh" else ", ").join(areas)
+            if lang == "zh":
+                return (f"{places} {days} 天" if places else f"{days} 天行程")[:90]
+            return (f"{places} {days} days" if places else f"{days}-day trip")[:90]
+
+        async def _read_form(request: Request) -> tuple[dict[str, str], list[tuple[str, str, bytes]]]:
+            """The new-trip form: urlencoded, or multipart when a guide file travels with it (no extra package needed)."""
+            content_type = request.headers.get("content-type", "")
+            body = await request.body()
+            if not content_type.lower().startswith("multipart/form-data"):
+                return dict(parse_qsl(body.decode("utf-8", "replace"))), []
+            from email.parser import BytesParser
+            from email.policy import default as email_default
+            message = BytesParser(policy=email_default).parsebytes(
+                b"Content-Type: " + content_type.encode("latin-1") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+            fields: dict[str, str] = {}
+            files: list[tuple[str, str, bytes]] = []
+            if message.is_multipart():
+                for part in message.iter_parts():
+                    name = part.get_param("name", header="content-disposition")
+                    if not name:
+                        continue
+                    payload = part.get_payload(decode=True) or b""
+                    filename = part.get_filename()
+                    if filename:
+                        files.append((name, filename, payload))
+                    else:
+                        fields[name] = payload.decode(part.get_content_charset() or "utf-8", "replace")
+            return fields, files
+
+        def _trip_requests(fields: dict[str, str], lang: str) -> list[str]:
+            wants = [line.strip() for line in fields.get("requirements", "").splitlines() if line.strip()]
+            travelers = fields.get("travelers", "1")
+            if travelers in ("2", "family", "friends"):
+                values = {"2": ("2 人", "2 people"), "family": ("亲子", "family"), "friends": ("朋友", "friends")}[travelers]
+                wants.append(("同行：" if lang == "zh" else "Travelers: ") + values[0 if lang == "zh" else 1])
+            pace = fields.get("pace", "")
+            if pace in ("relaxed", "medium", "packed"):
+                values = {"relaxed": ("轻松", "relaxed"), "medium": ("适中", "balanced"), "packed": ("紧凑", "packed")}[pace]
+                wants.append(("节奏：" if lang == "zh" else "Pace: ") + values[0 if lang == "zh" else 1])
+            return wants
+
+        async def _add_create_guides(user_id: str, trip_id: str, fields: dict[str, str],
+                                     files: list[tuple[str, str, bytes]]) -> tuple[list[str], int, int]:
+            """Take the guides of a new trip, independent of each other. Returns errors, attempted and added."""
+            if guides is None:
+                return [], 0, 0
+            errors: list[str] = []
+            attempted = added = 0
+
+            async def take(action, *args) -> None:
+                nonlocal added
+                try:
+                    await run_in_threadpool(action, *args)
+                    added += 1
+                except WorkspaceError as exc:
+                    errors.append(exc.code)
+
+            if (text := fields.get("guide_text", "").strip()):
+                attempted += 1
+                await take(guides.add_text, user_id, trip_id, text)
+            if (link := fields.get("guide_link", "").strip()):
+                attempted += 1
+                await take(guides.add_link, user_id, trip_id, link)
+            for name, filename, data in files:
+                if name != "guide_file" or not filename:
+                    continue
+                attempted += 1
+                lowered = filename.lower()
+                if not data or (lowered.endswith((".txt", ".md", ".markdown")) and not data.strip()):
+                    errors.append("empty")
+                    continue
+                if lowered.endswith(".pdf") and not data.startswith(b"%PDF-"):
+                    errors.append("unreadable")
+                    continue
+                try:
+                    file = await run_in_threadpool(guides.announce, user_id, trip_id, filename, len(data))
+                    await run_in_threadpool(lambda f=file, d=data: guides.store.original(f).write_bytes(d))
+                    await run_in_threadpool(guides.complete, file)
+                    added += 1
+                except WorkspaceError as exc:
+                    errors.append(exc.code)
+            return errors, attempted, added
+
         async def web_create_trip(request: Request, user) -> Response:
-            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            fields, files = await _read_form(request)
             lang = negotiate(request)
+            areas = [area.strip() for area in re.split("[,，、]", fields.get("areas", "")) if area.strip()]
+            title = fields.get("title", "").strip() or auto_title(areas, fields.get("start", ""), fields.get("end", ""), lang)
             try:
                 detail = await run_in_threadpool(
                     trip_workspace.create_trip,
                     user.user_id,
-                    title=fields.get("title", ""),
+                    title=title,
                     start=fields.get("start", ""),
                     end=fields.get("end", ""),
-                    areas=[area.strip() for area in re.split("[,，、]", fields.get("areas", "")) if area.strip()],
+                    areas=areas,
                     traveler_name=user.display_name,
-                    requirements=[line.strip() for line in fields.get("requirements", "").splitlines() if line.strip()],
+                    requirements=_trip_requests(fields, lang),
                     lang=lang,
                 )
             except WorkspaceError as exc:
                 trips = await run_in_threadpool(trip_workspace.list_trips, user.user_id)
                 return private_page(dashboard(request, user, trips, error=exc.code, values=fields), exc.status_code)
-            response = RedirectResponse(f"/trips/{detail['trip_id']}", status_code=303, headers=private_headers())
-            if plans is not None and fields.get("plan") == "true":
-                _, remember = await plans.start_new(request, user.user_id, detail["trip_id"])
+            guide_errors, attempted_guides, added_guides = await _add_create_guides(
+                user.user_id, detail["trip_id"], fields, files)
+            all_guides_failed = attempted_guides > 0 and added_guides == 0
+            planning, remember = None, None
+            if plans is not None and fields.get("plan") == "true" and not all_guides_failed:
+                planning, remember = await plans.start_new(
+                    request, user.user_id, detail["trip_id"], require_guides=attempted_guides > 0)
+            location = f"/trips/{detail['trip_id']}"
+            params: dict[str, str] = {}
+            if guide_errors:
+                params["guide_errors"] = ",".join(guide_errors)
+            code = planning.get("error") if planning else None
+            if code in PLAN_ERROR_CODES:
+                facts = planning.get("error_facts") or {}
+                params["plan_error"] = str(code)
+                n = facts.get("n")
+                if isinstance(n, int):
+                    params["plan_n"] = str(n)
+                elif code in ("browser_full", "network_full"):
+                    params["plan_error"] = "other"
+            if params:
+                location += f"?{urlencode(params)}"
+                if code in PLAN_ERROR_CODES:
+                    location += "#plan"
+            response = RedirectResponse(location, status_code=303, headers=private_headers())
+            if remember is not None:
                 remember(response)
             return response
 
         async def web_trip_detail(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
-            return await trip_page(request, user, tid)
+            return await trip_page(request, user, tid, view="day")
+
+        async def web_trip_table(request: Request, user) -> Response:
+            tid = request.path_params["trip_id"]
+            return await trip_page(request, user, tid, view="table")
+
+        async def web_trip_route(request: Request, user) -> Response:
+            tid = request.path_params["trip_id"]
+            return await trip_page(request, user, tid, view="route")
 
         async def trip_page(request: Request, user, tid: str, *, error: str = "", facts: dict[str, Any] | None = None,
-                            values: dict[str, str] | None = None, status: int = 200, plan_error: str = "") -> Response:
+                            values: dict[str, str] | None = None, status: int = 200, plan_error: str = "",
+                            view: str = "day") -> Response:
             detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
             left = await run_in_threadpool(planner.allowance.left, user.user_id) if planner is not None else None
+            lang = negotiate(request)
             asked = None
             if changes is not None:
+                versions = await run_in_threadpool(changes.list_versions, user.user_id, tid, lang=lang)
                 asked = pages.Asked(changes.vendor, draft=changes.waiting(user.user_id, tid),
                                     undo=await run_in_threadpool(changes.undoable, user.user_id, tid) is not None,
                                     changes_left=left.get("changes_left") if left is not None else None,
-                                    unlimited=bool(left.get("unlimited")) if left is not None else False)
+                                    unlimited=bool(left.get("unlimited")) if left is not None else False,
+                                    total=int(left.get("total") or 5) if left is not None else 5,
+                                    versions=tuple(versions))
             guides_count = None
             if guides is not None:
                 overview = await run_in_threadpool(guides.overview, user.user_id, tid)
@@ -1443,10 +1613,22 @@ def build_cloud_routes(
             if plans is not None and planner is not None:
                 planning = plans.shown(request, await run_in_threadpool(planner.status, user.user_id, tid))
                 allowance = left
-            view = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
-            return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked,
+            if not plan_error and plans is not None:
+                code = request.query_params.get("plan_error", "")
+                if code in PLAN_ERROR_CODES:
+                    facts: dict[str, Any] = {}
+                    n = request.query_params.get("plan_n", "")
+                    if n.isdecimal():
+                        facts["n"] = int(n)
+                    elif code in ("browser_full", "network_full"):
+                        code = "other"
+                    plan_error = plans.say(request, code, facts)
+            page_frame = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
+            guide_codes = [code for code in request.query_params.get("guide_errors", "").split(",") if code]
+            guide_notices = [pages.guide_error(lang, code) or code for code in guide_codes]
+            return private_page(pages.render_trip(page_frame, detail, error=error, facts=facts, values=values, asked=asked,
                                                   guides_count=guides_count, planning=planning, allowance=allowance,
-                                                  plan_error=plan_error), status)
+                                                  plan_error=plan_error, guide_notices=guide_notices, view=view), status)
 
         async def web_plan_start(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
@@ -1480,6 +1662,47 @@ def build_cloud_routes(
             return private_page(pages.render_guides(view, tid, overview, trip_title=str(detail.get("title") or ""),
                                                     plans_on=plans is not None))
 
+        async def api_versions(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:read",))
+            if err is not None:
+                return err
+            if changes is None:
+                return JSONResponse({"error": "no_model", "detail": "Versions need the site model"}, status_code=404, headers=private_headers())
+            tid, lang = request.path_params["trip_id"], negotiate(request)
+            try:
+                versions = await run_in_threadpool(changes.list_versions, claims.user_id, tid, lang=lang)
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code, headers=private_headers())
+            return JSONResponse({"versions": versions}, headers=private_headers())
+
+        async def api_switch_version(request: Request) -> Response:
+            claims, err = _require_workspace_user(request, required_scopes=("trip:write",))
+            if err is not None:
+                return err
+            if changes is None:
+                return JSONResponse({"error": "no_model", "detail": "Versions need the site model"}, status_code=404, headers=private_headers())
+            tid, lang = request.path_params["trip_id"], negotiate(request)
+            try:
+                body = await _read_json_object(request)
+                number = body.get("version")
+                if isinstance(number, bool) or not str(number).isdecimal():
+                    raise WorkspaceError("version must be a number", code="invalid_version", status_code=400)
+                detail = await run_in_threadpool(changes.switch_version, claims.user_id, tid, int(number), lang=lang)
+            except WorkspaceError as exc:
+                return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code, headers=private_headers())
+            return JSONResponse(detail, headers=private_headers())
+
+        async def web_switch_version(request: Request, user) -> Response:
+            fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+            tid, lang = request.path_params["trip_id"], negotiate(request)
+            if changes is None:
+                raise WorkspaceError("This site has no model", code="model_unavailable", status_code=404)
+            number = str(fields.get("version") or "")
+            if not number.isdecimal():
+                raise WorkspaceError("version must be a number", code="invalid_version", status_code=400)
+            await run_in_threadpool(changes.switch_version, user.user_id, tid, int(number), lang=lang)
+            return RedirectResponse(f"/trips/{tid}#versions", status_code=303, headers=private_headers())
+
         async def web_change(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
             tid, lang = request.path_params["trip_id"], negotiate(request)
@@ -1509,7 +1732,7 @@ def build_cloud_routes(
         async def web_edit_trip(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
             tid = request.path_params["trip_id"]
-            names = ("day_date", "add_block_text", "block_start", "add_requirement", "remove_block")
+            names = ("day_date", "add_block_text", "add_block_place", "block_start", "add_requirement", "remove_block")
             try:
                 await run_in_threadpool(trip_workspace.ai_edit_trip, user.user_id, tid,
                                         **{name: fields.get(name) or None for name in names}, lang=negotiate(request))
@@ -1543,13 +1766,35 @@ def build_cloud_routes(
             return handler
 
         def web_delete_trip(view: pages.Frame, user, fields: dict[str, str] | None, request: Request) -> Response:
-            record = trip_workspace.require_trip(user.user_id, request.path_params["trip_id"])
+            tid = request.path_params["trip_id"]
+            record = trip_workspace.require_trip(user.user_id, tid)
             meant = fields is None or fields.get("which") == record.created_at
             if fields is None or not meant:
                 detail = trip_workspace.get_trip_detail(user.user_id, record.trip_id)
                 return private_page(pages.render_delete_trip(view, detail, which=record.created_at, changed=not meant), 200 if meant else 409)
+            if planner is not None:
+                try:
+                    planner.stop(user.user_id, tid)
+                except WorkspaceError:
+                    pass
+            if changes is not None:
+                changes.drop(record.ledger_key)
+            trip_workspace.soft_delete_trip(user.user_id, tid)
+            return RedirectResponse("/?deleted=1", status_code=303, headers=private_headers())
+
+        def web_restore_trip(view: pages.Frame, user, _fields: dict[str, str] | None, request: Request) -> Response:
+            trip_workspace.restore_trip(user.user_id, request.path_params["trip_id"])
+            return RedirectResponse("/?restored=1", status_code=303, headers=private_headers())
+
+        def web_purge_trip(view: pages.Frame, user, _fields: dict[str, str] | None, request: Request) -> Response:
+            tid = request.path_params["trip_id"]
+            record = trip_workspace.index.get(user.user_id, tid, include_deleted=True)
+            if record is None or record.deleted_at is None:
+                raise WorkspaceError("Trip not found", code="trip_not_found", status_code=404)
+            if changes is not None:
+                changes.drop(record.ledger_key)
             gone = erasure.trip(record)
-            return RedirectResponse("/?deleted=" + ("1" if gone else "later"), status_code=303, headers=private_headers())
+            return RedirectResponse("/?purged=" + ("1" if gone else "later"), status_code=303, headers=private_headers())
 
         def web_delete_account(view: pages.Frame, user, fields: dict[str, str] | None, _request: Request) -> Response:
             problem = ""
@@ -1558,6 +1803,7 @@ def build_cloud_routes(
             if fields is None or problem:
                 return private_page(pages.render_delete_account(
                     view, account=user.user_id, trips=[trip["title"] for trip in trip_workspace.list_trips(user.user_id)],
+                    deleted_trips=[trip["title"] for trip in trip_workspace.list_deleted_trips(user.user_id)],
                     ways=[identity.provider for identity in auth_service.list_identities(user.user_id)],
                     apps=[app.name for app in auth_service.connected_apps(user.user_id)], problem=problem,
                     counted=planner is not None), 409 if problem else 200)
@@ -1572,6 +1818,8 @@ def build_cloud_routes(
         if erasure is not None:
             routes += [
                 Route("/trips/{trip_id:str}/delete", limited(own_page(web_delete_trip)), methods=["GET", "POST"]),
+                Route("/trips/{trip_id:str}/restore", limited(own_page(web_restore_trip)), methods=["POST"]),
+                Route("/trips/{trip_id:str}/purge", limited(own_page(web_purge_trip)), methods=["POST"]),
                 Route("/account/delete", limited(own_page(web_delete_account), 20), methods=["GET", "POST"]),
                 Route("/account/deleted", limited(account_deleted), methods=["GET"]),
             ]
@@ -1581,9 +1829,14 @@ def build_cloud_routes(
             Route("/api/v1/trips/{trip_id:str}", limited(api_get_trip), methods=["GET"]),
             Route("/api/v1/trips/{trip_id:str}/ai-edit", limited(api_ai_edit_trip, 30), methods=["POST"]),
             Route("/trips/new", limited(web_page(web_create_trip), 30), methods=["POST"]),
-            Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail)), methods=["GET"]),
+            Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail, "trip:read")), methods=["GET"]),
+            Route("/trips/{trip_id:str}/table", limited(web_page(web_trip_table, "trip:read")), methods=["GET"]),
+            Route("/trips/{trip_id:str}/route", limited(web_page(web_trip_route, "trip:read")), methods=["GET"]),
             Route("/api/v1/trips/{trip_id:str}/changes", limited(api_change, 20), methods=["POST"]),
+            Route("/api/v1/trips/{trip_id:str}/versions", limited(api_versions), methods=["GET"]),
+            Route("/api/v1/trips/{trip_id:str}/switch", limited(api_switch_version, 30), methods=["POST"]),
             Route("/trips/{trip_id:str}/changes", limited(web_page(web_change), 20), methods=["POST"]),
+            Route("/trips/{trip_id:str}/switch", limited(web_page(web_switch_version), 30), methods=["POST"]),
             Route("/trips/{trip_id:str}/ai-edit", limited(web_page(web_edit_trip), 30), methods=["POST"]),
             Route("/trips/{trip_id:str}/carried", limited(web_page(web_answer_carried)), methods=["POST"]),
         ]

@@ -60,7 +60,7 @@ def test_the_deadline_is_stored_once_and_an_outage_past_it_ends_without_a_use(bo
     with boot() as client:
         who = Traveler(client, "lea")
         result = ended(who)
-        assert (result["state"], result["error"], result["left"]) == ("failed", "took_too_long", 1)
+        assert (result["state"], result["error"], result["left"]) == ("failed", "took_too_long", 5)
     assert planning.asked == []
 
 
@@ -93,7 +93,7 @@ def test_two_google_error_answers_count_but_charge_nothing_and_stop_with_model_u
         who = ready(Traveler(client, "lea"))
         press(who)
         result = ended(who)
-        assert (result["state"], result["error"], result["left"]) == ("failed", "model_unavailable", 1)
+        assert (result["state"], result["error"], result["left"]) == ("failed", "model_unavailable", 5)
         assert len(planning.asked) == 2
         calls, usd = rows(tmp_path / "site", "spend.sqlite", "SELECT count(*), coalesce(sum(amount),0) FROM receipts WHERE run <> ''")[0]
         assert calls == 2 and usd == 0

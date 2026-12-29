@@ -670,7 +670,7 @@ def test_everyday_lines_are_not_taken_for_secrets(text):
     assert outgoing({"note": text}) == {"note": text}
 
 
-@pytest.mark.parametrize("lang, told", [("en", "this sentence and this trip are sent to Anthropic’s model"), ("zh", "这句话和这趟行程会发给 Anthropic 的模型")])
+@pytest.mark.parametrize("lang, told", [("en", "This sentence and this trip are sent to Anthropic’s model"), ("zh", "这句话和行程会发给 Anthropic 的模型")])
 def test_the_page_says_where_a_sentence_goes_before_it_is_sent(site, claude, lang, told):
     nora = Traveler(site, "nora")
     sea(nora)

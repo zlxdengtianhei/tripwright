@@ -89,7 +89,7 @@ def test_one_press_plans_every_day_with_its_source_and_its_place_on_the_map(boot
         settled(nora)
         begun = press(nora)
         assert begun.status_code == 202 and begun.json()["state"] in ("waiting", "working"), begun.text
-        assert ended(nora) | {"started": None} == {"state": "done", "step": None, "started": None, "error": None, "detail": None, "left": 0}
+        assert ended(nora) | {"started": None} == {"state": "done", "step": None, "started": None, "error": None, "detail": None, "left": 4}
         now = trip(nora)
         assert now["version"] > before and [day["title"] for day in now["plan"]["days"]] == ["Day 1", "Day 2"]
         mill = stops(now)[0]
@@ -101,10 +101,11 @@ def test_one_press_plans_every_day_with_its_source_and_its_place_on_the_map(boot
         assert [one["date"] for one in shown] == ["2030-05-01"]
         assert any("opening hours" in check["question"] for check in now["pending_checks"])
         assert [use["block_ids"] for use in now["usages"] ] == [[mill["id"], stops(now)[2]["id"]]]
-        assert planning.asked == ["requests", "plan", "check"] and left(nora) == {"plans_left": 0, "changes_left": 5, "unlimited": False}
+        assert planning.asked == ["requests", "plan", "check"] and left(nora) == {"plans_left": 4, "changes_left": 4, "total_left": 4, "total": 5, "used_plans": 1, "used_changes": 0, "unlimited": False}
 
 
-def test_a_trip_can_be_made_and_planned_in_one_go(boot, planning, chart):  # noqa: F811
+def test_a_trip_can_be_made_and_planned_in_one_go(boot, planning, chart, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_FREE_TOTAL", "1")
     with boot() as client:
         nora = Traveler(client, "nora")
         made = nora.make("sea", plan=True)
@@ -117,7 +118,8 @@ def test_a_trip_can_be_made_and_planned_in_one_go(boot, planning, chart):  # noq
         assert form.status_code == 303 and form.headers["location"].startswith("/trips/hills")
 
 
-def test_ten_presses_in_two_browsers_are_one_plan_and_one_use(boot, planning, chart, tmp_path):  # noqa: F811
+def test_ten_presses_in_two_browsers_are_one_plan_and_one_use(boot, planning, chart, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_FREE_TOTAL", "1")
     with boot() as client:
         nora = ready(Traveler(client, "nora"))
         phone = Traveler(client, "nora")
@@ -173,7 +175,7 @@ def test_a_restart_goes_on_with_the_step_that_was_not_finished(boot, planning, c
     with boot() as client:
         nora = Traveler(client, "nora")
         assert ended(nora)["state"] == "done" and planning.asked == ["requests", "plan", "check"]
-        assert left(nora)["plans_left"] == 0 and len(stops(trip(nora))) == 4
+        assert left(nora)["plans_left"] == 4 and len(stops(trip(nora))) == 4
 
 
 def test_a_server_that_stops_right_after_saving_neither_saves_nor_counts_twice(boot, planning, chart, monkeypatch):  # noqa: F811
@@ -192,10 +194,11 @@ def test_a_server_that_stops_right_after_saving_neither_saves_nor_counts_twice(b
         assert nora.browser.post("/api/v1/trips/sea/plan/stop").json()["state"] == "done"
     with boot() as client:
         nora = Traveler(client, "nora")
-        assert ended(nora)["state"] == "done" and trip(nora)["version"] == version and left(nora)["plans_left"] == 0
+        assert ended(nora)["state"] == "done" and trip(nora)["version"] == version and left(nora)["plans_left"] == 4
 
 
-def test_a_plan_that_is_stopped_is_not_counted_and_can_be_asked_for_again(boot, planning, chart):  # noqa: F811
+def test_a_plan_that_is_stopped_is_not_counted_and_can_be_asked_for_again(boot, planning, chart, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_FREE_TOTAL", "1")
     with boot() as client:
         nora = ready(Traveler(client, "nora"))
         assert (status(nora)["state"], nora.browser.post("/api/v1/trips/sea/plan/stop").json()["state"]) == ("idle", "idle")
@@ -214,6 +217,7 @@ def test_a_plan_that_is_stopped_is_not_counted_and_can_be_asked_for_again(boot, 
 @pytest.mark.parametrize("limit, code", [("questions", "too_large"), ("dollars", "too_large"), ("minutes", "took_too_long")])
 def test_a_plan_that_reaches_a_limit_is_given_up_and_not_counted(boot, planning, chart, monkeypatch, limit, code):  # noqa: F811
     monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD", "50")
+    monkeypatch.setenv("TRIPWRIGHT_FREE_TOTAL", "1")
     if limit == "questions":
         planning.lost = 99
         monkeypatch.setattr(worker, "DOLLARS", 99.0)
@@ -244,7 +248,8 @@ def test_a_busy_model_is_waited_for_and_a_lost_or_unreadable_answer_is_asked_for
     assert calls == 5 and usd > 4 * 0.0157  # the two that were turned away count nothing; the lost one may have cost
 
 
-def test_one_free_plan_cannot_be_used_for_two_trips_at_the_same_moment(boot, planning, chart):  # noqa: F811
+def test_one_free_plan_cannot_be_used_for_two_trips_at_the_same_moment(boot, planning, chart, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_FREE_TOTAL", "1")
     with boot() as client:
         nora = ready(ready(Traveler(client, "nora")), "lake")
         planning.holding = True
@@ -264,7 +269,7 @@ def test_somebody_who_spent_their_part_of_the_day_is_told_so(boot, planning, cha
         nora = ready(Traveler(client, "nora"))
         monkeypatch.setattr(ModelRouter, "complete", spent)
         press(nora)
-        assert (ended(nora)["error"], "your share for today" in status(nora)["detail"], left(nora)["plans_left"]) == ("your_day_spent", True, 1)
+        assert (ended(nora)["error"], "your share for today" in status(nora)["detail"], left(nora)["plans_left"]) == ("your_day_spent", True, 5)
 
 
 def test_when_the_money_of_the_day_is_spent_nothing_is_planned_or_counted(boot, planning, chart, monkeypatch):  # noqa: F811
@@ -272,7 +277,7 @@ def test_when_the_money_of_the_day_is_spent_nothing_is_planned_or_counted(boot, 
     with boot() as client:
         nora = ready(Traveler(client, "nora"))
         press(nora)
-        assert (ended(nora)["error"], left(nora)["plans_left"], planning.asked) == ("budget_spent", 1, [])
+        assert (ended(nora)["error"], left(nora)["plans_left"], planning.asked) == ("budget_spent", 5, [])
 
 
 # --- what it does with the trip -------------------------------------------------------------------------------------------
@@ -398,7 +403,7 @@ def test_a_request_the_trip_never_meets_ends_the_run_without_a_plan(boot, planni
     with boot() as client:
         nora = ready(Traveler(client, "nora"), requirements=["We must go bouldering once"])
         press(nora)
-        assert (ended(nora)["error"], left(nora)["plans_left"], stops(trip(nora))) == ("refused", 1, [])
+        assert (ended(nora)["error"], left(nora)["plans_left"], stops(trip(nora))) == ("refused", 5, [])
 
 
 def test_a_plan_can_be_taken_back_and_the_use_stays_counted(boot, planning, chart):  # noqa: F811
@@ -407,7 +412,7 @@ def test_a_plan_can_be_taken_back_and_the_use_stays_counted(boot, planning, char
         press(nora)
         ended(nora)
         back = nora.browser.post("/api/v1/trips/sea/changes", json={"decision": "undo", "version": trip(nora)["version"]})
-        assert back.status_code == 200 and stops(back.json()["trip"]) == [] and left(nora)["plans_left"] == 0
+        assert back.status_code == 200 and stops(back.json()["trip"]) == [] and left(nora)["plans_left"] == 4
         assert back.json()["trip"]["pending_checks"] == []  # they were about the plan that is gone
 
 
@@ -479,12 +484,13 @@ def test_the_sixth_change_is_refused_in_plain_words_and_editing_by_hand_still_wo
         sixth = adopt(nora)
         assert (sixth.status_code, sixth.json()["error"]) == (409, "no_changes_left") and "Edit it yourself" in sixth.json()["detail"]
         page = nora.browser.post("/trips/sea/changes", data={"sentence": "Add a swim"})
-        assert page.status_code == 409 and "You have used your free changes" in page.text and "a connected AI app" in page.text
+        assert page.status_code == 409 and "All 5 free uses (creating and changing combined) have been used" in page.text and "a connected AI app" in page.text
         assert nora.browser.post("/api/v1/trips/sea/ai-edit", json={"add_block_text": "Walk"}).status_code == 200
 
 
 def test_only_someone_who_may_connect_an_app_is_told_to_go_on_there(boot, planning, chart, monkeypatch):  # noqa: F811
     monkeypatch.setenv("TRIPWRIGHT_AI_APP_ACCOUNTS", "dev_local:local:nora")
+    monkeypatch.setenv("TRIPWRIGHT_FREE_TOTAL", "1")
     with boot() as client:
         for name, told in (("nora", True), ("omar", False)):
             who = ready(Traveler(client, name), plan=True)
@@ -510,8 +516,8 @@ def test_joined_accounts_have_used_what_the_busier_one_used(boot, planning, char
         assert ended(nora)["state"] == "done"
         assert adopt(nora).status_code == adopt(omar, "lake").status_code == adopt(omar, "lake").status_code == 200
         assert omar.join(nora).status_code in (200, 303)
-        assert left(nora) == {"plans_left": 0, "changes_left": 3, "unlimited": False}
-        assert adopt(nora).status_code == 200 and left(nora)["changes_left"] == 2
+        assert left(nora) == {"plans_left": 2, "changes_left": 2, "total_left": 2, "total": 5, "used_plans": 1, "used_changes": 2, "unlimited": False}
+        assert adopt(nora).status_code == 200 and left(nora)["changes_left"] == 1
 
 
 def test_an_email_address_that_brings_an_empty_account_brings_no_second_plan(boot, planning, chart):  # noqa: F811
@@ -521,7 +527,7 @@ def test_an_email_address_that_brings_an_empty_account_brings_no_second_plan(boo
         press(nora)
         ended(nora)
         auth.link_identity(nora.user_id, "dev_local", "local:mail", is_unused=lambda user_id: not workspace.list_trips(user_id))
-        assert auth.get_user(mail.user_id).user_id == nora.user_id and left(nora)["plans_left"] == 0
+        assert auth.get_user(mail.user_id).user_id == nora.user_id and left(nora)["plans_left"] == 4
 
 
 def test_deleting_the_account_does_not_start_the_count_again_until_thirty_days_later(boot, planning, chart, tmp_path):  # noqa: F811
@@ -549,7 +555,7 @@ def test_deleting_the_account_does_not_start_the_count_again_until_thirty_days_l
         assert rows(tmp_path / "site", "cloud.sqlite", "SELECT * FROM allowance") == []
         for name in ("nora", "second"):  # also the way of signing in that was added later
             again = ready(Traveler(client, name))
-            assert again.user_id != nora.user_id and left(again)["plans_left"] == 1
+            assert again.user_id != nora.user_id and left(again)["plans_left"] == 5
 
 
 def test_one_browser_and_one_network_have_a_share_that_new_accounts_do_not_renew(boot, planning, chart, monkeypatch):  # noqa: F811
@@ -571,7 +577,7 @@ def test_one_browser_and_one_network_have_a_share_that_new_accounts_do_not_renew
         third = press(ready(Traveler(client, "gus")))
         assert (third.status_code, third.json()["error"]) == (429, "network_full") and "2 trips from your network" in third.json()["detail"]
         owner = Traveler(client, "owner")
-        assert left(owner) == {"plans_left": None, "changes_left": None, "unlimited": True}
+        assert left(owner) == {"plans_left": None, "changes_left": None, "total_left": None, "total": None, "used_plans": 0, "used_changes": 0, "unlimited": True}
         for name in ("one", "two", "three"):
             assert press(ready(owner, name), name).status_code == 202
             assert ended(owner, name) == status(owner, name) and status(owner, name)["state"] == "done"
@@ -613,6 +619,12 @@ def test_a_trip_that_is_deleted_while_it_is_planned_leaves_nothing(boot, plannin
         planning.hold_at = None
         until(lambda: not planning.held)
         time.sleep(0.3)
+        if what == "trip":
+            assert client.app.state.planner.runs.open_runs() == []
+            assert "plans.sqlite" in holding(tmp_path / "site", said)  # soft-deleted: kept to be restored
+            purged = nora.browser.post("/trips/sea/purge", follow_redirects=False)
+            assert purged.status_code == 303
+            assert client.app.state.erasure.finish() is None
         assert holding(tmp_path / "site", said) == set() and client.app.state.planner.runs.open_runs() == []
 
 

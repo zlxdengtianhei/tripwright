@@ -9,9 +9,9 @@ _TITLE = ("维也纳三日", "Three days in Vienna")
 _PEOPLE = ("Lina", "Jonas")
 # Real places, so that their map links lead somewhere. Every venue without one is made up.
 _PLACES = {
-    "hbf": ("维也纳中央车站", "Vienna Central Station", "Wien Hauptbahnhof"),
-    "square": ("圣斯蒂芬广场", "Stephansplatz", "Stephansplatz, Wien"),
-    "market": ("纳旭市场", "Naschmarkt", "Naschmarkt, Wien"),
+    "hbf": ("维也纳中央车站", "Vienna Central Station", "Wien Hauptbahnhof", [48.1851, 16.3765]),
+    "square": ("圣斯蒂芬广场", "Stephansplatz", "Stephansplatz, Wien", [48.2085, 16.3731]),
+    "market": ("纳旭市场", "Naschmarkt", "Naschmarkt, Wien", [48.1987, 16.3637]),
 }
 # (start, certainty, what, note, place)
 _DAYS = [
@@ -37,7 +37,7 @@ _WANTS = [
     ("w3", ("留一个下午休息", "Keep one afternoon free"), ["b2"]),
     ("w4", ("至少去一次抱石", "Go bouldering at least once"), ["b1"]),
 ]
-_CHECKS = [("旧邮局美术馆周五几点开门", "When the Old Post Office gallery opens on Friday")]
+_CHECKS = [(("旧邮局美术馆周五几点开门", "When the Old Post Office gallery opens on Friday"), "c1")]
 
 
 def example_trip(lang: str) -> dict[str, Any]:
@@ -48,7 +48,7 @@ def example_trip(lang: str) -> dict[str, Any]:
         "plan": {
             "start": _DAYS[0][0],
             "end": _DAYS[-1][0],
-            "places": [{"id": pid, "name": names[pick], "name_local": names[2]} for pid, names in _PLACES.items()],
+            "places": [{"id": pid, "name": names[pick], "name_local": names[2], "coords": names[3]} for pid, names in _PLACES.items()],
             "people": [{"id": name.lower(), "name": name} for name in _PEOPLE],
             "days": [{
                 "date": day,
@@ -62,6 +62,6 @@ def example_trip(lang: str) -> dict[str, Any]:
         },
         "items": [{"id": wid, "text": text[pick]} for wid, text, _ in _WANTS],
         "usages": [{"item_id": wid, "status": "used", "block_ids": blocks} for wid, _, blocks in _WANTS],
-        "pending_checks": [{"question": question[pick]} for question in _CHECKS],
+        "pending_checks": [{"question": question[pick], "block_id": block_id} for question, block_id in _CHECKS],
         "canvases": [],
     }

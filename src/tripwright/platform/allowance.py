@@ -30,15 +30,35 @@ _WINDOWS = {"browser": MONTH_S, "network": DAY_S}
 _NOTHING: dict[str, Any] = {"id": TABLE, PLAN: {}, CHANGE: {}, "until": None, "window": None}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class FreeUse:
-    """``browser`` holds for 30 days, ``network`` for 24 hours. ``unlimited`` names accounts as provider:id."""
+    """Free uses an account gets: ``total`` for creating and changing trips together (D-21, 5 by default).
 
-    plans: int = 1
-    changes: int = 5
+    ``browser`` holds for 30 days, ``network`` for 24 hours. ``unlimited`` names accounts as provider:id. The old
+    ``plans`` and ``changes`` properties read the same combined total so old callers still see a number.
+    """
+
+    total: int = 5
     browser: int = 2
     network: int = 5
     unlimited: frozenset[str] = frozenset()
+
+    def __init__(self, total: int = 5, browser: int = 2, network: int = 5,
+                 unlimited: frozenset[str] = frozenset(), *, plans: int | None = None, changes: int | None = None) -> None:
+        if plans is not None or changes is not None:
+            total = changes if changes is not None else plans if plans is not None else total
+        object.__setattr__(self, "total", int(total))
+        object.__setattr__(self, "browser", int(browser))
+        object.__setattr__(self, "network", int(network))
+        object.__setattr__(self, "unlimited", frozenset(unlimited))
+
+    @property
+    def plans(self) -> int:
+        return self.total
+
+    @property
+    def changes(self) -> int:
+        return self.total
 
 
 @dataclass(frozen=True)
@@ -64,20 +84,24 @@ class Allowance:
         return Origin(self._digest("browser", browser) if browser else "", self._digest("network", network))
 
     def left(self, user_id: str) -> dict[str, Any]:
-        """None for the counts of an account that has no limit."""
+        """The remaining combined free uses; ``plans_left`` and ``changes_left`` keep their old names and carry the same
+        combined remainder. ``None`` values for an account with no limit."""
         if self.is_unlimited(user_id):
-            return {"plans_left": None, "changes_left": None, "unlimited": True}
-        used = {kind: self._used(user_id, kind) for kind in (PLAN, CHANGE)}
-        return {"plans_left": max(0, self.limits.plans - used[PLAN]), "changes_left": max(0, self.limits.changes - used[CHANGE]),
-                "unlimited": False}
+            return {"plans_left": None, "changes_left": None, "total_left": None, "total": None,
+                    "used_plans": 0, "used_changes": 0, "unlimited": True}
+        used_plans, used_changes = self._used(user_id, PLAN), self._used(user_id, CHANGE)
+        remaining = max(0, self.limits.total - used_plans - used_changes)
+        return {"plans_left": remaining, "changes_left": remaining, "total_left": remaining,
+                "total": self.limits.total, "used_plans": used_plans, "used_changes": used_changes, "unlimited": False}
 
     def is_unlimited(self, user_id: str) -> bool:
         return any(f"{one.provider}:{one.external_id}" in self.limits.unlimited for one in self.auth.list_identities(user_id))
 
     def check(self, user_id: str, kind: str) -> None:
-        """Refuse when the account has none left."""
-        limit = self.limits.plans if kind == PLAN else self.limits.changes
-        if not self.is_unlimited(user_id) and self._used(user_id, kind) >= limit:
+        """Refuse when the account has none of the combined free uses left."""
+        limit = self.limits.total
+        used = self._used(user_id, PLAN) + self._used(user_id, CHANGE)
+        if not self.is_unlimited(user_id) and used >= limit:
             raise WorkspaceError(f"No free {kind} left", code=f"no_{kind}s_left", status_code=409, facts={"n": limit})
 
     def check_origin(self, user_id: str, origin: Origin, under_way: Iterable[Origin]) -> None:
@@ -100,7 +124,7 @@ class Allowance:
             before = {owner: self._row(owner) for owner in self._sign_ins(user_id)}
             before = {owner: {**_NOTHING} if (orphan := row.get("orphan")) is not None and now - orphan >= MONTH_S else row
                       for owner, row in before.items()}
-            if any(work in row[kind] for row in before.values()):
+            if any(work in row[PLAN] or work in row[CHANGE] for row in before.values()):
                 return
             self.check(user_id, kind)
             after = {owner: {**row, kind: {**row[kind], work: now}, "until": None, "orphan": None} for owner, row in before.items()}

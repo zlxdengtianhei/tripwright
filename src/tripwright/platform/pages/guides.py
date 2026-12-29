@@ -30,6 +30,11 @@ var filesEmpty=app.querySelector("[data-guide-files-empty]");
 var pagesBox=app.querySelector("[data-guide-pages]");
 var pagesEmpty=app.querySelector("[data-guide-pages-empty]");
 var limitsEl=app.querySelector("[data-guide-limits]");
+var searchEl=app.querySelector("[data-guide-search]");
+var searchEmpty=app.querySelector("[data-guide-search-empty]");
+var searchClear=app.querySelector("[data-guide-search-clear]");
+var allPages=[];
+var searchQuery="";
 var pollTimer=null;
 var loading=null;
 var reloadWanted=false;
@@ -232,10 +237,34 @@ var del=el("button","btn",words.deletePage);del.type="button";del.dataset.guideP
 card.appendChild(actions);
 return card;
 }
+function pageMatches(page,q){
+if(!q)return true;
+var parts=[page.name||"",page.text||""];
+(page.finds||[]).forEach(function(find){parts.push(find.name||"",find.city||"",find.text||"");});
+return parts.join(" ").toLowerCase().indexOf(q)>=0;
+}
 function renderPages(pages){
+allPages=pages||[];
+var shown=allPages.filter(function(page){return pageMatches(page,searchQuery);});
 clear(pagesBox);
-if(pagesEmpty)pagesEmpty.hidden=!!(pages&&pages.length);
-(pages||[]).forEach(function(page){pagesBox.appendChild(pageCard(page));});
+if(pagesEmpty)pagesEmpty.hidden=!!allPages.length;
+shown.forEach(function(page){pagesBox.appendChild(pageCard(page));});
+var empty=!!searchQuery&&!!allPages.length&&!shown.length;
+if(searchEmpty)searchEmpty.hidden=!empty;
+if(searchClear)searchClear.hidden=!empty;
+}
+function applySearch(){
+var q=searchQuery;
+if(!allPages.length&&pagesBox){
+var cards=Array.prototype.slice.call(pagesBox.querySelectorAll(".guide-card"));
+var shown=0;
+cards.forEach(function(card){var ok=!q||String(card.textContent||"").toLowerCase().indexOf(q)>=0;card.hidden=!ok;if(ok)shown++;});
+var empty=!!q&&!!cards.length&&!shown;
+if(searchEmpty)searchEmpty.hidden=!empty;
+if(searchClear)searchClear.hidden=!empty;
+return;
+}
+renderPages(allPages);
 }
 function renderLimits(limits,pagesCount){
 if(!limitsEl)return;
@@ -356,6 +385,8 @@ if(errBox){errBox.textContent=err&&err.message?err.message:words.unknown;errBox.
 });
 var input=app.querySelector("[data-guide-files-input]");
 if(input){input.addEventListener("change",function(){addFiles(input.files);input.value="";});}
+if(searchEl){searchEl.addEventListener("input",function(){searchQuery=String(searchEl.value||"").trim().toLowerCase();applySearch();});}
+if(searchClear){searchClear.addEventListener("click",function(){if(searchEl)searchEl.value="";searchQuery="";applySearch();if(searchEl)searchEl.focus();});}
 var drop=app.querySelector("[data-guide-drop]");
 if(drop){
 ["dragenter","dragover"].forEach(function(name){drop.addEventListener(name,function(e){e.preventDefault();drop.classList.add("dragover");});});
@@ -365,7 +396,7 @@ if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length){addFiles(e
 });
 }
 if(app.dataset.watch==="1"){schedulePoll();}
-if(typeof window!=="undefined"&&window.__twGuideTestHook){window.__twGuideTestHook({load:load,showAlert:showAlert,doDelete:doDelete});}
+if(typeof window!=="undefined"&&window.__twGuideTestHook){window.__twGuideTestHook({load:load,showAlert:showAlert,doDelete:doDelete,uploadFile:uploadFile});}
 })();"""
 
 
@@ -521,9 +552,10 @@ def render_guides(frame: Frame, trip_id: str, overview: dict[str, Any], *, trip_
         f'<p class="alert" data-guide-alert role="alert" hidden></p>'
         f'<section class="guide-upload"><h2>{say("guides.upload.title")}</h2>'
         f'<p class="muted small">{say("guides.upload.types")}</p>'
-        f'<label class="dropzone" data-guide-drop><input id="guide-files" data-guide-files-input type="file" multiple '
+        f'<label class="dropzone" data-guide-drop><input id="guide-files" class="sr-only" data-guide-files-input type="file" multiple '
         f'accept=".jpg,.jpeg,.png,.webp,.heic,.pdf,.docx,.txt,.md,.zip,image/jpeg,image/png,image/webp,image/heic,application/pdf">'
-        f'<span>{say("guides.upload.drop")}</span></label>'
+        f'<span class="btn drop-button" aria-hidden="true">{say("guides.upload.choose")}</span>'
+        f'<span class="muted small">{say("guides.upload.drop")}</span></label>'
         f'<ul class="uploads" data-guide-upload-list aria-live="polite"></ul></section>'
         f'<section class="guide-link"><h2>{say("guides.link.title")}</h2>'
         f'<form class="fields" data-guide-link><label>{say("guides.link.label")}'
@@ -544,6 +576,10 @@ def render_guides(frame: Frame, trip_id: str, overview: dict[str, Any], *, trip_
         f'<p class="muted small" data-guide-limits>{say("guides.limits", used=used_pages, total=total_pages, mb=file_mb)}</p>'
         f'<p class="muted" data-guide-files-empty{" hidden" if files else ""}>{say("guides.files.none")}</p>'
         f'<ul class="guide-files" data-guide-files>{"".join(_file_item(frame, file) for file in files)}</ul></section>'
+        f'<section class="guide-search"><label>{say("guides.search.label")}'
+        f'<input type="search" data-guide-search placeholder="{say("guides.search.eg")}" autocomplete="off"></label>'
+        f'<p class="muted" data-guide-search-empty hidden>{say("guides.search.none")}</p>'
+        f'<button class="btn" type="button" data-guide-search-clear hidden>{say("guides.search.clear")}</button></section>'
         f'<section class="guide-section"><h2>{say("guides.pages.title")}</h2>'
         f'<p class="muted" data-guide-pages-empty{" hidden" if pages else ""}>{say("guides.pages.none")}</p>'
         f'<div class="guide-pages" data-guide-pages>{"".join(_page_card(frame, page) for page in pages)}</div></section>'

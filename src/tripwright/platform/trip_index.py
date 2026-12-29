@@ -24,7 +24,7 @@ FIRST_TRIP = "first-trip"
 TRIP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,47}")
 CONVERSATION_DAYS = 180
 
-_FIELDS = "user_id, trip_id, title, created_at, updated_at, is_active, ledger_key"
+_FIELDS = "user_id, trip_id, title, created_at, updated_at, is_active, ledger_key, deleted_at"
 
 
 def _utc_now() -> str:
@@ -40,6 +40,7 @@ class TripRecord:
     updated_at: str
     is_active: bool
     ledger_key: str
+    deleted_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,6 +50,7 @@ class TripRecord:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "is_active": self.is_active,
+            "deleted_at": self.deleted_at,
         }
 
 
@@ -89,6 +91,7 @@ class CloudTripIndex:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 is_active INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
                 PRIMARY KEY (user_id, trip_id)
             );
             CREATE INDEX IF NOT EXISTS idx_cloud_user_trips_user ON cloud_user_trips(user_id, updated_at DESC);
@@ -111,8 +114,11 @@ class CloudTripIndex:
             );
             """
         )
-        if "ledger_key" not in {row["name"] for row in self._conn.execute("PRAGMA table_info(cloud_user_trips)")}:
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(cloud_user_trips)")}
+        if "ledger_key" not in columns:
             self._conn.execute("ALTER TABLE cloud_user_trips ADD COLUMN ledger_key TEXT")
+        if "deleted_at" not in columns:
+            self._conn.execute("ALTER TABLE cloud_user_trips ADD COLUMN deleted_at TEXT")
         # Trips made before ledger keys were stored are kept under this one.
         self._conn.execute("UPDATE cloud_user_trips SET ledger_key = user_id || ':' || trip_id WHERE ledger_key IS NULL")
         self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_user_trips_ledger ON cloud_user_trips(ledger_key)")
@@ -158,9 +164,14 @@ class CloudTripIndex:
             ledger = self.first_ledger(user_id)
             if trip_id != FIRST_TRIP or self.by_ledger(ledger) is not None:
                 ledger = f"{user_id}:{trip_id}:{secrets.token_hex(4)}"
+            old = self._conn.execute("SELECT ledger_key, deleted_at FROM cloud_user_trips WHERE user_id = ? AND trip_id = ?",
+                                     (user_id, trip_id)).fetchone()
+            if old is not None:
+                # A trip in Recently deleted keeps its ID and all its records until its owner restores or purges it.
+                raise NameTaken(trip_id)
             try:
                 self._conn.execute(
-                    f"INSERT INTO cloud_user_trips ({_FIELDS}) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                    f"INSERT INTO cloud_user_trips ({_FIELDS}) VALUES (?, ?, ?, ?, ?, 0, ?, NULL)",
                     (user_id, trip_id, title or trip_id, now, now, ledger),
                 )
             except sqlite3.IntegrityError:
@@ -175,6 +186,11 @@ class CloudTripIndex:
 
     def rename(self, record: TripRecord, trip_id: str) -> TripRecord:
         with self._lock:
+            old = self._conn.execute("SELECT ledger_key, deleted_at FROM cloud_user_trips WHERE user_id = ? AND trip_id = ? AND ledger_key != ?",
+                                     (record.user_id, trip_id, record.ledger_key)).fetchone()
+            if old is not None:
+                # A trip in Recently deleted keeps its ID and all its records until its owner restores or purges it.
+                raise NameTaken(trip_id)
             try:
                 self._conn.execute("UPDATE cloud_user_trips SET trip_id = ? WHERE ledger_key = ?", (trip_id, record.ledger_key))
             except sqlite3.IntegrityError:
@@ -199,16 +215,20 @@ class CloudTripIndex:
             )
             return self.get(user_id, trip_id)  # type: ignore[return-value]
 
-    def _one(self, where: str, values: tuple) -> TripRecord | None:
+    def _one(self, where: str, values: tuple, *, include_deleted: bool = False) -> TripRecord | None:
         with self._lock:
-            row = self._conn.execute(f"SELECT {_FIELDS} FROM cloud_user_trips WHERE {where} LIMIT 1", values).fetchone()
+            base, order, rest = where.partition(" ORDER BY ")
+            clause = base if include_deleted else f"{base} AND deleted_at IS NULL"
+            if order:
+                clause += " ORDER BY " + rest
+            row = self._conn.execute(f"SELECT {_FIELDS} FROM cloud_user_trips WHERE {clause} LIMIT 1", values).fetchone()
             return self._row(row) if row else None
 
-    def get(self, user_id: str, trip_id: str) -> TripRecord | None:
-        return self._one("user_id = ? AND trip_id = ?", (user_id, trip_id))
+    def get(self, user_id: str, trip_id: str, *, include_deleted: bool = False) -> TripRecord | None:
+        return self._one("user_id = ? AND trip_id = ?", (user_id, trip_id), include_deleted=include_deleted)
 
-    def by_ledger(self, ledger_key: str) -> TripRecord | None:
-        return self._one("ledger_key = ?", (ledger_key,))
+    def by_ledger(self, ledger_key: str, *, include_deleted: bool = False) -> TripRecord | None:
+        return self._one("ledger_key = ?", (ledger_key,), include_deleted=include_deleted)
 
     def active_for(self, user_id: str) -> TripRecord | None:
         return self._one("user_id = ? ORDER BY is_active DESC, updated_at DESC", (user_id,))
@@ -216,14 +236,37 @@ class CloudTripIndex:
     def list_for(self, user_id: str) -> list[TripRecord]:
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT {_FIELDS} FROM cloud_user_trips WHERE user_id = ? ORDER BY is_active DESC, updated_at DESC",
+                f"SELECT {_FIELDS} FROM cloud_user_trips WHERE user_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, updated_at DESC",
                 (user_id,),
             ).fetchall()
             return [self._row(r) for r in rows]
 
+    def list_deleted_for(self, user_id: str) -> list[TripRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {_FIELDS} FROM cloud_user_trips WHERE user_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC",
+                (user_id,),
+            ).fetchall()
+            return [self._row(r) for r in rows]
+
+    def soft_delete(self, record: TripRecord) -> None:
+        """Hide a trip from the active list and its apps, keeping every record so it can be restored."""
+        with self._lock:
+            self._conn.execute("UPDATE cloud_user_trips SET deleted_at = ?, is_active = 0 WHERE ledger_key = ?",
+                               (_utc_now(), record.ledger_key))
+
+    def restore(self, record: TripRecord) -> TripRecord | None:
+        with self._lock:
+            self._conn.execute("UPDATE cloud_user_trips SET deleted_at = NULL, updated_at = ? WHERE ledger_key = ?",
+                               (_utc_now(), record.ledger_key))
+            return self.get(record.user_id, record.trip_id)
+
     @staticmethod
     def _row(row: sqlite3.Row) -> TripRecord:
-        return TripRecord(**{**dict(row), "is_active": bool(row["is_active"])})
+        values = dict(row)
+        values["is_active"] = bool(values["is_active"])
+        values.setdefault("deleted_at", None)
+        return TripRecord(**values)
 
     # --- conversations ------------------------------------------------------------------
 
@@ -297,8 +340,8 @@ class CloudTripIndex:
     def names_in(self, from_user_id: str, to_user_id: str) -> dict[str, str]:
         """The trips of one account whose ID the other also uses, each with an ID that is free in both."""
         with self._lock:
-            taken = {record.trip_id for record in self.list_for(to_user_id)}
-            moving = sorted(record.trip_id for record in self.list_for(from_user_id))
+            taken = {record.trip_id for record in self.list_for(to_user_id)} | {record.trip_id for record in self.list_deleted_for(to_user_id)}
+            moving = sorted(record.trip_id for record in self.list_for(from_user_id) + self.list_deleted_for(from_user_id))
         names: dict[str, str] = {}
         for name in moving:
             free, number = name, 2

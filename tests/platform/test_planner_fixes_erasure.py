@@ -44,7 +44,7 @@ def test_deleting_an_account_keeps_its_count_with_an_expiry(boot, planning, char
         planner.allowance._clock = lambda: time.time() + 31 * 86400
         client.app.state.erasure.expire()
         again = Traveler(client, "lea")
-        assert left(again)["plans_left"] == 1 and left(again)["changes_left"] == 5
+        assert left(again)["plans_left"] == 5 and left(again)["changes_left"] == 5
 
 
 def test_network_counts_expire_by_each_plan_time(boot, planning, chart, tmp_path):  # noqa: F811
@@ -122,14 +122,14 @@ def test_a_failed_deletion_preparation_leaves_no_mark_and_the_plan_still_saves(b
         assert not hasattr(service.workspace, "deleting_accounts")
         press(who)
         result = ended(who)
-        assert result["state"] == "done" and len(stops(trip(who))) == 4 and result["left"] == 0
+        assert result["state"] == "done" and len(stops(trip(who))) == 4 and result["left"] == 4
 
 
 def test_an_interrupted_deletion_leaves_the_live_accounts_count_alive(boot, planning, chart, monkeypatch):  # noqa: F811
     with boot() as client:
         who = ready(Traveler(client, "lea"))
         press(who)
-        assert ended(who)["left"] == 0
+        assert ended(who)["left"] == 4
         service = client.app.state.erasure
 
         def fail(*args):
@@ -143,14 +143,14 @@ def test_an_interrupted_deletion_leaves_the_live_accounts_count_alive(boot, plan
         current = Traveler(client, "lea")
         client.app.state.planner.allowance._clock = lambda: time.time() + 31 * 86400
         client.app.state.erasure.expire()
-        assert left(current)["plans_left"] == 0
+        assert left(current)["plans_left"] == 4
 
 
 def test_a_returned_account_loses_its_orphan_start(boot, planning, chart, tmp_path):  # noqa: F811
     with boot() as client:
         nora = ready(Traveler(client, "nora"))
         press(nora)
-        assert ended(nora)["left"] == 0
+        assert ended(nora)["left"] == 4
         confirm(nora.browser, "/account/delete", words="delete my account")
         allowance = client.app.state.planner.allowance
         client.app.state.erasure.expire()
@@ -162,4 +162,4 @@ def test_a_returned_account_loses_its_orphan_start(boot, planning, chart, tmp_pa
         assert all(row.get("orphan") is None for row in saved if row.get("window") is None)
         allowance._clock = lambda: time.time() + 400 * 86400
         client.app.state.erasure.expire()
-        assert left(returned)["plans_left"] == 0
+        assert left(returned)["plans_left"] == 4

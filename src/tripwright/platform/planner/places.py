@@ -35,6 +35,28 @@ PAUSE_S, LONGEST_PAUSE_S = 15.0, 600.0
 SPELLINGS = 3
 Where = tuple[float, float]  # latitude, longitude
 Name = tuple[str, str]  # a place and its city; an empty place is the city itself
+_ABBREVIATION = re.compile(r"\b(?:St|Dr|Mr|Mrs|Ms|No|Ave|Rd|Str|Mt|Blvd)\.", re.I)
+_SENTENCE = re.compile(r"[。！？!?；;\n]")
+_LIST = re.compile(r"[、，,]")
+
+
+def clean_place_name(value: Any) -> str:
+    """A pure syntactic guard for structured place/name/area fields, aligned with place_time limits."""
+    text = re.sub(r"<[^>]*>", " ", str(value or ""))
+    text = " ".join(text.split()).strip(" :：-—")
+    if not text:
+        return ""
+    probe = _ABBREVIATION.sub(lambda match: match.group(0)[:-1], text)
+    if _SENTENCE.search(probe) or _LIST.search(text) or re.search(r"\.(?:\s|$)", probe):
+        return ""
+    if len(text) > 80 or len(text.split()) > 10 or sum("\u3400" <= char <= "\u9fff" for char in text) > 24:
+        return ""
+    return text
+
+
+def clean_area(value: Any) -> str:
+    """A clean area name; an activity list or sentence is not an area and gives nothing."""
+    return clean_place_name(value)
 
 
 @dataclass(frozen=True)
@@ -76,7 +98,17 @@ class PlaceBook:
     def want(self, names: Iterable[tuple[str, str]], *, urgent: bool = False) -> None:
         """Put in line what nobody asked for yet, each after its city; an empty name is the city itself. A name without a
         city is left out: the same name is in many towns. ``urgent``: somebody is waiting for the answer."""
-        keys = dict.fromkeys(key for name, city in names if city.strip() and query_allowed(name, city)
+        cleaned_names = []
+        for name, city in names:
+            if not city.strip():
+                continue
+            if name.strip():
+                name = clean_place_name(name)
+                if not name:
+                    continue
+            if query_allowed(name, city):
+                cleaned_names.append((name, city))
+        keys = dict.fromkeys(key for name, city in cleaned_names
                              for key in (named("", city), named(name, city)))
         with self._lock:
             for key in keys:
@@ -84,6 +116,8 @@ class PlaceBook:
                                  "urgent = max(urgent, excluded.urgent) WHERE state = 'waiting'", (*key, urgent, self._clock()))
 
     def look(self, name: str, city: str) -> Spot:
+        if name.strip():
+            name = clean_place_name(name)
         if not query_allowed(name, city):
             return Spot("unknown")
         with self._lock:
@@ -146,6 +180,8 @@ class PlaceFinder:
                 continue
 
     async def _find(self, name: str, city: str) -> Where | None:
+        if name.strip():
+            name = clean_place_name(name)
         if not query_allowed(name, city):
             return None
         if not name:

@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from starlette.testclient import TestClient
 from guide_fakes import gemini  # noqa: F401  (a fixture)
 from guide_pictures import zipped
 from plan_fakes import chart, planning  # noqa: F401  (fixtures)
@@ -89,10 +90,10 @@ def test_trip_page_shows_allowance_panel_sources_and_guides_entry_in_both_langua
         nora.make("sea", requirements=["Something by the water"])
         assert '<input type="checkbox" name="plan" value="true">' in page(nora, "/", "en")
         for lang, words in (
-            ("en", ("Plan this trip on the site", "Free plans left: 1. Free changes left: 5.", "Free changes left: 5.",
-                    "The site has not planned this trip yet.", "Guides (0)", "Plan the trip")),
-            ("zh", ("网站排行程", "免费排行程还剩 1 次，免费修改还剩 5 次。", "免费修改还剩 5 次。",
-                    "网站还没排过这趟。", "攻略（0 页）", "排一趟行程")),
+            ("en", ("Plan this trip on the site", "Not planned yet · 5 of 5 free uses left (creating and changing combined)",
+                    "5 of 5 free uses left (creating and changing combined).", "Guides (0)", "Plan the trip")),
+            ("zh", ("网站排行程", "还没排过这趟 · 免费次数还剩 5 / 5 次（建立与修改合计）",
+                    "免费次数还剩 5 / 5 次（建立与修改合计）。", "攻略（0 页）", "排一趟行程")),
         ):
             text = page(nora, "/trips/sea", lang)
             assert all(word in text for word in words), (lang, [word for word in words if word not in text])
@@ -108,16 +109,13 @@ def test_trip_page_shows_allowance_panel_sources_and_guides_entry_in_both_langua
         assert started.status_code == 303 and started.headers["location"] == "/trips/sea#plan"
         assert wait_plan(nora)["state"] == "done"
         en, zh = page(nora, "/trips/sea", "en"), page(nora, "/trips/sea", "zh")
-        assert "The plan is ready." in en and "这趟排好了。" in zh
+        assert "Planned on the site" in en
+        assert "已由网站排好" in zh
         assert "Source: " in en and "guide.zip" in en and "出处：" in zh and "guide.zip" in zh
         assert 'href="/trips/sea/guides">See the guide</a>' in en and 'href="/trips/sea/guides">看这张攻略</a>' in zh
-        assert "Free plans left: 0. Free changes left: 5." in en and "免费排行程还剩 0 次" in zh
-        assert "Your free plan is used" in en and 'href="/connect"' in en
-        assert 'name="plan"' not in page(nora, "/", "en")
-        assert re.search(r'<form[^>]*data-plan-start', en) is None
-        refused_start = nora.browser.post("/trips/sea/plan/start", headers={**HTML, "Origin": ORIGIN}, follow_redirects=False)
-        assert refused_start.status_code == 409 and "Your free plan has been used" in refused_start.text
-        assert "免费的排行程次数用完了" in zh and 'href="/connect"' in zh
+        assert "4 of 5 free uses left (creating and changing combined)" in en and "免费次数还剩 4 / 5 次（建立与修改合计）" in zh
+        assert '<input type="checkbox" name="plan" value="true">' in page(nora, "/", "en")
+        assert "已由网站排好 · 免费次数还剩 4 / 5 次（建立与修改合计）" in zh
 
 
 def test_unlimited_account_and_used_up_without_apps_are_said_plainly(boot, planning, chart, monkeypatch):  # noqa: F811
@@ -126,8 +124,9 @@ def test_unlimited_account_and_used_up_without_apps_are_said_plainly(boot, plann
         nora = Traveler(client, "nora")
         nora.make("sea")
         assert '<input type="checkbox" name="plan" value="true">' in page(nora, "/", "en")
-        for lang, words in (("en", ("Your account has no limit.", "Your account has no limit on changes.")),
-                            ("zh", ("你的账号不限次数。", "你的账号不限修改次数。"))):
+        for lang, words in (("en", ("Not planned yet · No limit on this account (owner and test accounts)",
+                                     "No limit on this account (owner and test accounts).")),
+                            ("zh", ("还没排过这趟 · 本账号不限次数（本人与测试账号）", "本账号不限次数（本人与测试账号）。"))):
             text = page(nora, "/trips/sea", lang)
             assert all(word in text for word in words)
     monkeypatch.delenv("TRIPWRIGHT_UNLIMITED_ACCOUNTS", raising=False)
@@ -136,8 +135,8 @@ def test_unlimited_account_and_used_up_without_apps_are_said_plainly(boot, plann
         omar = Traveler(client, "omar")
         omar.make("sea", requirements=["Something by the water"], plan=True)
         assert wait_plan(omar)["state"] == "done"
-        for lang, words in (("en", ("Your free plan is used", "edit it yourself")),
-                            ("zh", ("免费的排行程次数用完了", "手动增删改不限次数"))):
+        for lang, words in (("en", ("Planned on the site", "free uses left (creating and changing combined)")),
+                            ("zh", ("已由网站排好", "免费次数还剩"))):
             text = page(omar, "/trips/sea", lang)
             assert all(word in text for word in words)
             assert 'href="/connect"' not in text and "Claude or ChatGPT" not in text and "Claude 或 ChatGPT" not in text
@@ -162,7 +161,7 @@ def test_no_script_plan_routes_start_and_stop_and_reject_another_account(boot, p
         assert stopped.status_code == 303 and stopped.headers["location"] == "/trips/sea#plan"
         planning.holding = False
         assert "Stopped. The trip is unchanged." in page(nora, "/trips/sea", "en")
-        assert "Free plans left: 1. Free changes left: 5." in page(nora, "/trips/sea", "en")
+        assert "5 of 5 free uses left (creating and changing combined)." in page(nora, "/trips/sea", "en")
 
 
 def test_planner_only_keeps_planning_and_hides_guides(boot, planning, chart, monkeypatch):  # noqa: F811
@@ -171,7 +170,7 @@ def test_planner_only_keeps_planning_and_hides_guides(boot, planning, chart, mon
         nora = Traveler(client, "nora")
         nora.make("sea")
         text = page(nora, "/trips/sea", "en")
-        assert 'id="plan"' in text and "Free plans left: 1" in text
+        assert 'id="plan"' in text and "5 of 5 free uses left" in text
         assert "/trips/sea/guides" not in text
         assert nora.browser.get("/trips/sea/guides").status_code == 404
 
@@ -182,9 +181,37 @@ def test_zero_free_changes_are_shown_in_the_sentence_box(boot, planning, chart, 
         nora.make("sea", requirements=["Something by the water"])
         for _ in range(5):
             assert adopt(nora).status_code == 200
-        for lang, words in (("en", ("Free changes are used up; editing the trip yourself has no limit.",)),
-                            ("zh", ("免费修改用完了，手动改行程不限次数。",))):
+        for lang, words in (("en", ("All 5 free uses (creating and changing combined) have been used; editing the trip yourself has no limit.",)),
+                            ("zh", ("5 次免费额度已用完（建立与修改合计），手动改行程不限次数。",))):
             assert all(word in page(nora, "/trips/sea", lang) for word in words)
+
+
+def test_five_combined_uses_exhausted_home_hides_plan_and_script_refuses(boot, planning, chart, one_change, monkeypatch):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.make("sea", requirements=["Something by the water"])
+        for _ in range(5):
+            assert adopt(nora).status_code == 200
+        home_en, home_zh = page(nora, "/", "en"), page(nora, "/", "zh")
+        assert "0 of 5 free uses left (creating and changing combined)" in home_en
+        assert "免费次数还剩 0 / 5 次（建立与修改合计）" in home_zh
+        assert 'name="plan"' not in home_en and 'name="plan"' not in home_zh
+        refused = nora.browser.post("/trips/sea/plan/start", headers={**HTML, "Origin": ORIGIN})
+        assert refused.status_code == 409
+        assert "All 5 free uses (creating and changing combined) have been used" in refused.text
+        assert "Your free plan has been used" not in refused.text and "免费帮你排的那一趟" not in refused.text
+        trip_en = page(nora, "/trips/sea", "en")
+        assert re.search(r'<form[^>]*data-plan-start', trip_en) is None
+    monkeypatch.setenv("TRIPWRIGHT_AI_APP_ACCOUNTS", "dev_local:local:someone-else")
+    with boot() as client:
+        omar = Traveler(client, "omar")
+        omar.make("sea", requirements=["Something by the water"])
+        for _ in range(5):
+            assert adopt(omar).status_code == 200
+        refused = omar.browser.post("/trips/sea/plan/start", headers={**HTML, "Origin": ORIGIN})
+        assert refused.status_code == 409
+        assert "All 5 free uses (creating and changing combined) have been used" in refused.text
+        assert "Claude" not in refused.text and "ChatGPT" not in refused.text and "Claude" not in page(omar, "/trips/sea", "en")
 
 
 def test_guides_only_page_has_no_plan_button_and_no_plan_panel(boot, gemini, monkeypatch):  # noqa: F811
@@ -237,13 +264,13 @@ def test_guides_page_shows_uploads_phone_help_files_pages_find_stops_and_actions
         assert [file["state"] for file in listed["files"]] == ["done"]
         assert {page_["state"] for page_ in listed["pages"]} == {"done", "failed"}
         for lang, words in (
-            ("en", ("Upload guide files", "Drop files here, or choose files", "Add a link", "Paste text",
-                    "Sending screenshots from an iPhone or Android phone",
+            ("en", ("Upload guide files", "Choose screenshots or files", "or drop files here", "Add a link", "Paste text",
+                    "How to upload screenshots or a ZIP from iPhone or Android",
                     "These phone steps have not yet been checked on a real iPhone or Android phone.",
                     "iPhone", "Android", "300", "500", "中文攻略.zip", "Delete file", "The old mill",
                     "Shut on Mondays", "Used at", "Delete this page", "Try again", "Plan this trip")),
-            ("zh", ("传攻略文件", "把文件拖到这里，或点这里选文件", "加一个链接", "粘贴文字",
-                    "用苹果或安卓手机传截图", "以上手机步骤尚未在苹果、安卓真机核过。", "iPhone", "安卓",
+            ("zh", ("传攻略文件", "选择截图或文件", "或把文件拖到这里", "加一个链接", "粘贴文字",
+                    "怎样一次传多张截图或压缩包（iPhone / 安卓分步说明）", "以上手机步骤尚未在苹果、安卓真机核过。", "iPhone", "安卓",
                     "300", "500", "中文攻略.zip", "删除文件", "The old mill", "Shut on Mondays", "用在了",
                     "删除这一页", "重试", "去排行程")),
         ):
@@ -464,3 +491,158 @@ function reply(data,status){return {ok:(status||200)<400,status:status||200,head
                              capture_output=True, text=True)
     assert checked.returncode == 0, checked.stderr
     assert "FRONTEND_HOOKS_OK" in checked.stdout
+
+
+# --- new hardening regressions -----------------------------------------------------------------------------------------
+
+
+def test_plan_start_and_stop_reject_cross_site_and_missing_origin_without_side_effects(boot, planning, chart):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.make("sea", requirements=["Something by the water"])
+        addresses = ("/trips/sea/plan/start", "/trips/sea/plan/stop")
+        for address in addresses:
+            cross = nora.browser.post(address, headers={**HTML, "Origin": "https://evil.attacker.invalid"}, follow_redirects=False)
+            assert cross.status_code == 403, (address, cross.status_code)
+        bare = TestClient(client.app, base_url=ORIGIN, cookies=dict(nora.browser.cookies))
+        for address in addresses:
+            missing = bare.post(address, headers=HTML, follow_redirects=False)
+            assert missing.status_code == 403, (address, missing.status_code)
+        assert nora.browser.get("/api/v1/trips/sea/plan").json()["state"] == "idle"
+        assert planning.asked == []
+
+
+def test_frontend_tus_upload_resumes_17_5_mib_in_three_slices_with_head_409_and_423(tmp_path):
+    node = shutil.which("node") or ("/root/.local/bin/node" if Path("/root/.local/bin/node").is_file() else None)
+    if not node:
+        pytest.skip("node is not installed")
+    from tripwright.platform.pages.guides import GUIDE_SCRIPT, UTF8_SCRIPT
+
+    harness = r"""
+const fs=require('fs'),vm=require('vm');
+const guideScript=fs.readFileSync(process.argv[2],'utf8');
+const utf8Script=fs.readFileSync(process.argv[3],'utf8');
+function el(){return {hidden:false,textContent:'',className:'',dataset:{},children:[],firstChild:null,
+  appendChild:function(c){this.children.push(c);this.firstChild=this.children[0];},
+  removeChild:function(c){this.children=this.children.filter(function(x){return x!==c;});this.firstChild=this.children[0]||null;}};}
+(async function(){
+  const app=el();
+  app.dataset={trip:'sea',watch:'0',signature:'',words:JSON.stringify({pollError:'poll',unknown:'unknown',deleteFailed:'del {detail}',retryFailed:'ret {detail}',states:{},kinds:{},errors:{},filesPages:'{done}/{total}',deleteFile:'del',page:'{n}',body:'b',edit:'e',save:'s',deletePage:'dp',retryPage:'rp',textEmpty:'t',edited:'ed',finds:'f',noFinds:'nf',usedAt:'u',notUsed:'nu',imageAlt:'i',limits:'{used}/{total}/{mb}',queued:'q',sending:'{percent}',resume:'resume',done:'d',failedLabel:'fl',failed:'{detail}',retry:'retry',empty:'empty'})};
+  app.querySelector=function(){return null;};
+  app.addEventListener=function(type,fn){this.handlers=this.handlers||{};this.handlers[type]=fn;};
+  const document={querySelector:function(sel){return sel==='[data-guide-app]'?app:null;},createElement:function(){return el();}};
+  const SIZE=17.5*1024*1024, CHUNK=8*1024*1024, HEAD_AT=6*1024*1024, ALIGNED=8*1024*1024, AFTER_TWO=16*1024*1024;
+  const key='tripwright.tus.v1:sea:big.zip:'+SIZE+':1';
+  const storage={};storage[key]='/upload/one';
+  const removed=[],calls=[],progresses=[],states=[],delays=[];
+  function response(status,headers){return {ok:status>=200&&status<300,status:status,
+    headers:{get:function(name){return headers[name]!==undefined?String(headers[name]):null;}},
+    json:function(){return Promise.resolve({detail:'HTTP '+status});}};}
+  let patchCount=0;
+  function fetchStub(url,opts){
+    const method=(opts&&opts.method)||'GET';
+    const h=opts&&opts.headers?opts.headers:{};
+    calls.push({method:method,url:url,offset:h['Upload-Offset']===undefined?null:parseInt(h['Upload-Offset'],10),
+      length:opts&&opts.body?opts.body.size:null});
+    if(method==='HEAD')return Promise.resolve(response(200,{'Upload-Offset':HEAD_AT}));
+    if(method==='PATCH'){
+      const offset=parseInt(h['Upload-Offset'],10);
+      patchCount++;
+      if(patchCount===1){
+        if(offset!==HEAD_AT||opts.body.size!==CHUNK)throw new Error('first slice wrong: '+offset+' / '+opts.body.size);
+        return Promise.resolve(response(409,{'Upload-Offset':ALIGNED}));
+      }
+      if(patchCount===2||patchCount===3){
+        if(offset!==ALIGNED||opts.body.size!==CHUNK)throw new Error('retry slice wrong: '+offset+' / '+opts.body.size);
+        return Promise.resolve(response(423,{}));
+      }
+      if(patchCount===4){
+        if(offset!==ALIGNED||opts.body.size!==CHUNK)throw new Error('aligned slice wrong: '+offset+' / '+opts.body.size);
+        return Promise.resolve(response(204,{'Upload-Offset':AFTER_TWO}));
+      }
+      if(patchCount===5){
+        if(offset!==AFTER_TWO||opts.body.size!==SIZE-AFTER_TWO)throw new Error('last slice wrong: '+offset+' / '+opts.body.size);
+        return Promise.resolve(response(204,{'Upload-Offset':SIZE}));
+      }
+      throw new Error('extra patch '+patchCount);
+    }
+    throw new Error('unexpected '+method+' '+url);
+  }
+  const slices=[];
+  const file={name:'big.zip',size:SIZE,lastModified:1,slice:function(offset,end){
+    slices.push([offset,end]);return {offset:offset,end:end,size:end-offset};}};
+  let hook=null;const window={};window.__twGuideTestHook=function(h){hook=h;};
+  const ctx={window:window,document:document,fetch:fetchStub,
+    localStorage:{getItem:function(k){return storage[k]||null;},setItem:function(k,v){storage[k]=v;},
+      removeItem:function(k){removed.push(k);delete storage[k];}},
+    Promise:Promise,setTimeout:function(fn,ms){delays.push(ms);fn();return 1;},clearTimeout:function(){},console:console,
+    TextEncoder:TextEncoder,btoa:function(s){return Buffer.from(s,'binary').toString('base64');}};
+  vm.createContext(ctx);vm.runInContext(utf8Script,ctx);vm.runInContext(guideScript,ctx);
+  if(!hook||typeof hook.uploadFile!=='function')throw new Error('uploadFile hook missing');
+  await hook.uploadFile(file,function(t){states.push(t);},function(p){progresses.push(p);});
+  if(calls.length!==6)throw new Error('expected 6 fetches, got '+calls.length+': '+JSON.stringify(calls));
+  if(calls[0].method!=='HEAD'||calls[0].url!=='/upload/one')throw new Error('HEAD resume missing');
+  if(calls[1].offset!==HEAD_AT||calls[1].length!==CHUNK)throw new Error('first PATCH wrong');
+  if(calls[2].offset!==ALIGNED||calls[3].offset!==ALIGNED||calls[4].offset!==ALIGNED)throw new Error('409 alignment or 423 retries wrong');
+  if(calls[5].offset!==AFTER_TWO||calls[5].length!==SIZE-AFTER_TWO)throw new Error('third slice wrong');
+  if(delays.length<2||delays.some(function(ms){return ms<=0;}))throw new Error('423 backoff delay missing');
+  if(states.indexOf('resume')<0)throw new Error('resume label not shown');
+  if(progresses[progresses.length-1]!==100)throw new Error('progress did not finish at 100');
+  if(removed.indexOf(key)<0)throw new Error('saved upload location not removed after finishing');
+  if(slices.length!==5)throw new Error('slice calls unexpected: '+JSON.stringify(slices));
+  console.log('TUS_17_5_MIB_RESUME_OK');
+})().catch(function(err){console.error(err&&err.stack||err);process.exit(1);});
+"""
+    (tmp_path / "guide.js").write_text(GUIDE_SCRIPT, encoding="utf-8")
+    (tmp_path / "utf8.js").write_text(UTF8_SCRIPT, encoding="utf-8")
+    path = tmp_path / "tus_harness.js"
+    path.write_text(harness, encoding="utf-8")
+    checked = subprocess.run([node, str(path), str(tmp_path / "guide.js"), str(tmp_path / "utf8.js")],
+                             capture_output=True, text=True)
+    assert checked.returncode == 0, checked.stderr
+    assert "TUS_17_5_MIB_RESUME_OK" in checked.stdout
+
+
+def test_home_and_example_use_plain_copy_and_put_requests_and_checks_next_to_stops():
+    zh = pages.Frame(lang="zh", can_sign_in=True, apps=True)
+    home = pages.render_home(zh, one_sentence=True)
+    assert "用攻略截图排一趟行程" in home and "填好城市和日期就能排" in home
+    assert "和直接问 AI" not in home and "把你说过" not in home and "TripWright 替你" not in home
+    assert "留一个下午休息" in home and "13:00" in home and "回住处，下午不排" in home
+    assert '<span class="nowrap">' in home and "/example#2027-02-11" in home and "看周四的安排" in home
+    ex = pages.render_example(zh)
+    assert 'id="2027-02-11"' in ex
+    assert 'id="stop-c1"' in ex and "待核：旧邮局美术馆周五几点开门" in ex and 'href="#stop-c1"' in ex
+    assert 'href="#stop-b2"' in ex and "留一个下午休息 → 第 5 站" in ex
+    assert 'href="#stop-b1"' in ex and ('href="#stop-a3"' in ex or 'href="#stop-c2"' in ex)
+    assert 'class="tag">示例' in ex and "人物与活动为示例" in ex and '<p class="notice">' not in ex
+    assert 'class="map-links"' in ex
+
+
+def test_account_page_shows_free_allowance_and_ai_apps_entry(boot, planning):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        en = page(nora, "/account", "en")
+        assert "Free use" in en and "5 of 5 free uses left (creating and changing combined)" in en
+        assert "Delete account" in en and "Delete my account" not in en
+        assert 'href="/connect"' in en and ">AI apps<" in en
+        zh = page(nora, "/account", "zh")
+        assert "免费次数" in zh and "免费次数还剩 5 / 5 次（建立与修改合计）" in zh and "删除账号" in zh
+
+
+def test_new_trip_without_title_is_named_from_places_and_plan_refusal_is_shown_on_landing(boot, planning, chart, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_FREE_TOTAL", "1")
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.make("sea", plan=True)
+        assert wait_plan(nora)["state"] == "done"
+        made = nora.browser.post("/trips/new", data={"start": "2030-05-01", "end": "2030-05-03", "areas": "Vienna, Wachau",
+                                                    "plan": "true"}, headers=HTML, follow_redirects=False)
+        assert made.status_code == 303
+        location = made.headers["location"]
+        assert "plan_error=no_plans_left" in location and location.endswith("#plan")
+        landed = nora.browser.get(location.split("#")[0], headers=HTML)
+        assert landed.status_code == 200 and "Vienna, Wachau 3 days" in landed.text
+        assert "All 5 free uses (creating and changing combined) have been used. Your trips are all here" in landed.text
+        weird = nora.browser.get(location.split("?")[0] + "?plan_error=not_a_real_code", headers=HTML)
+        assert weird.status_code == 200 and "All 5 free uses (creating and changing combined) have been used. Your trips are all here" not in weird.text

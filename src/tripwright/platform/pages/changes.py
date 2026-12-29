@@ -26,6 +26,8 @@ class Asked:
     undo: bool = False
     changes_left: int | None = None
     unlimited: bool = False
+    total: int = 5
+    versions: tuple[dict[str, Any], ...] = ()
 
 
 def change_error(lang: str, code: str, vendor: str) -> str:
@@ -42,24 +44,53 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
         alert = f'<p class="alert" role="alert">{message}{" " + say("ask.connect") if frame.apps and error in _GO_ON_ELSEWHERE else ""}</p>'
     saved = ""
     if asked.undo and not draft and not alert:
-        saved = (f'<div class="notice saved"><span>{say("ask.saved", n=version)}</span><form method="post" action="/trips/{escape(trip_id)}/changes">'
-                 f'<input type="hidden" name="version" value="{version}"><button class="btn" name="decision" value="undo">{say("ask.undo")}</button></form></div>')
+        saved = f'<div class="notice saved"><span>{say("ask.saved", n=version)}</span></div>'
     label = "ask.answer" if draft and draft["outcome"] == "question" else "ask.what"
     left = ""
     if asked.unlimited:
         left = f'<p class="muted small ask-left">{say("ask.left.unlimited")}</p>'
     elif asked.changes_left is not None:
         left = (f'<p class="muted small ask-left">{say("ask.left.none")}</p>' if asked.changes_left <= 0
-                else f'<p class="muted small ask-left">{say("ask.left", n=asked.changes_left)}</p>')
+                else f'<p class="muted small ask-left">{say("ask.left", n=asked.changes_left, total=asked.total)}</p>')
     ask = (
         f'{action} data-wait="{say("ask.wait")}"><label>{say(label)}<textarea name="sentence" rows="2" maxlength="600" '
         f'placeholder="{say("ask.eg")}" required>{escape(sentence)}</textarea></label>'
         f'<p class="muted small">{say("ask.sends", company=COMPANIES[asked.vendor])}</p>'
         f'<div class="ask-go"><button class="btn{"" if draft and draft["outcome"] == "change" else " primary"}">{say("ask.go")}</button>'
-        f'<span class="muted small" role="status">{say("ask.note")}</span></div></form>'
+        f'<span class="muted small" role="status">{say("ask.note") if draft else ""}</span></div></form>'
     )
     answer = _answer(frame, trip_id, draft) if draft else ""
-    return f'<section class="panel asking" id="change"><h2>{say("ask.title")}</h2>{alert}{saved}{answer}{left}{ask}</section>'
+    pinned = " pinned" if draft or (asked.undo and not alert) else ""
+    panel = f'<section class="panel asking{pinned}" id="change"><h2>{say("ask.title")}</h2>{alert}{saved}{answer}{left}{ask}</section>'
+    return panel + _versions(frame, trip_id, asked.versions)
+
+
+def _versions(frame: Frame, trip_id: str, versions: tuple[dict[str, Any], ...]) -> str:
+    """Every saved version, newest first, with the current one marked and a switch button for every other one."""
+    if not versions:
+        return ""
+    say = frame.say
+    rows = []
+    for version in versions:
+        number = int(version.get("number") or 0)
+        tag = f' <span class="tag">{say("ask.versions.current")}</span>' if version.get("current") else ""
+        extra = []
+        if version.get("restored_from"):
+            extra.append(say("ask.versions.restored", n=int(version["restored_from"])))
+        if version.get("summary"):
+            extra.append(str(version["summary"]))
+        switch = "" if version.get("current") else (
+            f'<form method="post" action="/trips/{escape(trip_id)}/switch">'
+            f'<input type="hidden" name="version" value="{number}">'
+            f'<button class="btn">{say("ask.versions.switch")}</button></form>'
+        )
+        rows.append(
+            f'<li class="version-row{" current" if version.get("current") else ""}" data-version="{number}">'
+            f'<span class="version-number">V{number}{tag}</span>'
+            f'<span class="version-meta">{escape(" · ".join(extra))}</span>{switch}</li>'
+        )
+    return (f'<section class="panel versions" id="versions"><h2>{say("ask.versions.title")}</h2>'
+            f'<ol class="version-list">{"".join(rows)}</ol></section>')
 
 
 def _answer(frame: Frame, trip_id: str, draft: dict[str, Any]) -> str:

@@ -17,26 +17,14 @@ def render_home(frame: Frame, *, one_sentence: bool = False, demos: list[tuple[s
     say = frame.say
     see = f'<a class="btn{"" if frame.can_sign_in else " primary"}" href="/example">{say("home.example")}</a>'
     start = f'<a class="btn primary" href="/auth/login">{say("home.start")}</a>' if frame.can_sign_in else ""
-    rows = "".join(
-        f'<tr><th scope="row">{say(f"home.diff.{case}")}</th>'
-        f'<td data-label="{say("home.diff.plain")}">{say(f"home.diff.{case}.plain")}</td>'
-        f'<td data-label="{say("home.diff.with")}">{say(f"home.diff.{case}.with")}</td></tr>'
-        for case in (("chat", "plan", "shots", "facts") if frame.apps else ("chat", "plan", "facts"))  # a screenshot comes in through an AI app
-    )
-    steps = "".join(
-        f'<li><span class="n">{n}</span><div><h3>{say(f"home.how.{step}")}</h3><p>{say(f"home.how.{step}.note")}</p></div></li>'
-        for n, step in enumerate(["create", "sentence" if one_sentence else "hand", *(["app"] if frame.apps else [])], 1)
-    )
     more = "".join(f'<a href="{escape(href)}">{escape(title[frame.lang])}</a>' for href, title in demos)
     if more:
         more = f'<section class="part"><h2>{say("home.demos")}</h2><div class="views">{more}</div></section>'
     body = (
         f'<div class="hero"><div><h1>{say("home.h1")}</h1><p class="lede">{say("home.lede.sentence" if one_sentence else "home.lede")}</p>'
         f'<div class="btnrow">{start}{see}</div></div>{example_excerpt(frame)}</div>'
-        f'<section class="part"><h2>{say("home.diff")}</h2><table class="compare"><thead><tr><th scope="col">{say("home.diff.case")}</th>'
-        f'<th scope="col">{say("home.diff.plain")}</th><th scope="col">{say("home.diff.with")}</th></tr></thead><tbody>{rows}</tbody></table></section>'
-        f'<section class="part"><h2>{say("home.how")}</h2><ol class="steps">{steps}</ol></section>'
-        f'<section class="part"><h2>{say("home.self")}</h2><p>{say("home.self.note", url=SETUP_URL)}</p></section>{more}'
+        f'<section class="part"><h2>{say("home.how")}</h2><p>{say("home.change")}</p>'
+        f'<p><a class="btn" href="/example#2027-02-11">{say("home.change.link")}</a></p></section>{more}'
     )
     return document(frame, say("home.title"), body)
 

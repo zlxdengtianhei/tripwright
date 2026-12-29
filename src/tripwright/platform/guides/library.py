@@ -165,6 +165,9 @@ class Guides:
             page = self.page(user_id, page_id)
             self.workspace.service.forget_guide_pages(page.ledger, {page.id})
             self.store.drop_page(page)
+            file = self.store.file(page.file)
+            if file is not None and file.state == "unpacked" and not self.store.pages_of(file.id):
+                self.store.drop_file(file)  # deleting the last page of a finished file does not leave an empty file row
 
     def delete_file(self, user_id: str, file_id: str) -> None:
         with self.workspace.writing:
@@ -208,6 +211,13 @@ class Guides:
         """How many files and pages are still being read. Those that wait for the money of the next day do not count."""
         files = sum(file.state == "unpacking" for file in self.store.files(ledger))
         return files + sum(page.state in ("waiting", "reading") and page.error not in ("budget_spent", "your_day_spent") for page in self.store.pages(ledger))
+
+    def has_usable_guides(self, ledger: str) -> bool:
+        """True only when at least one guide page of this trip actually finished with readable text or finds."""
+        return any(
+            page.state == "done" and bool((page.text or "").strip() or page.finds)
+            for page in self.store.pages(ledger)
+        )
 
     def lookup(self, user_id: str, trip_id: str, text: str = "", *, limit: int | None = None, language: str = "zh") -> list[dict[str, str]]:
         """What the guides of a trip say about ``text``, the best match first; without ``text`` everything, in the order of
@@ -253,7 +263,7 @@ def _shown_file(file: File, pages: list[Page]) -> dict[str, Any]:
     elif states & {"waiting", "reading"}:
         waits = next((page.error for page in pages if page.state == "waiting" and page.error), "")
         state, error = "reading", file.error or waits
-    elif "done" in states or file.repeated:
+    elif "done" in states or (file.repeated and not pages):
         state, error = "done", file.error
     else:
         state, error = "failed", file.error or next((page.error for page in pages), "empty")

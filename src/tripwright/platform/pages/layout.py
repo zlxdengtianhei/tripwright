@@ -87,8 +87,7 @@ def _current(yes: bool, value: str = "page") -> str:
 
 def _navigation(frame: Frame, current: str) -> str:
     first = ("/", "nav.trips") if frame.signed_in else ("/example", "nav.example")
-    opens = [first, ("/connect", "nav.connect")] if frame.apps and (frame.signed_in or not frame.can_sign_in) else [first]
-    links = "".join(f'<a href="{href}"{_current(href == current)}>{frame.say(key)}</a>' for href, key in opens)
+    links = "".join(f'<a href="{href}"{_current(href == current)}>{frame.say(key)}</a>' for href, key in [first])
     return f'<nav class="site-nav" aria-label="{frame.say("nav.label")}">{links}</nav>'
 
 
@@ -112,7 +111,11 @@ def document(frame: Frame, title: str, body: str, *, current: str = "", door: bo
         bar, footer, icon = f'<span class="brand">{brand}</span>{_switch(frame)}', "", ""
     else:
         bar = f'<a class="brand" href="/">{brand}</a>{_navigation(frame, current)}{_switch(frame)}{_account(frame, current)}'
-        footer = f'<footer class="{column}">TripWright · <a href="{SOURCE_URL}">{say("foot.source")}</a> · <a href="/privacy">{say("foot.privacy")}</a></footer>'
+        apps_line = ""
+        if frame.apps:
+            apps_href = "/connect" if frame.signed_in else "/auth/login?next=%2Fconnect"
+            apps_line = f' · <a href="{apps_href}">{say("foot.apps")}</a>'
+        footer = f'<footer class="{column}">TripWright · <a href="{SOURCE_URL}">{say("foot.source")}</a> · <a href="/privacy">{say("foot.privacy")}</a>{apps_line}</footer>'
         icon = _ICON
     script = f"<script>{_COPY_SCRIPT}</script>" if "data-copy" in body else ""
     return (

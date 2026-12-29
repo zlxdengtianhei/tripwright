@@ -37,8 +37,9 @@ def render_connected_apps(frame: Frame, apps: list[App], *, just_ended: bool = F
     """Empty when no app is connected, none was just disconnected and this reader cannot connect one."""
     say = frame.say
     done = f'<p class="notice" role="status">{say("apps.ended")}</p>' if just_ended else ""
+    connect = f'<p><a href="/connect">{say("nav.connect")}</a></p>' if frame.apps else ""
     if not apps:
-        inner = done + (f'<p>{say("apps.none")}</p>' if frame.apps else "")
+        inner = done + (f'<p>{say("apps.none")}</p>' if frame.apps else "") + connect
         return f'<section class="part" id="apps"><h2>{say("apps.title")}</h2>{inner}</section>' if inner else ""
     rows = []
     for app in apps:
@@ -49,5 +50,5 @@ def render_connected_apps(frame: Frame, apps: list[App], *, just_ended: bool = F
             f'<form method="post" action="/auth/apps/disconnect"><input type="hidden" name="app" value="{escape(app.client_id)}">'
             f'<button class="btn" aria-label="{say("apps.end.which", app=app.name)}">{say("apps.end")}</button></form></li>'
         )
-    return (f'<section class="part" id="apps"><h2>{say("apps.title")}</h2>{done}<p>{say("apps.note")}</p>'
+    return (f'<section class="part" id="apps"><h2>{say("apps.title")}</h2>{done}<p>{say("apps.note")}</p>{connect}'
             f'<ul class="applist">{"".join(rows)}</ul></section>')
