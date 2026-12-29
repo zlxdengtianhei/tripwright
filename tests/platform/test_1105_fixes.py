@@ -604,3 +604,135 @@ def test_1105_8_independent_view_pages_single_route_map_table_rows_and_home_anch
         zh_home = pages.render_home(pages.Frame(lang="zh", can_sign_in=True, apps=True), one_sentence=True)
         zh_example = pages.render_example(pages.Frame(lang="zh", can_sign_in=True, apps=True))
         assert 'href="/example#2027-02-11"' in zh_home and 'id="2027-02-11"' in zh_example
+
+
+# --- 12-29 review round 2: the last four blockers and the account-merge soft-delete clash ------------------------------
+
+
+def test_1105_round2_map_free_text_is_structural_and_never_leaks_activity_prose(boot):
+    from tripwright.platform.planner.places import landmark_from_text
+    bad = ("沿着河岸慢跑半小时再返回酒店", "乘坐缆车到山顶俯瞰峡湾全景", "Board the ferry and admire the fjord views",
+           "Rent bikes and pedal along the waterfront", "Snorkeling", "Hiking", "Swim", "Swimming", "Skiing",
+           "Walk along the old town to the river", "Hiking, kayaking and skiing", "Ski down the slopes and enjoy the sunshine",
+           "从码头出发沿海岸线漫步欣赏落日")
+    for text in bad:
+        assert landmark_from_text(text) == "", text
+        assert trip_pages._in_maps({"title": "Oslo", "areas": ["Oslo"], "places": []}, {"area": "Oslo"},
+                                   {"kind": "visit", "text": text}) == (), text
+    for text, short in (("Visit St. Stephen’s Cathedral", "St. Stephen’s Cathedral"), ("St. Stephen’s Cathedral", "St. Stephen’s Cathedral"),
+                        ("Wien Hauptbahnhof", "Wien Hauptbahnhof"), ("Naschmarkt", "Naschmarkt"),
+                        ("在海港博物馆看展", "海港博物馆"), ("海港博物馆", "海港博物馆"),
+                        ("在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景", "哈尔施塔特"), ("哈尔施塔特", "哈尔施塔特")):
+        assert landmark_from_text(text) == short, text
+    with boot() as client:
+        nora = Traveler(client, "structural")
+        plan = nora.make("shore", areas=["Oslo"])["plan"]
+        samples = [*bad[:5], "St. Stephen’s Cathedral", "在海港博物馆看展", "哈尔施塔特", "Naschmarkt"]
+        plan["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
+            dict(id="k" + str(i), kind="visit", start=f"{10 + i}:00", end=f"{10 + i}:40", text=t) for i, t in enumerate(samples)]
+        nora.save(nora.call("turn", {"text": "Explore"}), plan)
+        for suffix in ("", "/table", "/route"):
+            body = page(nora, "/trips/shore" + suffix, "en")
+            urls = [unquote(q) for q in re.findall(r'google\.com/maps/search/[^"]*?query=([^"]+)', body)]
+            assert not any(any(part in q for part in ("慢跑", "缆车", "俯瞰", "ferry", "admire", "Rent bikes", "Snorkeling", "Oslo Oslo")) for q in urls), urls
+            for good in ("St. Stephen’s Cathedral", "海港博物馆", "哈尔施塔特", "Naschmarkt"):
+                assert any(good in q for q in urls), (suffix, good, urls)
+
+
+@pytest.mark.parametrize("name,content", [("empty.txt", b""), ("notes.txt", b"    "), ("memo.md", b"\n\t\n")])
+def test_1105_round2_sync_empty_or_blank_guide_never_starts_plan_or_uses_free_turn(boot, planning, chart, name, content):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "blankguide")
+        response = nora.browser.post("/trips/new", data={"areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02", "plan": "true"},
+                                     files={"guide_file": (name, content, "text/plain")}, follow_redirects=False)
+        assert response.status_code == 303
+        location = response.headers["location"]
+        tid = location.split("/")[2].split("?")[0]
+        assert "guide_errors=empty" in location
+        run = nora.browser.get(f"/api/v1/trips/{tid}/plan").json()
+        assert run["state"] == "idle" and left(nora)["total_left"] == 5
+        landed = nora.browser.get(location, headers=HTML)
+        assert "data-guide-errors" in landed.text and "These guides were not added" in landed.text
+        assert nora.browser.get(f"/api/v1/trips/{tid}/guides").json()["files"] == []
+        assert planning.asked == []
+
+
+def test_1105_round2_async_all_guides_failed_stops_plan_without_charging(boot, planning, chart):  # noqa: F811
+    from guide_pictures import zipped
+    from test_planner import ended, left, status
+    with boot() as client:
+        nora = Traveler(client, "asyncfail")
+        response = nora.browser.post(
+            "/trips/new",
+            data={"areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02", "plan": "true"},
+            files={"guide_file": ("broken.zip", zipped({"only.exe": b"MZ\0\0"}), "application/zip")},
+            follow_redirects=False)
+        assert response.status_code == 303
+        location = response.headers["location"]
+        tid = location.split("/")[2].split("?")[0]
+        run = ended(nora, tid)
+        assert run["state"] == "failed" and run["error"] == "guides_failed", run
+        assert left(nora)["total_left"] == 5 and planning.asked == []
+        files = nora.browser.get(f"/api/v1/trips/{tid}/guides").json()["files"]
+        assert files and all(item["state"] == "failed" for item in files)
+        landed = nora.browser.get(f"/trips/{tid}", headers=HTML)
+        assert "data-plan-detail" in landed.text and "no free use was taken" in landed.text
+        assert nora.browser.get(f"/api/v1/trips/{tid}/plan").json()["error"] == "guides_failed"
+
+
+def test_1105_round2_table_and_route_stop_anchors_have_real_unique_targets(boot, planning, chart, one_change):  # noqa: F811
+    with boot() as client:
+        for path in ("/example", "/example/table", "/example/route"):
+            body = client.get(path, headers=ZH).text
+            links = re.findall(r'href="#(stop-[^"]+)"', body)
+            ids = re.findall(r'id="(stop-[^"]+)"', body)
+            assert links and len(ids) == len(set(ids))
+            for anchor in links:
+                assert ids.count(anchor) == 1, (path, anchor, ids)
+        nora = Traveler(client, "anchors")
+        detail = nora.make("sea", areas=["Vienna"])
+        plan = detail["plan"]
+        plan["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
+            {"id": "b1", "start": "10:00", "end": "11:00", "kind": "visit", "text": "City Hall"},
+            {"id": "b2", "start": "14:00", "end": "15:00", "kind": "visit", "text": "Museum"}]
+        nora.save(nora.call("turn", {"text": "To Vienna"}), plan)
+        for path in ("/trips/sea", "/trips/sea/table", "/trips/sea/route"):
+            body = page(nora, path, "zh")
+            links = re.findall(r'href="#(stop-[^"]+)"', body)
+            for anchor in links:
+                assert f'id="{anchor}"' in body, (path, anchor)
+                assert body.count(f'id="{anchor}"') == 1, (path, anchor)
+            assert 'id="stop-b1"' in body and 'id="stop-b2"' in body
+
+
+@pytest.mark.parametrize("tid", ["coast", "route", "table"])
+def test_1105_round2_trip_id_matching_view_name_still_opens_day_by_default(boot, planning, chart, tid):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, f"idview{tid}")
+        plan = nora.make(tid, areas=["Oslo"])["plan"]
+        plan["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
+            {"id": "k", "kind": "visit", "start": "10:00", "end": "11:00", "text": "City Hall"}]
+        nora.save(nora.call("turn", {"text": "Explore"}), plan)
+        views = []
+        for suffix in ("", "/table", "/route"):
+            body = page(nora, f"/trips/{tid}{suffix}", "en")
+            views += re.findall(r'data-view-panel="([^"]+)"', body)
+        assert views == ["day", "table", "route"], (tid, views)
+
+
+@pytest.mark.parametrize("which", ["source", "destination"])
+def test_1105_round2_merging_accounts_survives_soft_deleted_same_id_clash(boot, which):
+    with boot() as client:
+        owner = Traveler(client, "mergeowner" + which)
+        source = Traveler(client, "mergesource" + which)
+        owner.make("sea", title="Bergen")
+        source.make("sea", title="Lofoten")
+        victim = source if which == "source" else owner
+        press_page(victim.browser, "/trips/sea/delete")
+        response = source.join(owner)
+        assert response.status_code == 303, response.text
+        home = owner.browser.get("/", headers=HTML).text
+        assert "Bergen" in home and "Lofoten" in home
+        active = {item["title"] for item in owner.browser.get("/api/v1/trips").json()["trips"]}
+        deleted = {item["title"] for item in owner.browser.app.state.trip_workspace.list_deleted_trips(owner.user_id)}
+        assert active | deleted == {"Bergen", "Lofoten"}

@@ -87,16 +87,16 @@ class RunStore:
         """Those under way first, then the others in the order they were asked for."""
         return sorted(self._runs(_OPEN), key=lambda run: run.state != "working")
 
-    def begin(self, ledger: str, lang: str, origin: Origin) -> Run:
+    def begin(self, ledger: str, lang: str, origin: Origin, *, brought: dict[str, Any] | None = None) -> Run:
         now = self._clock()
         run = Run(id=secrets.token_hex(8), ledger=ledger, lang=lang, browser=origin.browser, network=origin.network, state="waiting",
-                  step="requests", error="", brought={}, asked_at=now, changed_at=now)
+                  step="requests", error="", brought=dict(brought or {}), asked_at=now, changed_at=now)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 self._db.execute("DELETE FROM runs WHERE ledger = ?", (ledger,))
                 self._db.execute(f"INSERT INTO runs ({_FIELDS}) VALUES ({', '.join('?' * 12)})",
-                                 tuple({**vars(run), "brought": "{}"}.values()))
+                                 tuple({**vars(run), "brought": json.dumps(run.brought, ensure_ascii=False)}.values()))
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")

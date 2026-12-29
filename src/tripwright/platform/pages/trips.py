@@ -14,7 +14,7 @@ from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.planning import render_planning
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
-from tripwright.platform.planner.places import clean_area, clean_place_name
+from tripwright.platform.planner.places import clean_area, clean_place_name, landmark_from_text
 from tripwright.render.links import google_search
 
 
@@ -62,7 +62,7 @@ def _in_maps(plan: dict[str, Any], day: dict[str, Any], line: dict[str, Any]) ->
     if line.get("kind") not in ("visit", "meal") or outgoing(str(line.get("text"))) == HIDDEN:
         return ()  # a rest, a ride, or words that must not go to a map service
     words = str(line.get("text") or "")
-    short = clean_place_name(line.get("place") or "") or clean_place_name(re.split(r"[,，;；:：。(（\n]", words)[0])
+    short = clean_place_name(line.get("place") or "") or landmark_from_text(words)
     if not short:
         return ()  # an activity-only sentence with no clean place name gets no garbage search link
     title = plan.get("title")
@@ -413,7 +413,7 @@ def _route_panel(say: Say, stops: list[Stop]) -> str:
     for stop in stops:
         map_links = _map_links(say, stop)
         rows.append(
-            f'<li class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}">'
+            f'<li id="stop-{escape(stop.key)}" class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}">'
             f'{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
             f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{map_links}</span></li>'
         )
@@ -465,7 +465,7 @@ def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dic
         for stop in day_stops:
             map_links = _map_links(say, stop)
             table_rows.append(
-                f'<tr data-stop="{escape(stop.key)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
+                f'<tr id="stop-{escape(stop.key)}" data-stop="{escape(stop.key)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
                 f'<td data-label="{escape(say("trip.table.time"))}"><span class="t">{escape(stop.start)}</span></td>'
                 f'<td data-label="{escape(say("trip.table.what"))}">{escape(stop.what)}'
                 f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}</td>'

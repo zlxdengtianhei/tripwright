@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from functools import partial, wraps
 from typing import Any
 
@@ -33,19 +33,23 @@ class PlanRequests:
         """``may_connect``: whether who asks may connect an AI app; only then is that offered as a way to go on."""
         self.planner, self.may_connect, self.secure = planner, may_connect, secure
 
-    async def start(self, request: Request, user_id: str, trip_id: str) -> tuple[dict[str, Any], Callable[[Response], None]]:
+    async def start(self, request: Request, user_id: str, trip_id: str, *, require_guides: bool = False,
+                    guide_files: Sequence[str] = ()) -> tuple[dict[str, Any], Callable[[Response], None]]:
         """How far it is, and what has to be done to the response. Raises WorkspaceError when it may not start."""
         browser, new = request.cookies.get(BROWSER_COOKIE_NAME, ""), secrets.token_urlsafe(24)
         known = re.fullmatch(r"[\w-]{32}", browser) is not None
         origin = self.planner.allowance.origin(browser if known else new, caller_address(request))
-        status = await run_in_threadpool(partial(self.planner.start, user_id, trip_id, origin, lang=negotiate(request)))
+        status = await run_in_threadpool(partial(
+            self.planner.start, user_id, trip_id, origin, lang=negotiate(request),
+            require_guides=require_guides, guide_files=guide_files))
         return self.shown(request, status), lambda response: response.set_cookie(
             BROWSER_COOKIE_NAME, browser if known else new, max_age=_COOKIE_S, path="/", httponly=True, secure=self.secure, samesite="lax")
 
-    async def start_new(self, request: Request, user_id: str, trip_id: str) -> tuple[dict[str, Any], Callable[[Response], None]]:
+    async def start_new(self, request: Request, user_id: str, trip_id: str, *, require_guides: bool = False,
+                        guide_files: Sequence[str] = ()) -> tuple[dict[str, Any], Callable[[Response], None]]:
         """For a trip that was just made: it is there, whether or not it can be planned."""
         try:
-            return await self.start(request, user_id, trip_id)
+            return await self.start(request, user_id, trip_id, require_guides=require_guides, guide_files=guide_files)
         except WorkspaceError as refused:
             status = await run_in_threadpool(self.planner.status, user_id, trip_id)
             shown = self.shown(request, {**status, "error": refused.code}, refused.facts)

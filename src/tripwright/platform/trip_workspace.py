@@ -527,7 +527,9 @@ class CloudTripWorkspace:
         one; nothing is overwritten. The trips move last, so an interrupted join is finished by joining again."""
         for old, new in self.index.names_in(from_user_id, to_user_id).items():
             pages = {_page_slug(old, page): _page_slug(new, page) for page in ("schedule", "evidence")}
-            record = self.require_trip(from_user_id, old)
+            record = self.index.get(from_user_id, old, include_deleted=True)
+            if record is None:
+                continue
             self.service.rename_stored(record, new, pages)
             bridge.rename_trip(from_user_id, old, new)
             self.index.rename(record, new)

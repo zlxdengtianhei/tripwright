@@ -212,6 +212,20 @@ class Guides:
         files = sum(file.state == "unpacking" for file in self.store.files(ledger))
         return files + sum(page.state in ("waiting", "reading") and page.error not in ("budget_spent", "your_day_spent") for page in self.store.pages(ledger))
 
+    def batch_state(self, ledger: str, file_ids: Sequence[str]) -> str:
+        """How a batch of just-uploaded files turned out: usable (one finished), failed (all failed), pending or gone."""
+        wanted = set(file_ids)
+        files = [file for file in self.store.files(ledger) if file.id in wanted]
+        if not files:
+            return "gone"
+        pages = self.store.pages(ledger)
+        shown = [_shown_file(file, [page for page in pages if page.file == file.id]) for file in files]
+        if any(item["state"] == "done" for item in shown):
+            return "usable"
+        if any(item["state"] in ("waiting", "reading") for item in shown):
+            return "pending"
+        return "failed" if all(item["state"] == "failed" for item in shown) else "pending"
+
     def lookup(self, user_id: str, trip_id: str, text: str = "", *, limit: int | None = None, language: str = "zh") -> list[dict[str, str]]:
         """What the guides of a trip say about ``text``, the best match first; without ``text`` everything, in the order of
         the pages. Each find is ``id``, ``name``, ``city``, ``kind``, ``text`` and ``source`` (which page of which file).

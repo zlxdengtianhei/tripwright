@@ -341,7 +341,7 @@ class CloudTripIndex:
         """The trips of one account whose ID the other also uses, each with an ID that is free in both."""
         with self._lock:
             taken = {record.trip_id for record in self.list_for(to_user_id)} | {record.trip_id for record in self.list_deleted_for(to_user_id)}
-            moving = sorted(record.trip_id for record in self.list_for(from_user_id))
+            moving = sorted(record.trip_id for record in self.list_for(from_user_id) + self.list_deleted_for(from_user_id))
         names: dict[str, str] = {}
         for name in moving:
             free, number = name, 2

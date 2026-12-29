@@ -66,6 +66,9 @@ class PlanWorker:
                     tasks = {run_id: task for run_id, task in tasks.items() if not task.done()}
                     for run in under_way:
                         if len(tasks) < AT_ONCE and run.id not in tasks and await run_in_threadpool(self._is_ready, run):
+                            if await run_in_threadpool(self._guides_failed, run):
+                                await run_in_threadpool(self.planner.give_up, run, "failed", "guides_failed")
+                                continue
                             tasks[run.id] = asyncio.create_task(self._guarded(run))
                 except Exception as error:
                     log.error("planner: cannot see what is to be done: %s", type(error).__name__)
@@ -81,6 +84,13 @@ class PlanWorker:
     def _is_ready(self, run: Run) -> bool:
         """The guides somebody has just uploaded are read first."""
         return run.state == "working" or time.time() - run.asked_at > GUIDES_S or not self.planner.guides.unread(run.ledger)
+
+    def _guides_failed(self, run: Run) -> bool:
+        """A plan that was asked to use the guides of a brand-new trip stops if none of them could be read."""
+        if run.state != "waiting" or not (run.brought or {}).get("require_guides"):
+            return False
+        ids = (run.brought or {}).get("guide_files") or []
+        return bool(ids) and self.planner.guides.batch_state(run.ledger, ids) == "failed"
 
     async def _guarded(self, run: Run) -> None:
         if run.deadline <= 0:

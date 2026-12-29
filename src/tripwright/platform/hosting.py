@@ -81,6 +81,7 @@ _SCRIPT_SRC_ATTR_RE = re.compile(r"\bsrc\s*=", re.IGNORECASE)
 PLAN_ERROR_CODES = frozenset({
     "no_plans_left", "already_planning", "browser_full", "network_full", "empty_plan", "budget_spent",
     "your_day_spent", "too_large", "took_too_long", "model_unavailable", "refused", "expired", "other",
+    "guides_failed",
 })
 _SCRIPT_JSON_TYPE_RE = re.compile(r"""\btype\s*=\s*["']?\s*application/(?:json|ld\+json)\b""", re.IGNORECASE)
 _PASSCODE_MAX_FAILURES = 10
@@ -1485,30 +1486,50 @@ def build_cloud_routes(
             return wants
 
         async def _add_create_guides(user_id: str, trip_id: str, fields: dict[str, str],
-                                     files: list[tuple[str, str, bytes]]) -> list[str]:
+                                     files: list[tuple[str, str, bytes]]) -> tuple[list[str], int, int, list[str]]:
+            """Take the guides of a new trip, independent of each other. Returns errors, attempted, added and file ids."""
             if guides is None:
-                return []
+                return [], 0, 0, []
             errors: list[str] = []
+            attempted = added = 0
+            file_ids: list[str] = []
+
+            async def take(action, *args) -> None:
+                nonlocal added
+                try:
+                    file = await run_in_threadpool(action, *args)
+                    added += 1
+                    if file is not None and getattr(file, "id", ""):
+                        file_ids.append(file.id)
+                except WorkspaceError as exc:
+                    errors.append(exc.code)
+
             if (text := fields.get("guide_text", "").strip()):
-                try:
-                    await run_in_threadpool(guides.add_text, user_id, trip_id, text)
-                except WorkspaceError as exc:
-                    errors.append(exc.code)
+                attempted += 1
+                await take(guides.add_text, user_id, trip_id, text)
             if (link := fields.get("guide_link", "").strip()):
-                try:
-                    await run_in_threadpool(guides.add_link, user_id, trip_id, link)
-                except WorkspaceError as exc:
-                    errors.append(exc.code)
+                attempted += 1
+                await take(guides.add_link, user_id, trip_id, link)
             for name, filename, data in files:
-                if name != "guide_file" or not data:
+                if name != "guide_file" or not filename:
+                    continue
+                attempted += 1
+                lowered = filename.lower()
+                if not data or (lowered.endswith((".txt", ".md", ".markdown")) and not data.strip()):
+                    errors.append("empty")
+                    continue
+                if lowered.endswith(".pdf") and not data.startswith(b"%PDF-"):
+                    errors.append("unreadable")
                     continue
                 try:
                     file = await run_in_threadpool(guides.announce, user_id, trip_id, filename, len(data))
                     await run_in_threadpool(lambda f=file, d=data: guides.store.original(f).write_bytes(d))
                     await run_in_threadpool(guides.complete, file)
+                    added += 1
+                    file_ids.append(file.id)
                 except WorkspaceError as exc:
                     errors.append(exc.code)
-            return errors
+            return errors, attempted, added, file_ids
 
         async def web_create_trip(request: Request, user) -> Response:
             fields, files = await _read_form(request)
@@ -1530,14 +1551,14 @@ def build_cloud_routes(
             except WorkspaceError as exc:
                 trips = await run_in_threadpool(trip_workspace.list_trips, user.user_id)
                 return private_page(dashboard(request, user, trips, error=exc.code, values=fields), exc.status_code)
-            guide_errors = await _add_create_guides(user.user_id, detail["trip_id"], fields, files)
-            provided_guides = (bool(fields.get("guide_text", "").strip())
-                               + bool(fields.get("guide_link", "").strip())
-                               + sum(1 for name, _filename, data in files if name == "guide_file" and data))
-            all_guides_failed = provided_guides > 0 and len(guide_errors) >= provided_guides
+            guide_errors, attempted_guides, added_guides, guide_file_ids = await _add_create_guides(
+                user.user_id, detail["trip_id"], fields, files)
+            all_guides_failed = attempted_guides > 0 and added_guides == 0
             planning, remember = None, None
             if plans is not None and fields.get("plan") == "true" and not all_guides_failed:
-                planning, remember = await plans.start_new(request, user.user_id, detail["trip_id"])
+                planning, remember = await plans.start_new(
+                    request, user.user_id, detail["trip_id"],
+                    require_guides=attempted_guides > 0, guide_files=guide_file_ids)
             location = f"/trips/{detail['trip_id']}"
             params: dict[str, str] = {}
             if guide_errors:
@@ -1562,10 +1583,19 @@ def build_cloud_routes(
 
         async def web_trip_detail(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
-            return await trip_page(request, user, tid)
+            return await trip_page(request, user, tid, view="day")
+
+        async def web_trip_table(request: Request, user) -> Response:
+            tid = request.path_params["trip_id"]
+            return await trip_page(request, user, tid, view="table")
+
+        async def web_trip_route(request: Request, user) -> Response:
+            tid = request.path_params["trip_id"]
+            return await trip_page(request, user, tid, view="route")
 
         async def trip_page(request: Request, user, tid: str, *, error: str = "", facts: dict[str, Any] | None = None,
-                            values: dict[str, str] | None = None, status: int = 200, plan_error: str = "") -> Response:
+                            values: dict[str, str] | None = None, status: int = 200, plan_error: str = "",
+                            view: str = "day") -> Response:
             detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
             left = await run_in_threadpool(planner.allowance.left, user.user_id) if planner is not None else None
             lang = negotiate(request)
@@ -1597,13 +1627,12 @@ def build_cloud_routes(
                     elif code in ("browser_full", "network_full"):
                         code = "other"
                     plan_error = plans.say(request, code, facts)
-            view = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
+            page_frame = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
             guide_codes = [code for code in request.query_params.get("guide_errors", "").split(",") if code]
             guide_notices = [pages.guide_error(lang, code) or code for code in guide_codes]
-            view_mode = "table" if request.url.path.endswith("/table") else "route" if request.url.path.endswith("/route") else "day"
-            return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked,
+            return private_page(pages.render_trip(page_frame, detail, error=error, facts=facts, values=values, asked=asked,
                                                   guides_count=guides_count, planning=planning, allowance=allowance,
-                                                  plan_error=plan_error, guide_notices=guide_notices, view=view_mode), status)
+                                                  plan_error=plan_error, guide_notices=guide_notices, view=view), status)
 
         async def web_plan_start(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
@@ -1804,9 +1833,9 @@ def build_cloud_routes(
             Route("/api/v1/trips/{trip_id:str}", limited(api_get_trip), methods=["GET"]),
             Route("/api/v1/trips/{trip_id:str}/ai-edit", limited(api_ai_edit_trip, 30), methods=["POST"]),
             Route("/trips/new", limited(web_page(web_create_trip), 30), methods=["POST"]),
-            Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail)), methods=["GET"]),
-            Route("/trips/{trip_id:str}/table", limited(web_page(web_trip_detail)), methods=["GET"]),
-            Route("/trips/{trip_id:str}/route", limited(web_page(web_trip_detail)), methods=["GET"]),
+            Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail, "trip:read")), methods=["GET"]),
+            Route("/trips/{trip_id:str}/table", limited(web_page(web_trip_table, "trip:read")), methods=["GET"]),
+            Route("/trips/{trip_id:str}/route", limited(web_page(web_trip_route, "trip:read")), methods=["GET"]),
             Route("/api/v1/trips/{trip_id:str}/changes", limited(api_change, 20), methods=["POST"]),
             Route("/api/v1/trips/{trip_id:str}/versions", limited(api_versions), methods=["GET"]),
             Route("/api/v1/trips/{trip_id:str}/switch", limited(api_switch_version, 30), methods=["POST"]),

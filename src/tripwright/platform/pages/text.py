@@ -963,6 +963,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "试了几次，排出来的都和行程里定下的内容对不上，所以没有存，也没有算你一次。看看要求里有没有互相矛盾的。",
         "Each plan broke something settled in the trip, so none was saved. It does not count as your free one. Check whether some of your requests contradict each other."),
     "plan.error.expired": ("网站停过一阵，这次没有排完，没有算你一次。请再试一次。", "The site was interrupted and this plan was not finished. It does not count as your free one. Please try again."),
+    "plan.error.guides_failed": (
+        "提交的攻略未能读出有效内容，本次未自动排程、未扣免费次数；请重新上传有效攻略或手动点排一趟行程。",
+        "The guides you sent could not be read, so this trip was not planned automatically and no free use was taken. Send a readable guide, or start a plan yourself."),
     "plan.error.other": ("没有排成，是我们这边出了错，没有算你一次。请再试一次。", "There is no plan. Something went wrong on our side, and it does not count as your free one. Please try again."),
     "change.error.no_changes_left": (
         "5 次免费额度已用完（建立与修改合计），行程没有变。行程都还在，“自己动手改”不限次数。",

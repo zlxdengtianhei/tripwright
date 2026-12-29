@@ -723,7 +723,7 @@ def test_a_stop_opens_in_a_map(site):
     search = "https://www.google.com/maps/search/?api=1&query="
     expected = [
         (search + "Naschmarkt%20Example%20Bay", "Search in Maps ↗"), (search + "Seebr%C3%BCcke%20%26%20Co", "Maps ↗"),
-        (search + "48.1%2C16.25", "Maps ↗"), (search + "Dinner%20%3Cb%3Eat%3C%2Fb%3E%20Anna%27s%20Example%20Bay", "Search in Maps ↗")]
+        (search + "48.1%2C16.25", "Maps ↗"), (search + "Anna%27s%20Example%20Bay", "Search in Maps ↗")]
     for address in ("/trips/sea", "/trips/sea/table", "/trips/sea/route"):
         found = map_links(nora.browser.get(address, headers={"Accept-Language": "en"}).text)
         assert found == expected, address

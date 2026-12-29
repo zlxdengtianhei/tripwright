@@ -74,7 +74,8 @@ class TripPlanner:
 
     # --- what the pages and the API call --------------------------------------------------------------------------------------
 
-    def start(self, user_id: str, trip_id: str, origin: Origin, *, lang: str = "zh") -> dict[str, Any]:
+    def start(self, user_id: str, trip_id: str, origin: Origin, *, lang: str = "zh",
+              require_guides: bool = False, guide_files: Sequence[str] = ()) -> dict[str, Any]:
         """Asked again while it is under way, it is the same run."""
         with self.workspace.writing:
             ledger = self.workspace.require_trip(user_id, trip_id).ledger_key
@@ -88,7 +89,8 @@ class TripPlanner:
                 if left is not None and sum(one.ledger in mine for one in under_way) >= left:
                     raise WorkspaceError("Another trip is being planned", code="already_planning", status_code=409)
                 self.allowance.check_origin(user_id, origin, [one.origin for one in under_way])
-                self.runs.begin(ledger, lang, origin)
+                brought = {"require_guides": True, "guide_files": list(guide_files)} if require_guides and guide_files else None
+                self.runs.begin(ledger, lang, origin, brought=brought)
         return self.status(user_id, trip_id)
 
     def stop(self, user_id: str, trip_id: str) -> dict[str, Any]:

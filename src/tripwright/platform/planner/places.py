@@ -37,12 +37,17 @@ Where = tuple[float, float]  # latitude, longitude
 Name = tuple[str, str]  # a place and its city; an empty place is the city itself
 # Words that describe an activity, a verb or a list of activities rather than a place name. A model sometimes writes a
 # whole sentence ("在…挑战…并沐浴…" or "Ski down the slopes and enjoy the sunshine") or an activity list
-# ("滑雪、攀岩、徒步") into `place`; that must never become a map query.
+# ("滑雪、攀岩、徒步") into `place`; that must never become a map query. Free text goes through the structural
+# `landmark_from_text` recognizer below: only a clear proper place name or an explicit short place name survives.
 _ACTIVITY_CUT = re.compile(
-    r"[,，;；。！？!?\n、·（(]|(?:并且|并|同时|以及|还有|或者|或|然后|挑战|沐浴|滑雪|攀岩|抱石|徒步|远足|登山|露营|体验|游览|参观|散步|漫步|骑行|游泳|冲浪|拍照|打卡|享受|欣赏|观赏|出发|沿海|看|逛|玩|吃|喝|住|前往|走)",
+    r"[,，;；。！？!?\n、·（(]|(?:并且|并|同时|以及|还有|或者|或|然后|乘坐|沿着|缆车|俯瞰|慢跑|返回|挑战|沐浴|滑雪|攀岩|抱石|徒步|远足|登山|露营|体验|游览|参观|散步|漫步|骑行|游泳|冲浪|拍照|打卡|享受|欣赏|观赏|出发|前往|沿海|落地|看|逛|玩|吃|喝|住|走|骑|游|泡|拍|赏|观|望|眺|享|品|租|买|爬)",
     re.I,
 )
-_ACTIVITY = re.compile(r"滑雪|攀岩|抱石|徒步|远足|登山|露营|沐浴|挑战|体验|游览|参观|散步|漫步|骑行|游泳|冲浪|拍照|打卡|享受|欣赏|观赏|出发|沿海|落日|玩|逛", re.I)
+_ACTIVITY = re.compile(r"乘坐|沿着|缆车|俯瞰|慢跑|返回|滑雪|攀岩|抱石|徒步|远足|登山|露营|沐浴|挑战|体验|游览|参观|散步|漫步|骑行|游泳|冲浪|拍照|打卡|享受|欣赏|观赏|出发|前往|沿海|落日|看|逛|玩|吃|喝|住|走|骑|游|泡|拍|赏|观|望|眺|享|品|租|买|爬", re.I)
+_ZH_PLACE_SUFFIX = re.compile(
+    r"(?:馆|站|广场|市场|教堂|公园|寺|宫|桥|塔|湖|岛|城|机场|中心|厅|湾|峰|堡|街|区|镇|村|港|温泉|滑雪场|观景台|美术馆|博物馆|车站|大学|医院|剧院|码头|花园|山|河|海|峡湾|遗址|故居|纪念馆|植物园|动物园)$"
+)
+_ZH_LEADING = re.compile(r"^(?:在|去|到|于|往|从)\s*")
 _EN_ACTIVITY = frozenset({
     "ski", "skis", "skiing", "hike", "hikes", "hiking", "walk", "walks", "walking", "swim", "swims", "swimming",
     "kayak", "kayaks", "kayaking", "climb", "climbs", "climbing", "boulder", "bouldering", "surf", "surfing",
@@ -51,13 +56,108 @@ _EN_ACTIVITY = frozenset({
     "relax", "relaxing", "stroll", "strolling", "wander", "wandering", "enjoy", "enjoying", "sunbathing",
     "picnic", "picnicking", "nap", "napping", "drive", "driving", "see", "seeing", "watch", "watching",
     "look", "looking", "discover", "discovering", "taste", "tasting", "try", "trying", "spend", "spending",
-    "play", "playing", "buy", "buying", "take", "taking", "go", "going", "visit", "visiting", "stroll",
+    "play", "playing", "buy", "buying", "take", "taking", "go", "going", "visit", "visiting", "board", "boarding",
+    "admire", "admiring", "rent", "rents", "renting", "pedal", "pedaling", "pedalling", "snorkel", "snorkeling",
+    "snorkelling", "meet", "meeting", "jump", "jumping", "sail", "sailing", "boat", "boating", "camp", "camping",
+    "soak", "soaking", "sip", "sipping", "feast", "feasting", "bike", "biking", "peddle",
 })
+_EN_NATURAL = _EN_ACTIVITY | frozenset({
+    "and", "or", "then", "with", "along", "down", "through", "towards", "toward", "across", "around", "up", "back",
+    "the", "a", "an", "to", "at", "in", "on", "from", "for", "by", "of", "over", "under", "into", "onto",
+})
+_EN_SMALL = frozenset({"of", "de", "la", "le", "du", "des", "van", "von", "der", "den", "am", "an", "im", "in", "bei", "the"})
 _ABBREVIATION = re.compile(r"\b(?:St|Dr|Mr|Mrs|Ms|No|Ave|Rd|Str|Mt|Blvd)\.", re.I)
 _SENTENCE = re.compile(r"[。！？!?；;\n]")
-_GENERIC = {"雪场", "滑雪场", "岩馆", "攀岩馆", "抱石馆", "山", "湖边", "海边", "码头", "海岸", "海岸线", "酒店", "住处", "车站", "市中心", "老城", "公园",
+_GENERIC = {"雪场", "滑雪场", "岩馆", "攀岩馆", "抱石馆", "山", "湖边", "海边", "水边", "河岸", "山顶", "码头", "海岸", "海岸线", "酒店", "住处", "车站", "市中心", "老城", "公园",
             "ski resort", "slope", "gym", "hotel", "station", "park", "downtown", "old town"}
 _LEADING_EN = re.compile(r"^(?:visit|go to|eat at|lunch at|dinner at|breakfast at|stay at|see|explore)\s+", re.I)
+
+
+def _zh_place(value: str) -> str:
+    """A named Chinese place, from an explicit place field or from ``在<place><activity>``; natural activity sentences give ''."""
+    text = value.strip(" :：,，-—")
+    if not text or len(text) > 60:
+        return ""
+    had_lead = bool(_ZH_LEADING.match(text))
+    body = _ZH_LEADING.sub("", text, count=1) if had_lead else text
+    # A whole short place name (with or without a known place suffix) is taken as it is.
+    if not _ACTIVITY.search(body) or _ZH_PLACE_SUFFIX.search(body):
+        candidate = body
+    else:
+        candidate = _ACTIVITY_CUT.split(body, maxsplit=1)[0].strip(" :：,，-—")
+    candidate = re.sub(r"(?:的时候|时候|附近)?$", "", candidate).strip()
+    if not candidate or candidate in _GENERIC or _ACTIVITY.search(candidate) and not _ZH_PLACE_SUFFIX.search(candidate):
+        return ""
+    if not re.fullmatch(r"[\u3400-\u9fff·・A-Za-z0-9 \-]{1,24}", candidate):
+        return ""
+    if len(candidate) > 8 and not _ZH_PLACE_SUFFIX.search(candidate):
+        return ""
+    if len(candidate) > 12:
+        return ""
+    return candidate
+
+
+def _en_landmark(value: str) -> str:
+    """A clear English proper place name, with an optional explicit at/to/visit, or '' for a natural activity sentence."""
+    text = value.strip(" :：,，-—")
+    if not text or len(text) > 120:
+        return ""
+    text = re.sub(r"^(?:visit|go to|to|at)\s+", "", text, flags=re.I)
+    probe = _ABBREVIATION.sub(lambda match: match.group(0)[:-1], text)
+    if re.search(r"[,.!?;:\n]", probe) or re.search(r"\.(?:\s|$)", probe):
+        return ""
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9’'.-]*", text)
+    if not words:
+        return ""
+    lowered = [word.casefold().strip(".,") for word in words]
+    if any(word in _EN_NATURAL for word in lowered):
+        # "Dinner at Anna's": the named venue after at is the landmark.
+        match = re.search(r"\b(?:at|to)\s+([^,;()]+)$", text)
+        if not match:
+            return ""
+        text = match.group(1).strip(" :：,，-—")
+        probe = _ABBREVIATION.sub(lambda match: match.group(0)[:-1], text)
+        if re.search(r"[,.!?;:\n]", probe) or re.search(r"\.(?:\s|$)", probe):
+            return ""
+        words = re.findall(r"[A-Za-z0-9][A-Za-z0-9’'.-]*", text)
+        lowered = [word.casefold().strip(".,") for word in words]
+    if not words or len(words) > 5:
+        return ""
+    if any(word in _EN_NATURAL for word in lowered):
+        return ""
+    if any(word.endswith("ing") and len(word) > 4 for word in lowered):
+        return ""
+    content = 0
+    for raw in words:
+        plain = raw.strip(".,")
+        if not plain:
+            return ""
+        if plain.casefold() in _EN_SMALL:
+            continue
+        if not plain[0].isupper():
+            return ""
+        content += 1
+    return " ".join(words) if content else ""
+
+
+def landmark_from_text(value: Any) -> str:
+    """A map place taken from free stop text: only an identifiable proper place/landmark, never an activity sentence.
+
+    Free activity text ("乘坐缆车到山顶俯瞰峡湾全景", "Board the ferry and admire the fjord views", "Snorkeling")
+    gives ''. Real landmarks ("St. Stephen’s Cathedral", "Wien Hauptbahnhof", "Naschmarkt", "海港博物馆",
+    "哈尔施塔特") keep a short clean name.
+    """
+    text = " ".join(str(value or "").split())
+    if not text or len(text) > 160:
+        return ""
+    plain = re.sub(r"<[^>]*>", " ", text)
+    plain = re.sub(r"[（(][^（）()]*[)）]", " ", plain)
+    plain = " ".join(plain.split())
+    if not plain:
+        return ""
+    if re.search(r"[\u3400-\u9fff]", plain):
+        return _zh_place(plain)
+    return _en_landmark(plain)
 
 
 def clean_place_name(value: Any) -> str:
@@ -74,7 +174,9 @@ def clean_place_name(value: Any) -> str:
     if _SENTENCE.search(probe) or re.search(r"\.(?:\s|$)", probe) or len(text) > 120:
         return ""
     text = _LEADING_EN.sub("", text)
-    text = re.sub(r"^(?:在|去|到|于|往|从)\s*", "", text)
+    if re.search(r"[\u3400-\u9fff]", text) and not re.search(r"[A-Za-z]{2,}", text):
+        return _zh_place(text)
+    text = _ZH_LEADING.sub("", text)
     if any(word in _EN_ACTIVITY for word in re.findall(r"[A-Za-z][A-Za-z’'-]*", text.casefold())):
         return ""
     cut = _ACTIVITY_CUT.split(text, maxsplit=1)[0].strip(" :：,，-—")
