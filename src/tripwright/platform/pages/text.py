@@ -140,6 +140,12 @@ TEXT: dict[str, tuple[str, str]] = {
         "To look up time zones, weather and connections, we send place names, coordinates, dates and stations to OpenStreetMap, "
         "Open-Meteo and Transitous. To check opening hours and fares, we open the public pages concerned. These requests do "
         "not carry your account."),
+    "privacy.map": ("页面地图", "Maps on the page"),
+    "privacy.map.note": (
+        "页面上的地图底图由浏览器向 OpenStreetMap 德国瓦片服务（tile.openstreetmap.de）请求公开街道瓦片；对方会收到常规网络信息（如 IP 地址、来源页面和地图块编号），不会收到你的账号、文字或行程内容。",
+        "The map basemap on the page is requested by your browser from the OpenStreetMap Germany tile service "
+        "(tile.openstreetmap.de) as public street tiles; that service receives ordinary network information such as your IP "
+        "address, the referring page and the tile numbers, but not your account, text or trip content."),
     "privacy.count": ("使用次数", "Usage counts"),
     "privacy.count.note": (
         "我们按天数每个账号用了几次，用来知道有多少人在用。不记网络地址、浏览器型号和内容，13 个月后不再保留。",
@@ -198,6 +204,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "你说『周四下午留空』 → 周四 13:00 留空 → 查看改动，点『采用改动』才保存；每改一次留一版，随时切回任意版本",
         "You say “Keep Thursday afternoon free” → Thursday 13:00 stays free → Review the change; it is saved only when you choose “Accept change”, and every change saves a version you can switch back to"),
     "home.change.link": ("看周四的安排", "See Thursday"),
+    "home.preview.say": ("写一句话：『把下午留空，别排活动。』", "Say one sentence: “Keep the afternoon free.”"),
+    "home.preview.before": ("13:00 旧城步行", "13:00 Walk through the old town"),
+    "home.preview.after": ("13:00 下午留空", "13:00 Afternoon free"),
+    "home.preview.note": ("先看改前改后，点“采用”才保存", "See before and after; it is saved only when you choose Accept"),
     "home.checked": ("你提过的，逐条对上", "What you asked for, matched line by line"),
     "home.diff": ("和直接问 AI 有什么不同", "How it differs from asking an AI directly"),
     "home.diff.case": ("什么时候", "When"),

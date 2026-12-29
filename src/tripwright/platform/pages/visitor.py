@@ -80,7 +80,7 @@ def render_privacy(frame: Frame, *, contact_email: str | None = None, asks: str 
     parts = "".join(
         f'<section class="part" id="{part}"><h2>{say(f"privacy.{part}")}</h2><p>{notes.get(part) or say(f"privacy.{part}.note")}</p>'
         + (f"<p>{contact}</p>" if part == "delete" else "") + "</section>"
-        for part in ("account", "trips", *(part for part in ("model", "guides", "plans") if part in notes), "ai", "chat", "lookup", "count", "log", "backup", "delete")
+        for part in ("account", "trips", *(part for part in ("model", "guides", "plans") if part in notes), "ai", "chat", "lookup", "map", "count", "log", "backup", "delete")
     )
     return document(frame, f'{say("privacy.title")} · TripWright',
                     f'<h1>{say("privacy.title")}</h1><p class="lede">{say("privacy.lede")}</p>{parts}', current="/privacy", narrow=True)

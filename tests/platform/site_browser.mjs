@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+const EXTERNAL_TILE = /^https:\/\/tile\.openstreetmap\.de\/\d+\/\d+\/\d+\.png$/
 const [origin, shots] = process.argv.slice(2)
 if (shots) mkdirSync(shots, { recursive: true })
 const sleep = ms => new Promise(done => setTimeout(done, ms))
@@ -32,7 +33,7 @@ async function connect() {
     if (message.method === 'Log.entryAdded' && message.params.entry.source === 'security') problems.push(message.params.entry.text)
     if (message.method === 'Network.requestWillBeSent') {
       const url = message.params.request.url
-      if (url.startsWith('http') && !url.startsWith(origin)) problems.push('request to another host: ' + url)
+      if (url.startsWith('http') && !url.startsWith(origin) && !EXTERNAL_TILE.test(url)) problems.push('request to another host: ' + url)
     }
   }
   const send = (method, params = {}) => new Promise((done, failed) => {

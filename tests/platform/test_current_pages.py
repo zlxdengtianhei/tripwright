@@ -612,7 +612,7 @@ def test_home_and_example_use_plain_copy_and_put_requests_and_checks_next_to_sto
     assert '<span class="nowrap">' in home and "/example#2027-02-11" in home and "看周四的安排" in home
     ex = pages.render_example(zh)
     assert 'id="2027-02-11"' in ex
-    assert 'id="stop-c1"' in ex and "待核：旧邮局美术馆周五几点开门" in ex and 'href="#stop-c1"' in ex
+    assert 'id="stop-c1"' in ex and "待核：维也纳艺术史博物馆周五几点开门" in ex and 'href="#stop-c1"' in ex
     assert 'href="#stop-b2"' in ex and "留一个下午休息 → 第 5 站" in ex
     assert 'href="#stop-b1"' in ex and ('href="#stop-a3"' in ex or 'href="#stop-c2"' in ex)
     assert 'class="tag">示例' in ex and "人物与活动为示例" in ex and '<p class="notice">' not in ex
