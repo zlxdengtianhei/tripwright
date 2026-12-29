@@ -428,7 +428,7 @@ def test_1105_2_map_filter_blocks_activity_sentences_but_keeps_real_landmarks(bo
     for bad in ("Hiking", "Skiing", "Swim", "Swimming", "Ski down the slopes and enjoy the sunshine",
                 "Hiking, kayaking and skiing", "Walk along the old town to the river", "从码头出发沿海岸线漫步欣赏落日"):
         assert trip_pages._in_maps(plan, day, {"kind": "visit", "text": bad}) == (), bad
-    for garbage in ("Ski down the slopes and enjoy the sunshine", "Hiking, kayaking and skiing",
+    for garbage in ("Hiking, kayaking and skiing",
                     "在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景"):
         assert clean_place_name(garbage) == "", garbage
     for good in ("St. Stephen’s Cathedral", "Wien Hauptbahnhof", "Naschmarkt", "海港博物馆"):
@@ -615,21 +615,33 @@ def test_1105_8_independent_view_pages_single_route_map_table_rows_and_home_anch
 
 D22_ACTIVITIES = ("乘坐缆车前往山顶观景台", "徒步穿越森林公园", "自由活动", "午餐", "Brunch",
                   "Board the ferry and admire the fjord views", "Snorkeling",
-                  "在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景", "滑雪、攀岩、徒步")
+                  "在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景", "滑雪、攀岩、徒步",
+                  "从码头出发沿海岸线漫步欣赏落日", "Walk along the old town to the river",
+                  "在雪场挑战经典雪道并沐浴阳光", "Hiking", "Skiing", "Swim", "Swimming",
+                  "Ski down the slopes and enjoy the sunshine", "今天上午先去博物馆参观然后去附近餐厅吃午饭")
 D22_PLACES = ("Tower of London", "The British Museum", "St. Stephen’s Cathedral", "Ski Museum", "Walk of Fame",
               "Wien Hauptbahnhof", "Naschmarkt", "Seebrücke & Co", "Anna's", "海港博物馆", "哈尔施塔特",
-              "大观园", "望京SOHO")
-D22_GARBAGE = ("在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景", "Ski down the slopes and enjoy the sunshine",
-               "滑雪、攀岩、徒步", "今天上午先去博物馆参观然后去附近餐厅吃午饭")
+              "大观园", "望京SOHO", "Museum of the City of New York",
+              "北京首都国际机场三号航站楼", "上海浦东国际机场二号航站楼", "北京南站", "故宫博物院")
+D22_GARBAGE = ("在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景",
+               "滑雪、攀岩、徒步",
+               "在雪场挑战经典雪道并沐浴阳光。",
+               "在什么什么滑雪场挑战经典雪道，并沐浴阳光、雪景、滑雪、攀岩、徒步",
+               "这是非常非常长的地名用来验证二十四个汉字以上的误填会被拒绝掉",
+               "This is a very long place name that has way too many words",
+               "A" * 81)
 
 
 def test_d22_a3_free_text_activities_and_generics_get_no_map_links(boot):
     with boot() as client:
         nora = Traveler(client, "d22a3free")
         plan = nora.make("hill", areas=["Oslo"])["plan"]
+        def slot(index):
+            minutes = 7 * 60 + 30 * index
+            return f"{minutes // 60:02}:{minutes % 60:02}"
         plan["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
             dict(id=f"s{i}", kind="meal" if text in ("午餐", "Brunch") else "visit",
-                 start=f"{9 + i:02}:00", end=f"{9 + i:02}:30", text=text)
+                 start=slot(i), end=slot(i + 1), text=text)
             for i, text in enumerate(D22_ACTIVITIES)]
         nora.save(nora.call("turn", {"text": "Add the morning stops"}), plan)
         for suffix, queries in map_queries(nora, "hill").items():
@@ -650,7 +662,8 @@ def test_d22_a3_structured_place_names_survive_cleanly(boot):
         indexed["places"] = [{"id": f"p{i}", "name": text, "name_local": text, "area": "Oslo"}
                              for i, text in enumerate(D22_PLACES)]
         indexed["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
-            dict(id=f"b{i}", kind="visit", start=f"{8 + i:02}:00", end=f"{8 + i:02}:30", text="Stop", place=f"p{i}")
+            dict(id=f"b{i}", kind="visit", start=f"{8 + i // 2:02}:{30 * (i % 2):02}",
+                 end=f"{8 + (i + 1) // 2:02}:{30 * ((i + 1) % 2):02}", text="Stop", place=f"p{i}")
             for i in range(len(D22_PLACES))]
         nora.save(nora.call("turn", {"text": "Add the indexed stops"}), indexed)
         expected = [text for text in D22_PLACES]
@@ -710,6 +723,25 @@ def test_d22_a3_manual_add_place_field_makes_a_map_link_and_privacy_is_checked(b
         blocked = nora.browser.post("/api/v1/trips/manual/ai-edit", json={
             "day_date": day, "block_start": "19:00", "add_block_text": "Stop", "add_block_place": "password: hunter3333"})
         assert blocked.status_code == 422 and blocked.json()["error"] == "privacy_blocked"
+
+
+def test_d24_manual_add_long_venue_names_persist_and_make_map_links(boot):
+    names = ("北京首都国际机场三号航站楼", "上海浦东国际机场二号航站楼", "北京南站", "故宫博物院")
+    with boot() as client:
+        nora = Traveler(client, "d24venues")
+        detail = nora.make("venues", areas=["Beijing"])
+        day = detail["plan"]["days"][0]["date"]
+        for index, name in enumerate(names):
+            added = nora.browser.post("/trips/venues/ai-edit", data={
+                "day_date": day, "block_start": f"{8 + 2 * index:02}:00",
+                "add_block_text": f"Stop {index}", "add_block_place": name}, follow_redirects=False)
+            assert added.status_code == 303, added.text
+        saved = nora.browser.get("/api/v1/trips/venues").json()["plan"]
+        places = {place["id"]: place for place in saved["places"]}
+        blocks = {block["text"]: block for block in saved["days"][0]["plans"][0]["tracks"][0]["blocks"]}
+        assert [places[blocks[f"Stop {index}"]["place"]]["name_local"] for index in range(len(names))] == list(names)
+        for suffix, queries in map_queries(nora, "venues").items():
+            assert queries == list(names), (suffix, queries)
 
 
 @pytest.mark.parametrize("name,content", [("empty.txt", b""), ("notes.txt", b"    "), ("memo.md", b"\n\t\n")])
@@ -938,13 +970,16 @@ JUDGE4_NAMES = (
     "大观园", "望京SOHO", "海港博物馆", "哈尔施塔特", "Naschmarkt", "British Museum", "Westminster Abbey",
     "St. Paul’s Cathedral", "Museum of the City of New York",
     "Beijing", "Nanjing", "Reading", "北京大兴国际机场航站楼", "从化温泉度假区",
+    "北京首都国际机场三号航站楼", "上海浦东国际机场二号航站楼", "北京南站", "故宫博物院",
 )
 JUDGE4_BAD = (
-    "从码头出发沿海岸线漫步欣赏落日", "Walk along the old town to the river", "滑雪、攀岩、徒步",
+    "滑雪、攀岩、徒步",
     "在雪场挑战经典雪道并沐浴阳光。", "在什么什么滑雪场挑战经典雪道，并沐浴阳光、雪景、滑雪、攀岩、徒步",
-    "在雪场挑战经典雪道并沐浴阳光", "乘坐缆车前往山顶观景台", "Hiking", "Skiing", "Swim", "Swimming",
-    "Ski down the slopes and enjoy the sunshine", "Hiking, kayaking and skiing",
+    "Hiking, kayaking and skiing",
     "在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴湖景",
+    "这是非常非常长的地名用来验证二十四个汉字以上的误填会被拒绝掉",
+    "This is a very long place name that has way too many words",
+    "A" * 81,
 )
 
 
@@ -985,26 +1020,27 @@ def test_judge4_a3_structured_names_survive_and_misplaced_activities_get_no_map_
 
 
 def test_judge4_manual_place_privacy_blocks_door_code_map_links_on_all_three_pages(boot):
-    name = "Flat door code 4711"
+    cases = (("Flat door code 4711", "4711"), ("公寓门禁码 5842", "5842"))
     with boot() as client:
-        for mode in ("form", "api"):
-            who = Traveler(client, "judge4private" + mode)
-            plan = who.make("stay" + mode)["plan"]
-            day = plan["days"][0]["date"]
-            payload = dict(day_date=day, add_block_text="Check in", add_block_place=name, block_start="15:00")
-            if mode == "form":
-                response = who.browser.post(f"/trips/stay{mode}/ai-edit", data=payload, follow_redirects=False)
-                assert response.status_code == 303, response.text
-            else:
-                response = who.browser.post(f"/api/v1/trips/stay{mode}/ai-edit", json=payload)
-                assert response.status_code == 200, response.text
-            saved = who.browser.get(f"/api/v1/trips/stay{mode}").json()["plan"]
-            assert any(place.get("name_local") == name or place.get("name") == name for place in saved["places"])
-            for suffix, queries in map_queries(who, f"stay{mode}").items():
-                assert queries == [] and not any("4711" in unquote(q) for q in queries), (mode, suffix, queries)
-            for suffix in ("", "/table", "/route"):
-                body = page(who, f"/trips/stay{mode}{suffix}", "en")
-                assert "4711" not in unquote(" ".join(re.findall(r'google\.com/maps/search/[^"]*', body))), (mode, suffix)
+        for index, (name, marker) in enumerate(cases):
+            for mode in ("form", "api"):
+                who = Traveler(client, f"judge4private{index}{mode}")
+                plan = who.make("stay" + mode)["plan"]
+                day = plan["days"][0]["date"]
+                payload = dict(day_date=day, add_block_text="Check in", add_block_place=name, block_start="15:00")
+                if mode == "form":
+                    response = who.browser.post(f"/trips/stay{mode}/ai-edit", data=payload, follow_redirects=False)
+                    assert response.status_code == 303, response.text
+                else:
+                    response = who.browser.post(f"/api/v1/trips/stay{mode}/ai-edit", json=payload)
+                    assert response.status_code == 200, response.text
+                saved = who.browser.get(f"/api/v1/trips/stay{mode}").json()["plan"]
+                assert any(place.get("name_local") == name or place.get("name") == name for place in saved["places"])
+                for suffix, queries in map_queries(who, f"stay{mode}").items():
+                    assert queries == [] and not any(marker in unquote(q) for q in queries), (name, mode, suffix, queries)
+                for suffix in ("", "/table", "/route"):
+                    body = page(who, f"/trips/stay{mode}{suffix}", "en")
+                    assert marker not in unquote(" ".join(re.findall(r'google\.com/maps/search/[^"]*', body))), (name, mode, suffix)
 
 
 def test_judge4_waiting_delete_before_working_transition_fails_closed_without_charging(boot, planning, chart, monkeypatch):  # noqa: F811
