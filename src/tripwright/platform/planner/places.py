@@ -36,31 +36,47 @@ SPELLINGS = 3
 Where = tuple[float, float]  # latitude, longitude
 Name = tuple[str, str]  # a place and its city; an empty place is the city itself
 # Words that describe an activity, a verb or a list of activities rather than a place name. A model sometimes writes a
-# whole sentence ("在…挑战…并沐浴…") or an activity list ("滑雪、攀岩、徒步") into `place`; that must never become a map query.
+# whole sentence ("在…挑战…并沐浴…" or "Ski down the slopes and enjoy the sunshine") or an activity list
+# ("滑雪、攀岩、徒步") into `place`; that must never become a map query.
 _ACTIVITY_CUT = re.compile(
-    r"[,，;；。！？!?\n、·（(]|(?:并且|并|同时|以及|还有|或者|或|然后|挑战|沐浴|滑雪|攀岩|抱石|徒步|远足|登山|露营|体验|游览|参观|散步|骑行|游泳|冲浪|拍照|打卡|享受|观赏|看|逛|玩|吃|喝|住|前往)",
+    r"[,，;；。！？!?\n、·（(]|(?:并且|并|同时|以及|还有|或者|或|然后|挑战|沐浴|滑雪|攀岩|抱石|徒步|远足|登山|露营|体验|游览|参观|散步|漫步|骑行|游泳|冲浪|拍照|打卡|享受|欣赏|观赏|出发|沿海|看|逛|玩|吃|喝|住|前往|走)",
     re.I,
 )
-_ACTIVITY = re.compile(r"滑雪|攀岩|抱石|徒步|远足|登山|露营|沐浴|挑战|体验|游览|参观|散步|骑行|游泳|冲浪|拍照|打卡|享受|观赏|玩|逛", re.I)
-_SENTENCE = re.compile(r"[。！？!?；;\n]|(?<=\w)\.(?:\s|$)")
-_GENERIC = {"雪场", "滑雪场", "岩馆", "攀岩馆", "抱石馆", "山", "湖边", "海边", "酒店", "住处", "车站", "市中心", "老城", "公园",
+_ACTIVITY = re.compile(r"滑雪|攀岩|抱石|徒步|远足|登山|露营|沐浴|挑战|体验|游览|参观|散步|漫步|骑行|游泳|冲浪|拍照|打卡|享受|欣赏|观赏|出发|沿海|落日|玩|逛", re.I)
+_EN_ACTIVITY = frozenset({
+    "ski", "skis", "skiing", "hike", "hikes", "hiking", "walk", "walks", "walking", "swim", "swims", "swimming",
+    "kayak", "kayaks", "kayaking", "climb", "climbs", "climbing", "boulder", "bouldering", "surf", "surfing",
+    "cycle", "cycling", "ride", "riding", "run", "running", "jog", "jogging", "explore", "exploring",
+    "sightsee", "sightseeing", "shop", "shopping", "dine", "dining", "eat", "eating", "drink", "drinking",
+    "relax", "relaxing", "stroll", "strolling", "wander", "wandering", "enjoy", "enjoying", "sunbathing",
+    "picnic", "picnicking", "nap", "napping", "drive", "driving", "see", "seeing", "watch", "watching",
+    "look", "looking", "discover", "discovering", "taste", "tasting", "try", "trying", "spend", "spending",
+    "play", "playing", "buy", "buying", "take", "taking", "go", "going", "visit", "visiting", "stroll",
+})
+_ABBREVIATION = re.compile(r"\b(?:St|Dr|Mr|Mrs|Ms|No|Ave|Rd|Str|Mt|Blvd)\.", re.I)
+_SENTENCE = re.compile(r"[。！？!?；;\n]")
+_GENERIC = {"雪场", "滑雪场", "岩馆", "攀岩馆", "抱石馆", "山", "湖边", "海边", "码头", "海岸", "海岸线", "酒店", "住处", "车站", "市中心", "老城", "公园",
             "ski resort", "slope", "gym", "hotel", "station", "park", "downtown", "old town"}
-_LEADING_EN = re.compile(r"^(?:visit|walk to|go to|eat at|lunch at|dinner at|breakfast at|stay at|see|explore)\s+", re.I)
+_LEADING_EN = re.compile(r"^(?:visit|go to|eat at|lunch at|dinner at|breakfast at|stay at|see|explore)\s+", re.I)
 
 
 def clean_place_name(value: Any) -> str:
     """A short place name fit for a map query, or '' when the text is only an activity or a sentence.
 
     A full sentence that starts with a place (``在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴…``) keeps the leading place name;
-    an activity-only sentence (``滑雪、攀岩、徒步`` or ``参观博物馆``) gives nothing. Never returns a list or a verb phrase.
+    an activity-only sentence (``滑雪、攀岩、徒步`` or ``参观博物馆`` or ``Ski down the slopes and enjoy the sunshine``)
+    gives nothing. Real landmarks such as ``St. Stephen’s Cathedral`` keep their punctuation. Never returns a list or a verb phrase.
     """
     text = " ".join(str(value or "").split())
     if not text:
         return ""
-    if _SENTENCE.search(text) or len(text) > 120:
+    probe = _ABBREVIATION.sub(lambda match: match.group(0)[:-1], text)
+    if _SENTENCE.search(probe) or re.search(r"\.(?:\s|$)", probe) or len(text) > 120:
         return ""
     text = _LEADING_EN.sub("", text)
-    text = re.sub(r"^(?:在|去|到|于|往)\s*", "", text)
+    text = re.sub(r"^(?:在|去|到|于|往|从)\s*", "", text)
+    if any(word in _EN_ACTIVITY for word in re.findall(r"[A-Za-z][A-Za-z’'-]*", text.casefold())):
+        return ""
     cut = _ACTIVITY_CUT.split(text, maxsplit=1)[0].strip(" :：,，-—")
     cut = re.sub(r"(?:的时候|时候|附近)?$", "", cut).strip()
     if not cut or len(cut) > 60 or cut.casefold() in _GENERIC or _ACTIVITY.search(cut):

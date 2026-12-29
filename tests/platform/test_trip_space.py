@@ -711,28 +711,33 @@ def map_links(page: str) -> list[tuple[str, str]]:
 
 def test_a_stop_opens_in_a_map(site):
     nora = Traveler(site, "nora")
-    plan = plan_of("sea", "Sea", text="Swim, then rest")
+    plan = plan_of("sea", "Sea", text="Visit Naschmarkt")
     plan["places"] = [{"id": name, "name": name.title(), "name_local": local, "area": "Example Bay", **more} for name, local, more in (
         ("pier", "Seebrücke & Co", {}), ("rock", "Fels", {"coords": [48.1, 16.25]}))]
     track = plan["days"][0]["plans"][0]["tracks"][0]["blocks"]
     track += [{"id": f"b{n}", "start": f"{10 + n}:00", "end": f"{10 + n}:30", "kind": kind, **more} for n, (kind, more) in enumerate((
         ("visit", {"place": "pier", "text": "Look at the boats"}), ("visit", {"place": "rock"}), ("flex", {"text": "Nap"}),
-        ("meal", {"text": "Dinner <b>at</b> Anna's (booked)"}), ("visit", {"text": "Flat, door code 4711"})), 2)]
+        ("meal", {"text": "Dinner <b>at</b> Anna's (booked)"}), ("visit", {"text": "Flat, door code 4711"}),
+        ("visit", {"text": "Swim"})), 2)]
     nora.save(nora.call("turn", {"text": "The sea"}), plan)
     search = "https://www.google.com/maps/search/?api=1&query="
     expected = [
-        (search + "Swim%20Example%20Bay", "Search in Maps ↗"), (search + "Seebr%C3%BCcke%20%26%20Co", "Maps ↗"),
+        (search + "Naschmarkt%20Example%20Bay", "Search in Maps ↗"), (search + "Seebr%C3%BCcke%20%26%20Co", "Maps ↗"),
         (search + "48.1%2C16.25", "Maps ↗"), (search + "Dinner%20%3Cb%3Eat%3C%2Fb%3E%20Anna%27s%20Example%20Bay", "Search in Maps ↗")]
-    found = map_links(nora.browser.get("/trips/sea", headers={"Accept-Language": "en"}).text)
-    # The same stops appear in the day view, the table and the route view.
-    assert found[:len(expected)] == expected and found == expected * 3
+    for address in ("/trips/sea", "/trips/sea/table", "/trips/sea/route"):
+        found = map_links(nora.browser.get(address, headers={"Accept-Language": "en"}).text)
+        assert found == expected, address
+    # A pure activity phrase gets no map search link on any view.
+    assert not any("Swim" in address for address, _ in expected)
 
 
 def test_the_example_links_its_real_places_only(site):
-    links = map_links(site.get("/example?lang=zh").text)
-    assert {words for _, words in links} == {"地图 ↗"}
-    coords = [address.rsplit("=", 1)[1] for address, _ in links]
-    assert coords[:4] == ["48.1851%2C16.3765", "48.2085%2C16.3731", "48.1987%2C16.3637", "48.1851%2C16.3765"]
+    expected = ["48.1851%2C16.3765", "48.2085%2C16.3731", "48.1987%2C16.3637", "48.1851%2C16.3765"]
+    for address in ("/example?lang=zh", "/example/table?lang=zh", "/example/route?lang=zh"):
+        links = map_links(site.get(address).text)
+        assert {words for _, words in links} == {"地图 ↗"}, address
+        coords = [address.rsplit("=", 1)[1] for address, _ in links]
+        assert coords == expected, address
 
 
 def test_an_english_page_has_no_chinese_placeholder(site):

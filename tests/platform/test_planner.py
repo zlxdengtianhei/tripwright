@@ -484,7 +484,7 @@ def test_the_sixth_change_is_refused_in_plain_words_and_editing_by_hand_still_wo
         sixth = adopt(nora)
         assert (sixth.status_code, sixth.json()["error"]) == (409, "no_changes_left") and "Edit it yourself" in sixth.json()["detail"]
         page = nora.browser.post("/trips/sea/changes", data={"sentence": "Add a swim"})
-        assert page.status_code == 409 and "You have used your free changes" in page.text and "a connected AI app" in page.text
+        assert page.status_code == 409 and "All 5 free uses (creating and changing combined) have been used" in page.text and "a connected AI app" in page.text
         assert nora.browser.post("/api/v1/trips/sea/ai-edit", json={"add_block_text": "Walk"}).status_code == 200
 
 

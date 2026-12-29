@@ -234,19 +234,12 @@ def _pending_checks(detail: dict[str, Any], stops: list[Stop]) -> tuple[dict[str
 
 
 TRIP_VIEW_SCRIPT = """(function(){
-document.querySelectorAll("[data-trip-views]").forEach(function(tabs){
-var root=tabs.parentNode;
-var buttons=tabs.querySelectorAll("[data-view-tab]");
-var panels=root.querySelectorAll("[data-view-panel]");
-Array.prototype.forEach.call(buttons,function(button){button.addEventListener("click",function(){
-Array.prototype.forEach.call(buttons,function(other){var on=other===button;other.setAttribute("aria-selected",on?"true":"false");});
-Array.prototype.forEach.call(panels,function(panel){panel.hidden=panel.dataset.viewPanel!==button.dataset.viewTab;});
-});});
-});
 function pinKeys(pin){return (pin.dataset.pin||"").split(/\\s+/).filter(function(k){return k;});}
+function stopNodes(){return document.querySelectorAll("[data-stop-key],[data-stop],[data-route-stop]");}
+function visible(el){return !!(el&&(el.getClientRects?el.getClientRects().length:el.offsetParent));}
 function clearSelection(){
 Array.prototype.forEach.call(document.querySelectorAll("[data-pin]"),function(pin){pin.classList.remove("active");});
-Array.prototype.forEach.call(document.querySelectorAll("[data-stop-key],[data-route-stop]"),function(stop){stop.classList.remove("active");});
+Array.prototype.forEach.call(stopNodes(),function(stop){stop.classList.remove("active");});
 Array.prototype.forEach.call(document.querySelectorAll("[data-route-selected]"),function(label){label.textContent="";});
 }
 function selectPin(root,pin){
@@ -259,8 +252,8 @@ Array.prototype.forEach.call(document.querySelectorAll("[data-pin]"),function(ot
 var overlap=pinKeys(other).some(function(k){return keys.indexOf(k)!==-1;});
 if(overlap)other.classList.add("active");
 });
-Array.prototype.forEach.call(document.querySelectorAll("[data-stop-key],[data-route-stop]"),function(stop){
-var k=stop.dataset.stopKey||stop.dataset.routeStop;
+Array.prototype.forEach.call(stopNodes(),function(stop){
+var k=stop.dataset.stopKey||stop.dataset.stop||stop.dataset.routeStop;
 if(k&&keys.indexOf(k)!==-1)stop.classList.add("active");
 });
 var tpl=root.dataset.selectedTemplate||"";
@@ -269,10 +262,10 @@ label.textContent=tpl?tpl.replace("{n}",numbers):"";
 });
 var first=String(keys[0]||"").replace(/"/g,"");
 if(!first)return;
-var all=document.querySelectorAll('[data-stop-key="'+first+'"], [data-route-stop="'+first+'"]');
+var all=document.querySelectorAll('[data-stop-key="'+first+'"], [data-stop="'+first+'"], [data-route-stop="'+first+'"]');
 var target=null;
-for(var i=0;i<all.length;i++){if(all[i].offsetParent!==null){target=all[i];break;}}
-if(target&&target.offsetParent!==null&&target.scrollIntoView)target.scrollIntoView({block:"center"});
+for(var i=0;i<all.length;i++){if(visible(all[i])){target=all[i];break;}}
+if(target&&target.scrollIntoView)target.scrollIntoView({block:"center"});
 }
 document.querySelectorAll("[data-route-map]").forEach(function(root){
 root.addEventListener("click",function(e){
@@ -446,8 +439,16 @@ def _map_panel(say: Say, stops: list[Stop]) -> str:
     )
 
 
+def _view_tabs(say: Say, base: str, view: str) -> str:
+    links = []
+    for key, label, href in (("day", "trip.view.day", base), ("table", "trip.view.table", f"{base}/table"),
+                             ("route", "trip.view.route", f"{base}/route")):
+        current = ' aria-current="page"' if key == view else ""
+        links.append(f'<a class="view-tab" href="{escape(href)}" data-view-tab="{key}"{current}>{escape(say(label))}</a>')
+    return f'<nav class="view-tabs" aria-label="{escape(say("trip.view.label"))}" data-trip-views>{"".join(links)}</nav>'
+
 def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dict[str, Any], list[Stop]]], stops: list[Stop], *,
-                guides_href: str = "", checks_by_stop: dict[str, list[str]] | None = None) -> str:
+                guides_href: str = "", checks_by_stop: dict[str, list[str]] | None = None, view: str = "day", base: str = "/example") -> str:
     say = frame.say
     checks_by_stop = checks_by_stop or {}
     blocks = "".join(
@@ -464,7 +465,7 @@ def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dic
         for stop in day_stops:
             map_links = _map_links(say, stop)
             table_rows.append(
-                f'<tr><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
+                f'<tr data-stop="{escape(stop.key)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
                 f'<td data-label="{escape(say("trip.table.time"))}"><span class="t">{escape(stop.start)}</span></td>'
                 f'<td data-label="{escape(say("trip.table.what"))}">{escape(stop.what)}'
                 f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}</td>'
@@ -475,23 +476,20 @@ def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dic
         f'<th>{say("trip.table.date")}</th><th>{say("trip.table.time")}</th><th>{say("trip.table.what")}</th><th>{say("trip.table.place")}</th>'
         f'</tr></thead><tbody>{"".join(table_rows)}</tbody></table></div>'
     )
-    tabs = (
-        f'<div class="view-tabs" role="tablist" aria-label="{escape(say("trip.view.label"))}" data-trip-views>'
-        f'<button type="button" class="view-tab" role="tab" aria-selected="true" data-view-tab="day">{escape(say("trip.view.day"))}</button>'
-        f'<button type="button" class="view-tab" role="tab" aria-selected="false" data-view-tab="table">{escape(say("trip.view.table"))}</button>'
-        f'<button type="button" class="view-tab" role="tab" aria-selected="false" data-view-tab="route">{escape(say("trip.view.route"))}</button></div>'
-    )
-    panels = (
-        f'<div class="trip-view" data-view-panel="day">{day_nav}{blocks}</div>'
-        f'<div class="trip-view" data-view-panel="table" hidden>{table}</div>'
-        f'<div class="trip-view" data-view-panel="route" hidden>{_route_panel(say, stops)}</div>'
-    )
-    return f'<div class="trip-views">{tabs}{panels}</div><script>{TRIP_VIEW_SCRIPT}</script>'
+    tabs = _view_tabs(say, base, view)
+    if view == "route":
+        content = _route_panel(say, stops)
+    elif view == "table":
+        content = table
+    else:
+        content = f'<div class="trip-view" data-view-panel="day">{day_nav}{blocks}</div>'
+        return f'<div class="trip-views">{tabs}{content}</div><script>{TRIP_VIEW_SCRIPT}</script>'
+    return f'<div class="trip-views">{tabs}<div class="trip-view" data-view-panel="{escape(view)}">{content}</div></div><script>{TRIP_VIEW_SCRIPT}</script>'
 
 
 def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str = "", sub_note: str = "", left_before: str = "",
                aside_before: str = "", aside_after: str = "", guides_href: str = "", planning: dict[str, Any] | None = None,
-               updating: bool = False) -> str:
+               updating: bool = False, view: str = "day") -> str:
     say, plan = frame.say, detail.get("plan") or {}
     days = _numbered(plan)
     shown_days = [(day, day_stops) for day, day_stops in days
@@ -515,17 +513,19 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str 
     if updating:
         status_badge += f' <span class="tag updating">{say("trip.updating.badge")}</span>'
     checks_by_stop, check_rows = _pending_checks(detail, stops)
+    base = f'/trips/{detail["trip_id"]}' if detail.get("trip_id") else "/example"
     if stops:
-        plan_body = _trip_views(frame, detail, shown_days, stops, guides_href=guides_href, checks_by_stop=checks_by_stop)
+        plan_body = _trip_views(frame, detail, shown_days, stops, guides_href=guides_href, checks_by_stop=checks_by_stop, view=view, base=base)
     elif open_now:
         plan_body = ""
     else:
         plan_body = f'<p class="notice empty-plan">{say("trips.empty.plan" if planning is not None else "trips.empty.plan.manual")}</p>'
     wants = want_list(say, detail, stops) if detail.get("items") else f'<p class="muted">{say("trip.wants.none")}</p>'
     checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants links">{check_rows}</ul></section>' if check_rows else ""
-    map_panel = _map_panel(say, stops) if any(stop.coords for stop in stops) else ""
+    map_panel = _map_panel(say, stops) if view in ("day", "table") and any(stop.coords for stop in stops) else ""
     split_class = "split with-map" if map_panel else "split"
-    plan_heading = "" if open_now and not stops else f'<h2>{say("trip.plan")}</h2>'
+    view_label = {"day": "trip.view.day", "table": "trip.view.table", "route": "trip.view.route"}[view]
+    plan_heading = "" if open_now and not stops else f'<h2>{escape(say(view_label))}</h2>'
     return (
         f'{before}<h1>{escape(str(detail.get("title") or ""))}{status_badge}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{sub_note}'
         f'<div class="{split_class}">{map_panel}<section class="split-main">{left_before}{plan_heading}{plan_body}</section><div class="aside">{aside_before}'
@@ -533,12 +533,12 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str 
     )
 
 
-def render_example(frame: Frame) -> str:
+def render_example(frame: Frame, view: str = "day") -> str:
     say, detail = frame.say, example_trip(frame.lang)
     start = f'<p class="start"><a class="btn primary" href="/auth/login">{say("home.start")}</a></p>' if frame.can_sign_in and not frame.signed_in else ""
     badge = f' <span class="tag">{say("example.badge")}</span>'
     sub_note = f'<p class="muted small example-sub">{say("example.note.short")}</p>'
-    body = _trip_view(frame, detail, before="", badge=badge, sub_note=sub_note, aside_after=start)
+    body = _trip_view(frame, detail, before="", badge=badge, sub_note=sub_note, aside_after=start, view=view)
     return document(frame, f'{detail["title"]} · TripWright', body, current="/example")
 
 
@@ -582,7 +582,7 @@ def _change_forms(frame: Frame, detail: dict[str, Any], error: str, facts: dict[
 def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts: dict[str, Any] | None = None,
                 values: dict[str, str] | None = None, asked: Asked | None = None, guides_count: int | None = None,
                 planning: dict[str, Any] | None = None, allowance: dict[str, Any] | None = None,
-                plan_error: str = "") -> str:
+                plan_error: str = "", guide_notices: list[str] | None = None, view: str = "day") -> str:
     """One trip of the signed-in traveler. After a refused change, ``error`` and ``facts`` say why and ``values`` refills the
     form. ``asked`` is None on a site without a model: the page then offers only the forms. ``guides_count`` and ``planning``
     are None when those switches are off."""
@@ -607,9 +607,14 @@ def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts:
     others = (f'<section><h2>{say("trip.pages")}</h2><div class="views">{guides_link}'
               f'<a href="/app/?trip={trip_id}">{say("trip.app")}</a>{views}</div></section>')
     updating = bool(asked is not None and asked.draft is not None) or bool(detail.get("updating"))
-    body = _trip_view(frame, detail, before=f'<p class="crumb"><a href="/">{say("trip.back")}</a></p>', left_before=planning_html,
-                     aside_before=asking_html, aside_after=others + forms, planning=planning, updating=updating,
-                     guides_href=f"/trips/{trip_id}/guides" if guides_count is not None else "")
+    sub_note = ""
+    if guide_notices:
+        separator = "；" if frame.lang == "zh" else "; "
+        sub_note = (f'<p class="alert" role="alert" data-guide-errors>'
+                    f'{say("trip.guides.failed", detail=separator.join(guide_notices))}</p>')
+    body = _trip_view(frame, detail, before=f'<p class="crumb"><a href="/">{say("trip.back")}</a></p>', sub_note=sub_note,
+                     left_before=planning_html, aside_before=asking_html, aside_after=others + forms, planning=planning,
+                     updating=updating, guides_href=f"/trips/{trip_id}/guides" if guides_count is not None else "", view=view)
     body += f'<p class="ends"><a href="/trips/{trip_id}/delete">{say("delete.trip.link")}</a></p>'
     if planning_html or asking_html:
         body += f"<script>{WAIT_SCRIPT}</script>"
@@ -625,7 +630,7 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted:
                      plans_left: int | None = None, unlimited: bool = False, total: int = 5,
                      deleted_trips: list[dict[str, Any]] | None = None, planning_ids: frozenset[str] | set[str] | tuple[str, ...] = (),
                      updating_ids: frozenset[str] | set[str] | tuple[str, ...] = (),
-                     just_restored: str = "", just_purged: str = "") -> str:
+                     just_restored: str = "", just_purged: str = "", guides_on: bool = True) -> str:
     """The signed-in home page: trips with status and delete, recently deleted trips, a new-trip form with inline guides,
     quick defaults and a direct example card. ``other_sign_ins`` names sign-ins a new empty account may have used before."""
     say, kept = frame.say, {name: escape(value) for name, value in (values or {}).items()}
@@ -659,6 +664,10 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted:
         listing = f'<p class="notice">{say("trips.empty.new")}</p>{before}'
     plan_label = (say("trips.plan.unlimited") if unlimited
                   else say("trips.plan", left=plans_left if plans_left is not None else 0, total=total))
+    allowance_note = ""
+    if not unlimited and plans_left is not None:
+        allowance_note = (f'<p class="muted small plan-left" data-plan-left>'
+                          f'{say("account.allowance.total", left=plans_left, total=total)}</p>')
     travelers = kept.get("travelers", "1")
     pace = kept.get("pace", "")
     traveler_chips = "".join(
@@ -673,7 +682,7 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted:
     )
     form = (
         f'<section class="panel" id="new-trip"><h2>{say("trips.new")}</h2>{form_error(frame, error)}'
-        f'<form class="fields" method="post" action="/trips/new" data-create-trip-form="1">'
+        f'<form class="fields" method="post" action="/trips/new" enctype="multipart/form-data" data-create-trip-form="1">'
         f'<label>{say("trips.name")}<input name="title" maxlength="90" value="{kept.get("title", "")}" placeholder="{say("trips.name.eg")}"></label>'
         f'<div class="field-group"><span class="field-label">{say("trips.dates")}</span>'
         f'<div class="quick-dates" data-quick-dates><span class="muted small">{say("trips.quick.dates")}</span>'
@@ -690,12 +699,13 @@ def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted:
         f'<input type="hidden" name="pace" value="{pace}"><span class="chips" data-chip-group="pace">{pace_chips}</span></label>'
         f'<span class="muted small">{say("trips.pace.note")}</span></div>'
         f'<label>{say("trips.wants")}<textarea name="requirements" rows="3" placeholder="{say("trips.wants.eg")}">{kept.get("requirements", "")}</textarea></label>'
-        f'<details class="inline-guides"><summary>{say("trips.guides.inline")}</summary>'
-        f'<p class="muted small">{say("trips.guides.note")}</p>'
-        f'<label>{say("trips.guides.text")}<textarea name="guide_text" rows="3"></textarea></label>'
-        f'<label>{say("trips.guides.link")}<input type="url" name="guide_link" placeholder="https://"></label>'
-        f'<label>{say("trips.guides.file")}<input type="file" name="guide_file" accept=".jpg,.jpeg,.png,.webp,.heic,.pdf,.docx,.txt,.md,.zip"></label>'
-        f'</details>'
+        + (f'<details class="inline-guides"{(" open" if kept.get("guide_text") or kept.get("guide_link") else "")}><summary>{say("trips.guides.inline")}</summary>'
+           f'<p class="muted small">{say("trips.guides.note")}</p>'
+           f'<label>{say("trips.guides.text")}<textarea name="guide_text" rows="3">{kept.get("guide_text", "")}</textarea></label>'
+           f'<label>{say("trips.guides.link")}<input type="url" name="guide_link" value="{kept.get("guide_link", "")}" placeholder="https://"></label>'
+           f'<label>{say("trips.guides.file")}<input type="file" name="guide_file" accept=".jpg,.jpeg,.png,.webp,.heic,.pdf,.docx,.txt,.md,.zip"></label>'
+           f'</details>' if guides_on else "")
+        + allowance_note
         + (f'<label class="check"><input type="checkbox" name="plan" value="true">{plan_label}</label>' if can_plan else "")
         + f'<div><button class="btn primary" type="submit" data-create-submit>{say("trips.create")}</button></div></form></section>'
     )

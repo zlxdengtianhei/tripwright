@@ -24,6 +24,7 @@ var detailEl=sec.querySelector("[data-plan-detail]");
 var startForm=sec.querySelector("[data-plan-start]");
 var stopForm=sec.querySelector("[data-plan-stop]");
 var stepsEl=sec.querySelector("[data-plan-steps]");
+var progressBox=sec.querySelector("[data-plan-progress-box]");
 var progressEl=sec.querySelector("[data-plan-progress]");
 var elapsedEl=sec.querySelector("[data-plan-elapsed]");
 var startBtn=startForm?startForm.querySelector("button"):null;
@@ -46,6 +47,7 @@ return at[step]===undefined?0:at[step];
 function paintSteps(state,step){
 if(!stepsEl)return;
 var nowOpen=isOpen(state);
+if(progressBox)progressBox.hidden=!nowOpen;
 stepsEl.hidden=!nowOpen;
 if(!nowOpen)return;
 var active=stepIndex(state,step);
@@ -94,8 +96,8 @@ if(startBtn){startBtn.textContent=(state==="done"||state==="failed"||state==="st
 if(startForm){startForm.hidden=nowOpen;}
 if(stopForm){stopForm.hidden=!nowOpen;}
 showDetail(s.detail||"");
-if(nowOpen){wasOpen=true;startClock();schedule();}
-else{stopPoll();stopClock();if(wasOpen&&state==="done"){location.reload();}wasOpen=false;}
+if(nowOpen){var wasClosed=!wasOpen;wasOpen=true;startClock();schedule();if(wasClosed&&typeof location!=="undefined"&&location.reload){location.reload();}}
+else{stopPoll();stopClock();var wasOpenBefore=wasOpen;wasOpen=false;if(wasOpenBefore&&(state==="done"||state==="stopped"||state==="failed")&&typeof location!=="undefined"&&location.reload){location.reload();}}
 }
 function problem(r){
 return r.json().catch(function(){return {};}).then(function(j){

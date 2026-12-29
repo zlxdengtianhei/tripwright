@@ -166,13 +166,9 @@ class CloudTripIndex:
                 ledger = f"{user_id}:{trip_id}:{secrets.token_hex(4)}"
             old = self._conn.execute("SELECT ledger_key, deleted_at FROM cloud_user_trips WHERE user_id = ? AND trip_id = ?",
                                      (user_id, trip_id)).fetchone()
-            if old is not None and old["deleted_at"] is not None:
-                # A new trip with the name of a soft-deleted trip replaces it; the old one is cleared for good.
-                self._conn.execute("INSERT OR REPLACE INTO erased_trips (ledger_key, user_id, trip_id, erased_at) VALUES (?, ?, ?, ?)",
-                                   (old["ledger_key"], user_id, trip_id, now))
-                self._conn.execute("DELETE FROM cloud_user_trips WHERE ledger_key = ?", (old["ledger_key"],))
-                self._conn.execute("DELETE FROM conversation_trips WHERE ledger_key = ?", (old["ledger_key"],))
-                self._erased_ledgers.add(old["ledger_key"])
+            if old is not None:
+                # A trip in Recently deleted keeps its ID and all its records until its owner restores or purges it.
+                raise NameTaken(trip_id)
             try:
                 self._conn.execute(
                     f"INSERT INTO cloud_user_trips ({_FIELDS}) VALUES (?, ?, ?, ?, ?, 0, ?, NULL)",
@@ -192,14 +188,9 @@ class CloudTripIndex:
         with self._lock:
             old = self._conn.execute("SELECT ledger_key, deleted_at FROM cloud_user_trips WHERE user_id = ? AND trip_id = ? AND ledger_key != ?",
                                      (record.user_id, trip_id, record.ledger_key)).fetchone()
-            if old is not None and old["deleted_at"] is not None:
-                # The name belonged to a soft-deleted trip: the new trip takes it and the old one is cleared for good.
-                now = _utc_now()
-                self._conn.execute("INSERT OR REPLACE INTO erased_trips (ledger_key, user_id, trip_id, erased_at) VALUES (?, ?, ?, ?)",
-                                   (old["ledger_key"], record.user_id, trip_id, now))
-                self._conn.execute("DELETE FROM cloud_user_trips WHERE ledger_key = ?", (old["ledger_key"],))
-                self._conn.execute("DELETE FROM conversation_trips WHERE ledger_key = ?", (old["ledger_key"],))
-                self._erased_ledgers.add(old["ledger_key"])
+            if old is not None:
+                # A trip in Recently deleted keeps its ID and all its records until its owner restores or purges it.
+                raise NameTaken(trip_id)
             try:
                 self._conn.execute("UPDATE cloud_user_trips SET trip_id = ? WHERE ledger_key = ?", (trip_id, record.ledger_key))
             except sqlite3.IntegrityError:
@@ -349,7 +340,7 @@ class CloudTripIndex:
     def names_in(self, from_user_id: str, to_user_id: str) -> dict[str, str]:
         """The trips of one account whose ID the other also uses, each with an ID that is free in both."""
         with self._lock:
-            taken = {record.trip_id for record in self.list_for(to_user_id)}
+            taken = {record.trip_id for record in self.list_for(to_user_id)} | {record.trip_id for record in self.list_deleted_for(to_user_id)}
             moving = sorted(record.trip_id for record in self.list_for(from_user_id))
         names: dict[str, str] = {}
         for name in moving:

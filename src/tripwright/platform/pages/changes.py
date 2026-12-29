@@ -44,8 +44,7 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
         alert = f'<p class="alert" role="alert">{message}{" " + say("ask.connect") if frame.apps and error in _GO_ON_ELSEWHERE else ""}</p>'
     saved = ""
     if asked.undo and not draft and not alert:
-        saved = (f'<div class="notice saved"><span>{say("ask.saved", n=version)}</span><form method="post" action="/trips/{escape(trip_id)}/changes">'
-                 f'<input type="hidden" name="version" value="{version}"><button class="btn" name="decision" value="undo">{say("ask.undo")}</button></form></div>')
+        saved = f'<div class="notice saved"><span>{say("ask.saved", n=version)}</span></div>'
     label = "ask.answer" if draft and draft["outcome"] == "question" else "ask.what"
     left = ""
     if asked.unlimited:

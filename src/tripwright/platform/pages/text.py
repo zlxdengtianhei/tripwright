@@ -159,13 +159,13 @@ TEXT: dict[str, tuple[str, str]] = {
         "older backups and is gone from them within 30 days."),
     "privacy.delete": ("删除与联系", "Deletion and contact"),
     "privacy.delete.note": (
-        '删一趟行程：打开它，点页面最下面的“删除行程”。删账号：在账号页（点页面上方你的名字）最下面点“删除账号”。都是当场删，删了找不回来。'
+        '删一趟行程：打开它，点页面最下面的“删除行程”。行程会先移到主页底部“最近删除的行程”，可以随时恢复；点“彻底删除”，或者删掉账号，才会立刻从现行数据库永久清除（备份按 30 天保留）。删账号：在账号页（点页面上方你的名字）最下面点“删除账号”。'
         "万一有内容没清掉，页面会告诉你，服务器每小时再清一次，直到清完。"
-        "删行程，会删掉它的所有版本、你说过的话、要求、页面、上传的攻略和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接，这些应用也马上读不到你的行程。当天让模型花了多少钱，按打乱后的登录方式再留两天，免得删号重来又从头算。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
-        "To delete a trip, open it and choose “Delete trip” at the bottom of the page. To delete your account, choose "
-        "“Delete account” at the bottom of your account page (your name at the top). Both happen at once and cannot be undone. If something could not "
-        "be cleared, the page says so and the server tries again every hour until all is gone. Deleting a trip removes all its "
-        "versions, what you said, requests, pages, uploaded guides and pasted replies. Deleting your account removes all trips, ways to sign in and connections to AI apps; those apps can no longer read your trips. What the model cost that day is kept for two more days under a scrambled form of how you signed in, so that deleting the account does not start the count again. Requests "
+        "彻底删除一趟行程或删账号时，会删掉它的所有版本、你说过的话、要求、页面、上传的攻略和贴进来的外部回复。删账号，会删掉全部行程（含最近删除中的）、登录方式、和 AI 应用的连接，这些应用也马上读不到你的行程。当天让模型花了多少钱，按打乱后的登录方式再留两天，免得删号重来又从头算。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
+        'To delete a trip, open it and choose “Delete trip” at the bottom of the page. The trip first moves to “Recently deleted trips” at the bottom of your home page, and you can restore it at any time; only “Delete forever”, or deleting your account, clears it permanently from the live database at once (backups are kept for 30 days). To delete your account, choose '
+        "“Delete account” at the bottom of your account page (your name at the top). If something could not "
+        "be cleared, the page says so and the server tries again every hour until all is gone. Deleting a trip forever or deleting your account removes all its "
+        "versions, what you said, requests, pages, uploaded guides and pasted replies. Deleting your account removes all trips (including those in Recently deleted), ways to sign in and connections to AI apps; those apps can no longer read your trips. What the model cost that day is kept for two more days under a scrambled form of how you signed in, so that deleting the account does not start the count again. Requests "
         "already carried from one trip into another stay with the other one. Older backups "
         "keep a copy for up to 30 days. What an AI app has already read must be deleted in that app."),
     "privacy.contact.email": (
@@ -195,8 +195,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "home.sample": ("示例", "Example"),
     "home.sample.want": ("你说『留一个下午休息』", "You said “Keep Thursday afternoon free”"),
     "home.change": (
-        "你说『周四下午留空』 → 周四 13:00 留空 → 查看改动，点『采用改动』才保存，存了可撤回",
-        "You say “Keep Thursday afternoon free” → Thursday 13:00 stays free → Review the change; it is saved only when you choose “Accept change”, and you can take it back"),
+        "你说『周四下午留空』 → 周四 13:00 留空 → 查看改动，点『采用改动』才保存；每改一次留一版，随时切回任意版本",
+        "You say “Keep Thursday afternoon free” → Thursday 13:00 stays free → Review the change; it is saved only when you choose “Accept change”, and every change saves a version you can switch back to"),
     "home.change.link": ("看周四的安排", "See Thursday"),
     "home.checked": ("你提过的，逐条对上", "What you asked for, matched line by line"),
     "home.diff": ("和直接问 AI 有什么不同", "How it differs from asking an AI directly"),
@@ -242,9 +242,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "Say where, which days, and a few things that matter to you."),
     "home.how.sentence": ("想改，写一句话", "To change it, write one sentence"),
     "home.how.sentence.note": (
-        "例如：“周四下午想休息，晚饭要有素食。”先给你看改前改后，点“采用”才存；存了也能撤回。",
+        "例如：“周四下午想休息，晚饭要有素食。”先给你看改前改后，点“采用”才存；存了以后也能在版本记录里切回任意一版。",
         "For example: “Keep Thursday afternoon free, and dinner needs vegetarian options.” You see before and after, and nothing "
-        "is saved until you choose Accept. You can take it back afterwards."),
+        "is saved until you choose Accept. You can switch back to any earlier version in the version list afterwards."),
     "home.how.hand": ("在行程页上改", "Change it on its page"),
     "home.how.hand.note": (
         "加一条安排、去掉一条、记一条要求，每次都存成新的一版。",
@@ -439,7 +439,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "error.title.403": ("这一步没有执行", "That did not go through"),
     "error.403": ("请求不是从这个网站发出的，或者你的账号没有这项权限。请回到首页再试。", "The request did not come from this site, or your account does not have permission. Go back to the home page and try again."),
     "error.title.410": ("这个链接已经失效", "This link no longer works"),
-    "error.410": ("分享的人撤回了它，或者它过期了。", "The person who shared it withdrew it, or it has expired."),
+    "error.410": ("分享的人收回了它，或者它过期了。", "The person who shared it withdrew it, or it has expired."),
     "error.title.429": ("操作太快了", "Too many requests"),
     "error.429": ("请过一分钟再试。", "Please wait a minute and try again."),
     "error.title.other": ("这一页暂时打不开", "This page cannot be opened right now"),
@@ -542,6 +542,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "delete.account.title": ("删除账号？", "Delete account?"),
     "delete.account.what": ("这些会一起删掉：", "All of this is deleted:"),
     "delete.account.trips": ("{n} 趟行程", "Trips ({n})"),
+    "delete.account.deleted_trips": ("{n} 趟最近删除中的行程", "Recently deleted trips ({n})"),
     "delete.account.ways": ("{n} 种登录方式", "Ways to sign in ({n})"),
     "delete.account.apps": ("{n} 个连着的 AI 应用，马上断开", "Connected AI apps, disconnected at once ({n})"),
     "delete.account.again": ("以后用同样的方式登录，会是一个全新的空账号。", "Signing in the same way later starts a new, empty account."),
@@ -654,7 +655,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "trip.updating.badge": ("更新中（有未采用的改动）", "Updating (an unaccepted change is waiting)"),
     "trip.view.label": ("查看方式", "View"),
     "trip.view.day": ("按天", "By day"),
-    "trip.view.table": ("一张表", "Table"),
+    "trip.view.table": ("一张表", "One table"),
     "trip.view.route": ("按路线", "Route"),
     "trip.table.date": ("日期", "Date"),
     "trip.table.time": ("时间", "Time"),
@@ -719,6 +720,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "trips.guides.link": ("攻略链接", "Guide link"),
     "trips.guides.file": ("选择攻略文件", "Choose a guide file"),
     "trips.guides.file.picked": ("已选择：{name}", "Selected: {name}"),
+    "trip.guides.failed": ("这些攻略没有收下：{detail}", "These guides were not added: {detail}"),
     # A change in one sentence: the model proposes, the traveler decides
     "ask.title": ("用一句话改", "Change it in one sentence"),
     "ask.what": ("想怎么改", "What should change"),
@@ -757,7 +759,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.discard": ("不要", "Discard"),
     "ask.close": ("知道了", "Close"),
     "ask.saved": ("已经采用刚才的改动，现在是第 {n} 版。", "The change is saved. This is version {n}."),
-    "ask.undo": ("撤回这次改动", "Take this change back"),
+
     "ask.versions.title": ("版本记录（可切到任意一版）", "Version history (switch to any version)"),
     "ask.versions.current": ("当前版本", "Current"),
     "ask.versions.switch": ("切到这一版", "Switch to this version"),
@@ -775,7 +777,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.connect": ('可以接着用<a href="/connect">连好的 AI 应用</a>改，不受这个额度限制。', 'You can go on in <a href="/connect">a connected AI app</a>, which this limit does not cover.'),
     "ask.left": ("免费次数还剩 {n} / {total} 次（建立与修改合计）。", "{n} of {total} free uses left (creating and changing combined)."),
     "ask.left.unlimited": ("本账号不限次数（本人与测试账号）。", "No limit on this account (owner and test accounts)."),
-    "ask.left.none": ("免费次数用完了（建立与修改合计），手动改行程不限次数。", "Free uses are used up (creating and changing combined); editing the trip yourself has no limit."),
+    "ask.left.none": ("5 次免费额度已用完（建立与修改合计），手动改行程不限次数。", "All 5 free uses (creating and changing combined) have been used; editing the trip yourself has no limit."),
     # Uploaded guides: why a file or a page was not taken or not read. The page of the guides shows them by their code.
     "guide.error.upload_unfinished": ("还没传完。再选一次同一个文件，会从断的地方接着传。",
                                       "Not fully uploaded yet. Choose the same file again and it goes on where it stopped."),
@@ -817,10 +819,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "plan.left": ("免费排行程还剩 {plans} 次，免费修改还剩 {changes} 次。", "Free plans left: {plans}. Free changes left: {changes}."),
     "plan.bar.idle": ("还没排过这趟 · 免费次数还剩 {left} / {total} 次（建立与修改合计）", "Not planned yet · {left} of {total} free uses left (creating and changing combined)"),
     "plan.bar.idle.unlimited": ("还没排过这趟 · 本账号不限次数（本人与测试账号）", "Not planned yet · No limit on this account (owner and test accounts)"),
-    "plan.bar.idle.none": ("还没排过这趟 · 免费次数用完了（建立与修改合计），手动改行程不限次数", "Not planned yet · Free uses are used up (creating and changing combined); editing the trip yourself has no limit"),
+    "plan.bar.idle.none": ("还没排过这趟 · 5 次免费额度已用完（建立与修改合计），手动改行程不限次数", "Not planned yet · All 5 free uses (creating and changing combined) have been used; editing the trip yourself has no limit"),
     "plan.bar.done": ("已由网站排好 · 免费次数还剩 {left} / {total} 次（建立与修改合计）", "Planned on the site · {left} of {total} free uses left (creating and changing combined)"),
     "plan.bar.done.unlimited": ("已由网站排好 · 本账号不限次数（本人与测试账号）", "Planned on the site · No limit on this account (owner and test accounts)"),
-    "plan.bar.done.none": ("已由网站排好 · 免费次数用完了（建立与修改合计），手动改行程不限次数", "Planned on the site · Free uses are used up (creating and changing combined); editing the trip yourself has no limit"),
+    "plan.bar.done.none": ("已由网站排好 · 5 次免费额度已用完（建立与修改合计），手动改行程不限次数", "Planned on the site · All 5 free uses (creating and changing combined) have been used; editing the trip yourself has no limit"),
     "plan.steps.requests": ("整理要求", "Organize requests"),
     "plan.steps.places": ("查地点", "Look up places"),
     "plan.steps.draft": ("排每天草稿", "Draft each day"),
@@ -829,13 +831,13 @@ TEXT: dict[str, tuple[str, str]] = {
     "plan.steps.title": ("排程进度（4 步）", "Planning progress (4 steps)"),
     "plan.elapsed": ("已耗时 {seconds} 秒", "Elapsed: {seconds}s"),
     "plan.elapsed.one": ("已耗时 {seconds} 秒", "Elapsed: {seconds}s"),
-    "plan.loading.note": ("排好一天显示一天；可以随时停止，行程不会改动。", "Finished days appear as they are saved; you can stop at any time and the trip stays unchanged."),
+    "plan.loading.note": ("排完后自动刷新显示；可以随时停止，行程不会改动。", "The page reloads when the plan is ready; you can stop any time without changing the trip."),
     "plan.out": (
-        '免费的排行程次数用完了。这趟行程和所有安排都还在，下面手动增删改不限次数；也可以接到自己的 <a href="/connect">Claude 或 ChatGPT</a> 里接着排。',
-        'Your free plan is used. The trip and everything planned are still here, and you can edit it yourself as often as you like. You can also go on in your own <a href="/connect">Claude or ChatGPT</a>.'),
+        '5 次免费额度已用完（建立与修改合计）。这趟行程和所有安排都还在，下面手动增删改不限次数；也可以接到自己的 <a href="/connect">Claude 或 ChatGPT</a> 里接着排。',
+        'All 5 free uses (creating and changing combined) have been used. The trip and everything planned are still here, and you can edit it yourself as often as you like. You can also go on in your own <a href="/connect">Claude or ChatGPT</a>.'),
     "plan.out.alone": (
-        "免费的排行程次数用完了。这趟行程和所有安排都还在，下面手动增删改不限次数。",
-        "Your free plan is used. The trip and everything planned are still here, and you can edit it yourself as often as you like."),
+        "5 次免费额度已用完（建立与修改合计）。这趟行程和所有安排都还在，下面手动增删改不限次数。",
+        "All 5 free uses (creating and changing combined) have been used. The trip and everything planned are still here, and you can edit it yourself as often as you like."),
     "plan.start": ("排一趟行程", "Plan the trip"),
     "plan.restart": ("重新排一趟", "Plan it again"),
     "plan.stop": ("停止", "Stop"),
@@ -931,12 +933,12 @@ TEXT: dict[str, tuple[str, str]] = {
     "guides.poll.error": ("没连上网站，稍后再试。", "Could not reach the site; trying again shortly."),
     # Planning a whole trip, by the code in ``error``. The second form is for someone who cannot connect an AI app.
     "plan.error.no_plans_left": (
-        "免费帮你排的那一趟已经用掉了。行程都还在，自己动手改不限次数；也可以接到自己的 Claude 或 ChatGPT 里接着排。",
-        "Your free plan has been used. Your trips are all here, and you can edit them yourself as often as you like. You can also go on in your "
+        "5 次免费额度已用完（建立与修改合计）。行程都还在，可以自己动手添加和编辑；也可以接到自己的 Claude 或 ChatGPT 里接着排。",
+        "All 5 free uses (creating and changing combined) have been used. Your trips are all here, and you can edit them yourself as often as you like. You can also go on in your "
         "own Claude or ChatGPT."),
     "plan.error.no_plans_left.alone": (
-        "免费帮你排的那一趟已经用掉了。行程都还在，自己动手改不限次数。",
-        "Your free plan has been used. Your trips are all here, and you can edit them yourself as often as you like."),
+        "5 次免费额度已用完（建立与修改合计）。行程都还在，可以自己动手添加和编辑。",
+        "All 5 free uses (creating and changing combined) have been used. Your trips are all here, and you can edit them yourself as often as you like."),
     "plan.error.already_planning": ("你的另一趟行程正在排。等它排完或停下，再排这一趟。", "Another of your trips is being planned. Wait until it is done, or stop it, then plan this one."),
     "plan.error.browser_full": (
         "这个浏览器最近 30 天里已经免费排了 {n} 趟，这次没有排。行程还在，可以自己动手改。",
@@ -963,8 +965,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "plan.error.expired": ("网站停过一阵，这次没有排完，没有算你一次。请再试一次。", "The site was interrupted and this plan was not finished. It does not count as your free one. Please try again."),
     "plan.error.other": ("没有排成，是我们这边出了错，没有算你一次。请再试一次。", "There is no plan. Something went wrong on our side, and it does not count as your free one. Please try again."),
     "change.error.no_changes_left": (
-        "免费的调整次数用完了，行程没有变。行程都还在，用“自己动手改”不限次数。",
-        "You have used your free changes; the trip is unchanged. Your trips are all here, and “Edit it yourself” has no limit."),
+        "5 次免费额度已用完（建立与修改合计），行程没有变。行程都还在，“自己动手改”不限次数。",
+        "All 5 free uses (creating and changing combined) have been used; the trip is unchanged. Your trips are all here, and “Edit it yourself” has no limit."),
     "change.error.invalid_sentence": ("请写一句话，最多 600 字。", "Please write a sentence of at most 600 characters."),
     "change.error.budget_spent": ("今天的免费额度用完了，行程没有变。明天（UTC 零点以后）再来。", "Today’s free allowance is used up; the trip is unchanged. It starts again at midnight UTC."),
     "change.error.your_day_spent": ("你今天在这里能用的份额用完了，行程没有变。明天（UTC 零点以后）再试。", "You have used your share for today, so the trip is unchanged. Try again after midnight UTC."),
@@ -1018,6 +1020,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "form.error.refused": ("没有存：这一改和行程里已经定下的内容对不上。行程没有变。", "Not saved: this change does not fit what is already settled in the trip. The trip is unchanged."),
     "form.error.invalid_title": ("请写一个行程名称。", "Please enter a trip name."),
     "form.error.invalid_dates": ("请检查日期：结束不能早于开始，一趟最长 31 天。", "Please check the dates: the last day cannot come before the first, and a trip can have at most 31 days."),
+    "form.error.trip_in_trash": ("没有存：这个行程 ID 还在“最近删除的行程”里，请先恢复或彻底删除它。", "Not saved: this trip ID is in Recently deleted; restore it or delete it forever first."),
     "form.error.invalid_instruction": ("请写一句话，最多 1000 字。", "Please write a sentence of at most 1,000 characters."),
     "form.error.invalid_time": ("请写几点，例如 14:30。", "Please enter a time, for example 14:30."),
     "form.error.other": ("没有存下来，行程还是原样。请改一下再提交。", "Not saved; the trip is unchanged. Please adjust it and submit again."),

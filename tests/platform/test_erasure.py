@@ -265,6 +265,10 @@ def test_a_new_trip_of_the_same_name_is_not_the_one_an_old_page_deletes(boot):  
         nora.make("sea")
         old = nora.browser.get("/trips/sea/delete").text
         press(nora.browser, "/trips/sea/delete")
+        conflict = nora.browser.post("/api/v1/trips", json={"title": "Sea", "trip_id": "sea", "start": "2030-05-01",
+                                                           "end": "2030-05-02", "areas": ["Example Bay"]})
+        assert conflict.status_code == 409 and conflict.json()["error"] == "trip_in_trash"
+        assert nora.browser.post("/trips/sea/purge").status_code == 200
         nora.make("sea", requirements=[OTHERS])
         fields = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', old))
         again = nora.browser.post("/trips/sea/delete", data=fields)
@@ -283,7 +287,8 @@ def test_the_first_trip_can_be_deleted_and_started_again_also_after_a_restart(bo
                     assert nora.browser.post("/trips/sea/purge").status_code == 200
                     assert holding(tmp_path / "site", SAID) == set(), round_
             assert nora.trips().keys() == {"sea"} and OTHERS in json.dumps(nora.call("state", {"view": "plan"}))
-            press(nora.browser, "/trips/sea/delete")
+            assert press(nora.browser, "/trips/sea/delete").status_code == 200
+            assert nora.browser.post("/trips/sea/purge").status_code == 200
 
 
 @pytest.mark.parametrize("what", ["trip", "account"])
@@ -308,6 +313,7 @@ def test_a_deletion_that_could_not_be_completed_is_not_called_complete_and_is_tr
             assert told.status_code == 200
         else:
             told = press(nora.browser, "/account/delete", words="delete my account")
+            assert told.status_code == 200
         assert "tries again every hour until all is gone" in told.text
         if what == "trip":
             assert "The trip was deleted" not in told.text and nora.trips().keys() == set()
@@ -395,6 +401,7 @@ def test_a_deletion_whose_rest_cannot_be_looked_up_is_not_called_complete(boot, 
                 assert told.status_code == 200
             else:
                 told = press(nora.browser, "/account/delete", words="delete my account")
+                assert told.status_code == 200
         assert "tries again every hour until all is gone" in told.text
         state.erasure.expire()
         assert holding(tmp_path / "site", SAID) == set()
@@ -703,6 +710,10 @@ def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monk
             left = {trip["trip_id"] for trip in client.get("/api/v1/trips").json()["trips"]} if account == 200 else set()
         now, still = tables(directory), holding(directory, *words)
         if what == "trip":
+            if still:
+                assert {key: rows for key, rows in now.items() if key[1] != "usage_days"} == {
+                    key: rows for key, rows in untouched.items() if key[1] != "usage_days"}, step
+            assert not now["trips_index.sqlite", "erased_trips"], step
             # sea was already soft-deleted: after a purge power cut it never comes back in the active list
             assert account == 200 and left == {"hills"}, step
             assert rows_of(directory, omar.user_id, OTHERS) == of_omar, step

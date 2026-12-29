@@ -56,7 +56,7 @@ _WORDS = {
     "keep": ("这一趟也照用：{what}", "This holds on this trip too: {what}"),
     "leave": ("这一趟先不用：{what}", "Not on this trip: {what}"),
     "removed": ("去掉这条安排：{what}", "Remove this from the plan: {what}"),
-    "undo": ("撤回刚才在网站上采用的改动，回到第 {n} 版。", "Take back the change just accepted on the website: return to version {n}."),
+    "undo": ("在网站上切回第 {n} 版。", "Switched on the website back to version {n}."),
     "switch": ("在网站上切换到第 {n} 版。", "Switched on the website to version {n}."),
     "planned": ("在网站上点了“排行程”。", "Asked the website to plan this trip."),
     "planned.why": ("网站照要求和攻略排好了整趟行程", "The website planned the whole trip from the requests and the guides"),
@@ -411,12 +411,21 @@ class CloudTripWorkspace:
         if len(wants) > LINES:
             raise WorkspaceError(f"A new trip takes at most {LINES} requests", code="too_long", status_code=422)
         acceptable([clean_title, traveler_name, initial_note or "", *wants, *(areas or [])])
+        explicit_id = bool(trip_id)
         tid = trip_id.strip().lower() if trip_id else _safe_slug(clean_title, fallback="trip")
         if not TRIP_ID.fullmatch(tid):
             raise WorkspaceError("trip_id must match [a-z0-9._-]{1,48}", code="invalid_trip_id", status_code=400)
         _date_range(start, end)
-        if self.index.get(user_id, tid) is not None:
-            raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409)
+        if explicit_id:
+            existing = self.index.get(user_id, tid, include_deleted=True)
+            if existing is not None:
+                if existing.deleted_at is not None:
+                    raise WorkspaceError("Trip ID is in Recently deleted; restore or delete it forever first",
+                                         code="trip_in_trash", status_code=409)
+                raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409)
+        else:
+            while self.index.get(user_id, tid, include_deleted=True) is not None:
+                tid = _safe_slug(clean_title, fallback="trip")
         plan = _build_initial_plan(
             trip_id=tid,
             title=clean_title,
@@ -431,6 +440,10 @@ class CloudTripWorkspace:
         try:
             record = self.index.open(user_id, tid, clean_title)
         except NameTaken:
+            existing = self.index.get(user_id, tid, include_deleted=True)
+            if existing is not None and existing.deleted_at is not None:
+                raise WorkspaceError("Trip ID is in Recently deleted; restore or delete it forever first",
+                                     code="trip_in_trash", status_code=409) from None
             raise WorkspaceError("Trip ID already exists for this user", code="trip_exists", status_code=409) from None
         owner = record.ledger_key
         try:

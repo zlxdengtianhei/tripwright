@@ -8,7 +8,7 @@ from urllib.parse import unquote
 import pytest
 from plan_fakes import chart, planning  # noqa: F401
 from test_guides import until
-from test_erasure import press as press_page
+from test_erasure import holding, press as press_page
 from test_planner import Traveler, adopt, ended, left, one_change, press, ready, stops, trip, boot  # noqa: F401
 
 from tripwright.platform import pages
@@ -192,11 +192,19 @@ def test_example_has_real_vienna_coordinates_inline_map_and_three_views():
     assert places["hbf"]["coords"] == [48.1851, 16.3765]
     assert places["square"]["coords"] == [48.2085, 16.3731] and places["market"]["coords"] == [48.1987, 16.3637]
     for lang in ("zh", "en"):
-        body = pages.render_example(pages.Frame(lang=lang, can_sign_in=True, apps=True))
-        assert 'data-trip-views' in body and 'data-view-tab="day"' in body and 'data-view-tab="table"' in body and 'data-view-tab="route"' in body
-        assert 'data-view-panel="day"' in body and 'data-view-panel="table"' in body and 'data-view-panel="route"' in body
-        assert 'class="route-map' in body and 'data-pin="' in body and 'data-route-map' in body and 'trip-table' in body
-        assert "https://www.google.com/maps/search/" in body and "https://www.google.com/maps/search/?" in body
+        frame = pages.Frame(lang=lang, can_sign_in=True, apps=True)
+        day, table, route = (pages.render_example(frame, view=view) for view in ("day", "table", "route"))
+        for body, active in ((day, "day"), (table, "table"), (route, "route")):
+            assert 'data-trip-views' in body and f'data-view-tab="{active}"' in body
+            assert 'href="/example"' in body and 'href="/example/table"' in body and 'href="/example/route"' in body
+            tabs = body[body.index('class="view-tabs"'):body.index('</nav>', body.index('class="view-tabs"'))]
+            assert tabs.count('aria-current="page"') == 1
+            assert f'data-view-panel="{active}"' in body
+        assert 'class="compare trip-table"' not in day and 'data-view-panel="table"' not in day and 'data-view-panel="route"' not in day
+        assert 'class="compare trip-table"' in table and 'class="route-map' in table and 'data-map-panel' in table
+        assert 'data-route-map' in route and 'data-pin="' in route and route.count('class="route-map') == 1
+        assert 'data-map-panel' not in route
+        assert "https://www.google.com/maps/search/" in day and "https://www.google.com/maps/search/?" in table
 
 
 def test_a_signed_in_trip_with_coordinates_gets_the_same_map_and_views(boot, planning, chart):  # noqa: F811
@@ -213,10 +221,13 @@ def test_a_signed_in_trip_with_coordinates_gets_the_same_map_and_views(boot, pla
         plan["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
             {"id": "b1", "start": "10:00", "end": "11:00", "kind": "visit", "text": "Meet at the square", "place": "pl1"}]
         nora.save(nora.call("turn", {"text": "To Vienna"}), plan)
-        text = page(nora, "/trips/sea", "en")
-        assert 'data-trip-views' in text and 'class="route-map"' in text and 'data-pin="b1"' in text
-        assert 'data-view-panel="table"' in text and 'data-view-panel="route"' in text
-        assert unquote(text).find("48.2085") >= 0
+        day, table, route = page(nora, "/trips/sea", "en"), page(nora, "/trips/sea/table", "en"), page(nora, "/trips/sea/route", "en")
+        assert 'data-trip-views' in day and 'class="route-map"' in day and 'data-pin="b1"' in day
+        assert 'href="/trips/sea/table"' in day and 'href="/trips/sea/route"' in day
+        assert 'data-view-panel="day"' in day and 'data-view-panel="table"' not in day and 'data-view-panel="route"' not in day
+        assert 'data-view-panel="table"' in table and 'class="compare trip-table"' in table and 'data-stop="b1"' in table and 'data-map-panel' in table
+        assert 'data-view-panel="route"' in route and route.count('class="route-map') == 1 and 'data-map-panel' not in route
+        assert unquote(day).find("48.2085") >= 0 and unquote(table).find("48.2085") >= 0
 
 
 # --- block 9: soft delete, restore, purge and updating tags -----------------------------------------------------------
@@ -336,14 +347,20 @@ def test_map_clusters_same_place_labels_places_and_keeps_grid_and_direction():
 
 
 def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_scroll_to_stops():
-    body = pages.render_example(pages.Frame(lang="en", can_sign_in=True, apps=True))
+    frame = pages.Frame(lang="en", can_sign_in=True, apps=True)
+    body = pages.render_example(frame)
+    table = pages.render_example(frame, view="table")
+    route = pages.render_example(frame, view="route")
     assert 'class="split with-map"' in body
     assert body.index('class="trip-map-panel"') < body.index('class="split-main"')
     panel = body[body.index('class="trip-map-panel"'):body.index('class="split-main"')]
     assert 'data-route-map' in panel and 'data-map-panel' in panel and 'class="route-map"' in panel
     assert 'data-pin="a1 c3"' in panel
-    assert 'data-view-panel="day"' in body and 'data-view-panel="route"' in body and 'data-view-panel="table"' in body
+    assert 'data-view-panel="day"' in body and 'data-view-panel="route"' not in body and 'data-view-panel="table"' not in body
+    assert 'class="split with-map"' in table and 'data-map-panel' in table and 'data-stop="a1"' in table
+    assert 'class="split with-map"' not in route and 'data-map-panel' not in route and route.count('class="route-map') == 1
     assert 'scrollIntoView' in body and 'data-stop-key="a1"' in body and 'data-stop-key="c3"' in body
+    assert "[data-stop]" in body
     css = layout.stylesheet()
     assert '.split.with-map{grid-template-areas:"main map" "main aside"' in css
     assert '.split.with-map{grid-template-areas:"map" "main" "aside"}' in css
@@ -352,10 +369,11 @@ def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_s
 
 
 def test_phone_view_tabs_are_short_and_stay_on_one_line():
-    for lang, words in (("zh", ("按天", "一张表", "按路线")), ("en", ("By day", "Table", "Route"))):
+    for lang, words in (("zh", ("按天", "一张表", "按路线")), ("en", ("By day", "One table", "Route"))):
         body = pages.render_example(pages.Frame(lang=lang, can_sign_in=True, apps=True))
-        tabs = re.findall(r'<button[^>]*class="view-tab"[^>]*>([^<]+)</button>', body)
+        tabs = re.findall(r'<a[^>]*class="view-tab"[^>]*>([^<]+)</a>', body)
         assert tabs == list(words), (lang, tabs)
+        assert 'href="/example/table"' in body and 'href="/example/route"' in body
         assert "（默认）" not in body and "(default)" not in body
     css = layout.stylesheet()
     assert ".view-tabs{display:flex;flex-wrap:nowrap" in css
@@ -376,3 +394,213 @@ def test_empty_plan_copy_points_to_the_plan_panel_only_when_planning_is_on_and_h
     home_zh = pages.render_dashboard(zh_view, [])
     assert "<p>No trips yet</p>" not in home_en and home_en.count("No trips yet") == 1
     assert "<p>还没有行程</p>" not in home_zh and home_zh.count("还没有行程") == 1
+
+
+# --- 12-29 review round 1: regressions for all nine blocking items ------------------------------------------------------
+
+
+def test_1105_1_empty_plan_start_stop_sync_and_honest_note():
+    from tripwright.platform.pages.planning import PLANNING_SCRIPT
+    view = pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True)
+    plan = {"title": "Sea", "start": "2030-05-01", "end": "2030-05-02", "areas": ["Example Bay"], "places": [], "people": [],
+            "days": [{"date": "2030-05-01", "title": "2030-05-01", "area": "Example Bay",
+                      "plans": [{"tracks": [{"subject": [], "blocks": []}]}]}]}
+    allowance = {"total_left": 5, "total": 5, "unlimited": False}
+    idle = pages.render_trip(view, detail_with(plan), planning={"state": "idle"}, allowance=allowance)
+    working = pages.render_trip(view, detail_with(plan), planning={"state": "working", "step": "requests"}, allowance=allowance)
+    stopped = pages.render_trip(view, detail_with(plan), planning={"state": "stopped"}, allowance=allowance)
+    assert "The page reloads when the plan is ready; you can stop any time without changing the trip." in idle
+    assert "Finished days appear" not in idle and "排好一天显示一天" not in idle
+    assert re.search(r'<div class="plan-progress-box"[^>]*hidden', idle)
+    assert "Planning now" not in idle and "Planning now" in working
+    assert re.search(r'<div class="plan-progress-box"[^>]*hidden', stopped)
+    assert "Planning now" not in stopped and "Nothing planned yet." not in working
+    assert "progressBox.hidden=!nowOpen" in PLANNING_SCRIPT and "location.reload" in PLANNING_SCRIPT
+
+
+def test_1105_2_map_filter_blocks_activity_sentences_but_keeps_real_landmarks(boot):
+    for bad in ("Hiking", "Skiing", "Swim", "Swimming", "Ski down the slopes and enjoy the sunshine",
+                "Hiking, kayaking and skiing", "Walk along the old town to the river", "从码头出发沿海岸线漫步欣赏落日"):
+        assert clean_place_name(bad) == "", bad
+    assert clean_place_name("Visit St. Stephen’s Cathedral") == "St. Stephen’s Cathedral"
+    assert clean_place_name("St. Stephen’s Cathedral") == "St. Stephen’s Cathedral"
+    assert clean_place_name("Wien Hauptbahnhof") == "Wien Hauptbahnhof"
+    assert clean_place_name("Naschmarkt") == "Naschmarkt"
+    assert clean_place_name("在海港博物馆看展") == "海港博物馆"
+    plan = {"title": "Oslo", "areas": ["Oslo"], "places": []}
+    day = {"area": "Oslo"}
+    for bad in ("Ski down the slopes and enjoy the sunshine", "Hiking, kayaking and skiing",
+                "从码头出发沿海岸线漫步欣赏落日"):
+        assert trip_pages._in_maps(plan, day, {"kind": "visit", "text": bad}) == (), bad
+    landmark = trip_pages._in_maps(plan, day, {"kind": "visit", "text": "Visit St. Stephen’s Cathedral"})
+    assert landmark and "St. Stephen’s Cathedral" in unquote(landmark[0][1])
+    museum = trip_pages._in_maps(plan, day, {"kind": "visit", "text": "在海港博物馆看展"})
+    assert museum and "海港博物馆" in unquote(museum[0][1])
+    with boot() as client:
+        nora = Traveler(client, "mapcase")
+        saved = nora.make("shore", areas=["Oslo"])["plan"]
+        samples = ["Ski down the slopes and enjoy the sunshine", "Hiking, kayaking and skiing",
+                   "从码头出发沿海岸线漫步欣赏落日", "Visit St. Stephen’s Cathedral", "在海港博物馆看展"]
+        saved["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
+            dict(id="k" + str(i), kind="visit", start=f"{10 + i}:00", end=f"{10 + i}:40", text=t) for i, t in enumerate(samples)]
+        nora.save(nora.call("turn", {"text": "Explore"}), saved)
+        body = page(nora, "/trips/shore", "en")
+        urls = list(dict.fromkeys(unquote(q) for q in re.findall(r'google\.com/maps/search/[^"]*?query=([^"]+)', body)))
+        assert not any("sunshine" in q or "Hiking" in q or "出发" in q for q in urls), urls
+        assert any("St. Stephen’s Cathedral" in q for q in urls) and any("海港博物馆" in q for q in urls), urls
+
+
+def test_1105_3_exhausted_copy_uses_combined_five_and_home_shows_zero(boot, planning, chart, one_change):  # noqa: F811
+    with boot() as client:
+        nora = ready(Traveler(client, "nora"))
+        press(nora)
+        assert ended(nora)["state"] == "done"
+        for _ in range(4):
+            assert adopt(nora).status_code == 200
+        assert left(nora)["total_left"] == 0
+        en, zh = page(nora, "/", "en"), page(nora, "/", "zh")
+        assert "0 of 5 free uses left (creating and changing combined)" in en and 'name="plan"' not in en
+        assert "免费次数还剩 0 / 5 次（建立与修改合计）" in zh and 'name="plan"' not in zh
+        refused_en = nora.browser.post("/trips/sea/plan/start", headers={**HTML, "Origin": "http://127.0.0.1:18791"})
+        refused_zh = nora.browser.post("/trips/sea/plan/start", headers={**ZH, "Origin": "http://127.0.0.1:18791"})
+        assert refused_en.status_code == 409 and refused_zh.status_code == 409
+        assert "All 5 free uses (creating and changing combined) have been used" in refused_en.text
+        assert "5 次免费额度已用完（建立与修改合计）" in refused_zh.text
+        for text in (refused_en.text, refused_zh.text):
+            assert "免费帮你排的那一趟" not in text and "Your free plan has been used" not in text
+
+
+def test_1105_4_no_undo_button_or_wording_on_pages_and_home(boot, planning, chart, one_change):  # noqa: F811
+    with boot() as client:
+        nora = ready(Traveler(client, "nora"))
+        assert adopt(nora).status_code == 200
+        for lang in ("zh", "en"):
+            body = page(nora, "/trips/sea", lang)
+            assert 'id="versions"' in body and 'name="decision" value="undo"' not in body
+            assert "撤回" not in body and "Take this change back" not in body
+            home = page(nora, "/", lang)
+            assert "撤回" not in home and "take it back" not in home.lower()
+        zh_home = pages.render_home(pages.Frame(lang="zh", can_sign_in=True, apps=True), one_sentence=True)
+        assert "撤回" not in zh_home and "存了可撤回" not in zh_home
+        assert "版本" in zh_home
+
+
+def test_1105_5_soft_deleted_trip_id_conflict_keeps_and_restores_data(boot, tmp_path):
+    with boot() as client:
+        nora = Traveler(client, "return")
+        marker = "SeaGlassReference"
+        nora.make("sea", requirements=[marker])
+        press_page(nora.browser, "/trips/sea/delete")
+        made = nora.browser.post("/api/v1/trips", json={"title": "New Sea", "trip_id": "sea", "start": "2030-05-01",
+                                                       "end": "2030-05-02", "areas": ["Example Bay"]})
+        assert made.status_code == 409 and made.json()["error"] == "trip_in_trash"
+        client.app.state.erasure.expire()
+        assert holding(tmp_path / "site", marker)
+        assert nora.browser.post("/trips/sea/restore", follow_redirects=False).status_code in (302, 303)
+        assert marker in str(nora.browser.get("/api/v1/trips/sea").json())
+
+
+def test_1105_5_new_trip_slug_avoids_ids_in_recently_deleted(boot, monkeypatch):
+    from tripwright.platform import trip_workspace as workspace
+    codes = iter(["sea-fix", "sea-fix", "sea-next"])
+    monkeypatch.setattr(workspace, "_safe_slug", lambda text, fallback="trip": next(codes))
+    with boot() as client:
+        nora = Traveler(client, "slug")
+        form = {"title": "Sea", "areas": "Prague", "start": "2030-05-01", "end": "2030-05-02"}
+        first = nora.browser.post("/trips/new", data=form, headers=HTML, follow_redirects=False)
+        assert first.status_code == 303 and first.headers["location"] == "/trips/sea-fix"
+        press_page(nora.browser, "/trips/sea-fix/delete")
+        second = nora.browser.post("/trips/new", data=form, headers=HTML, follow_redirects=False)
+        assert second.status_code == 303 and second.headers["location"] == "/trips/sea-next"
+        assert set(nora.trips()) == {"sea-next"}
+
+
+def test_1105_6_privacy_and_account_delete_list_soft_deleted_trips(boot):
+    with boot() as client:
+        nora = Traveler(client, "privacy")
+        nora.make("harbor", title="QuietPierMarker", requirements=["QuietPierMarker"])
+        press_page(nora.browser, "/trips/harbor/delete")
+        zh = nora.browser.get("/account/delete", headers=ZH)
+        en = nora.browser.get("/account/delete", headers=HTML)
+        assert zh.status_code == 200 and "QuietPierMarker" in zh.text and "最近删除" in zh.text
+        assert en.status_code == 200 and "QuietPierMarker" in en.text and "Recently deleted" in en.text
+        zh_privacy = page(nora, "/privacy", "zh")
+        en_privacy = page(nora, "/privacy", "en")
+        assert "最近删除" in zh_privacy and "彻底删除" in zh_privacy and "都是当场删" not in zh_privacy
+        assert "Recently deleted" in en_privacy and "Delete forever" in en_privacy and "Both happen at once" not in en_privacy
+
+
+def test_1105_7_multipart_partial_guides_banner_and_validation_refill(boot, planning, chart, monkeypatch):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "form")
+        home = page(nora, "/", "en")
+        assert 'enctype="multipart/form-data"' in home
+        created = nora.browser.post("/trips/new", data={
+            "areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02", "requirements": "By the water",
+            "guide_text": "* The old mill / Example Bay / sight\nShut on Mondays",
+            "guide_link": "https://www.instagram.com/p/example/", "plan": "true",
+        }, files={"guide_file": ("evening.txt", b"* Pier one / Example Bay / sight\nOpen late", "text/plain")},
+            headers=HTML, follow_redirects=False)
+        assert created.status_code == 303
+        location = created.headers["location"]
+        assert "guide_errors=link_needs_sign_in" in location
+        tid = location.split("/")[2].split("?")[0]
+        landed = nora.browser.get(location, headers=HTML)
+        assert "These guides were not added" in landed.text and "signed in" in landed.text
+        files = until(lambda: (data := nora.browser.get(f"/api/v1/trips/{tid}/guides").json()) and len([f for f in data["files"] if f["state"] == "done"]) >= 2 and data)
+        names = {f["name"] for f in files["files"]}
+        assert "evening.txt" in names and len(names) >= 2
+        assert until(lambda: (s := nora.browser.get(f"/api/v1/trips/{tid}/plan").json())["state"] not in ("waiting", "working") and s)["state"] == "done"
+        all_failed = nora.browser.post("/trips/new", data={
+            "areas": "Example Bay", "start": "2030-05-01", "end": "2030-05-02",
+            "guide_link": "https://www.instagram.com/p/example/", "plan": "true",
+        }, headers=HTML, follow_redirects=False)
+        assert all_failed.status_code == 303
+        failed_location = all_failed.headers["location"]
+        assert "guide_errors=link_needs_sign_in" in failed_location and "plan_error" not in failed_location
+        failed_tid = failed_location.split("/")[2].split("?")[0]
+        assert nora.browser.get(f"/api/v1/trips/{failed_tid}/plan").json()["state"] == "idle"
+        assert left(nora)["total_left"] == 4
+        bad = nora.browser.post("/trips/new", data={
+            "title": "Ian & Renée", "areas": "Prague", "start": "2030-05-04", "end": "2030-05-03",
+            "guide_text": "quiet mornings", "guide_link": "https://example.test/guide",
+        }, headers=HTML)
+        assert bad.status_code == 400 and "Ian &amp; Renée" in bad.text
+        assert "quiet mornings" in bad.text and 'value="https://example.test/guide"' in bad.text
+    monkeypatch.setenv("TRIPWRIGHT_GUIDES", "0")
+    with boot() as client:
+        off = page(Traveler(client, "noguides"), "/", "en")
+        assert 'name="guide_text"' not in off and 'name="guide_link"' not in off and 'name="guide_file"' not in off
+
+
+def test_1105_8_independent_view_pages_single_route_map_table_rows_and_home_anchor(boot, planning, chart):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "views")
+        for path in ("/example", "/example/table", "/example/route"):
+            assert nora.browser.get(path, headers=HTML).status_code == 200
+        day = page(nora, "/example", "en")
+        table = page(nora, "/example/table", "en")
+        route = page(nora, "/example/route", "en")
+        assert 'data-view-panel="day"' in day and 'data-view-panel="table"' not in day and 'class="compare trip-table"' not in day
+        assert 'href="/example/table"' in day and 'href="/example/route"' in day
+        assert 'data-view-panel="table"' in table and 'class="compare trip-table"' in table and 'data-stop="' in table
+        assert 'data-map-panel' in table and 'data-pin="' in table
+        assert 'data-view-panel="route"' in route and route.count('class="route-map') == 1 and 'data-map-panel' not in route
+        assert "scrollIntoView" in table and "[data-stop]" in table
+        detail = nora.make("sea", areas=["Vienna"])
+        plan = detail["plan"]
+        plan["places"] = [{"id": "pl1", "name": "Stephansplatz", "name_local": "Stephansplatz", "area": "Vienna", "coords": [48.2085, 16.3731]}]
+        for d in plan["days"]:
+            d["title"] = "Day"
+            d["area"] = "Vienna"
+            d["plans"][0]["tracks"][0]["blocks"] = []
+        plan["days"][0]["plans"][0]["tracks"][0]["blocks"] = [
+            {"id": "b1", "start": "10:00", "end": "11:00", "kind": "visit", "text": "Meet at the square", "place": "pl1"}]
+        nora.save(nora.call("turn", {"text": "To Vienna"}), plan)
+        for path in ("/trips/sea", "/trips/sea/table", "/trips/sea/route"):
+            assert nora.browser.get(path, headers=HTML).status_code == 200
+        assert 'data-view-panel="table"' in page(nora, "/trips/sea/table", "en")
+        assert page(nora, "/trips/sea/route", "en").count('class="route-map') == 1
+        zh_home = pages.render_home(pages.Frame(lang="zh", can_sign_in=True, apps=True), one_sentence=True)
+        zh_example = pages.render_example(pages.Frame(lang="zh", can_sign_in=True, apps=True))
+        assert 'href="/example#2027-02-11"' in zh_home and 'id="2027-02-11"' in zh_example

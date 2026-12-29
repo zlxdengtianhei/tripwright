@@ -767,7 +767,7 @@ def build_cloud_routes(
                                       can_plan=can_plan, plans_left=plans_left, unlimited=unlimited, total=total,
                                       deleted_trips=deleted, planning_ids=planning_ids, updating_ids=updating_ids,
                                       just_restored=request.query_params.get("restored", ""),
-                                      just_purged=request.query_params.get("purged", ""), **kept)
+                                      just_purged=request.query_params.get("purged", ""), guides_on=guides is not None, **kept)
 
     async def account(request):
         """For the person at the website: an AI app's token does not open it. It offers what this account cannot be opened
@@ -815,10 +815,19 @@ def build_cloud_routes(
         name = signed_in_name(request)
         return (public_page if name is None else private_page)(render(frame(request, user_name=name), **values))
 
-    async def example(request):
+    async def _example(request: Request, view: str) -> HTMLResponse:
         if usage is not None and request.query_params.get("ref"):  # a post may link straight here
             usage.note_visit(request.query_params["ref"])
-        return about(request, pages.render_example)
+        return about(request, pages.render_example, view=view)
+
+    async def example(request: Request) -> HTMLResponse:
+        return await _example(request, "day")
+
+    async def example_table(request: Request) -> HTMLResponse:
+        return await _example(request, "table")
+
+    async def example_route(request: Request) -> HTMLResponse:
+        return await _example(request, "route")
 
     async def connect(request):
         if oauth_login is not None and signed_in_name(request) is None:  # the address is for people with an account
@@ -1247,6 +1256,8 @@ def build_cloud_routes(
         *build_oauth_server_routes(auth_service, oauth_login, limited=limited),
         Route("/", limited(root)),
         Route("/example", limited(example)),
+        Route("/example/table", limited(example_table)),
+        Route("/example/route", limited(example_route)),
         Route("/connect", limited(connect)),
         Route("/privacy", limited(privacy)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),
@@ -1474,25 +1485,30 @@ def build_cloud_routes(
             return wants
 
         async def _add_create_guides(user_id: str, trip_id: str, fields: dict[str, str],
-                                     files: list[tuple[str, str, bytes]]) -> None:
+                                     files: list[tuple[str, str, bytes]]) -> list[str]:
             if guides is None:
-                return
-            errors = []
-            try:
-                if (text := fields.get("guide_text", "").strip()):
+                return []
+            errors: list[str] = []
+            if (text := fields.get("guide_text", "").strip()):
+                try:
                     await run_in_threadpool(guides.add_text, user_id, trip_id, text)
-                if (link := fields.get("guide_link", "").strip()):
+                except WorkspaceError as exc:
+                    errors.append(exc.code)
+            if (link := fields.get("guide_link", "").strip()):
+                try:
                     await run_in_threadpool(guides.add_link, user_id, trip_id, link)
-                for name, filename, data in files:
-                    if name != "guide_file" or not data:
-                        continue
+                except WorkspaceError as exc:
+                    errors.append(exc.code)
+            for name, filename, data in files:
+                if name != "guide_file" or not data:
+                    continue
+                try:
                     file = await run_in_threadpool(guides.announce, user_id, trip_id, filename, len(data))
                     await run_in_threadpool(lambda f=file, d=data: guides.store.original(f).write_bytes(d))
                     await run_in_threadpool(guides.complete, file)
-            except WorkspaceError as exc:
-                errors.append(exc.code)
-            if errors and hasattr(guides, "_create_errors"):
-                pass
+                except WorkspaceError as exc:
+                    errors.append(exc.code)
+            return errors
 
         async def web_create_trip(request: Request, user) -> Response:
             fields, files = await _read_form(request)
@@ -1514,21 +1530,31 @@ def build_cloud_routes(
             except WorkspaceError as exc:
                 trips = await run_in_threadpool(trip_workspace.list_trips, user.user_id)
                 return private_page(dashboard(request, user, trips, error=exc.code, values=fields), exc.status_code)
-            await _add_create_guides(user.user_id, detail["trip_id"], fields, files)
+            guide_errors = await _add_create_guides(user.user_id, detail["trip_id"], fields, files)
+            provided_guides = (bool(fields.get("guide_text", "").strip())
+                               + bool(fields.get("guide_link", "").strip())
+                               + sum(1 for name, _filename, data in files if name == "guide_file" and data))
+            all_guides_failed = provided_guides > 0 and len(guide_errors) >= provided_guides
             planning, remember = None, None
-            if plans is not None and fields.get("plan") == "true":
+            if plans is not None and fields.get("plan") == "true" and not all_guides_failed:
                 planning, remember = await plans.start_new(request, user.user_id, detail["trip_id"])
             location = f"/trips/{detail['trip_id']}"
+            params: dict[str, str] = {}
+            if guide_errors:
+                params["guide_errors"] = ",".join(guide_errors)
             code = planning.get("error") if planning else None
             if code in PLAN_ERROR_CODES:
                 facts = planning.get("error_facts") or {}
-                params: dict[str, str] = {"plan_error": str(code)}
+                params["plan_error"] = str(code)
                 n = facts.get("n")
                 if isinstance(n, int):
                     params["plan_n"] = str(n)
                 elif code in ("browser_full", "network_full"):
                     params["plan_error"] = "other"
-                location += f"?{urlencode(params)}#plan"
+            if params:
+                location += f"?{urlencode(params)}"
+                if code in PLAN_ERROR_CODES:
+                    location += "#plan"
             response = RedirectResponse(location, status_code=303, headers=private_headers())
             if remember is not None:
                 remember(response)
@@ -1542,9 +1568,9 @@ def build_cloud_routes(
                             values: dict[str, str] | None = None, status: int = 200, plan_error: str = "") -> Response:
             detail = await run_in_threadpool(trip_workspace.get_trip_detail, user.user_id, tid)
             left = await run_in_threadpool(planner.allowance.left, user.user_id) if planner is not None else None
+            lang = negotiate(request)
             asked = None
             if changes is not None:
-                lang = negotiate(request)
                 versions = await run_in_threadpool(changes.list_versions, user.user_id, tid, lang=lang)
                 asked = pages.Asked(changes.vendor, draft=changes.waiting(user.user_id, tid),
                                     undo=await run_in_threadpool(changes.undoable, user.user_id, tid) is not None,
@@ -1572,9 +1598,12 @@ def build_cloud_routes(
                         code = "other"
                     plan_error = plans.say(request, code, facts)
             view = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
+            guide_codes = [code for code in request.query_params.get("guide_errors", "").split(",") if code]
+            guide_notices = [pages.guide_error(lang, code) or code for code in guide_codes]
+            view_mode = "table" if request.url.path.endswith("/table") else "route" if request.url.path.endswith("/route") else "day"
             return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked,
                                                   guides_count=guides_count, planning=planning, allowance=allowance,
-                                                  plan_error=plan_error), status)
+                                                  plan_error=plan_error, guide_notices=guide_notices, view=view_mode), status)
 
         async def web_plan_start(request: Request, user) -> Response:
             tid = request.path_params["trip_id"]
@@ -1749,6 +1778,7 @@ def build_cloud_routes(
             if fields is None or problem:
                 return private_page(pages.render_delete_account(
                     view, account=user.user_id, trips=[trip["title"] for trip in trip_workspace.list_trips(user.user_id)],
+                    deleted_trips=[trip["title"] for trip in trip_workspace.list_deleted_trips(user.user_id)],
                     ways=[identity.provider for identity in auth_service.list_identities(user.user_id)],
                     apps=[app.name for app in auth_service.connected_apps(user.user_id)], problem=problem,
                     counted=planner is not None), 409 if problem else 200)
@@ -1775,6 +1805,8 @@ def build_cloud_routes(
             Route("/api/v1/trips/{trip_id:str}/ai-edit", limited(api_ai_edit_trip, 30), methods=["POST"]),
             Route("/trips/new", limited(web_page(web_create_trip), 30), methods=["POST"]),
             Route("/trips/{trip_id:str}", limited(web_page(web_trip_detail)), methods=["GET"]),
+            Route("/trips/{trip_id:str}/table", limited(web_page(web_trip_detail)), methods=["GET"]),
+            Route("/trips/{trip_id:str}/route", limited(web_page(web_trip_detail)), methods=["GET"]),
             Route("/api/v1/trips/{trip_id:str}/changes", limited(api_change, 20), methods=["POST"]),
             Route("/api/v1/trips/{trip_id:str}/versions", limited(api_versions), methods=["GET"]),
             Route("/api/v1/trips/{trip_id:str}/switch", limited(api_switch_version, 30), methods=["POST"]),

@@ -24,7 +24,7 @@ def render_home(frame: Frame, *, one_sentence: bool = False, demos: list[tuple[s
         f'<div class="hero"><div><h1>{say("home.h1")}</h1><p class="lede">{say("home.lede.sentence" if one_sentence else "home.lede")}</p>'
         f'<div class="btnrow">{start}{see}</div></div>{example_excerpt(frame)}</div>'
         f'<section class="part"><h2>{say("home.how")}</h2><p>{say("home.change")}</p>'
-        f'<p><a class="btn" href="/example#day-2027-02-11">{say("home.change.link")}</a></p></section>{more}'
+        f'<p><a class="btn" href="/example#2027-02-11">{say("home.change.link")}</a></p></section>{more}'
     )
     return document(frame, say("home.title"), body)
 

@@ -181,9 +181,37 @@ def test_zero_free_changes_are_shown_in_the_sentence_box(boot, planning, chart, 
         nora.make("sea", requirements=["Something by the water"])
         for _ in range(5):
             assert adopt(nora).status_code == 200
-        for lang, words in (("en", ("Free uses are used up (creating and changing combined); editing the trip yourself has no limit.",)),
-                            ("zh", ("免费次数用完了（建立与修改合计），手动改行程不限次数。",))):
+        for lang, words in (("en", ("All 5 free uses (creating and changing combined) have been used; editing the trip yourself has no limit.",)),
+                            ("zh", ("5 次免费额度已用完（建立与修改合计），手动改行程不限次数。",))):
             assert all(word in page(nora, "/trips/sea", lang) for word in words)
+
+
+def test_five_combined_uses_exhausted_home_hides_plan_and_script_refuses(boot, planning, chart, one_change, monkeypatch):  # noqa: F811
+    with boot() as client:
+        nora = Traveler(client, "nora")
+        nora.make("sea", requirements=["Something by the water"])
+        for _ in range(5):
+            assert adopt(nora).status_code == 200
+        home_en, home_zh = page(nora, "/", "en"), page(nora, "/", "zh")
+        assert "0 of 5 free uses left (creating and changing combined)" in home_en
+        assert "免费次数还剩 0 / 5 次（建立与修改合计）" in home_zh
+        assert 'name="plan"' not in home_en and 'name="plan"' not in home_zh
+        refused = nora.browser.post("/trips/sea/plan/start", headers={**HTML, "Origin": ORIGIN})
+        assert refused.status_code == 409
+        assert "All 5 free uses (creating and changing combined) have been used" in refused.text
+        assert "Your free plan has been used" not in refused.text and "免费帮你排的那一趟" not in refused.text
+        trip_en = page(nora, "/trips/sea", "en")
+        assert re.search(r'<form[^>]*data-plan-start', trip_en) is None
+    monkeypatch.setenv("TRIPWRIGHT_AI_APP_ACCOUNTS", "dev_local:local:someone-else")
+    with boot() as client:
+        omar = Traveler(client, "omar")
+        omar.make("sea", requirements=["Something by the water"])
+        for _ in range(5):
+            assert adopt(omar).status_code == 200
+        refused = omar.browser.post("/trips/sea/plan/start", headers={**HTML, "Origin": ORIGIN})
+        assert refused.status_code == 409
+        assert "All 5 free uses (creating and changing combined) have been used" in refused.text
+        assert "Claude" not in refused.text and "ChatGPT" not in refused.text and "Claude" not in page(omar, "/trips/sea", "en")
 
 
 def test_guides_only_page_has_no_plan_button_and_no_plan_panel(boot, gemini, monkeypatch):  # noqa: F811
@@ -581,8 +609,9 @@ def test_home_and_example_use_plain_copy_and_put_requests_and_checks_next_to_sto
     assert "用攻略截图排一趟行程" in home and "填好城市和日期就能排" in home
     assert "和直接问 AI" not in home and "把你说过" not in home and "TripWright 替你" not in home
     assert "留一个下午休息" in home and "13:00" in home and "回住处，下午不排" in home
-    assert '<span class="nowrap">' in home and "/example#day-2027-02-11" in home and "看周四的安排" in home
+    assert '<span class="nowrap">' in home and "/example#2027-02-11" in home and "看周四的安排" in home
     ex = pages.render_example(zh)
+    assert 'id="2027-02-11"' in ex
     assert 'id="stop-c1"' in ex and "待核：旧邮局美术馆周五几点开门" in ex and 'href="#stop-c1"' in ex
     assert 'href="#stop-b2"' in ex and "留一个下午休息 → 第 5 站" in ex
     assert 'href="#stop-b1"' in ex and ('href="#stop-a3"' in ex or 'href="#stop-c2"' in ex)
@@ -614,6 +643,6 @@ def test_new_trip_without_title_is_named_from_places_and_plan_refusal_is_shown_o
         assert "plan_error=no_plans_left" in location and location.endswith("#plan")
         landed = nora.browser.get(location.split("#")[0], headers=HTML)
         assert landed.status_code == 200 and "Vienna, Wachau 3 days" in landed.text
-        assert "Your free plan has been used" in landed.text
+        assert "All 5 free uses (creating and changing combined) have been used. Your trips are all here" in landed.text
         weird = nora.browser.get(location.split("?")[0] + "?plan_error=not_a_real_code", headers=HTML)
-        assert weird.status_code == 200 and "Your free plan has been used" not in weird.text
+        assert weird.status_code == 200 and "All 5 free uses (creating and changing combined) have been used. Your trips are all here" not in weird.text
