@@ -20,7 +20,7 @@ from tripwright.platform.pages.text import day_label
 from tripwright.platform.planner import checks, days
 from tripwright.platform.planner.asking import Needs, Plan, Stop, Ticket
 from tripwright.platform.planner.checks import Problem
-from tripwright.platform.planner.places import SAME_CITY_KM, PlaceBook, Spot, Where, minutes_between, query_allowed
+from tripwright.platform.planner.places import SAME_CITY_KM, PlaceBook, Spot, Where, clean_place_name, minutes_between, query_allowed
 from tripwright.platform.planner.store import Run, RunStore
 from tripwright.platform.trip_changes import PLANNED, Refused, why_refused
 from tripwright.platform.trip_workspace import CloudTripWorkspace, WorkspaceError, all_or_nothing, word
@@ -119,7 +119,8 @@ class TripPlanner:
         whose name or city fails the filter does not leave, not even for its city to be found."""
         plan = self.service.versions.current(ledger).get("plan") or {}
         cities = [area for area in plan.get("areas") or [] if area != plan.get("title")]
-        names = [(find["name"], find["city"] or (cities[0] if len(cities) == 1 else "")) for find in finds if _is_place(find)]
+        names = [(clean_place_name(find["name"]), find["city"] or (cities[0] if len(cities) == 1 else "")) for find in finds
+                 if _is_place(find) and clean_place_name(find["name"])]
         self.places.want(name for name in names if query_allowed(*name))
 
     # --- what the steps need ----------------------------------------------------------------------------------------------------
@@ -147,11 +148,13 @@ class TripPlanner:
 
     def names(self, trip: Trip, needs: Needs, plan: Plan | None = None) -> list[tuple[str, str]]:
         """Every place the step has to know the position of, with its city."""
-        named = [("", city) for city in trip.cities] + [(ticket.place, trip.city(ticket.city)) for ticket in needs.tickets]
+        named = [("", city) for city in trip.cities] + [(clean_place_name(ticket.place), trip.city(ticket.city)) for ticket in needs.tickets if clean_place_name(ticket.place)]
         if plan is None:
-            return named + [(find["name"], trip.city(find["city"])) for find in trip.finds.values()
-                            if _is_place(find) and query_allowed(find["name"], trip.city(find["city"]))]
-        return named + [(stop.place, trip.city(stop.city)) for day in plan.days for stop in day.stops if stop.place]
+            return named + [(clean_place_name(find["name"]), trip.city(find["city"])) for find in trip.finds.values()
+                            if _is_place(find) and clean_place_name(find["name"])
+                            and query_allowed(clean_place_name(find["name"]), trip.city(find["city"]))]
+        return named + [(clean_place_name(stop.place), trip.city(stop.city)) for day in plan.days for stop in day.stops
+                        if clean_place_name(stop.place)]
 
     def material(self, trip: Trip, needs: Needs | None = None, *, minutes: bool = False) -> dict[str, Any]:
         """What the model sees of a trip. The privacy page describes this; change both together."""
@@ -263,13 +266,14 @@ class TripPlanner:
 
     def _spots(self, trip: Trip) -> Callable[[Stop], Spot]:
         def spot(stop: Stop) -> Spot:
-            if not stop.place:
+            place = clean_place_name(stop.place)
+            if not place:
                 return Spot("unknown")
-            found = self.places.look(stop.place, trip.city(stop.city))
+            found = self.places.look(place, trip.city(stop.city))
             for source in stop.sources if found.at is None else ():
                 find = trip.finds.get(source)
-                if find and any(name in bare(stop.place) for name in spellings(find)):
-                    if (known := self.places.look(find["name"], trip.city(find["city"]))).at:
+                if find and any(name in bare(place) for name in spellings(find)):
+                    if (known := self.places.look(clean_place_name(find["name"]), trip.city(find["city"]))).at:
                         return known
             return found
         return spot
@@ -283,7 +287,8 @@ class TripPlanner:
         return cites
 
     def _ticket_at(self, trip: Trip) -> Callable[[Ticket], Where | None]:
-        return lambda ticket: self.places.look(ticket.place, trip.city(ticket.city)).at if ticket.place else None
+        return lambda ticket: (self.places.look(clean_place_name(ticket.place), trip.city(ticket.city)).at
+                               if clean_place_name(ticket.place) else None)
 
     # --- time and deletion ----------------------------------------------------------------------------------------------------------
 

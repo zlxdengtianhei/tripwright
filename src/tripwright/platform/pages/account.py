@@ -17,7 +17,8 @@ def render_account(frame: Frame, *, ways: list[str], addresses: list[str] = (), 
     the apps it could still be opened from. ``enter_code`` offers the other side of that: joining an account made on the website."""
     say = frame.say
     used = "".join(f"<li>{way_name(frame, way)}</li>" for way in dict.fromkeys(ways) if way != "email")
-    used += "".join(f'<li>{say("account.ways.email", address=address)}</li>' for address in addresses)
+    used += "".join(f'<li>{say("account.ways.email", address=escape(address))}</li>'
+                    for address in addresses)
     who = f'<p>{say("account.who", name=frame.user_name)}</p>' if frame.user_name else ""
     body = (f'<h1>{say("account.title")}</h1>{who}'
             f'<section class="part"><h2>{say("account.ways")}</h2><ul class="says">{used}</ul></section>'
@@ -55,13 +56,10 @@ def _allowance_section(say: Say, allowance: dict[str, object] | None) -> str:
     if allowance.get("unlimited"):
         return (f'<section class="part" id="allowance"><h2>{say("account.allowance")}</h2>'
                 f'<p>{say("account.allowance.unlimited")}</p></section>')
-    plans_left = int(allowance.get("plans_left") or 0)
-    changes_left = int(allowance.get("changes_left") or 0)
-    plans_total = int(allowance.get("plans_total") or 1)
-    changes_total = int(allowance.get("changes_total") or 5)
+    left = int(allowance.get("total_left") if allowance.get("total_left") is not None else allowance.get("plans_left") or 0)
+    total = int(allowance.get("total") or allowance.get("plans_total") or 5)
     return (
         f'<section class="part" id="allowance"><h2>{say("account.allowance")}</h2>'
-        f'<ul class="says"><li>{say("account.allowance.plans", left=plans_left, total=plans_total)}</li>'
-        f'<li>{say("account.allowance.changes", left=changes_left, total=changes_total)}</li></ul>'
+        f'<p>{say("account.allowance.total", left=left, total=total)}</p>'
         f'<p class="muted small">{say("account.allowance.note")}</p></section>'
     )

@@ -88,7 +88,7 @@ def test_an_account_at_its_share_is_told_so_for_changes_guides_and_plans_and_oth
             assert nora.browser.post("/api/v1/trips/hills/plan").status_code == 202
             failed = until(lambda: (status := plan_status(nora))["state"] == "failed" and status)
             assert failed["error"] == "your_day_spent" and "your share for today" in failed["detail"]
-        assert nora.browser.get("/api/v1/account/allowance").json()["plans_left"] == 1
+        assert nora.browser.get("/api/v1/account/allowance").json()["plans_left"] == 5
 
         omar = Traveler(site, "omar")
         sea(omar)

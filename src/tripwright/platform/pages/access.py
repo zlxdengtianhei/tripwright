@@ -43,7 +43,7 @@ def render_login(
             f'{form}<div class="fields"><label>{say("login.test.id")}<input name="account_id" pattern="[a-z0-9][a-z0-9._\\-]*" required></label>'
             f'<div><button class="btn">{say("login.test.go")}</button></div></div></form>'
         )
-    return door(frame, say("login.title"), inner, current="/auth/login")
+    return door(frame, say("login.title"), inner, kind="login-compact", current="/auth/login")
 
 
 def _link_form(code: str, buttons: str) -> str:

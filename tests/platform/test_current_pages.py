@@ -90,10 +90,10 @@ def test_trip_page_shows_allowance_panel_sources_and_guides_entry_in_both_langua
         nora.make("sea", requirements=["Something by the water"])
         assert '<input type="checkbox" name="plan" value="true">' in page(nora, "/", "en")
         for lang, words in (
-            ("en", ("Plan this trip on the site", "Not planned yet · Free plans left: 1", "Free changes left: 5.",
-                    "Guides (0)", "Plan the trip")),
-            ("zh", ("网站排行程", "还没排过这趟 · 免费排行程还剩 1 次", "免费修改还剩 5 次。",
-                    "攻略（0 页）", "排一趟行程")),
+            ("en", ("Plan this trip on the site", "Not planned yet · 5 of 5 free uses left (creating and changing combined)",
+                    "5 of 5 free uses left (creating and changing combined).", "Guides (0)", "Plan the trip")),
+            ("zh", ("网站排行程", "还没排过这趟 · 免费次数还剩 5 / 5 次（建立与修改合计）",
+                    "免费次数还剩 5 / 5 次（建立与修改合计）。", "攻略（0 页）", "排一趟行程")),
         ):
             text = page(nora, "/trips/sea", lang)
             assert all(word in text for word in words), (lang, [word for word in words if word not in text])
@@ -113,13 +113,9 @@ def test_trip_page_shows_allowance_panel_sources_and_guides_entry_in_both_langua
         assert "已由网站排好" in zh
         assert "Source: " in en and "guide.zip" in en and "出处：" in zh and "guide.zip" in zh
         assert 'href="/trips/sea/guides">See the guide</a>' in en and 'href="/trips/sea/guides">看这张攻略</a>' in zh
-        assert "Free changes left: 5." in en and "免费修改还剩 5 次" in zh
-        assert 'Editing the trip yourself has no limit' in en and "手动改行程不限次数" in zh and 'href="/connect"' in en
-        assert 'name="plan"' not in page(nora, "/", "en")
-        assert re.search(r'<form[^>]*data-plan-start', en) is None
-        refused_start = nora.browser.post("/trips/sea/plan/start", headers={**HTML, "Origin": ORIGIN}, follow_redirects=False)
-        assert refused_start.status_code == 409 and "Your free plan has been used" in refused_start.text
-        assert "已由网站排好 · 手动改行程不限次数" in zh and 'href="/connect"' in zh
+        assert "4 of 5 free uses left (creating and changing combined)" in en and "免费次数还剩 4 / 5 次（建立与修改合计）" in zh
+        assert '<input type="checkbox" name="plan" value="true">' in page(nora, "/", "en")
+        assert "已由网站排好 · 免费次数还剩 4 / 5 次（建立与修改合计）" in zh
 
 
 def test_unlimited_account_and_used_up_without_apps_are_said_plainly(boot, planning, chart, monkeypatch):  # noqa: F811
@@ -128,8 +124,9 @@ def test_unlimited_account_and_used_up_without_apps_are_said_plainly(boot, plann
         nora = Traveler(client, "nora")
         nora.make("sea")
         assert '<input type="checkbox" name="plan" value="true">' in page(nora, "/", "en")
-        for lang, words in (("en", ("Not planned yet · No limit", "Your account has no limit on changes.")),
-                            ("zh", ("还没排过这趟 · 不限次数", "你的账号不限修改次数。"))):
+        for lang, words in (("en", ("Not planned yet · No limit on this account (owner and test accounts)",
+                                     "No limit on this account (owner and test accounts).")),
+                            ("zh", ("还没排过这趟 · 本账号不限次数（本人与测试账号）", "本账号不限次数（本人与测试账号）。"))):
             text = page(nora, "/trips/sea", lang)
             assert all(word in text for word in words)
     monkeypatch.delenv("TRIPWRIGHT_UNLIMITED_ACCOUNTS", raising=False)
@@ -138,8 +135,8 @@ def test_unlimited_account_and_used_up_without_apps_are_said_plainly(boot, plann
         omar = Traveler(client, "omar")
         omar.make("sea", requirements=["Something by the water"], plan=True)
         assert wait_plan(omar)["state"] == "done"
-        for lang, words in (("en", ("Planned on the site", "Editing the trip yourself has no limit")),
-                            ("zh", ("已由网站排好", "手动改行程不限次数"))):
+        for lang, words in (("en", ("Planned on the site", "free uses left (creating and changing combined)")),
+                            ("zh", ("已由网站排好", "免费次数还剩"))):
             text = page(omar, "/trips/sea", lang)
             assert all(word in text for word in words)
             assert 'href="/connect"' not in text and "Claude or ChatGPT" not in text and "Claude 或 ChatGPT" not in text
@@ -164,7 +161,7 @@ def test_no_script_plan_routes_start_and_stop_and_reject_another_account(boot, p
         assert stopped.status_code == 303 and stopped.headers["location"] == "/trips/sea#plan"
         planning.holding = False
         assert "Stopped. The trip is unchanged." in page(nora, "/trips/sea", "en")
-        assert "Free changes left: 5." in page(nora, "/trips/sea", "en")
+        assert "5 of 5 free uses left (creating and changing combined)." in page(nora, "/trips/sea", "en")
 
 
 def test_planner_only_keeps_planning_and_hides_guides(boot, planning, chart, monkeypatch):  # noqa: F811
@@ -173,7 +170,7 @@ def test_planner_only_keeps_planning_and_hides_guides(boot, planning, chart, mon
         nora = Traveler(client, "nora")
         nora.make("sea")
         text = page(nora, "/trips/sea", "en")
-        assert 'id="plan"' in text and "Free plans left: 1" in text
+        assert 'id="plan"' in text and "5 of 5 free uses left" in text
         assert "/trips/sea/guides" not in text
         assert nora.browser.get("/trips/sea/guides").status_code == 404
 
@@ -184,8 +181,8 @@ def test_zero_free_changes_are_shown_in_the_sentence_box(boot, planning, chart, 
         nora.make("sea", requirements=["Something by the water"])
         for _ in range(5):
             assert adopt(nora).status_code == 200
-        for lang, words in (("en", ("Free changes are used up; editing the trip yourself has no limit.",)),
-                            ("zh", ("免费修改用完了，手动改行程不限次数。",))):
+        for lang, words in (("en", ("Free uses are used up (creating and changing combined); editing the trip yourself has no limit.",)),
+                            ("zh", ("免费次数用完了（建立与修改合计），手动改行程不限次数。",))):
             assert all(word in page(nora, "/trips/sea", lang) for word in words)
 
 
@@ -597,15 +594,15 @@ def test_account_page_shows_free_allowance_and_ai_apps_entry(boot, planning):  #
     with boot() as client:
         nora = Traveler(client, "nora")
         en = page(nora, "/account", "en")
-        assert "Free use" in en and "Plan a new trip: 1 left (out of 1)" in en
-        assert "Change a trip in one sentence: 5 left (out of 5)" in en
+        assert "Free use" in en and "5 of 5 free uses left (creating and changing combined)" in en
         assert "Delete account" in en and "Delete my account" not in en
         assert 'href="/connect"' in en and ">AI apps<" in en
         zh = page(nora, "/account", "zh")
-        assert "免费次数" in zh and "排一趟新行程：还剩 1 次（共 1 次）" in zh and "删除账号" in zh
+        assert "免费次数" in zh and "免费次数还剩 5 / 5 次（建立与修改合计）" in zh and "删除账号" in zh
 
 
-def test_new_trip_without_title_is_named_from_places_and_plan_refusal_is_shown_on_landing(boot, planning, chart):  # noqa: F811
+def test_new_trip_without_title_is_named_from_places_and_plan_refusal_is_shown_on_landing(boot, planning, chart, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_FREE_TOTAL", "1")
     with boot() as client:
         nora = Traveler(client, "nora")
         nora.make("sea", plan=True)

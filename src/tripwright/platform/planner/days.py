@@ -19,7 +19,7 @@ from tripwright.platform import day_slots
 from tripwright.platform.guides.reading import bare
 from tripwright.platform.planner.asking import Plan, Stop, Ticket
 from tripwright.platform.planner.checks import Line, clock, is_timed, name_of, shown
-from tripwright.platform.planner.places import SAME_CITY_KM, Where
+from tripwright.platform.planner.places import SAME_CITY_KM, Where, clean_place_name
 from tripwright.query import kilometres
 
 SITE_MADE = re.compile(r"w[0-9a-f]{8}")
@@ -78,11 +78,14 @@ def composed(plan: dict[str, Any], answer: Plan, *, tickets: list[Ticket], items
     left_out, not_on_map, days = [], [], []
 
     def place_of(stop: Stop, area: str) -> str:
-        key = bare(stop.place), area
+        name = clean_place_name(stop.place)
+        if not name:
+            return ""
+        key = bare(name), area
         if key not in known:
             known[key] = "w" + hashlib.sha256("|".join(key).encode()).hexdigest()[:8]
             at = where(stop)
-            places[known[key]] = {"id": known[key], "name": stop.place, "name_local": stop.place, "area": area,
+            places[known[key]] = {"id": known[key], "name": name, "name_local": name, "area": area,
                                   **({"coords": list(at)} if at else {})}
         if known[key] in places and id(stop) in kinds:
             places[known[key]]["kind"] = kinds[id(stop)]
@@ -107,11 +110,14 @@ def composed(plan: dict[str, Any], answer: Plan, *, tickets: list[Ticket], items
             ticket = _ticket(day["date"], stop, tickets)
             block = {"id": f"w{secrets.token_hex(4)}", "start": shown(start), "end": shown(end), "kind": _kind(stop, ticket),
                      "text": stop.text or None, "note": stop.why or None, "certainty": "fixed" if ticket else "estimated"}
-            if stop.place:
-                block["destination" if stop.kind == "travel" else "place"] = place_of(stop, area)
-                block["text"] = block["text"] or stop.place
+            cleaned_place = clean_place_name(stop.place)
+            if cleaned_place:
+                place_id = place_of(stop, area)
+                if place_id:
+                    block["destination" if stop.kind == "travel" else "place"] = place_id
+                block["text"] = block["text"] or cleaned_place
                 if stop.kind in ("visit", "meal") and where(stop) is None:
-                    not_on_map.append(stop.place)
+                    not_on_map.append(cleaned_place)
             if cited := [finds[one] for one in dict.fromkeys(stop.sources) if one in finds and cites(stop, one)]:
                 block |= {"evidence_ids": [find["id"] for find in cited], "source": "；".join(dict.fromkeys(find["source"] for find in cited))}
             for label in dict.fromkeys(stop.requests):

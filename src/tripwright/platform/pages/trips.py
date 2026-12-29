@@ -13,6 +13,7 @@ from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.planning import render_planning
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
+from tripwright.platform.planner.places import clean_area, clean_place_name
 from tripwright.render.links import google_search
 
 
@@ -29,29 +30,53 @@ class Stop:
     hard: bool = False  # a time the plan is built around; it is changed by talking, not removed here
     maps: tuple[tuple[str, str], ...] = ()  # (name, address) of its places; without a name: the stop's own words, to search for
     source: str = ""  # which guide page the stop cites, as the planner wrote it
+    coords: tuple[float, float] | None = None  # latitude, longitude when the place is known
 
     @property
     def pin(self) -> str:
         return f'<span class="pin{"" if self.fixed else " visit"}">{self.number}</span>'
 
+    @property
+    def key(self) -> str:
+        return self.id or f"n{self.number}"
+
 
 def _in_maps(plan: dict[str, Any], day: dict[str, Any], line: dict[str, Any]) -> tuple[tuple[str, str], ...]:
-    """Where a stop is on the map: its saved places, or for a visit or meal somebody typed, a search for its first words."""
+    """Where a stop is on the map: coordinates when known, otherwise a cleaned short place name; never a long sentence."""
     places = {place.get("id"): place for place in plan.get("places") or []}
-    known = [places[one] for one in dict.fromkeys([line.get("place"), *(line.get("options") or [])]) if one in places]
-    if known:
-        return tuple((str(place.get("name") or place.get("name_local") or ""), google_search(
-            ",".join(map(str, place["coords"])) if place.get("coords") else str(place.get("name_local") or place.get("name")))) for place in known[:3])
-    words = re.split(r"[,，;；:：。(（\n]", str(line.get("text") or ""))[0].strip()[:120]
-    if line.get("kind") not in ("visit", "meal") or not words or outgoing(str(line.get("text"))) == HIDDEN:
+    known = [places[one] for one in dict.fromkeys([line.get("place"), line.get("destination"), *(line.get("options") or [])]) if one in places]
+    out = []
+    for place in known[:3]:
+        name = str(place.get("name") or place.get("name_local") or "")
+        coords = place.get("coords")
+        if isinstance(coords, (list, tuple)) and len(coords) == 2:
+            out.append((name, google_search(f"{coords[0]},{coords[1]}")))
+            continue
+        short = clean_place_name(place.get("name_local") or place.get("name") or "")
+        if short:
+            out.append((name, google_search(short)))
+    if out:
+        return tuple(out)
+    if line.get("kind") not in ("visit", "meal") or outgoing(str(line.get("text"))) == HIDDEN:
         return ()  # a rest, a ride, or words that must not go to a map service
+    words = str(line.get("text") or "")
+    short = clean_place_name(line.get("place") or "") or clean_place_name(re.split(r"[,，;；:：。(（\n]", words)[0])
+    if not short:
+        return ()  # an activity-only sentence with no clean place name gets no garbage search link
     title = plan.get("title")
-    near = next((str(area) for area in [day.get("area"), *(plan.get("areas") or [])] if area and area != title), "")
-    return (("", google_search(f"{words} {near}".strip())),)
+    near = ""
+    for area in [day.get("area"), *(plan.get("areas") or [])]:
+        if area and area != title:
+            near = clean_area(area)
+            if near:
+                break
+    query = short if not near or near.casefold() in short.casefold() else f"{short} {near}"
+    return (("", google_search(query)),)
 
 
 def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
-    places = {place.get("id"): place.get("name") or place.get("name_local") for place in plan.get("places") or []}
+    place_by_id = {place.get("id"): place for place in plan.get("places") or []}
+    places = {pid: place.get("name") or place.get("name_local") for pid, place in place_by_id.items()}
     names = {person.get("id"): person.get("name") for person in plan.get("people") or []}
     days, number = [], 0
     for day in plan.get("days") or []:
@@ -68,10 +93,12 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
             number += 1
             options = [places[p] for p in line.get("options") or [] if places.get(p)]
             named = [places.get(line.get("place")), line.get("text"), None if line.get("text") else " / ".join(options)]
+            place = place_by_id.get(line.get("place") or line.get("destination") or "")
+            coords = tuple(place["coords"]) if place and isinstance(place.get("coords"), (list, tuple)) and len(place["coords"]) == 2 else None
             stops.append(Stop(number, str(line.get("id") or ""), str(start or ""), fixed,
                               " · ".join(dict.fromkeys(str(part) for part in named if part)),
                               " · ".join(filter(None, [", ".join(who), line.get("note")])), hard=line in (day.get("anchors") or []),
-                              maps=_in_maps(plan, day, line), source=str(line.get("source") or "")))
+                              maps=_in_maps(plan, day, line), source=str(line.get("source") or ""), coords=coords))
         days.append((day, stops))
     return days
 
@@ -146,10 +173,15 @@ def _still_holds(say: Say, trip_id: str, item_id: str) -> str:
 def example_excerpt(frame: Frame) -> str:
     """The product itself on the visitor home: one day of the example trip, with its request next to the stop it changed."""
     say, detail = frame.say, example_trip(frame.lang)
-    day, stops = _numbered(detail["plan"])[SHOWN_DAY]
+    days = _numbered(detail["plan"])
+    day, stops = days[SHOWN_DAY]
+    all_stops = [stop for _, day_stops in days for stop in day_stops]
+    mini = _map_svg(say, all_stops, small=True)
     extra = {"b2": [f'<small class="want-mark">{say("home.sample.want")}</small>']}
+    preview = (f'<a class="example-map-link" href="/example" aria-label="{escape(say("trips.example.title"))}">{mini}</a>' if mini else "")
     return (
-        f'<section class="excerpt" aria-label="{say("home.day")}"><h2 class="excerpt-title">{escape(day["title"])}</h2>'
+        f'<section class="excerpt" aria-label="{say("home.day")}">{preview}'
+        f'<h2 class="excerpt-title">{escape(day["title"])}</h2>'
         f'<p class="muted small">{say("home.sample")} · {escape(detail["title"])} · '
         f'<span class="nowrap">{escape(day_label(day["date"], frame.lang))}</span></p>'
         f'{stop_list(say, stops, extra_by_stop=extra)}</section>'
@@ -197,33 +229,202 @@ def _pending_checks(detail: dict[str, Any], stops: list[Stop]) -> tuple[dict[str
     return checks_by_stop, "".join(rows)
 
 
-def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str = "", sub_note: str = "", left_before: str = "",
-               aside_before: str = "", aside_after: str = "", guides_href: str = "") -> str:
-    say, plan = frame.say, detail.get("plan") or {}
-    days = _numbered(plan)
-    stops = [stop for _, day_stops in days for stop in day_stops]
-    span = date_span(str(plan.get("start") or ""), str(plan.get("end") or ""), frame.lang)
-    version = int(detail.get("version") or 0)
-    meta = " · ".join(filter(None, [span, _count(say, len(days)), say("trip.version", n=version)])) if days else say("trip.unsaved")
-    if days and plan.get("timezone") == "UTC":
-        meta += f'<br>{say("trip.zone.unknown")}'
-    empty = f'<p class="muted">{say("trip.empty_day")}</p>'
-    checks_by_stop, check_rows = _pending_checks(detail, stops)
+TRIP_VIEW_SCRIPT = """(function(){
+document.querySelectorAll("[data-trip-views]").forEach(function(tabs){
+var root=tabs.parentNode;
+var buttons=tabs.querySelectorAll("[data-view-tab]");
+var panels=root.querySelectorAll("[data-view-panel]");
+Array.prototype.forEach.call(buttons,function(button){button.addEventListener("click",function(){
+Array.prototype.forEach.call(buttons,function(other){var on=other===button;other.setAttribute("aria-selected",on?"true":"false");});
+Array.prototype.forEach.call(panels,function(panel){panel.hidden=panel.dataset.viewPanel!==button.dataset.viewTab;});
+});});
+});
+document.querySelectorAll("[data-route-map]").forEach(function(root){
+var stops=root.querySelectorAll("[data-route-stop]");
+var pins=root.querySelectorAll("[data-pin]");
+var label=root.querySelector("[data-route-selected]");
+function pick(key){
+Array.prototype.forEach.call(stops,function(stop){stop.classList.toggle("active",stop.dataset.routeStop===key);});
+Array.prototype.forEach.call(pins,function(pin){pin.classList.toggle("active",pin.dataset.pin===key);});
+if(label){var tpl=root.dataset.selectedTemplate||"";var number=key;if(stops.length){var found=root.querySelector('[data-route-stop="'+String(key).replace(/"/g,'')+'"]');if(found&&found.dataset.number)number=found.dataset.number;}label.textContent=tpl.replace("{n}",String(number));}
+}
+root.addEventListener("click",function(e){
+var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
+if(pin){pick(pin.dataset.pin);return;}
+var stop=e.target&&e.target.closest?e.target.closest("[data-route-stop]"):null;
+if(stop){pick(stop.dataset.routeStop);}
+});
+root.addEventListener("keydown",function(e){
+if(e.key!=="Enter"&&e.key!==" ")return;
+var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
+if(pin){e.preventDefault();pick(pin.dataset.pin);}
+});
+});
+})();"""
+
+DASHBOARD_SCRIPT = """(function(){
+var form=document.querySelector("[data-create-trip-form]");
+if(!form)return;
+var start=form.querySelector('[name=start]'),end=form.querySelector('[name=end]');
+function iso(d){var pad=function(n){return String(n).padStart(2,"0");};return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());}
+function addDays(value,n){var d=new Date((value||iso(new Date()))+"T00:00:00");if(isNaN(d.getTime()))d=new Date();d.setDate(d.getDate()+Math.max(1,n)-1);return iso(d);}
+function onActivate(node,fn){node.addEventListener("click",fn);node.addEventListener("keydown",function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();fn();}});}
+Array.prototype.forEach.call(form.querySelectorAll("[data-quick-days]"),function(button){
+onActivate(button,function(){
+var base=(start&&start.value)||iso(new Date());
+if(start)start.value=base;
+if(end)end.value=addDays(base,parseInt(button.dataset.quickDays,10));
+});
+});
+Array.prototype.forEach.call(form.querySelectorAll("[data-chip-group]"),function(group){
+var field=form.querySelector('[name="'+group.dataset.chipGroup+'"]');
+Array.prototype.forEach.call(group.querySelectorAll("[data-chip-value]"),function(button){
+onActivate(button,function(){
+if(field)field.value=button.dataset.chipValue;
+Array.prototype.forEach.call(group.querySelectorAll("[data-chip-value]"),function(other){
+var on=other===button;other.classList.toggle("active",on);other.setAttribute("aria-pressed",on?"true":"false");
+});
+});
+});
+});
+})();"""
+
+
+def _map_svg(say: Say, stops: list[Stop], *, small: bool = False) -> str:
+    """A dependency-free inline SVG route map: pins are numbered like the stops, with no external tile or script."""
+    points = [stop for stop in stops if stop.coords]
+    if not points:
+        return ""
+    lats = [stop.coords[0] for stop in points if stop.coords]
+    lons = [stop.coords[1] for stop in points if stop.coords]
+    min_lat, max_lat, min_lon, max_lon = min(lats), max(lats), min(lons), max(lons)
+    span_lat = max(max_lat - min_lat, 0.001)
+    span_lon = max(max_lon - min_lon, 0.001)
+    width, height = (220, 110) if small else (320, 190)
+    margin = 16 if small else 24
+    def xy(stop: Stop) -> tuple[float, float]:
+        lat, lon = stop.coords or (0.0, 0.0)
+        x = margin + (lon - min_lon) / span_lon * (width - 2 * margin)
+        y = margin + (max_lat - lat) / span_lat * (height - 2 * margin)
+        return round(x, 1), round(y, 1)
+    coords = [xy(stop) for stop in points]
+    line = " ".join(f"{x},{y}" for x, y in coords)
+    radius = 6 if small else 9
+    pins = []
+    for stop, (x, y) in zip(points, coords, strict=True):
+        label = escape(stop.what[:70])
+        pins.append(
+            f'<g class="route-pin" data-pin="{escape(stop.key)}" tabindex="0" role="button" aria-label="{stop.number}. {label}">'
+            f'<title>{stop.number}. {label}</title><circle class="pin-dot" cx="{x}" cy="{y}" r="{radius}"></circle>'
+            f'<text x="{x}" y="{y + (3 if small else 4)}" text-anchor="middle">{stop.number}</text></g>'
+        )
+    return (
+        f'<svg class="route-map{" mini" if small else ""}" viewBox="0 0 {width} {height}" role="img" '
+        f'aria-label="{escape(say("trip.route.title"))}"><rect class="map-bg" x="0" y="0" width="{width}" height="{height}"></rect>'
+        f'<polyline class="map-line" points="{line}"></polyline>{"".join(pins)}</svg>'
+    )
+
+
+def _route_panel(say: Say, stops: list[Stop]) -> str:
+    svg = _map_svg(say, stops)
+    mapped = sum(1 for stop in stops if stop.coords)
+    note = f'<p class="muted small">{say("trip.route.no_coords")}</p>' if mapped < len(stops) else ""
+    rows = []
+    for stop in stops:
+        map_links = _map_links(say, stop)
+        rows.append(
+            f'<li class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}">'
+            f'{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
+            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{map_links}</span></li>'
+        )
+    template = escape(say("trip.route.selected", n="{n}"), quote=True)
+    return (
+        f'<div class="route-inner" data-route-map data-selected-template="{template}">'
+        f'{svg}{note}<p class="muted small route-selected" data-route-selected aria-live="polite"></p>'
+        f'<ol class="route-stops">{"".join(rows)}</ol></div>'
+    )
+
+
+def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dict[str, Any], list[Stop]]], stops: list[Stop], *,
+                guides_href: str = "", checks_by_stop: dict[str, list[str]] | None = None) -> str:
+    say = frame.say
+    checks_by_stop = checks_by_stop or {}
     blocks = "".join(
         f'<article class="day-block" id="{escape(str(day.get("date") or ""))}">{_day_heading(day, frame.lang)}'
-        f'{stop_list(say, day_stops, guides_href=guides_href, checks_by_stop=checks_by_stop) if day_stops else empty}</article>'
-        for day, day_stops in days
+        f'{stop_list(say, day_stops, guides_href=guides_href, checks_by_stop=checks_by_stop) if day_stops else ""}</article>'
+        for day, day_stops in shown_days
     )
-    day_nav = ""
-    if days:
-        links = "".join(f'<a href="#{escape(str(day.get("date") or ""))}">{escape(day_label(day.get("date"), frame.lang))}</a>'
-                        for day, _ in days)
-        day_nav = f'<nav class="day-nav" aria-label="{say("trip.plan")}">{links}</nav>'
+    links = "".join(f'<a href="#{escape(str(day.get("date") or ""))}">{escape(day_label(day.get("date"), frame.lang))}</a>'
+                    for day, _ in shown_days)
+    day_nav = f'<nav class="day-nav" aria-label="{say("trip.plan")}">{links}</nav>' if shown_days else ""
+    table_rows = []
+    for day, day_stops in shown_days:
+        day_text = day_label(day.get("date"), frame.lang)
+        for stop in day_stops:
+            map_links = _map_links(say, stop)
+            table_rows.append(
+                f'<tr><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
+                f'<td data-label="{escape(say("trip.table.time"))}"><span class="t">{escape(stop.start)}</span></td>'
+                f'<td data-label="{escape(say("trip.table.what"))}">{escape(stop.what)}'
+                f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}</td>'
+                f'<td data-label="{escape(say("trip.table.place"))}">{map_links}</td></tr>'
+            )
+    table = (
+        f'<div class="table-scroll"><table class="compare trip-table"><thead><tr>'
+        f'<th>{say("trip.table.date")}</th><th>{say("trip.table.time")}</th><th>{say("trip.table.what")}</th><th>{say("trip.table.place")}</th>'
+        f'</tr></thead><tbody>{"".join(table_rows)}</tbody></table></div>'
+    )
+    tabs = (
+        f'<div class="view-tabs" role="tablist" aria-label="{escape(say("trip.view.label"))}" data-trip-views>'
+        f'<button type="button" class="view-tab" role="tab" aria-selected="true" data-view-tab="day">{escape(say("trip.view.day"))}</button>'
+        f'<button type="button" class="view-tab" role="tab" aria-selected="false" data-view-tab="table">{escape(say("trip.view.table"))}</button>'
+        f'<button type="button" class="view-tab" role="tab" aria-selected="false" data-view-tab="route">{escape(say("trip.view.route"))}</button></div>'
+    )
+    panels = (
+        f'<div class="trip-view" data-view-panel="day">{day_nav}{blocks}</div>'
+        f'<div class="trip-view" data-view-panel="table" hidden>{table}</div>'
+        f'<div class="trip-view" data-view-panel="route" hidden>{_route_panel(say, stops)}</div>'
+    )
+    return f'<div class="trip-views">{tabs}{panels}</div><script>{TRIP_VIEW_SCRIPT}</script>'
+
+
+def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str = "", sub_note: str = "", left_before: str = "",
+               aside_before: str = "", aside_after: str = "", guides_href: str = "", planning: dict[str, Any] | None = None,
+               updating: bool = False) -> str:
+    say, plan = frame.say, detail.get("plan") or {}
+    days = _numbered(plan)
+    shown_days = [(day, day_stops) for day, day_stops in days
+                  if day_stops or (day.get("title") and day.get("title") != day.get("date"))]
+    stops = [stop for _, day_stops in shown_days for stop in day_stops]
+    open_now = bool(planning and str(planning.get("state") or "") in ("waiting", "working"))
+    span = date_span(str(plan.get("start") or ""), str(plan.get("end") or ""), frame.lang)
+    version = int(detail.get("version") or 0)
+    if stops:
+        meta = " · ".join(filter(None, [span, _count(say, len(shown_days)), say("trip.version", n=version)]))
+    elif open_now or days:
+        meta = span
+    else:
+        meta = say("trip.unsaved")
+    if plan.get("timezone") == "UTC":
+        meta += f'<br>{say("trip.zone.unknown")}'
+
+    status_badge = badge
+    if open_now:
+        status_badge += f' <span class="tag updating">{say("trip.planning.badge")}</span>'
+    if updating:
+        status_badge += f' <span class="tag updating">{say("trip.updating.badge")}</span>'
+    checks_by_stop, check_rows = _pending_checks(detail, stops)
+    if stops:
+        plan_body = _trip_views(frame, detail, shown_days, stops, guides_href=guides_href, checks_by_stop=checks_by_stop)
+    elif open_now:
+        plan_body = ""
+    else:
+        plan_body = f'<p class="notice empty-plan">{say("trips.empty.plan")}</p>'
     wants = want_list(say, detail, stops) if detail.get("items") else f'<p class="muted">{say("trip.wants.none")}</p>'
     checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants links">{check_rows}</ul></section>' if check_rows else ""
     return (
-        f'{before}<h1>{escape(str(detail.get("title") or ""))}{badge}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{sub_note}'
-        f'<div class="split"><section>{left_before}<h2>{say("trip.plan")}</h2>{day_nav}{blocks}</section><div class="aside">{aside_before}'
+        f'{before}<h1>{escape(str(detail.get("title") or ""))}{status_badge}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{sub_note}'
+        f'<div class="split"><section>{left_before}<h2>{say("trip.plan")}</h2>{plan_body}</section><div class="aside">{aside_before}'
         f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{aside_after}</div></div>'
     )
 
@@ -289,6 +490,9 @@ def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts:
                    if guides_count is not None else "")
     planning_html = (render_planning(frame, detail["trip_id"], planning, allowance or {}, error=plan_error)
                      if planning is not None and allowance is not None else "")
+    if asked is not None and allowance is not None and asked.changes_left is not None:
+        asked = Asked(asked.vendor, draft=asked.draft, undo=asked.undo, changes_left=asked.changes_left,
+                      unlimited=asked.unlimited, total=int(allowance.get("total") or 5), versions=asked.versions)
     asking_html = ask_section(frame, detail["trip_id"], int(detail.get("version") or 0), asked, error=error if about_sentence else "",
                               sentence=values.get("sentence", "")) if by_sentence else ""
     forms = _change_forms(frame, detail, "" if about_sentence else error, facts or {}, values, title="trip.change.self")
@@ -298,8 +502,9 @@ def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts:
     )
     others = (f'<section><h2>{say("trip.pages")}</h2><div class="views">{guides_link}'
               f'<a href="/app/?trip={trip_id}">{say("trip.app")}</a>{views}</div></section>')
+    updating = bool(asked is not None and asked.draft is not None) or bool(detail.get("updating"))
     body = _trip_view(frame, detail, before=f'<p class="crumb"><a href="/">{say("trip.back")}</a></p>', left_before=planning_html,
-                     aside_before=asking_html, aside_after=others + forms,
+                     aside_before=asking_html, aside_after=others + forms, planning=planning, updating=updating,
                      guides_href=f"/trips/{trip_id}/guides" if guides_count is not None else "")
     body += f'<p class="ends"><a href="/trips/{trip_id}/delete">{say("delete.trip.link")}</a></p>'
     if planning_html or asking_html:
@@ -313,38 +518,123 @@ def _in_language(title: Any, lang: str) -> str:
 
 def render_dashboard(frame: Frame, trips: list[dict[str, Any]], *, just_deleted: str = "", error: str = "",
                      values: dict[str, str] | None = None, other_sign_ins: list[str] = (), can_plan: bool = False,
-                     plans_left: int | None = None, unlimited: bool = False) -> str:
-    """``other_sign_ins`` names those that someone with a new, empty account may have used before; their trips are there."""
+                     plans_left: int | None = None, unlimited: bool = False, total: int = 5,
+                     deleted_trips: list[dict[str, Any]] | None = None, planning_ids: frozenset[str] | set[str] | tuple[str, ...] = (),
+                     updating_ids: frozenset[str] | set[str] | tuple[str, ...] = (),
+                     just_restored: str = "", just_purged: str = "") -> str:
+    """The signed-in home page: trips with status and delete, recently deleted trips, a new-trip form with inline guides,
+    quick defaults and a direct example card. ``other_sign_ins`` names sign-ins a new empty account may have used before."""
     say, kept = frame.say, {name: escape(value) for name, value in (values or {}).items()}
-    rows = "".join(
-        f'<li><a href="/trips/{escape(trip["trip_id"])}"><span class="trip-row"><b>{escape(str(trip["title"]))}</b>'
-        f'<span data-trip-version="V{int(trip.get("version") or 0)}">'
-        + " · ".join(filter(None, [
+    planning_ids, updating_ids = set(planning_ids), set(updating_ids)
+    rows = []
+    for trip in trips:
+        tid = escape(str(trip["trip_id"]))
+        badges = ""
+        if str(trip["trip_id"]) in planning_ids or trip.get("planning"):
+            badges += f' <span class="tag updating">{say("trips.planning")}</span>'
+        if str(trip["trip_id"]) in updating_ids or trip.get("updating"):
+            badges += f' <span class="tag updating">{say("trips.updating")}</span>'
+        meta = " · ".join(filter(None, [
             date_span(str(trip.get("start") or ""), str(trip.get("end") or ""), frame.lang),
             _count(say, int(trip["days_count"])) if trip.get("days_count") else say("trip.unsaved"),
             escape(", ".join(str(area) for area in trip.get("areas") or [] if area != trip["title"])),
             say("trip.version", n=int(trip.get("version") or 0)) if int(trip.get("version") or 0) else "",
-        ])) + f'</span></span><span class="go" aria-hidden="true">→</span></a></li>'
-        for trip in trips
-    )
+        ]))
+        rows.append(
+            f'<li class="trip-item"><a href="/trips/{tid}"><span class="trip-row"><b>{escape(str(trip["title"]))}</b>'
+            f'<span data-trip-version="V{int(trip.get("version") or 0)}">{meta}</span>{badges}</span>'
+            f'<span class="go" aria-hidden="true">→</span></a>'
+            f'<a class="trip-delete" href="/trips/{tid}/delete">{say("trips.delete")}</a></li>'
+        )
     before = f'<p class="notice">{say("trips.empty.before", others=either(frame, other_sign_ins))}</p>' if other_sign_ins else ""
-    listing = f'<ul class="triplist">{rows}</ul>' if rows else f'<p>{say("trips.empty")}</p>{before}'
-    plan_label = say("trips.plan.unlimited") if unlimited else say("trips.plan", plans=plans_left if plans_left is not None else 0)
+    if rows:
+        listing = f'<ul class="triplist">{"".join(rows)}</ul>'
+    else:
+        listing = f'<p>{say("trips.empty")}</p><p class="notice">{say("trips.empty.new")}</p>{before}'
+    plan_label = (say("trips.plan.unlimited") if unlimited
+                  else say("trips.plan", left=plans_left if plans_left is not None else 0, total=total))
+    travelers = kept.get("travelers", "1")
+    pace = kept.get("pace", "")
+    traveler_chips = "".join(
+        f'<span class="chip{(" active" if travelers == value else "")}" role="button" tabindex="0" data-chip-value="{value}" '
+        f'aria-pressed="{"true" if travelers == value else "false"}">{say(f"trips.travelers.{label_key}")}</span>'
+        for value, label_key in (("1", "1"), ("2", "2"), ("family", "family"), ("friends", "friends"))
+    )
+    pace_chips = "".join(
+        f'<span class="chip{(" active" if pace == value else "")}" role="button" tabindex="0" data-chip-value="{value}" '
+        f'aria-pressed="{"true" if pace == value else "false"}">{say(f"trips.pace.{value}")}</span>'
+        for value in ("relaxed", "medium", "packed")
+    )
     form = (
-        f'<section class="panel"><h2>{say("trips.new")}</h2>{form_error(frame, error)}'
+        f'<section class="panel" id="new-trip"><h2>{say("trips.new")}</h2>{form_error(frame, error)}'
         f'<form class="fields" method="post" action="/trips/new" data-create-trip-form="1">'
         f'<label>{say("trips.name")}<input name="title" maxlength="90" value="{kept.get("title", "")}" placeholder="{say("trips.name.eg")}"></label>'
-        f'<div class="field-group"><span class="field-label">{say("trips.dates")}</span><div class="pair">'
-        f'<label>{say("trips.start")}<input type="date" name="start" value="{kept.get("start", "")}" required></label>'
+        f'<div class="field-group"><span class="field-label">{say("trips.dates")}</span>'
+        f'<div class="quick-dates" data-quick-dates><span class="muted small">{say("trips.quick.dates")}</span>'
+        f'<span class="chip" role="button" tabindex="0" data-quick-days="3">{say("trips.quick.3")}</span>'
+        f'<span class="chip" role="button" tabindex="0" data-quick-days="5">{say("trips.quick.5")}</span>'
+        f'<span class="chip" role="button" tabindex="0" data-quick-days="7">{say("trips.quick.7")}</span></div>'
+        f'<div class="pair"><label>{say("trips.start")}<input type="date" name="start" value="{kept.get("start", "")}" required></label>'
         f'<label>{say("trips.end")}<input type="date" name="end" value="{kept.get("end", "")}" required></label></div></div>'
-        f'<label>{say("trips.areas")}<input name="areas" value="{kept.get("areas", "")}" placeholder="{say("trips.areas.eg")}"></label>'
+        f'<label>{say("trips.areas")}<input name="areas" value="{kept.get("areas", "")}" placeholder="{say("trips.areas.eg")}" required></label>'
+        f'<div class="field-group"><label>{say("trips.travelers")}'
+        f'<input type="hidden" name="travelers" value="{travelers}"><span class="chips" data-chip-group="travelers">{traveler_chips}</span></label>'
+        f'<span class="muted small">{say("trips.travelers.note")}</span></div>'
+        f'<div class="field-group"><label>{say("trips.pace")}'
+        f'<input type="hidden" name="pace" value="{pace}"><span class="chips" data-chip-group="pace">{pace_chips}</span></label>'
+        f'<span class="muted small">{say("trips.pace.note")}</span></div>'
         f'<label>{say("trips.wants")}<textarea name="requirements" rows="3" placeholder="{say("trips.wants.eg")}">{kept.get("requirements", "")}</textarea></label>'
+        f'<details class="inline-guides"><summary>{say("trips.guides.inline")}</summary>'
+        f'<p class="muted small">{say("trips.guides.note")}</p>'
+        f'<label>{say("trips.guides.text")}<textarea name="guide_text" rows="3"></textarea></label>'
+        f'<label>{say("trips.guides.link")}<input type="url" name="guide_link" placeholder="https://"></label>'
+        f'<label>{say("trips.guides.file")}<input type="file" name="guide_file" accept=".jpg,.jpeg,.png,.webp,.heic,.pdf,.docx,.txt,.md,.zip"></label>'
+        f'</details>'
         + (f'<label class="check"><input type="checkbox" name="plan" value="true">{plan_label}</label>' if can_plan else "")
-        + f'<div><button class="btn primary">{say("trips.create")}</button></div></form></section>'
+        + f'<div><button class="btn primary" type="submit" data-create-submit>{say("trips.create")}</button></div></form></section>'
     )
-    done = f'<p class="notice" role="status">{say("delete.trip.done" if just_deleted == "1" else "delete.trip.later")}</p>' if just_deleted in ("1", "later") else ""
+    example = example_trip(frame.lang)
+    example_stops = [stop for _, day_stops in _numbered(example["plan"]) for stop in day_stops]
+    mini = _map_svg(say, example_stops, small=True)
+    example_card = (
+        f'<section class="part home-example"><h2>{say("trips.example.title")}</h2>'
+        f'<div class="example-card">{mini}<p>{say("trips.example.note")}</p>'
+        f'<p><a class="btn" href="/example">{say("nav.example")}</a></p></div></section>'
+    )
+    deleted = list(deleted_trips or [])
+    deleted_rows = "".join(
+        f'<li class="deleted-row"><span><b>{escape(str(trip.get("title") or trip["trip_id"]))}</b> '
+        f'<small class="muted">{escape(date_span(str(trip.get("start") or ""), str(trip.get("end") or ""), frame.lang))}</small></span>'
+        f'<span class="deleted-actions">'
+        f'<form method="post" action="/trips/{escape(str(trip["trip_id"]))}/restore"><button class="btn">{say("trips.deleted.restore")}</button></form>'
+        f'<form method="post" action="/trips/{escape(str(trip["trip_id"]))}/purge"><button class="btn">{say("trips.deleted.purge")}</button></form>'
+        f'</span></li>'
+        for trip in deleted
+    )
+    deleted_html = (
+        f'<details class="deleted-trips" id="recently-deleted"><summary>{say("trips.deleted.title")} ({len(deleted)})</summary>'
+        f'<p class="muted small">{say("trips.deleted.note")}</p>'
+        + (f'<ul class="deleted-list">{deleted_rows}</ul>' if deleted_rows else f'<p class="muted">{say("trips.deleted.empty")}</p>')
+        + '</details>'
+    )
+    done_parts = []
+    if just_deleted == "1":
+        done_parts.append(f'<p class="notice" role="status">{say("delete.trip.done")}</p>')
+    elif just_deleted == "later":
+        done_parts.append(f'<p class="notice" role="status">{say("delete.trip.later")}</p>')
+    if just_restored == "1":
+        done_parts.append(f'<p class="notice" role="status">{say("trips.restored")}</p>')
+    if just_purged == "1":
+        done_parts.append(f'<p class="notice" role="status">{say("trips.purged")}</p>')
+    elif just_purged == "later":
+        done_parts.append(f'<p class="notice" role="status">{say("delete.trip.later")}</p>')
+    done = "".join(done_parts)
     connect = f'<p class="muted small">{say("trips.connect")}</p>' if frame.apps else ""
-    body = f'<h1>{say("trips.title")}</h1>{done}{listing}{form}{connect}'
+    body = (
+        f'<h1>{say("trips.title")}</h1>{done}'
+        f'<section class="part" id="my-trips"><h2>{say("trips.mine")}</h2>{listing}{connect}</section>'
+        f'{example_card}{form}{deleted_html}<script>{DASHBOARD_SCRIPT}</script>'
+    )
     return document(frame, f'{say("trips.title")} · TripWright', body, current="/", narrow=True)
 
 

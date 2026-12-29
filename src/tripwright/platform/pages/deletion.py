@@ -25,7 +25,7 @@ def render_delete_trip(frame: Frame, detail: dict[str, Any], *, which: str, chan
     alert = f'<p class="alert" role="alert">{say("delete.trip.changed")}</p>' if changed else ""
     return _page(frame, say("delete.trip.title"), (
         f'{alert}<p class="notice"><b>{escape(str(detail["title"]))}</b><br>{facts}</p>'
-        f'<p>{say("delete.trip.what")}</p><p><b>{say("delete.forever")}</b></p><p class="muted small">{say("delete.trip.kept")}</p>'
+        f'<p>{say("delete.trip.what")}</p><p class="muted small">{say("delete.trip.soft.note")}</p><p class="muted small">{say("delete.trip.kept")}</p>'
         f'<div class="choices"><a class="btn primary" href="{address}">{say("delete.trip.no")}</a>'
         f'<form method="post" action="{address}/delete"><input type="hidden" name="which" value="{escape(which)}">'
         f'<button class="btn">{say("delete.trip.go")}</button></form></div>'

@@ -26,6 +26,8 @@ class Asked:
     undo: bool = False
     changes_left: int | None = None
     unlimited: bool = False
+    total: int = 5
+    versions: tuple[dict[str, Any], ...] = ()
 
 
 def change_error(lang: str, code: str, vendor: str) -> str:
@@ -50,7 +52,7 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
         left = f'<p class="muted small ask-left">{say("ask.left.unlimited")}</p>'
     elif asked.changes_left is not None:
         left = (f'<p class="muted small ask-left">{say("ask.left.none")}</p>' if asked.changes_left <= 0
-                else f'<p class="muted small ask-left">{say("ask.left", n=asked.changes_left)}</p>')
+                else f'<p class="muted small ask-left">{say("ask.left", n=asked.changes_left, total=asked.total)}</p>')
     ask = (
         f'{action} data-wait="{say("ask.wait")}"><label>{say(label)}<textarea name="sentence" rows="2" maxlength="600" '
         f'placeholder="{say("ask.eg")}" required>{escape(sentence)}</textarea></label>'
@@ -60,7 +62,36 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
     )
     answer = _answer(frame, trip_id, draft) if draft else ""
     pinned = " pinned" if draft or (asked.undo and not alert) else ""
-    return f'<section class="panel asking{pinned}" id="change"><h2>{say("ask.title")}</h2>{alert}{saved}{answer}{left}{ask}</section>'
+    panel = f'<section class="panel asking{pinned}" id="change"><h2>{say("ask.title")}</h2>{alert}{saved}{answer}{left}{ask}</section>'
+    return panel + _versions(frame, trip_id, asked.versions)
+
+
+def _versions(frame: Frame, trip_id: str, versions: tuple[dict[str, Any], ...]) -> str:
+    """Every saved version, newest first, with the current one marked and a switch button for every other one."""
+    if not versions:
+        return ""
+    say = frame.say
+    rows = []
+    for version in versions:
+        number = int(version.get("number") or 0)
+        tag = f' <span class="tag">{say("ask.versions.current")}</span>' if version.get("current") else ""
+        extra = []
+        if version.get("restored_from"):
+            extra.append(say("ask.versions.restored", n=int(version["restored_from"])))
+        if version.get("summary"):
+            extra.append(str(version["summary"]))
+        switch = "" if version.get("current") else (
+            f'<form method="post" action="/trips/{escape(trip_id)}/switch">'
+            f'<input type="hidden" name="version" value="{number}">'
+            f'<button class="btn">{say("ask.versions.switch")}</button></form>'
+        )
+        rows.append(
+            f'<li class="version-row{" current" if version.get("current") else ""}" data-version="{number}">'
+            f'<span class="version-number">V{number}{tag}</span>'
+            f'<span class="version-meta">{escape(" · ".join(extra))}</span>{switch}</li>'
+        )
+    return (f'<section class="panel versions" id="versions"><h2>{say("ask.versions.title")}</h2>'
+            f'<ol class="version-list">{"".join(rows)}</ol></section>')
 
 
 def _answer(frame: Frame, trip_id: str, draft: dict[str, Any]) -> str:

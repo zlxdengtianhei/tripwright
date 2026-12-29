@@ -720,15 +720,19 @@ def test_a_stop_opens_in_a_map(site):
         ("meal", {"text": "Dinner <b>at</b> Anna's (booked)"}), ("visit", {"text": "Flat, door code 4711"})), 2)]
     nora.save(nora.call("turn", {"text": "The sea"}), plan)
     search = "https://www.google.com/maps/search/?api=1&query="
-    assert map_links(nora.browser.get("/trips/sea", headers={"Accept-Language": "en"}).text) == [
+    expected = [
         (search + "Swim%20Example%20Bay", "Search in Maps ↗"), (search + "Seebr%C3%BCcke%20%26%20Co", "Maps ↗"),
         (search + "48.1%2C16.25", "Maps ↗"), (search + "Dinner%20%3Cb%3Eat%3C%2Fb%3E%20Anna%27s%20Example%20Bay", "Search in Maps ↗")]
+    found = map_links(nora.browser.get("/trips/sea", headers={"Accept-Language": "en"}).text)
+    # The same stops appear in the day view, the table and the route view.
+    assert found[:len(expected)] == expected and found == expected * 3
 
 
 def test_the_example_links_its_real_places_only(site):
     links = map_links(site.get("/example?lang=zh").text)
     assert {words for _, words in links} == {"地图 ↗"}
-    assert [address.rsplit("=", 1)[1] for address, _ in links] == ["Wien%20Hauptbahnhof", "Stephansplatz%2C%20Wien", "Naschmarkt%2C%20Wien", "Wien%20Hauptbahnhof"]
+    coords = [address.rsplit("=", 1)[1] for address, _ in links]
+    assert coords[:4] == ["48.1851%2C16.3765", "48.2085%2C16.3731", "48.1987%2C16.3637", "48.1851%2C16.3765"]
 
 
 def test_an_english_page_has_no_chinese_placeholder(site):

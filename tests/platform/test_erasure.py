@@ -198,13 +198,15 @@ def test_a_deleted_trip_is_in_no_table_and_no_file_and_the_others_are_untouched(
     kept = {who: rows_of(directory, *who) for who in ((omar.user_id, ledger_of(site, omar, "sea")), (ledger_of(site, nora, "hills"),))}
 
     page = nora.browser.get("/trips/sea/delete").text
-    assert "Sea" in page and "cannot be undone" in page and "/trips/sea/delete" in nora.browser.get("/trips/sea").text
+    assert "Sea" in page and "Recently deleted" in page and "/trips/sea/delete" in nora.browser.get("/trips/sea").text
     assert nora.browser.post("/trips/sea/delete", data={}).status_code == 409  # not from the page that asks
     assert holding(directory, SAID, ledger) == before
 
     done = nora.delete_trip("sea")
     assert done.url.path == "/" and "The trip was deleted" in done.text and nora.trips() == {"hills"}
-    assert holding(directory, SAID, ledger) == set()
+    assert holding(directory, SAID, ledger) == before  # soft-deleted: still there to restore
+    purged = nora.browser.post("/trips/sea/purge", headers={"Origin": base}, follow_redirects=False)
+    assert purged.status_code == 303 and holding(directory, SAID, ledger) == set()
     for who, rows in kept.items():
         after = rows_of(directory, *who)
         for (file, table), old in rows.items():
@@ -241,7 +243,8 @@ def test_an_uploaded_guide_goes_with_its_page_its_file_its_trip_and_its_account(
         elif what == "file":
             assert nora.browser.delete(f"/api/v1/guides/files/{file}").status_code == 204
         elif what == "trip":
-            assert "The trip was deleted." in press(nora.browser, "/trips/sea/delete").text
+            assert "The trip was deleted" in press(nora.browser, "/trips/sea/delete").text
+            assert nora.browser.post("/trips/sea/purge").status_code == 200
         else:
             assert "tries again" not in press(nora.browser, "/account/delete", words="delete my account").text
         gemini.hold.set()
@@ -277,6 +280,7 @@ def test_the_first_trip_can_be_deleted_and_started_again_also_after_a_restart(bo
                 nora.save(nora.call("turn", {"text": text}), plan_of("sea", "Sea", text=text))
                 if text == SAID:
                     assert press(nora.browser, "/trips/sea/delete").status_code == 200
+                    assert nora.browser.post("/trips/sea/purge").status_code == 200
                     assert holding(tmp_path / "site", SAID) == set(), round_
             assert nora.trips().keys() == {"sea"} and OTHERS in json.dumps(nora.call("state", {"view": "plan"}))
             press(nora.browser, "/trips/sea/delete")
@@ -298,9 +302,13 @@ def test_a_deletion_that_could_not_be_completed_is_not_called_complete_and_is_tr
             return erase(owner)
 
         monkeypatch.setattr(store, "erase", failing)
-        address, typed = ("/trips/sea/delete", {}) if what == "trip" else ("/account/delete", {"words": "delete my account"})
-        told = press(nora.browser, address, **typed)
-        assert told.status_code == 200 and "tries again every hour until all is gone" in told.text
+        if what == "trip":
+            assert press(nora.browser, "/trips/sea/delete").status_code == 200
+            told = nora.browser.post("/trips/sea/purge")
+            assert told.status_code == 200
+        else:
+            told = press(nora.browser, "/account/delete", words="delete my account")
+        assert "tries again every hour until all is gone" in told.text
         if what == "trip":
             assert "The trip was deleted" not in told.text and nora.trips().keys() == set()
         assert holding(tmp_path / "site", SAID)
@@ -326,8 +334,10 @@ def test_a_trip_that_cannot_be_cleared_does_not_keep_the_next_one_waiting(boot, 
             return erase(owner)
 
         monkeypatch.setattr(store, "erase", failing)
-        for name, told in (("sea", "tries again every hour"), ("hills", "The trip was deleted.")):
-            assert told in press(nora.browser, f"/trips/{name}/delete").text
+        assert press(nora.browser, "/trips/sea/delete").status_code == 200
+        assert "tries again every hour" in nora.browser.post("/trips/sea/purge").text
+        assert press(nora.browser, "/trips/hills/delete").status_code == 200
+        assert "deleted for good" in nora.browser.post("/trips/hills/purge").text
         assert holding(tmp_path / "site", SAID) and holding(tmp_path / "site", OTHERS) == set()
         monkeypatch.setattr(store, "erase", erase)
         state.erasure.expire()
@@ -356,7 +366,7 @@ def test_an_account_that_cannot_be_cleared_does_not_keep_other_people_waiting(bo
         monkeypatch.setattr(where, name, failing)
         words = {"words": "delete my account"}
         assert "tries again every hour" in press(nora.browser, "/account/delete", **words).text
-        assert "The trip was deleted." in press(omar.browser, "/trips/sea/delete").text
+        assert "The trip was deleted" in press(omar.browser, "/trips/sea/delete").text
         assert "tries again every hour" not in press(omar.browser, "/account/delete", **words).text
         assert holding(tmp_path / "site", OTHERS, omar.user_id) == set() != holding(tmp_path / "site", nora.user_id)
         monkeypatch.setattr(where, name, real)
@@ -379,9 +389,13 @@ def test_a_deletion_whose_rest_cannot_be_looked_up_is_not_called_complete(boot, 
                 real, calls = getattr(where, name), []  # the list of trips is read once in the deletion itself
                 patch.setattr(where, name, lambda real=real, calls=calls, name=name: (
                     real() if name == "erased" and not calls.append(1) and len(calls) == 1 else unreadable()))
-            address, typed = ("/trips/sea/delete", {}) if what == "trip" else ("/account/delete", {"words": "delete my account"})
-            told = press(nora.browser, address, **typed)
-        assert told.status_code == 200 and "tries again every hour until all is gone" in told.text
+            if what == "trip":
+                assert press(nora.browser, "/trips/sea/delete").status_code == 200
+                told = nora.browser.post("/trips/sea/purge")
+                assert told.status_code == 200
+            else:
+                told = press(nora.browser, "/account/delete", words="delete my account")
+        assert "tries again every hour until all is gone" in told.text
         state.erasure.expire()
         assert holding(tmp_path / "site", SAID) == set()
 
@@ -547,7 +561,11 @@ def test_work_under_way_writes_nothing_back(boot, tmp_path, claude, what):  # no
             return {"text": SAID}
 
         def model() -> dict:
-            press(nora.browser, "/trips/sea/delete") if what == "trip" else press(nora.browser, "/account/delete", words="delete my account")
+            if what == "trip":
+                press(nora.browser, "/trips/sea/delete")
+                nora.browser.post("/trips/sea/purge")
+            else:
+                press(nora.browser, "/account/delete", words="delete my account")
             return answer(SWIM, say=SAID)
 
         workspace.service.jobs.handlers["slow"] = lookup
@@ -630,6 +648,7 @@ def powered(power: Power, opened: list) -> object:
 
 @pytest.mark.parametrize("what", ["trip", "account"])
 def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monkeypatch, gemini, what):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_PLANNER", "0")  # no place-finder thread while the test closes every database abruptly
     ready = tmp_path / "site"
     with boot() as client:
         nora, omar = Traveler(client, "violetta"), Traveler(client, "omar")
@@ -639,12 +658,14 @@ def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monk
             assert who.browser.post("/api/v1/copy-bridge/sea/import", json={"raw_text": f"- {text}"}).status_code == 201
             send(who, gemini.draw(text), f"{text}.png"), settled(who)
         ledger = client.app.state.trip_workspace.index.get(nora.user_id, "sea").ledger_key
+        if what == "trip":
+            assert press(nora.browser, "/trips/sea/delete").status_code == 200  # soft-delete first; purge is the physical erase
         cookies = dict(nora.browser.cookies)
     monkeypatch.setenv("TRIPWRIGHT_GUIDES", "0")  # nothing may be using a database when its connection is cut
     untouched = tables(ready)
     of_omar = rows_of(ready, omar.user_id, OTHERS)
     words = [ledger] if what == "trip" else [SAID, nora.user_id, "violetta", "Violetta"]
-    address, typed = ("/trips/sea/delete", {}) if what == "trip" else ("/account/delete", {"words": "delete my account"})
+    address, typed = ("/trips/sea/purge", {}) if what == "trip" else ("/account/delete", {"words": "delete my account"})
     step, outcomes = 0, []
     while True:
         directory = tmp_path / f"{what}-{step}"
@@ -658,8 +679,11 @@ def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monk
             try:
                 client.app.state.trip_workspace.service.jobs.stop()  # its own writes would move the count
                 client.cookies.update(cookies)
-                page = client.get(address, headers={"Origin": ORIGIN})
-                fields = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', page.text))
+                if what == "trip":
+                    fields = {}
+                else:
+                    page = client.get(address, headers={"Origin": ORIGIN})
+                    fields = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', page.text))
                 power.left = step
                 try:
                     client.post(address, data={**fields, **typed}, headers={"Origin": ORIGIN}, follow_redirects=False)
@@ -678,14 +702,20 @@ def test_a_power_cut_at_any_statement_leaves_all_or_nothing(boot, tmp_path, monk
             account = client.get("/api/v1/auth/me").status_code
             left = {trip["trip_id"] for trip in client.get("/api/v1/trips").json()["trips"]} if account == 200 else set()
         now, still = tables(directory), holding(directory, *words)
-        if still:
+        if what == "trip":
+            # sea was already soft-deleted: after a purge power cut it never comes back in the active list
+            assert account == 200 and left == {"hills"}, step
+            assert rows_of(directory, omar.user_id, OTHERS) == of_omar, step
+            assert not now["identities.sqlite", "auth_erased_users"]
+        elif still:
             assert account == 200 and left == {"sea", "hills"}, (step, still)
             assert {key: rows for key, rows in now.items() if key[1] != "usage_days"} == {
                 key: rows for key, rows in untouched.items() if key[1] != "usage_days"}, step
+            assert not now["trips_index.sqlite", "erased_trips"] and not now["identities.sqlite", "auth_erased_users"]
         else:
-            assert (account, left) == ((200, {"hills"}) if what == "trip" else (401, set())), step
-        assert rows_of(directory, omar.user_id, OTHERS) == of_omar, step
-        assert not now["trips_index.sqlite", "erased_trips"] and not now["identities.sqlite", "auth_erased_users"]
+            assert (account, left) == (401, set()), step
+            assert rows_of(directory, omar.user_id, OTHERS) == of_omar, step
+            assert not now["trips_index.sqlite", "erased_trips"] and not now["identities.sqlite", "auth_erased_users"]
         outcomes.append(bool(still))
         shutil.rmtree(directory)
         if complete:

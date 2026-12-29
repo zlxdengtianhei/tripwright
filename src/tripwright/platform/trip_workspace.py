@@ -57,6 +57,7 @@ _WORDS = {
     "leave": ("这一趟先不用：{what}", "Not on this trip: {what}"),
     "removed": ("去掉这条安排：{what}", "Remove this from the plan: {what}"),
     "undo": ("撤回刚才在网站上采用的改动，回到第 {n} 版。", "Take back the change just accepted on the website: return to version {n}."),
+    "switch": ("在网站上切换到第 {n} 版。", "Switched on the website to version {n}."),
     "planned": ("在网站上点了“排行程”。", "Asked the website to plan this trip."),
     "planned.why": ("网站照要求和攻略排好了整趟行程", "The website planned the whole trip from the requests and the guides"),
     "planned.off_map": ("没在地图上查到这些地方，去之前核一下位置：{names}", "Not found on the map; check where they are before you go: {names}"),
@@ -357,6 +358,37 @@ class CloudTripWorkspace:
                 }
             )
         return out
+
+    def list_deleted_trips(self, user_id: str) -> list[dict[str, Any]]:
+        """Trips this account soft-deleted: still fully stored, shown under Recently deleted on the home page."""
+        out = []
+        for rec in self.index.list_deleted_for(user_id):
+            cur = self.service.versions.current(rec.ledger_key)
+            plan = cur.get("plan") or {}
+            out.append({
+                **rec.to_dict(),
+                "title": plan.get("title") or rec.title,
+                "start": plan.get("start"),
+                "end": plan.get("end"),
+                "version": cur.get("number", 0),
+                "days_count": len(plan.get("days") or []),
+                "deleted_at": rec.deleted_at,
+            })
+        return out
+
+    def soft_delete_trip(self, user_id: str, trip_id: str) -> TripRecord:
+        rec = self.require_trip(user_id, trip_id)
+        self.index.soft_delete(rec)
+        return rec
+
+    def restore_trip(self, user_id: str, trip_id: str) -> dict[str, Any]:
+        rec = self.index.get(user_id, trip_id, include_deleted=True)
+        if rec is None:
+            raise WorkspaceError("Trip not found", code="trip_not_found", status_code=404)
+        if rec.deleted_at is None:
+            raise WorkspaceError("Trip is not deleted", code="not_deleted", status_code=409)
+        self.index.restore(rec)
+        return self.get_trip_detail(user_id, trip_id)
 
     def create_trip(
         self,

@@ -57,8 +57,10 @@ def test_only_invited_accounts_connect_an_ai_app(outside, monkeypatch):
         made = other.post("/trips/new", data={"title": "Lake", "start": "2030-05-01", "end": "2030-05-02", "requirements": "No museums"})
         assert made.status_code == 200 and made.url.path.startswith("/trips/")
         visitor = Browser(base)
-        for page in (made.text, other.get("/").text, other.get("/account").text, visitor.get("/").text, visitor.get("/auth/login").text):
-            assert not [word for word in OFFERS if word in page]
+        for name, page in (("made", made.text), ("home", other.get("/").text), ("account", other.get("/account").text),
+                           ("visitor", visitor.get("/").text), ("login", visitor.get("/auth/login").text)):
+            found = [word for word in OFFERS if word in page]
+            assert not found, (name, found, [page[max(0, page.find(word) - 80):page.find(word) + 120] for word in found])
 
 
 def test_an_account_taken_off_the_list_loses_its_apps(outside, monkeypatch):

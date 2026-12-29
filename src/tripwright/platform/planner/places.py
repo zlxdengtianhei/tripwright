@@ -35,6 +35,51 @@ PAUSE_S, LONGEST_PAUSE_S = 15.0, 600.0
 SPELLINGS = 3
 Where = tuple[float, float]  # latitude, longitude
 Name = tuple[str, str]  # a place and its city; an empty place is the city itself
+# Words that describe an activity, a verb or a list of activities rather than a place name. A model sometimes writes a
+# whole sentence ("在…挑战…并沐浴…") or an activity list ("滑雪、攀岩、徒步") into `place`; that must never become a map query.
+_ACTIVITY_CUT = re.compile(
+    r"[,，;；。！？!?\n、·（(]|(?:并且|并|同时|以及|还有|或者|或|然后|挑战|沐浴|滑雪|攀岩|抱石|徒步|远足|登山|露营|体验|游览|参观|散步|骑行|游泳|冲浪|拍照|打卡|享受|观赏|看|逛|玩|吃|喝|住|前往)",
+    re.I,
+)
+_ACTIVITY = re.compile(r"滑雪|攀岩|抱石|徒步|远足|登山|露营|沐浴|挑战|体验|游览|参观|散步|骑行|游泳|冲浪|拍照|打卡|享受|观赏|玩|逛", re.I)
+_SENTENCE = re.compile(r"[。！？!?；;\n]|(?<=\w)\.(?:\s|$)")
+_GENERIC = {"雪场", "滑雪场", "岩馆", "攀岩馆", "抱石馆", "山", "湖边", "海边", "酒店", "住处", "车站", "市中心", "老城", "公园",
+            "ski resort", "slope", "gym", "hotel", "station", "park", "downtown", "old town"}
+_LEADING_EN = re.compile(r"^(?:visit|walk to|go to|eat at|lunch at|dinner at|breakfast at|stay at|see|explore)\s+", re.I)
+
+
+def clean_place_name(value: Any) -> str:
+    """A short place name fit for a map query, or '' when the text is only an activity or a sentence.
+
+    A full sentence that starts with a place (``在哈尔施塔特滑雪、攀岩、徒步挑战并沐浴…``) keeps the leading place name;
+    an activity-only sentence (``滑雪、攀岩、徒步`` or ``参观博物馆``) gives nothing. Never returns a list or a verb phrase.
+    """
+    text = " ".join(str(value or "").split())
+    if not text:
+        return ""
+    if _SENTENCE.search(text) or len(text) > 120:
+        return ""
+    text = _LEADING_EN.sub("", text)
+    text = re.sub(r"^(?:在|去|到|于|往)\s*", "", text)
+    cut = _ACTIVITY_CUT.split(text, maxsplit=1)[0].strip(" :：,，-—")
+    cut = re.sub(r"(?:的时候|时候|附近)?$", "", cut).strip()
+    if not cut or len(cut) > 60 or cut.casefold() in _GENERIC or _ACTIVITY.search(cut):
+        return ""
+    if len(cut.split()) > 8:
+        return ""
+    return cut
+
+
+def clean_area(value: Any) -> str:
+    """One clean area name from an area field that may hold an activity list; '' when nothing clean is left."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    for part in re.split(r"[,，、/|;；]+", text):
+        cleaned = clean_place_name(part)
+        if cleaned:
+            return cleaned
+    return ""
 
 
 @dataclass(frozen=True)
@@ -76,7 +121,17 @@ class PlaceBook:
     def want(self, names: Iterable[tuple[str, str]], *, urgent: bool = False) -> None:
         """Put in line what nobody asked for yet, each after its city; an empty name is the city itself. A name without a
         city is left out: the same name is in many towns. ``urgent``: somebody is waiting for the answer."""
-        keys = dict.fromkeys(key for name, city in names if city.strip() and query_allowed(name, city)
+        cleaned_names = []
+        for name, city in names:
+            if not city.strip():
+                continue
+            if name.strip():
+                name = clean_place_name(name)
+                if not name:
+                    continue
+            if query_allowed(name, city):
+                cleaned_names.append((name, city))
+        keys = dict.fromkeys(key for name, city in cleaned_names
                              for key in (named("", city), named(name, city)))
         with self._lock:
             for key in keys:
@@ -84,6 +139,8 @@ class PlaceBook:
                                  "urgent = max(urgent, excluded.urgent) WHERE state = 'waiting'", (*key, urgent, self._clock()))
 
     def look(self, name: str, city: str) -> Spot:
+        if name.strip():
+            name = clean_place_name(name)
         if not query_allowed(name, city):
             return Spot("unknown")
         with self._lock:
@@ -146,6 +203,8 @@ class PlaceFinder:
                 continue
 
     async def _find(self, name: str, city: str) -> Where | None:
+        if name.strip():
+            name = clean_place_name(name)
         if not query_allowed(name, city):
             return None
         if not name:

@@ -144,7 +144,11 @@ def read_app_accounts() -> frozenset[str] | None:
 
 def read_free_use() -> FreeUse:
     """What the site does for free for one account, one browser and one network, and which accounts it does not limit."""
-    return FreeUse(plans=_count("FREE_PLANS", FreeUse.plans), changes=_count("FREE_CHANGES", FreeUse.changes),
+    legacy_plans = os.getenv("TRIPWRIGHT_FREE_PLANS")
+    legacy_changes = os.getenv("TRIPWRIGHT_FREE_CHANGES")
+    fallback = int(legacy_changes) if legacy_changes and legacy_changes.strip().isdigit() else (
+        int(legacy_plans) if legacy_plans and legacy_plans.strip().isdigit() else FreeUse.total)
+    return FreeUse(total=_count("FREE_TOTAL", fallback),
                    browser=_count("FREE_PLANS_BROWSER", FreeUse.browser), network=_count("FREE_PLANS_NETWORK", FreeUse.network),
                    unlimited=_accounts("UNLIMITED_ACCOUNTS") or frozenset())
 
