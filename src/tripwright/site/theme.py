@@ -5,7 +5,8 @@ table, exported here as `:root` variables) and an optional `theme.css` (a few la
 Variable names, from the value table at the top of DESIGN.md:
 - `colors.<name>` → `--<name>`;
 - `typography.<name>` → `--<name>-font`, `--<name>-size`, `--<name>-weight`, `--<name>-lh`;
-- `rounded.<name>` → `--r-<name>`; `spacing.<name>` → `--<name>`.
+- `rounded.<name>` → `--r-<name>`; `spacing.<name>` → `--<name>`;
+- top-level `shadow` → `--shadow` (one elevation tier, only schemes that give it).
 Every variable the shared stylesheet reads must be given by the scheme, or `style` raises naming the missing ones."""
 from __future__ import annotations
 
@@ -56,6 +57,8 @@ def _variables(table: dict) -> dict[str, str]:
         variables[f"--{name}-lh"] = str(face.get("lineHeight", "normal"))
     variables.update({f"--r-{name}": str(value) for name, value in (table.get("rounded") or {}).items()})
     variables.update({f"--{name}": str(value) for name, value in (table.get("spacing") or {}).items()})
+    if table.get("shadow"):
+        variables["--shadow"] = str(table["shadow"])
     return variables
 
 

@@ -34,10 +34,12 @@ class Stop:
     source: str = ""  # which guide page the stop cites, as the planner wrote it
     coords: tuple[float, float] | None = None  # latitude, longitude when the place is known
     place_name: str = ""  # short place name for the map label, when the stop has a known place
+    kind: str = ""  # visit, meal, ride, or anchor; fixed time is booked and visit is hollow, meal is square
 
     @property
     def pin(self) -> str:
-        return f'<span class="pin{"" if self.fixed else " visit"}">{self.number}</span>'
+        shape = "pin" if self.fixed else "pin meal" if self.kind == "meal" else "pin visit"
+        return f'<span class="{shape}">{self.number}</span>'
 
     @property
     def key(self) -> str:
@@ -108,7 +110,7 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
                               " · ".join(dict.fromkeys(str(part) for part in named if part)),
                               " · ".join(filter(None, [", ".join(who), line.get("note")])), hard=line in (day.get("anchors") or []),
                               maps=_in_maps(plan, day, line), source=str(line.get("source") or ""), coords=coords,
-                              place_name=place_name))
+                              place_name=place_name, kind=str(line.get("kind") or "")))
         days.append((day, stops))
     return days
 
@@ -189,14 +191,20 @@ def example_excerpt(frame: Frame) -> str:
     mini = _map_svg(say, all_stops, small=True)
     extra = {"b2": [f'<small class="want-mark">{say("home.sample.want")}</small>']}
     preview = (f'<a class="example-map-link" href="/example" aria-label="{escape(say("trips.example.title"))}">{mini}</a>' if mini else "")
-    return (
-        f'<section class="excerpt" aria-label="{say("home.day")}">{preview}'
-        f'<h2 class="excerpt-title">{escape(day["title"])}</h2>'
-        f'<p class="muted small">{say("home.sample")} · {escape(detail["title"])} · '
-        f'<span class="nowrap">{escape(day_label(day["date"], frame.lang))}</span></p>'
-        f'{stop_list(say, stops, extra_by_stop=extra)}</section>'
+    flow = (f'<div class="excerpt-flow">{stop_list(say, stops, extra_by_stop=extra)}</div>')
+    diff = (
+        f'<div class="preview home-preview"><p class="preview-say">{say("home.preview.say")}</p>'
+        f'<div class="marks"><del class="tw-rev-old">{say("home.preview.before")}</del>'
+        f'<ins class="tw-rev-new">{say("home.preview.after")}</ins></div>'
+        f'<p class="muted small">{say("home.preview.note")}</p></div>'
     )
-
+    return (
+        f'<section class="excerpt" aria-label="{say("home.day")}">'
+        f'<div class="excerpt-head"><h2 class="excerpt-title">{escape(day["title"])}</h2>'
+        f'<p class="muted small">{say("home.sample")} · {escape(detail["title"])} · '
+        f'<span class="nowrap">{escape(day_label(day["date"], frame.lang))}</span></p></div>'
+        f'<div class="excerpt-body">{preview}{flow}</div>{diff}</section>'
+    )
 
 def _count(say: Say, days: int) -> str:
     return say("trip.day") if days == 1 else say("trip.days", n=days)
@@ -284,6 +292,19 @@ var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
 if(pin){e.preventDefault();selectPin(root,pin);}
 });
 });
+stopNodes().forEach(function(stop){
+stop.addEventListener("click",function(e){
+if(e.target&&e.target.closest&&e.target.closest("a,button,input,select,textarea,summary"))return;
+var key=stop.dataset.stopKey||stop.dataset.stop||stop.dataset.routeStop;
+if(!key)return;
+var root=document.querySelector("[data-route-map]");
+if(!root)return;
+var pin=Array.prototype.slice.call(root.querySelectorAll("[data-pin]")).find(function(candidate){
+return pinKeys(candidate).indexOf(key)!==-1;
+});
+if(pin)selectPin(root,pin);
+});
+});
 })();"""
 
 DASHBOARD_SCRIPT = """(function(){
@@ -324,7 +345,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False) -> str:
     lons = [stop.coords[1] for stop in points if stop.coords]
     min_lat, max_lat, min_lon, max_lon = min(lats), max(lats), min(lons), max(lons)
     span_lat, span_lon = max_lat - min_lat, max_lon - min_lon
-    width, height = (260, 150) if small else (360, 220)
+    width, height = (260, 150) if small else (360, 300)
     margin = 32 if small else 34
 
     def project(stop: Stop) -> tuple[float, float]:
@@ -390,9 +411,16 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False) -> str:
         label = label if len(label) <= 24 else label[:23] + "…"
         box_w = max(radius * 2, round(len(numbers) * 7.2 + (10 if small else 12)))
         aria = f"{numbers}. {escape(label)}"
+        meal = all(stop.kind == "meal" and not stop.fixed for stop in members)
+        if meal:
+            shape = (f'<rect class="pin-dot meal" x="{cx - box_w / 2:.1f}" y="{cy - radius}" width="{box_w}" '
+                     f'height="{radius * 2}" rx="6"></rect>')
+        else:
+            shape = (f'<circle class="pin-dot{" booked" if any(stop.fixed for stop in members) else ""}" '
+                     f'cx="{cx:.1f}" cy="{cy:.1f}" r="{radius}"></circle>')
         pins.append(
             f'<g class="route-pin" data-pin="{escape(keys)}" data-numbers="{escape(numbers)}" tabindex="0" role="button" aria-label="{aria}">'
-            f'<title>{aria}</title><rect class="pin-dot" x="{cx - box_w / 2:.1f}" y="{cy - radius}" width="{box_w}" height="{radius * 2}" rx="{radius}"></rect>'
+            f'<title>{aria}</title>{shape}'
             f'<text x="{cx}" y="{cy + 4.2:.1f}" text-anchor="middle">{escape(numbers)}</text></g>'
         )
         if label:
@@ -403,7 +431,8 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False) -> str:
                 f'<text class="map-label" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{"end" if left else "start"}">{escape(label)}</text>'
             )
     return (
-        f'<svg class="route-map{" mini" if small else ""}" viewBox="0 0 {width} {height}" role="img" '
+        f'<svg class="route-map{" mini" if small else ""}" viewBox="0 0 {width} {height}" '
+        f'preserveAspectRatio="xMidYMid slice" role="img" '
         f'aria-label="{escape(say("trip.route.title"))}"><rect class="map-bg" x="0" y="0" width="{width}" height="{height}"></rect>'
         f'<g class="map-grid" aria-hidden="true">{grid}</g>'
         + (f'<polyline class="map-line" points="{line}"></polyline>{arrow}' if line else "")

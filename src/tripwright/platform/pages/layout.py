@@ -11,15 +11,16 @@ from tripwright.platform.locale import HTML_LANG
 from tripwright.platform.pages.text import Say, speaker
 from tripwright.site import theme
 
+SITE_THEME = "fieldguide"
 SOURCE_URL = "https://github.com/zlxdengtianhei/tripwright"
 ISSUES_URL = SOURCE_URL + "/issues"
 SETUP_URL = SOURCE_URL + "/blob/main/deploy/SETUP.md"
 
 _MARK = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">'
-    '<rect width="64" height="64" rx="14" fill="#b4462a"/><g transform="translate(8 8) scale(2)" fill="none" '
-    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#fff"><path d="M10 4v10a4 4 0 0 0 4 4h1"/>'
-    '<path d="M5 9h10"/><circle cx="5" cy="9" r="1"/><circle cx="18" cy="18" r="3"/></g></svg>'
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">'
+    '<path d="M 3 25 L 12 9 L 17 17 L 21 12 L 29 25 Z" fill="#0f766e"/>'
+    '<path d="M 6.5 25 c 2.6 -4.6 5.6 -5.2 8.5 -8.6 2.2 -2.6 4.2 -4.1 6.2 -5.4" fill="none" '
+    'stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 )
 _ICON = f'<link rel="icon" href="data:image/svg+xml,{quote(_MARK)}">'
 
@@ -55,12 +56,12 @@ class Frame:
 
 @lru_cache(maxsize=1)
 def stylesheet() -> str:
-    scheme = theme.load()
+    scheme = theme.load(SITE_THEME)
     own = Path(__file__).with_name("site.css").read_text(encoding="utf-8")
     missing = theme.used(own) - set(scheme.variables)
     if missing:
         raise ValueError(f"site.css reads values the design file does not give: {', '.join(sorted(missing))}")
-    return theme.style() + "\n" + own
+    return theme.style(SITE_THEME) + "\n" + own
 
 
 def copy_line(say: Say, address: str) -> str:
