@@ -516,7 +516,7 @@ def test_a_time_that_is_taken_names_what_is_there_offers_others_and_keeps_the_wo
         again = nora.browser.post("/trips/lake/ai-edit", data={**line, "block_start": "14:30", "add_block_text": "Coffee & cake"},
                                   headers={"Accept-Language": lang})
         assert again.status_code == 422
-        for kept in (*words, 'value="14:30"', 'value="Coffee &amp; cake"', 'value="2030-05-02" selected', "<details open>"):
+        for kept in (*words, 'value="14:30"', 'value="Coffee &amp; cake"', 'value="2030-05-02" selected', '<details class="edit-group" open>'):
             assert kept in again.text, kept
     refused = nora.browser.post("/api/v1/trips/lake/ai-edit", json=line, headers={"Accept-Language": "en"})
     assert refused.status_code == 422 and refused.json() == {
@@ -721,13 +721,13 @@ def test_a_stop_opens_in_a_map(site):
     nora.save(nora.call("turn", {"text": "The sea"}), plan)
     search = "https://www.google.com/maps/search/?api=1&query="
     assert map_links(nora.browser.get("/trips/sea", headers={"Accept-Language": "en"}).text) == [
-        (search + "Swim%20Example%20Bay", "Search in Maps"), (search + "Seebr%C3%BCcke%20%26%20Co", "Open in Maps"),
-        (search + "48.1%2C16.25", "Open in Maps"), (search + "Dinner%20%3Cb%3Eat%3C%2Fb%3E%20Anna%27s%20Example%20Bay", "Search in Maps")]
+        (search + "Swim%20Example%20Bay", "Search in Maps ↗"), (search + "Seebr%C3%BCcke%20%26%20Co", "Maps ↗"),
+        (search + "48.1%2C16.25", "Maps ↗"), (search + "Dinner%20%3Cb%3Eat%3C%2Fb%3E%20Anna%27s%20Example%20Bay", "Search in Maps ↗")]
 
 
 def test_the_example_links_its_real_places_only(site):
     links = map_links(site.get("/example?lang=zh").text)
-    assert {words for _, words in links} == {"在地图里打开"}
+    assert {words for _, words in links} == {"地图 ↗"}
     assert [address.rsplit("=", 1)[1] for address, _ in links] == ["Wien%20Hauptbahnhof", "Stephansplatz%2C%20Wien", "Naschmarkt%2C%20Wien", "Wien%20Hauptbahnhof"]
 
 

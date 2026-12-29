@@ -26,6 +26,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "lang.label": ("语言", "Language"),
     "foot.source": ("开源代码", "Source code"),
     "foot.privacy": ("隐私说明", "Privacy"),
+    "foot.apps": ("在 Claude、ChatGPT 里用", "Use it in Claude or ChatGPT"),
     # Privacy: every sentence states what the code does. Change it together with the code.
     "privacy.title": ("隐私说明", "Privacy"),
     "privacy.lede": ("这个网站存什么、发给谁、怎样删。没有广告，也没有第三方统计。",
@@ -158,11 +159,11 @@ TEXT: dict[str, tuple[str, str]] = {
         "older backups and is gone from them within 30 days."),
     "privacy.delete": ("删除与联系", "Deletion and contact"),
     "privacy.delete.note": (
-        '删一趟行程：打开它，点页面最下面的“删掉这趟行程”。删账号：在账号页（点页面上方你的名字）最下面点“删掉我的账号”。都是当场删，删了找不回来。'
+        '删一趟行程：打开它，点页面最下面的“删除行程”。删账号：在账号页（点页面上方你的名字）最下面点“删除账号”。都是当场删，删了找不回来。'
         "万一有内容没清掉，页面会告诉你，服务器每小时再清一次，直到清完。"
         "删行程，会删掉它的所有版本、你说过的话、要求、页面、上传的攻略和贴进来的外部回复。删账号，会删掉全部行程、登录方式、和 AI 应用的连接，这些应用也马上读不到你的行程。当天让模型花了多少钱，按打乱后的登录方式再留两天，免得删号重来又从头算。已经从一趟行程带到别的行程里的要求，跟着那些行程走。旧备份里还会留着，30 天内清掉。AI 应用已经读走的内容，要在那个应用里删。",
-        "To delete a trip, open it and choose “Delete this trip” at the bottom of the page. To delete your account, choose "
-        "“Delete my account” at the bottom of your account page (your name at the top). Both happen at once and cannot be undone. If something could not "
+        "To delete a trip, open it and choose “Delete trip” at the bottom of the page. To delete your account, choose "
+        "“Delete account” at the bottom of your account page (your name at the top). Both happen at once and cannot be undone. If something could not "
         "be cleared, the page says so and the server tries again every hour until all is gone. Deleting a trip removes all its "
         "versions, what you said, requests, pages, uploaded guides and pasted replies. Deleting your account removes all trips, ways to sign in and connections to AI apps; those apps can no longer read your trips. What the model cost that day is kept for two more days under a scrambled form of how you signed in, so that deleting the account does not start the count again. Requests "
         "already carried from one trip into another stay with the other one. Older backups "
@@ -177,28 +178,26 @@ TEXT: dict[str, tuple[str, str]] = {
     "copied": ("已复制", "Copied"),
     "address": ("连接网址", "Connection address"),
     # Visitor home
-    "home.title": ("TripWright · 记得住你要求的旅行规划", "TripWright · trip planning that keeps what you asked for"),
-    "home.h1": ("把你说过的，<br>带进每一次安排。", "Your preferences,<br>in every plan."),
+    "home.title": ("TripWright 旅行计划", "TripWright trip planner"),
+    "home.h1": ("用攻略截图排一趟行程", "Plan a trip from the guides you saved"),
     "home.lede": (
-        "TripWright 替你保管一趟行程：提过的要求、定下的安排、攒下的攻略。你照常在 Claude、ChatGPT 里聊，"
-        "它取出这一次用得上的要求，方案存下之前逐条核一遍。",
-        "TripWright keeps a trip for you: what you asked for, what is settled, and the guides you saved. You keep "
-        "talking in Claude or ChatGPT. It brings back the requests that apply and checks each plan against them "
-        "before the plan is saved.",
-    ),
+        "填好城市和日期就能排，攻略以后再传也行",
+        "All it needs is the cities and the dates. You can add your guides later."),
     "home.lede.alone": (
-        "TripWright 替你保管一趟行程：提过的要求、定下的安排、还没核的事。每次改动都存成新的一版。",
-        "TripWright keeps a trip for you: what you asked for, what is settled and what is still to check. Each change is saved as a "
-        "new version."),
+        "填好城市和日期就能排，攻略以后再传也行",
+        "All it needs is the cities and the dates. You can add your guides later."),
     "home.lede.sentence": (
-        "TripWright 替你保管一趟行程：提过的要求、定下的安排、还没核的事。想改就写一句话，它先给你看改前改后，"
-        "你点“采用”才存。",
-        "TripWright keeps a trip for you: what you asked for, what is settled and what is still to check. To change it, write one "
-        "sentence. You see before and after, and nothing is saved until you accept."),
-    "home.start": ("登录，建一趟行程", "Sign in and start a trip"),
-    "home.example": ("看示例行程", "See the example trip"),
+        "填好城市和日期就能排，攻略以后再传也行",
+        "All it needs is the cities and the dates. You can add your guides later."),
+    "home.start": ("开始规划", "Start planning"),
+    "home.example": ("看完整行程", "See the whole trip"),
     "home.day": ("示例行程里的一天", "One day of the example trip"),
     "home.sample": ("示例", "Example"),
+    "home.sample.want": ("你说『留一个下午休息』", "You said “Keep Thursday afternoon free”"),
+    "home.change": (
+        "你说『周四下午留空』 → 周四 13:00 留空 → 查看改动，点『采用改动』才保存，存了可撤回",
+        "You say “Keep Thursday afternoon free” → Thursday 13:00 stays free → Review the change; it is saved only when you choose “Accept change”, and you can take it back"),
+    "home.change.link": ("看周四的安排", "See Thursday"),
     "home.checked": ("你提过的，逐条对上", "What you asked for, matched line by line"),
     "home.diff": ("和直接问 AI 有什么不同", "How it differs from asking an AI directly"),
     "home.diff.case": ("什么时候", "When"),
@@ -306,22 +305,16 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     # Sign-in
     "login.title": ("登录", "Sign in"),
-    "login.lede": (
-        "登录后可以建行程、改行程、连接你的 AI 应用。你的行程只有你的账号能打开。",
-        "Sign in to create trips, change them and connect your AI app. Only your account can open your trips.",
-    ),
-    "login.lede.alone": (
-        "登录后可以建行程、改行程。你的行程只有你的账号能打开。",
-        "Sign in to create trips and change them. Only your account can open your trips.",
-    ),
+    "login.lede": ("行程只有你自己能看", "Only you can see your trips"),
+    "login.lede.alone": ("行程只有你自己能看", "Only you can see your trips"),
     "login.with": ("用 {name} 登录", "Continue with {name}"),
-    "login.email": ("用邮箱登录", "Use your email address"),
+    "login.email": ("用邮箱登录", "Sign in by email"),
     "login.email.address": ("邮箱", "Email address"),
-    "login.email.go": ("发送验证码", "Email me a code"),
+    "login.email.go": ("用邮箱收验证码", "Email me a code"),
     "login.email.wait": ("正在发送……", "Sending…"),
     "login.email.or": (" 或 ", " or "),
     "login.email.others": ("也可以用 {others} 登录。", " You can also sign in with {others}."),
-    "login.new": ("第一次登录会自动建好账号，不用另设密码。", "Your account is created the first time you sign in. There is no separate password."),
+    "login.new": ("第一次登录会自动注册", "New here? This creates your account"),
     "login.none": (
         "这个网站还没有开通登录。可以先看示例行程，或者自己部署一份。",
         "Sign-in is not available on this site yet. You can look at the example trip, or run your own copy.",
@@ -454,48 +447,43 @@ TEXT: dict[str, tuple[str, str]] = {
     "error.home": ("回到首页", "Go to the home page"),
     # Trips
     "trips.title": ("我的行程", "My trips"),
-    "trips.empty": (
-        "还没有行程。在下面建一趟，或者先连上 AI 应用，在那里建，都行。",
-        "No trips yet. Create one below, or connect an AI app first and create it there. Either works.",
-    ),
+    "trips.empty": ("还没有行程", "No trips yet"),
     "trips.empty.before": (
         "以前用 {others} 登录过？先退出，用那一种登录，再到账号页加上这个邮箱。以前的行程在那个账号里。",
         "Have you signed in with {others} before? Your trips are in that account. Sign out, sign in that way, then add this address "
         "on your account page."),
-    "trips.empty.alone": ("还没有行程。在下面建一趟。", "No trips yet. Create one below."),
-    "trips.new": ("新建一趟行程", "Create a trip"),
-    "trips.name": ("行程名称", "Trip name"),
+    "trips.empty.alone": ("还没有行程", "No trips yet"),
+    "trips.new": ("新建行程", "New trip"),
+    "trips.name": ("行程名称（可以不填，留空自动按目的地起名）", "Trip name (optional; left empty, it is named after the places and days)"),
     "trips.name.eg": ("例如：维也纳三日", "For example: Three days in Vienna"),
-    "trips.start": ("哪天开始", "First day"),
-    "trips.end": ("哪天结束", "Last day"),
-    "trips.areas": ("去哪里（可不填，几个地方用逗号隔开）", "Where (optional; separate places with commas)"),
-    "trips.areas.eg": ("例如：维也纳, 瓦豪河谷", "For example: Vienna, Wachau"),
-    "trips.wants": ("有什么要求（可不填，一行写一条）", "What matters to you (optional; one per line)"),
-    "trips.wants.eg": ("例如：每天九点半以后再出门", "For example: never leave before 9:30"),
-    "trips.create": ("建好这趟行程", "Create this trip"),
+    "trips.dates": ("日期", "Dates"),
+    "trips.start": ("开始", "Start"),
+    "trips.end": ("结束", "End"),
+    "trips.areas": ("去哪", "Where to"),
+    "trips.areas.eg": ("布拉格、柏林", "Prague, Berlin"),
+    "trips.wants": ("要求（可以不填）", "Anything to keep in mind (optional)"),
+    "trips.wants.eg": ("每天九点半以后出门；晚饭要有素食", "Never leave before 9:30; dinner needs vegetarian options"),
+    "trips.create": ("建行程", "Create trip"),
     "trips.connect": (
-        '想让 AI 帮你排？<a href="/connect">把 TripWright 加进 Claude 或 ChatGPT</a>，在那里说就行。',
-        'Want an AI to do the planning? <a href="/connect">Add TripWright to Claude or ChatGPT</a> and tell it there.',
+        '在 Claude、ChatGPT 里用：<a href="/connect">连接 AI 应用</a>',
+        'Use it in Claude or ChatGPT: <a href="/connect">Connect an AI app</a>',
     ),
     # Connected AI apps
-    "apps.title": ("已连接的 AI 应用", "Connected AI apps"),
+    "apps.title": ("AI 应用", "AI apps"),
     "apps.note": (
-        "它们能看和改你的行程。名字是应用自己报的，认不准就看下面的网址。退出登录不会断开它们，要在这里断开。",
-        "They can read and change your trips. Each app chooses its own name, so check the address under it. Signing out does not "
-        "disconnect them; do that here.",
+        "这些应用可以看到并修改你的行程，退出登录以后它们仍然连着。",
+        "These apps can see and change your trips. They stay connected after you sign out.",
     ),
-    "apps.none": (
-        '还没有接上 AI 应用。<a href="/connect">怎样接</a>',
-        'No AI app is connected yet. <a href="/connect">How to connect one</a>',
-    ),
+    "apps.none": ("还没有接上 AI 应用。", "No AI app is connected yet."),
+    "apps.connect": ('<a href="/connect">连接 AI 应用</a>', '<a href="/connect">Connect an AI app</a>'),
     "apps.on_device": ("在电脑上运行的程序", "A program on a computer"),
     "apps.since": ("{day}连上", "Connected {day}"),
     "apps.end": ("断开", "Disconnect"),
     "apps.end.which": ("断开 {app}", "Disconnect {app}"),
     "apps.ended": ("已断开。它现在读不到、也改不了你的行程。", "Disconnected. It can no longer read or change your trips."),
     # Deleting
-    "delete.trip.link": ("删掉这趟行程", "Delete this trip"),
-    "delete.trip.title": ("删掉这趟行程？", "Delete this trip?"),
+    "delete.trip.link": ("删除行程", "Delete trip"),
+    "delete.trip.title": ("删除这趟行程？", "Delete this trip?"),
     "delete.trip.what": (
         "会删掉它的所有版本、你说过的话、要求、页面，和从别的 AI 贴进来的回复。连着的 AI 应用也再读不到它。别的行程不变。",
         "This deletes all its versions, what you said, requests, pages, and replies pasted from other AIs. Connected AI apps can no "
@@ -518,8 +506,13 @@ TEXT: dict[str, tuple[str, str]] = {
     "account.who": ("当前登录的是 <b>{name}</b>。", "You are signed in as <b>{name}</b>."),
     "account.ways.email": ("邮箱：{address}", "Email: {address}"),
     "account.ways": ("登录方式", "Ways to sign in"),
-    "delete.account.link": ("删掉我的账号", "Delete my account"),
-    "delete.account.title": ("删掉你的账号？", "Delete your account?"),
+    "account.allowance": ("免费次数", "Free use"),
+    "account.allowance.plans": ("排一趟新行程：还剩 {left} 次（共 {total} 次）", "Plan a new trip: {left} left (out of {total})"),
+    "account.allowance.changes": ("用一句话改行程：还剩 {left} 次（共 {total} 次）", "Change a trip in one sentence: {left} left (out of {total})"),
+    "account.allowance.unlimited": ("本账号不限次数", "This account has no limit"),
+    "account.allowance.note": ("用完以后可以自己动手排，手动改行程不限次数", "When they are used up, you can plan and edit trips yourself, with no limit"),
+    "delete.account.link": ("删除账号", "Delete account"),
+    "delete.account.title": ("删除账号？", "Delete account?"),
     "delete.account.what": ("这些会一起删掉：", "All of this is deleted:"),
     "delete.account.trips": ("{n} 趟行程", "Trips ({n})"),
     "delete.account.ways": ("{n} 种登录方式", "Ways to sign in ({n})"),
@@ -532,7 +525,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "用掉的免费次数再留 30 天，存的是打乱后的登录编号，免得删号重来又从头算。",
         " How much of the free use you had is kept for 30 more days, under a scrambled form of your sign-in, so that deleting the account "
         "does not start the count again."),
-    "delete.account.words": ("删掉我的账号", "delete my account"),
+    "delete.account.words": ("删除账号", "delete my account"),
     "delete.account.type": ("要删，就在这里输入“{words}”", "To delete it, type “{words}” here"),
     "delete.account.no": ("不删，回到账号页", "Keep my account"),
     "delete.account.go": ("永久删掉账号和全部行程", "Delete my account and all trips"),
@@ -626,12 +619,12 @@ TEXT: dict[str, tuple[str, str]] = {
     "trip.day": ("1 天", "1 day"),
     "trip.version": ("第 {n} 版", "Version {n}"),
     "trip.plan": ("每天的安排", "Day by day"),
-    "trip.map.open": ("在地图里打开", "Open in Maps"),
+    "trip.map.open": ("地图 ↗", "Maps ↗"),
     "trip.map.several": ("在地图里打开：", "Open in Maps: "),
-    "trip.map.search": ("在地图里搜", "Search in Maps"),
+    "trip.map.search": ("在地图里搜 ↗", "Search in Maps ↗"),
     "trip.empty_day": ("还没有安排。", "Nothing planned yet."),
-    "trip.wants": ("你提过的要求", "What you asked for"),
-    "trip.wants.none": ("还没有要求。记下来的每一条，以后出方案都会拿来核。", "None yet. Every request you record is checked against each later plan."),
+    "trip.wants": ("要求", "Requests"),
+    "trip.wants.none": ("还没有要求", "None yet"),
     "trip.carried": ("上一趟说过的，这趟还算数吗？", "You said this on an earlier trip. Does it still hold?"),
     "trip.carried.keep": ("照用", "Yes"),
     "trip.carried.leave": ("这趟不用", "Not this time"),
@@ -647,25 +640,28 @@ TEXT: dict[str, tuple[str, str]] = {
         "没认出这趟去哪里，时间先按 UTC 算。",
         "The place of this trip was not recognized, so times are read as UTC for now."),
     "trip.want.met": ("用在", "used at"),
+    "trip.want.link": ("{text} → 第 {n} 站", "{text} → Stop {n}"),
+    "trip.want.stop": ("第 {n} 站", "Stop {n}"),
     "trip.want.traded": ("这一版让步了：{reason}", "Given up in this version: {reason}"),
-    "trip.checks": ("还没核的事", "Still to check"),
-    "trip.pages": ("其他看法", "Other views"),
-    "trip.app": ("互动视图", "Interactive view"),
+    "trip.checks": ("要确认的", "To confirm"),
+    "trip.checks.inline": ("待核：{question}", "To confirm: {question}"),
+    "trip.pages": ("专题与工具", "Topics and tools"),
+    "trip.app": ("预算计算器与转发外部 AI", "Budget calculator and forward to an external AI"),
     "trip.guides": ("攻略（{n} 页）", "Guides ({n})"),
     "trip.source": ("出处：{source}", "Source: {source}"),
     "trip.source.guides": ("看这张攻略", "See the guide"),
-    "trips.plan": ("建好后马上让网站排一趟行程", "Have the site plan the trip as soon as it is created"),
+    "trips.plan": ("建好后用网站排一趟行程（免费还剩 {plans} 次）", "Plan it on the site after creating it ({plans} free plans left)"),
+    "trips.plan.unlimited": ("建好后用网站排一趟行程（不限次数）", "Plan it on the site after creating it (no limit)"),
     # A change in one sentence: the model proposes, the traveler decides
     "ask.title": ("用一句话改", "Change it in one sentence"),
     "ask.what": ("想怎么改", "What should change"),
     "ask.eg": ("例如：第二天下雨，换成室内的；午饭早一点", "For example: it rains on day two, make it indoors; lunch a bit earlier"),
     "ask.sends": (
-        "点“看看怎么改”，这句话和这趟行程会发给 {company} 的模型。密码、卡号和证件号别写在这里，也别写进行程。<a href=\"/privacy#model\">发什么、不发什么</a>",
-        "When you choose “Show me the change”, this sentence and this trip are sent to {company}’s model. Keep passwords, card numbers and ID "
-        "numbers out of both. <a href=\"/privacy#model\">What is sent and what is not</a>"),
-    "ask.go": ("看看怎么改", "Show me the change"),
+        "这句话和行程会发给 {company} 的模型，别写密码、卡号、证件号。<a href=\"/privacy#model\">了解更多</a>",
+        "This sentence and this trip are sent to {company}’s model. Keep passwords, card numbers and ID numbers out. <a href=\"/privacy#model\">Learn more</a>"),
+    "ask.go": ("查看改动", "Review the change"),
     "ask.wait": ("正在读行程、想怎么改，通常 5 到 20 秒", "Reading the trip and working out the change, usually 5 to 20 seconds"),
-    "ask.note": ("先给你看改前改后，你点“采用”才会存。", "You see before and after first. It is saved only when you choose “Accept”."),
+    "ask.note": ("还没保存", "Not saved yet"),
     "ask.answer": ("回答它，或者换个说法", "Answer, or put it another way"),
     "ask.said": ("你说：{sentence}", "You said: {sentence}"),
     "ask.draft": ("改成这样？还没有存", "Like this? Not saved yet"),
@@ -689,7 +685,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "ask.exception": ("这次例外", "An exception this time"),
     "ask.remember": ("还会记下这几条要求", "These requests would be recorded too"),
     "ask.unchecked": ("还没核实，去之前自己查一下", "Not verified; check before you rely on it"),
-    "ask.adopt": ("采用", "Accept"),
+    "ask.adopt": ("采用改动", "Accept change"),
     "ask.adopt.exception": ("破例并采用", "Accept with the exception"),
     "ask.discard": ("不要", "Discard"),
     "ask.close": ("知道了", "Close"),
@@ -746,6 +742,16 @@ TEXT: dict[str, tuple[str, str]] = {
     # Planning a whole trip on the page.
     "plan.title": ("网站排行程", "Plan this trip on the site"),
     "plan.left": ("免费排行程还剩 {plans} 次，免费修改还剩 {changes} 次。", "Free plans left: {plans}. Free changes left: {changes}."),
+    "plan.bar.idle": ("还没排过这趟 · 免费排行程还剩 {plans} 次", "Not planned yet · Free plans left: {plans}"),
+    "plan.bar.idle.unlimited": ("还没排过这趟 · 不限次数", "Not planned yet · No limit"),
+    "plan.bar.idle.none": ("还没排过这趟 · 手动改行程不限次数", "Not planned yet · Editing the trip yourself has no limit"),
+    "plan.bar.done": ("已由网站排好 · 免费排行程还剩 {plans} 次", "Planned on the site · Free plans left: {plans}"),
+    "plan.bar.done.unlimited": ("已由网站排好 · 不限次数", "Planned on the site · No limit"),
+    "plan.bar.done.none": ("已由网站排好 · 手动改行程不限次数", "Planned on the site · Editing the trip yourself has no limit"),
+    "plan.steps.requests": ("整理要求", "Organize requests"),
+    "plan.steps.places": ("查地点", "Look up places"),
+    "plan.steps.draft": ("排每天草稿", "Draft each day"),
+    "plan.steps.check": ("核对与修改", "Check and adjust"),
     "plan.left.unlimited": ("你的账号不限次数。", "Your account has no limit."),
     "plan.out": (
         '免费的排行程次数用完了。这趟行程和所有安排都还在，下面手动增删改不限次数；也可以接到自己的 <a href="/connect">Claude 或 ChatGPT</a> 里接着排。',
@@ -779,7 +785,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "guides.upload.types": (
         "图片（jpg、png、webp、heic）、PDF、Word（docx）、文字文件（txt、md）或 zip 压缩包，一个文件最大 500 MB，可以一次选多个。",
         "Pictures (jpg, png, webp, heic), PDF, Word (docx), text files (txt, md) or zip archives. Up to 500 MB each; you can choose several at once."),
-    "guides.upload.drop": ("把文件拖到这里，或点这里选文件", "Drop files here, or choose files"),
+    "guides.upload.drop": ("或把文件拖到这里", "or drop files here"),
+    "guides.upload.choose": ("选择截图或文件", "Choose screenshots or files"),
     "guides.upload.queued": ("等着传…", "Waiting to upload…"),
     "guides.upload.sending": ("正在传：{percent}%", "Uploading: {percent}%"),
     "guides.upload.resume": ("从断的地方接着传…", "Resuming from where it stopped…"),
@@ -796,7 +803,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "guides.text.title": ("粘贴文字", "Paste text"),
     "guides.text.label": ("把攻略文字贴在这里", "Paste the guide text here"),
     "guides.text.go": ("保存文字", "Save text"),
-    "guides.phone.title": ("用苹果或安卓手机传截图", "Sending screenshots from an iPhone or Android phone"),
+    "guides.phone.title": ("怎样一次传多张截图或压缩包（iPhone / 安卓分步说明）", "How to upload screenshots or a ZIP from iPhone or Android"),
     "guides.phone.unchecked": ("以上手机步骤尚未在苹果、安卓真机核过。", "These phone steps have not yet been checked on a real iPhone or Android phone."),
     "guides.phone.iphone": (
         "iPhone：在照片里长按一张截图，点“拷贝”，或点“选择”多选几张后点“分享”→“存储到文件”；在 Safari 打开这页，点上面的“选择文件”，选照片或 zip 包。一次选多张时，在“文件”里点右上角“选择”再逐张点选。",
@@ -812,7 +819,11 @@ TEXT: dict[str, tuple[str, str]] = {
     "guides.files.none": ("还没有传过文件。", "No files uploaded yet."),
     "guides.files.pages": ("{done}/{total} 页读好", "{done}/{total} pages read"),
     "guides.files.delete": ("删除文件", "Delete file"),
-    "guides.pages.title": ("识别出的页面", "Read pages"),
+    "guides.search.label": ("搜攻略", "Search guides"),
+    "guides.search.eg": ("搜攻略，例：抱石、咖啡", "Search guides, e.g. climbing, coffee"),
+    "guides.search.none": ("没有符合的攻略页。清除搜索看全部。", "No guide pages match. Clear the search to see them all."),
+    "guides.search.clear": ("清除搜索", "Clear search"),
+    "guides.pages.title": ("已读出的攻略", "Read guides"),
     "guides.pages.none": ("还没有识别出的页面。", "No pages yet."),
     "guides.pages.page": ("第 {n} 页", "Page {n}"),
     "guides.pages.body": ("这一页的文字", "Text of this page"),
@@ -896,7 +907,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "change.error.nothing_to_adopt": ("这个回答里没有可以采用的改动。", "There is no change to accept in this answer."),
     "change.error.empty_plan": ("这趟行程还没有存下的方案，没法改。", "This trip has no saved plan to change yet."),
     "trip.change": ("改一改", "Make a change"),
-    "trip.change.self": ("自己动手改", "Edit it yourself"),
+    "trip.change.self": ("自己动手改（加安排／记要求／删安排）", "Edit it yourself (add a stop / record a request / remove a stop)"),
     "trip.add": ("加一条安排", "Add to a day"),
     "trip.add.day": ("哪一天", "Day"),
     "trip.add.time": ("几点", "Time"),
@@ -938,6 +949,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "这是一趟虚构的行程：人物、餐馆、场馆和活动都是编的，带地图链接的是真地方。登录以后，你的行程就长这样。",
         "This trip is fictional: the people, restaurants, venues and events are made up; the stops with a map link are real places. After you sign in, your own trips look like this.",
     ),
+    "example.badge": ("示例", "Example"),
+    "example.note.short": (
+        "人物与活动为示例，带地图链接的是真实地点",
+        "People and activities are examples; places with a map link are real."),
     "overview.lock": ("重新锁上", "Lock again"),
     "overview.note": ("只有知道口令的人能看。", "Only people with the passcode can see this."),
     "overview.open": ("打开互动视图", "Open the interactive view"),

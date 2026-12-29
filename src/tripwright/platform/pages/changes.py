@@ -56,10 +56,11 @@ def ask_section(frame: Frame, trip_id: str, version: int, asked: Asked, *, error
         f'placeholder="{say("ask.eg")}" required>{escape(sentence)}</textarea></label>'
         f'<p class="muted small">{say("ask.sends", company=COMPANIES[asked.vendor])}</p>'
         f'<div class="ask-go"><button class="btn{"" if draft and draft["outcome"] == "change" else " primary"}">{say("ask.go")}</button>'
-        f'<span class="muted small" role="status">{say("ask.note")}</span></div></form>'
+        f'<span class="muted small" role="status">{say("ask.note") if draft else ""}</span></div></form>'
     )
     answer = _answer(frame, trip_id, draft) if draft else ""
-    return f'<section class="panel asking" id="change"><h2>{say("ask.title")}</h2>{alert}{saved}{answer}{left}{ask}</section>'
+    pinned = " pinned" if draft or (asked.undo and not alert) else ""
+    return f'<section class="panel asking{pinned}" id="change"><h2>{say("ask.title")}</h2>{alert}{saved}{answer}{left}{ask}</section>'
 
 
 def _answer(frame: Frame, trip_id: str, draft: dict[str, Any]) -> str:

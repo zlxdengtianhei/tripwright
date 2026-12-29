@@ -78,6 +78,10 @@ _UNLISTED_MIN_LENGTH = 10
 
 _INLINE_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 _SCRIPT_SRC_ATTR_RE = re.compile(r"\bsrc\s*=", re.IGNORECASE)
+PLAN_ERROR_CODES = frozenset({
+    "no_plans_left", "already_planning", "browser_full", "network_full", "empty_plan", "budget_spent",
+    "your_day_spent", "too_large", "took_too_long", "model_unavailable", "refused", "expired", "other",
+})
 _SCRIPT_JSON_TYPE_RE = re.compile(r"""\btype\s*=\s*["']?\s*application/(?:json|ld\+json)\b""", re.IGNORECASE)
 _PASSCODE_MAX_FAILURES = 10
 _PASSCODE_WINDOW_S = 60.0
@@ -736,12 +740,14 @@ def build_cloud_routes(
         others = []
         if not trips and oauth_login is not None and {one.provider for one in auth_service.list_identities(user.user_id)} == {"email"}:
             others = [label for _, label in oauth_login.outside_providers()]
-        can_plan = False
+        can_plan, plans_left, unlimited = False, None, False
         if plans is not None and planner is not None:
             left = planner.allowance.left(user.user_id)
-            can_plan = bool(left.get("unlimited")) or int(left.get("plans_left") or 0) > 0
+            unlimited = bool(left.get("unlimited"))
+            plans_left = left.get("plans_left")
+            can_plan = unlimited or int(plans_left or 0) > 0
         return pages.render_dashboard(view, trips, just_deleted=request.query_params.get("deleted", ""), other_sign_ins=others,
-                                      can_plan=can_plan, **kept)
+                                      can_plan=can_plan, plans_left=plans_left, unlimited=unlimited, **kept)
 
     async def account(request):
         """For the person at the website: an AI app's token does not open it. It offers what this account cannot be opened
@@ -762,9 +768,15 @@ def build_cloud_routes(
         view = frame(request, user_name=auth_service.shown_name(user), path="/account")
         apps = pages.render_connected_apps(view, auth_service.connected_apps(user.user_id),
                                            just_ended=request.query_params.get("disconnected") == "1")
+        allowance = None
+        if planner is not None:
+            allowance = planner.allowance.left(user.user_id)
+            if not allowance.get("unlimited"):
+                allowance = {**allowance, "plans_total": planner.allowance.limits.plans,
+                             "changes_total": planner.allowance.limits.changes}
         return private_page(pages.render_account(view, ways=ways, addresses=addresses, connected_apps=apps, more_sign_ins=more,
                                                  add_email=add_email, mini_apps=mini_apps, enter_code=enter_code,
-                                                 can_delete=erasure is not None))
+                                                 can_delete=erasure is not None, allowance=allowance))
 
     async def root(request):
         if require_login and trip_workspace is not None:
@@ -1396,17 +1408,30 @@ def build_cloud_routes(
                                         exc.status_code)
             return handler
 
+        def auto_title(areas: list[str], start: str, end: str, lang: str) -> str:
+            try:
+                days = (datetime.fromisoformat(end).date() - datetime.fromisoformat(start).date()).days + 1
+            except (TypeError, ValueError):
+                days = 1
+            days = max(1, days)
+            places = ("、" if lang == "zh" else ", ").join(areas)
+            if lang == "zh":
+                return (f"{places} {days} 天" if places else f"{days} 天行程")[:90]
+            return (f"{places} {days} days" if places else f"{days}-day trip")[:90]
+
         async def web_create_trip(request: Request, user) -> Response:
             fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
             lang = negotiate(request)
+            areas = [area.strip() for area in re.split("[,，、]", fields.get("areas", "")) if area.strip()]
+            title = fields.get("title", "").strip() or auto_title(areas, fields.get("start", ""), fields.get("end", ""), lang)
             try:
                 detail = await run_in_threadpool(
                     trip_workspace.create_trip,
                     user.user_id,
-                    title=fields.get("title", ""),
+                    title=title,
                     start=fields.get("start", ""),
                     end=fields.get("end", ""),
-                    areas=[area.strip() for area in re.split("[,，、]", fields.get("areas", "")) if area.strip()],
+                    areas=areas,
                     traveler_name=user.display_name,
                     requirements=[line.strip() for line in fields.get("requirements", "").splitlines() if line.strip()],
                     lang=lang,
@@ -1414,9 +1439,22 @@ def build_cloud_routes(
             except WorkspaceError as exc:
                 trips = await run_in_threadpool(trip_workspace.list_trips, user.user_id)
                 return private_page(dashboard(request, user, trips, error=exc.code, values=fields), exc.status_code)
-            response = RedirectResponse(f"/trips/{detail['trip_id']}", status_code=303, headers=private_headers())
+            planning, remember = None, None
             if plans is not None and fields.get("plan") == "true":
-                _, remember = await plans.start_new(request, user.user_id, detail["trip_id"])
+                planning, remember = await plans.start_new(request, user.user_id, detail["trip_id"])
+            location = f"/trips/{detail['trip_id']}"
+            code = planning.get("error") if planning else None
+            if code in PLAN_ERROR_CODES:
+                facts = planning.get("error_facts") or {}
+                params: dict[str, str] = {"plan_error": str(code)}
+                n = facts.get("n")
+                if isinstance(n, int):
+                    params["plan_n"] = str(n)
+                elif code in ("browser_full", "network_full"):
+                    params["plan_error"] = "other"
+                location += f"?{urlencode(params)}#plan"
+            response = RedirectResponse(location, status_code=303, headers=private_headers())
+            if remember is not None:
                 remember(response)
             return response
 
@@ -1443,6 +1481,16 @@ def build_cloud_routes(
             if plans is not None and planner is not None:
                 planning = plans.shown(request, await run_in_threadpool(planner.status, user.user_id, tid))
                 allowance = left
+            if not plan_error and plans is not None:
+                code = request.query_params.get("plan_error", "")
+                if code in PLAN_ERROR_CODES:
+                    facts: dict[str, Any] = {}
+                    n = request.query_params.get("plan_n", "")
+                    if n.isdecimal():
+                        facts["n"] = int(n)
+                    elif code in ("browser_full", "network_full"):
+                        code = "other"
+                    plan_error = plans.say(request, code, facts)
             view = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
             return private_page(pages.render_trip(view, detail, error=error, facts=facts, values=values, asked=asked,
                                                   guides_count=guides_count, planning=planning, allowance=allowance,

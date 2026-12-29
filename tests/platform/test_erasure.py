@@ -247,7 +247,8 @@ def test_an_uploaded_guide_goes_with_its_page_its_file_its_trip_and_its_account(
         gemini.hold.set()
         time.sleep(0.5)  # what was under way has ended
         if what in ("page", "file"):
-            assert {table for _, table in rows_of(directory, SAID)} == ({"files"} if what == "page" else set())  # its name is SAID
+            # deleting the last page of a finished file also removes its empty file row
+            assert {table for _, table in rows_of(directory, SAID)} == set()  # its name is SAID
         else:
             assert holding(directory, SAID) == set()
         left = [path for path in (directory / "guides").rglob("*") if path.is_file()]

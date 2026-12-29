@@ -10,6 +10,7 @@ from tripwright.platform.pages.layout import Frame
 STATES = ("idle", "waiting", "working", "done", "failed", "stopped")
 STEPS = ("requests", "needs", "places", "draft", "check", "fix", "save")
 OPEN = ("waiting", "working")
+STEP_LABELS = ("requests", "places", "draft", "check")
 
 # The page starts, stops and watches a plan in ordinary steps: the buttons post to the same API, and the status is the
 # server's own words. Everything changing is written with textContent.
@@ -22,6 +23,7 @@ var statusEl=sec.querySelector("[data-plan-status]");
 var detailEl=sec.querySelector("[data-plan-detail]");
 var startForm=sec.querySelector("[data-plan-start]");
 var stopForm=sec.querySelector("[data-plan-stop]");
+var stepsEl=sec.querySelector("[data-plan-steps]");
 var startBtn=startForm?startForm.querySelector("button"):null;
 var timer=null;
 function busy(form,on){if(!form)return;Array.prototype.forEach.call(form.querySelectorAll("button"),function(b){b.disabled=!!on;});}
@@ -32,6 +34,21 @@ function fill(text,value){return String(text).replace("{detail}",String(value||"
 function label(state,step){
 if(state==="working"){return words.steps[step]||words.steps._;}
 return words.states[state]||words.states.idle;
+}
+function stepIndex(state,step){
+if(state==="waiting")return 0;
+var at=words.stepAt||{};
+return at[step]===undefined?0:at[step];
+}
+function paintSteps(state,step){
+if(!stepsEl)return;
+var nowOpen=isOpen(state);
+stepsEl.hidden=!nowOpen;
+if(!nowOpen)return;
+var active=stepIndex(state,step);
+Array.prototype.forEach.call(stepsEl.children,function(li,i){
+if(i===active)li.setAttribute("aria-current","step");else li.removeAttribute("aria-current");
+});
 }
 function showDetail(text){
 if(text){detailEl.textContent=String(text);detailEl.hidden=false;}
@@ -45,6 +62,7 @@ var state=s.state||"idle";
 var nowOpen=isOpen(state);
 sec.dataset.state=state;
 statusEl.textContent=label(state,s.step||"");
+paintSteps(state,s.step||"");
 if(startBtn){startBtn.textContent=(state==="done"||state==="failed"||state==="stopped")?words.restart:words.start;}
 if(startForm){startForm.hidden=nowOpen;}
 if(stopForm){stopForm.hidden=!nowOpen;}
@@ -99,21 +117,45 @@ def words(frame: Frame) -> dict[str, Any]:
     return {
         "states": {state: say(f"plan.state.{state}") for state in STATES},
         "steps": {**{step: say(f"plan.step.{step}") for step in STEPS}, "_": say("plan.step.other")},
+        "stepAt": {"requests": 0, "needs": 0, "places": 1, "draft": 2, "check": 3, "fix": 3, "save": 3},
         "start": say("plan.start"),
         "restart": say("plan.restart"),
         "pollError": say("plan.poll.error"),
     }
 
 
-def _allowance(frame: Frame, allowance: dict[str, Any]) -> str:
+def _bar_text(frame: Frame, status: dict[str, Any], allowance: dict[str, Any]) -> str:
     say = frame.say
-    if allowance.get("unlimited"):
-        return f'<p class="plan-allowance">{say("plan.left.unlimited")}</p>'
+    state, step = str(status.get("state") or "idle"), str(status.get("step") or "")
+    unlimited = bool(allowance.get("unlimited"))
     plans_left = int(allowance.get("plans_left") or 0)
-    changes_left = int(allowance.get("changes_left") or 0)
-    left = f'<p class="plan-allowance">{say("plan.left", plans=plans_left, changes=changes_left)}</p>'
-    used_up = f'<p class="notice">{say("plan.out")}</p>' if plans_left <= 0 else ""
-    return left + used_up
+    if state == "done":
+        if unlimited:
+            return say("plan.bar.done.unlimited")
+        return say("plan.bar.done", plans=plans_left) if plans_left > 0 else say("plan.bar.done.none")
+    if state == "idle":
+        if unlimited:
+            return say("plan.bar.idle.unlimited")
+        return say("plan.bar.idle", plans=plans_left) if plans_left > 0 else say("plan.bar.idle.none")
+    return status_text(frame, {"state": state, "step": step})
+
+
+def _step_index(state: str, step: str) -> int:
+    if state == "waiting":
+        return 0
+    if state != "working":
+        return -1
+    return {"requests": 0, "needs": 0, "places": 1, "draft": 2, "check": 3, "fix": 3, "save": 3}.get(step, 0)
+
+
+def _steps(frame: Frame, state: str, step: str, *, open_now: bool) -> str:
+    active = _step_index(state, step)
+    items = "".join(
+        '<li data-plan-step="%d"%s>%s</li>' % (number, ' aria-current="step"' if number == active else "",
+                                                escape(frame.say(f"plan.steps.{key}")))
+        for number, key in enumerate(STEP_LABELS)
+    )
+    return f'<ol class="plan-steps" data-plan-steps{"" if open_now else " hidden"}>{items}</ol>'
 
 
 def render_planning(frame: Frame, trip_id: str, status: dict[str, Any], allowance: dict[str, Any], *,
@@ -121,6 +163,7 @@ def render_planning(frame: Frame, trip_id: str, status: dict[str, Any], allowanc
     """The planning panel: the server's own state first, then the script that watches or starts a plan."""
     say = frame.say
     state = str(status.get("state") or "idle")
+    step = str(status.get("step") or "")
     detail = str(error or status.get("detail") or "")
     tid = escape(trip_id)
     start_label = say("plan.restart") if state in ("done", "failed", "stopped") else say("plan.start")
@@ -137,9 +180,10 @@ def render_planning(frame: Frame, trip_id: str, status: dict[str, Any], allowanc
     words_json = escape(json.dumps(words(frame), ensure_ascii=False), quote=True)
     return (
         f'<section class="panel planning" id="plan" data-plan-section data-trip="{tid}" data-state="{escape(state)}" '
-        f'data-words="{words_json}"><h2>{say("plan.title")}</h2>{_allowance(frame, allowance)}'
-        f'<p class="plan-status" data-plan-status role="status">{escape(status_text(frame, status))}</p>'
+        f'data-words="{words_json}"><div class="plan-head"><h2>{say("plan.title")}</h2>'
+        f'<p class="plan-status" data-plan-status role="status">{escape(_bar_text(frame, status, allowance))}</p>'
+        f'<div class="plan-actions">{start_form}{stop_form}</div></div>'
         f'<p class="alert" data-plan-detail role="alert"{"" if detail else " hidden"}>{escape(detail)}</p>'
-        f'<div class="plan-actions">{start_form}{stop_form}</div>'
+        f'{_steps(frame, state, step, open_now=open_now)}'
         f'<script>{PLANNING_SCRIPT}</script></section>'
     )

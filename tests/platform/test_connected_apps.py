@@ -159,7 +159,7 @@ def test_only_the_person_on_this_site_can_disconnect(running):
 def test_signing_out_leaves_the_apps_and_says_so_beforehand(running):
     nora = person(running)
     app = App(running[0]).connect(nora)
-    assert "Signing out does not disconnect them" in nora.get("/account").text
+    assert "They stay connected after you sign out" in nora.get("/account").text
     nora.post("/auth/logout")
     assert nora.get("/api/v1/auth/me").status_code == 401 and app.reads() == 200
 
@@ -209,7 +209,7 @@ def test_the_page_shows_what_is_proven_about_an_app(running):
     shown = listed(nora)[desk.client_id]
     assert "Desk &lt;b&gt;App&lt;/b&gt;" in shown and "app.example.org" in shown and "on a computer" in shown
     chinese = nora.get("/account", headers={"Accept-Language": "zh"}).text
-    assert "已连接的 AI 应用" in chinese and "退出登录不会断开它们" in chinese and "在电脑上运行的程序" in chinese
+    assert ">AI 应用<" in chinese and "退出登录以后它们仍然连着" in chinese and "在电脑上运行的程序" in chinese
     assert "Disconnect" in nora.get("/privacy").text and "Disconnect" in nora.get("/connect").text
 
 

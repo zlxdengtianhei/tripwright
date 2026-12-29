@@ -48,7 +48,8 @@ class PlanRequests:
             return await self.start(request, user_id, trip_id)
         except WorkspaceError as refused:
             status = await run_in_threadpool(self.planner.status, user_id, trip_id)
-            return self.shown(request, {**status, "error": refused.code}, refused.facts), lambda _response: None
+            shown = self.shown(request, {**status, "error": refused.code}, refused.facts)
+            return {**shown, "error_facts": dict(refused.facts or {})}, lambda _response: None
 
     def shown(self, request: Request, status: dict[str, Any], facts: dict[str, Any] | None = None) -> dict[str, Any]:
         return {**status, "detail": self.say(request, status["error"], facts or {}) if status["error"] else None}

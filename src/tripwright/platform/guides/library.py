@@ -165,6 +165,9 @@ class Guides:
             page = self.page(user_id, page_id)
             self.workspace.service.forget_guide_pages(page.ledger, {page.id})
             self.store.drop_page(page)
+            file = self.store.file(page.file)
+            if file is not None and file.state == "unpacked" and not self.store.pages_of(file.id):
+                self.store.drop_file(file)  # deleting the last page of a finished file does not leave an empty file row
 
     def delete_file(self, user_id: str, file_id: str) -> None:
         with self.workspace.writing:

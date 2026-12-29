@@ -37,7 +37,7 @@ _WANTS = [
     ("w3", ("留一个下午休息", "Keep one afternoon free"), ["b2"]),
     ("w4", ("至少去一次抱石", "Go bouldering at least once"), ["b1"]),
 ]
-_CHECKS = [("旧邮局美术馆周五几点开门", "When the Old Post Office gallery opens on Friday")]
+_CHECKS = [(("旧邮局美术馆周五几点开门", "When the Old Post Office gallery opens on Friday"), "c1")]
 
 
 def example_trip(lang: str) -> dict[str, Any]:
@@ -62,6 +62,6 @@ def example_trip(lang: str) -> dict[str, Any]:
         },
         "items": [{"id": wid, "text": text[pick]} for wid, text, _ in _WANTS],
         "usages": [{"item_id": wid, "status": "used", "block_ids": blocks} for wid, _, blocks in _WANTS],
-        "pending_checks": [{"question": question[pick]} for question in _CHECKS],
+        "pending_checks": [{"question": question[pick], "block_id": block_id} for question, block_id in _CHECKS],
         "canvases": [],
     }
