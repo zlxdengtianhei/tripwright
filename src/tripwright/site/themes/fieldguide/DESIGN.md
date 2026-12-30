@@ -172,7 +172,7 @@ components:
   冰蓝 `--ok:#7ab8d9`。
 - **字号 6 级：** 12 / 13 / 14 / 15 / 18 / 24px（`body`、`body-day` 为 15px/1.45，`stop-title`、`heading-3`、`time`
   为 15px/1.3）；全程 `font-variant-numeric: tabular-nums`。单页明示例外只有 `.hero h1`（28px）、`.door .code`（36px）
-  与表单输入框 `16px`（防 iOS Safari 聚焦自动缩放，记在 `DESIGN_trip_d4.md` 第 199 行），留在站点样式表里，不进这张共享表。
+  与表单输入框 `16px`（防 iOS Safari 聚焦自动缩放，记在 `DESIGN_trip_d4.md` 第 201 行），留在站点样式表里，不进这张共享表。
 - **圆角：** `none: 0px`、`control: 0px`、`panel: 2px`；圆钉与圆点 `50%`（`pin` 键，语义正圆）。
 - **间距 8 级：** 4 / 8 / 12 / 16 / 20 / 24 / 32 / 48px。
 - **阴影 1 档：** `--shadow: 0 1px 2px rgba(22, 32, 42, 0.06)`，只用于顶栏、地图浮层、当前选中站与吸底分割。

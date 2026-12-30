@@ -693,6 +693,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "trip.route.title": ("路线图（可点图钉）", "Route map (pins are clickable)"),
     "trip.route.no_coords": ("有些地点还没有坐标，按先后列在下面。", "Some places have no coordinates; they are listed in order below."),
     "trip.route.selected": ("已选：第 {n} 站", "Selected: stop {n}"),
+    "trip.route.selected.many": ("已选：第 {n} 站", "Selected: stops {n}"),
     "trip.wants": ("要求", "Requests"),
     "trip.wants.none": ("还没有要求", "None yet"),
     "trip.carried": ("上一趟说过的，这趟还算数吗？", "You said this on an earlier trip. Does it still hold?"),

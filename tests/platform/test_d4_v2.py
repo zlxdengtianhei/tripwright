@@ -49,7 +49,7 @@ def test_v2_1_stylesheet_has_dark_palette_filters_straight_radii_and_type_scale(
     assert "--stop-title-size:15px" in css and "--heading-3-size:15px" in css and "--time-size:15px" in css
     assert ".theme-toggle{" in css and "width:44px;height:44px" in css
     # only the documented 16px form exception remains outside the 6-step scale
-    assert "font-size:16px" in css and "DESIGN_trip_d4.md line 199" in css
+    assert "font-size:16px" in css and "DESIGN_trip_d4.md line 201" in css
 
 
 def test_v2_1_document_theme_attribute_toggle_mark_and_zero_script_home():
@@ -169,7 +169,7 @@ def test_v2_2_synthetic_multi_day_svg_groups_legs_cycles_tones_and_keeps_single_
 def test_v2_3_single_map_link_sits_in_right_grid_column_and_multi_links_stay_compact():
     frame = pages.Frame(lang="en", can_sign_in=True, apps=True)
     ex = pages.render_example(frame)
-    rows = re.findall(r'<li id="stop-([^"]+)" data-stop-key="[^"]+" data-day-date="[^"]+">(.*?)</li>', ex)
+    rows = re.findall(r'<li id="stop-([^"]+)"[^>]*>(.*?)</li>', ex)
     assert rows
     for key, inner in rows:
         if 'class="map-links"' in inner:
@@ -195,44 +195,52 @@ def test_v2_3_single_map_link_sits_in_right_grid_column_and_multi_links_stay_com
     assert re.search(r'<li id="stop-s" class="route-stop"[^>]*>.*<span class="what">.*</span><span class="map-links">', route)
 
 
-# --- V2-4: pre-filled no-sign-in flight comparison links with privacy guard ---------------------------------
+# --- V2-4: plain HTML flight comparison form, single Python guard and POST /flights/go -------------------------
 
-def test_v2_4_example_flight_section_prefills_destination_dates_and_links():
+def test_v2_4_example_flight_section_is_a_plain_html_form_prefilled_from_the_trip():
     zh = pages.render_example(pages.Frame(lang="zh", can_sign_in=True, apps=True))
     assert 'class="flight"' in zh and "查机票比价" in zh
-    assert 'data-flight="dest" name="flight_dest" value="维也纳"' in zh
-    assert 'data-flight="start" name="flight_start" value="2027-02-10"' in zh
-    assert 'data-flight="end" name="flight_end" value="2027-02-12"' in zh
-    assert 'data-flight="origin" name="flight_origin" value=""' in zh and 'placeholder="如 ARN / 北京"' in zh
-    assert 'data-flight="dest" name="flight_dest" value="维也纳" placeholder="城市或三字码"' in zh
-    assert 'href="https://www.google.com/travel/flights?q=Flights+to+%E7%BB%B4%E4%B9%9F%E7%BA%B3+on+2027-02-10+through+2027-02-12"' in zh
-    assert 'data-flight-skyscanner href="https://www.skyscanner.net/"' in zh
-    assert zh.count('target="_blank" rel="noopener noreferrer"') >= 2
+    assert '<form class="flight-form" method="post" action="/flights/go" target="_blank" rel="noopener noreferrer">' in zh
+    assert 'name="origin" value=""' in zh and 'placeholder="如 ARN / 北京"' in zh
+    assert 'name="dest" value="维也纳" placeholder="城市或三字码"' in zh
+    assert 'name="depart" value="2027-02-10"' in zh
+    assert 'name="return" value="2027-02-12"' in zh
+    assert '<button type="submit" name="provider" value="google" class="btn">Google Flights ↗</button>' in zh
+    assert '<button type="submit" name="provider" value="skyscanner" class="btn">Skyscanner ↗</button>' in zh
     assert "免登录打开外部比价页" in zh and "拖进攻略页" in zh
+    assert "data-flight-google" not in zh and "data-flight-skyscanner" not in zh
     en = pages.render_example(pages.Frame(lang="en", can_sign_in=True, apps=True))
-    assert 'data-flight="dest" name="flight_dest" value="Vienna"' in en
+    assert 'name="dest" value="Vienna"' in en
     assert "Compare flights" in en and "without signing in" in en
     assert not re.search("[\u3400-\u9fff]", en)
-    assert "flightUrls" in en and "updateFlights" in en and "data-flight-google" in en
+    assert "cleanFlightPlace" not in en and "flightUrls" not in en and "updateFlights" not in en
 
 
-def test_v2_4_iata_paths_one_way_and_clean_no_destination_links():
-    google, sky = trip_pages._flight_urls("ARN", "VIE", "2027-02-10", "2027-02-12")
-    assert google == "https://www.google.com/travel/flights?q=Flights+from+ARN+to+VIE+on+2027-02-10+through+2027-02-12"
-    assert sky == "https://www.skyscanner.net/transport/flights/ARN/VIE/270210/270212/"
-    google, sky = trip_pages._flight_urls("arn", "vie", "2027-02-10", "2027-02-10")
-    assert "through" not in google and sky == "https://www.skyscanner.net/"
-    google, sky = trip_pages._flight_urls("北京", "维也纳", "2027-02-10", "")
-    assert unquote_plus(google) == "https://www.google.com/travel/flights?q=Flights from 北京 to 维也纳 on 2027-02-10"
-    assert sky == "https://www.skyscanner.net/"
-    assert trip_pages._flight_urls("", "", "2027-02-10", "") == (
-        "https://www.google.com/travel/flights", "https://www.skyscanner.net/")
+def test_v2_4_flight_compare_url_single_source_iata_paths_and_hardcoded_hosts():
+    url = trip_pages.flight_compare_url
+    assert url("google", "ARN", "VIE", "2027-02-10", "2027-02-12") == (
+        "https://www.google.com/travel/flights?q=Flights+from+ARN+to+VIE+on+2027-02-10+through+2027-02-12")
+    assert url("skyscanner", "ARN", "VIE", "2027-02-10", "2027-02-12") == (
+        "https://www.skyscanner.net/transport/flights/ARN/VIE/270210/270212/")
+    assert "through" not in url("google", "arn", "vie", "2027-02-10", "2027-02-10")
+    assert url("skyscanner", "arn", "vie", "2027-02-10", "2027-02-10") == "https://www.skyscanner.net/"
+    assert unquote_plus(url("google", "北京", "维也纳", "2027-02-10", "")) == (
+        "https://www.google.com/travel/flights?q=Flights from 北京 to 维也纳 on 2027-02-10")
+    assert url("skyscanner", "北京", "维也纳", "2027-02-10", "2027-02-12") == "https://www.skyscanner.net/"
+    assert url("google", "", "", "2027-02-10", "") == "https://www.google.com/travel/flights"
+    assert url("skyscanner", "", "", "2027-02-10", "") == "https://www.skyscanner.net/"
+    # Invalid providers fall back to Google; bad or non-ASCII dates never open redirects or paths.
+    assert url("https://evil.example", "ARN", "VIE", "2027-02-10", "2027-02-12").startswith(
+        "https://www.google.com/travel/flights?q=")
+    assert url("google", "ARN", "VIE", "２０２７-０２-１０", "2027-02-12") == (
+        "https://www.google.com/travel/flights?q=Flights+from+ARN+to+VIE")
+    assert url("skyscanner", "ARN", "VIE", "2027-02-10\r\nX", "2027-02-12") == "https://www.skyscanner.net/"
     plan = {"title": "One day", "start": "2027-02-10", "end": "2027-02-10", "areas": ["Vienna"], "days": []}
     body = trip_pages._flight_section(pages.Frame(lang="en"), plan)
-    assert 'name="flight_end" value=""' in body and "through" not in body
+    assert 'name="return" value=""' in body and "through" not in body
 
 
-def test_v2_4_dirty_title_or_area_with_private_data_never_reaches_flight_links():
+def test_v2_4_dirty_title_or_area_with_private_data_never_reaches_flight_form():
     secret_cases = [
         ("Flat door code 4711", "4711"),
         ("公寓门禁码 5842", "5842"),
@@ -245,39 +253,112 @@ def test_v2_4_dirty_title_or_area_with_private_data_never_reaches_flight_links()
             plan = {"title": title, "start": "2027-02-10", "end": "2027-02-12", "areas": areas, "days": []}
             detail = _detail(plan, title=title)
             body = pages.render_trip(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True), detail)
-            for href in re.findall(r'data-flight-(?:google|skyscanner) href="([^"]+)"', body):
-                assert marker not in unquote(href), (title, areas, href)
+            flight = body[body.index('class="flight"'):]
+            assert marker not in unquote(flight), (title, areas)
+            assert 'class="flight-form" method="post" action="/flights/go"' in flight
             if areas and areas[0] != "Vienna":
                 assert trip_pages._flight_destination(plan) == ""
-                assert 'name="flight_dest" value=""' in body
-                assert 'data-flight-google href="https://www.google.com/travel/flights"' in body
-    for dirty in ("Flat door code 4711", "公寓门禁码 5842", "公寓门禁码 58-42", "58-42", "lina@example.test",
-                  "+43 1 234 567890", "+４６ ７０ １２３ ４５６７", "５８４２", "A" * 41, "a sentence. another",
-                  "hello\nworld", "Oslo, Bergen", "wifi code", "lockbox 9", "otp 1234", "https://evil.example/x"):
+                assert 'name="dest" value=""' in body
+    private = ["Flat door code 4711", "公寓门禁码 5842", "公寓门禁码 58-42", "58-42", "lina@example.test",
+               "+43 1 234 567890", "+46 70 123 4567", "+４６ ７０ １２３ ４５６７", "+٤٦ ٧٠ ١٢٣ ٤٥٦٧",
+               "５８４２", "A" * 41, "a sentence. another", "hello\nworld", "Oslo, Bergen",
+               "wifi code", "lockbox 9", "otp 1234", "https://evil.example/x", "Booking code QXZLKP",
+               "确认码 ABC123", "PIN 123", "房间号 802", "公寓门禁码 5842", "这是带句号超长整句，不要带出去。"]
+    for dirty in private:
         assert trip_pages._safe_flight_place(dirty) == "", dirty
-    for good in ("St. Louis", "Mt. Fuji", "Ste. Marie", "Oslo", "München", "北京", "ARN", "VIE"):
+    for good in ("St. Louis", "Mt. Fuji", "Ste. Marie", "Oslo", "München", "北京", "ARN", "VIE", "Vienna"):
         assert trip_pages._safe_flight_place(good) == good, good
-    for area in ("公寓门禁码 58-42", "+４６ ７０ １２３ ４５６７"):
+    for area in ("公寓门禁码 58-42", "+４６ ７０ １２３ ４５６７", "+٤٦ ٧٠ ١٢٣ ٤٥٦٧"):
         for title in (area, "January"):
             plan = {"title": title, "start": "2027-01-11", "end": "2027-01-14", "areas": [area], "days": []}
             body = pages.render_trip(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True), _detail(plan))
             flight = body[body.index('class="flight"'):]
             assert area not in unquote(flight), (area, title)
             if title == area:
-                assert 'name="flight_dest" value=""' in body and 'data-flight-google href="https://www.google.com/travel/flights"' in body
+                assert 'name="dest" value=""' in body
             else:
-                assert 'name="flight_dest" value="January"' in body
+                assert 'name="dest" value="January"' in body
     st = pages.render_trip(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True),
                            _detail({"title": "January", "start": "2027-01-11", "end": "2027-01-14", "areas": ["St. Louis"], "days": []}))
-    assert 'name="flight_dest" value="St. Louis"' in st
-    google = re.search(r'data-flight-google href="([^"]+)"', st).group(1)
-    assert "Flights to St. Louis on 2027-01-11 through 2027-01-14" in unquote_plus(google)
+    assert 'name="dest" value="St. Louis"' in st
     # A clean title still gives a safe prefill, and a safe day area beats the title.
     assert trip_pages._flight_destination({"title": "维也纳三日", "areas": [], "days": []}) == "维也纳"
     assert trip_pages._flight_destination({"title": "Three days in Vienna", "areas": [], "days": []}) == "Vienna"
     area_plan = {"title": "Flat door code 4711", "start": "2027-02-10", "end": "", "areas": [],
                  "days": [{"date": "2027-02-10", "area": "Vienna"}]}
     assert trip_pages._flight_destination(area_plan) == "Vienna"
+
+
+def test_v2_4_post_flights_go_returns_303_headers_and_blocks_cross_site_and_private(tmp_path, monkeypatch):
+    from tripwright.platform.cloud_server import build_staging_app_from_env
+    from tripwright.platform.hosting import create_cloud_app
+
+    for name in ("TRIPWRIGHT_WORKSPACE_TRIP_DIR", "TRIPWRIGHT_SITE_PASSCODE_FILE", "TRIPWRIGHT_SITE_PASSCODE", "TRIPWRIGHT_DATABASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    origin = "http://127.0.0.1:18794"
+    for name, value in {"HOST": "127.0.0.1", "PORT": "18794", "PUBLIC_ORIGIN": origin, "DATA_DIR": str(tmp_path / "data"),
+                        "UNIFIED_WORKSPACE": "1", "ENABLE_LOCAL_TEST_AUTH": "1"}.items():
+        monkeypatch.setenv(f"TRIPWRIGHT_{name}", value)
+    app = build_staging_app_from_env()
+    with TestClient(app, base_url=origin, headers={"Accept": "text/html", "Origin": origin}) as client:
+        google = client.post("/flights/go", data={"provider": "google", "origin": "ARN", "dest": "VIE",
+                                                  "depart": "2027-02-10", "return": "2027-02-12"}, follow_redirects=False)
+        assert google.status_code == 303, google.text
+        assert google.headers["location"] == (
+            "https://www.google.com/travel/flights?q=Flights+from+ARN+to+VIE+on+2027-02-10+through+2027-02-12")
+        assert google.headers["referrer-policy"] == "no-referrer"
+        assert google.headers["cache-control"] == "no-store"
+        assert google.headers["x-robots-tag"] == "noindex, nofollow"
+        sky = client.post("/flights/go", data={"provider": "skyscanner", "origin": "ARN", "dest": "VIE",
+                                               "depart": "2027-02-10", "return": "2027-02-12"}, follow_redirects=False)
+        assert sky.status_code == 303
+        assert sky.headers["location"] == "https://www.skyscanner.net/transport/flights/ARN/VIE/270210/270212/"
+        # Signed-in same-origin browser POST is allowed too.
+        start = client.post("/auth/oauth/dev_local/start", data={"account_id": "lina", "display_name": "Lina", "next": "/"},
+                            follow_redirects=False)
+        assert client.get(start.headers["location"], follow_redirects=False).status_code == 303
+        made = client.post("/api/v1/trips", json={"title": "January", "trip_id": "jan-post",
+                                                  "start": "2027-01-11", "end": "2027-01-14", "areas": ["Vienna"]})
+        assert made.status_code == 201, made.text
+        signed = client.post("/flights/go", data={"provider": "google", "origin": "ARN", "dest": "Vienna",
+                                                  "depart": "2027-01-11", "return": "2027-01-14"}, follow_redirects=False)
+        assert signed.status_code == 303 and signed.headers["referrer-policy"] == "no-referrer"
+        # Cross-site POST is refused with 403.
+        cross_origin = client.post("/flights/go", data={"provider": "google", "dest": "Vienna"},
+                                   headers={"Origin": "https://evil.example"}, follow_redirects=False)
+        assert cross_origin.status_code == 403
+        cross_site = client.post("/flights/go", data={"provider": "google", "dest": "Vienna"},
+                                 headers={"Sec-Fetch-Site": "cross-site"}, follow_redirects=False)
+        assert cross_site.status_code == 403
+        # The full 12 private samples never enter Location, and open redirects are impossible.
+        private = ["公寓门禁码 5842", "公寓门禁码 58-42", "+46 70 123 4567", "+４６ ７０ １２３ ４５６７",
+                   "+٤٦ ٧٠ ١٢٣ ٤٥٦٧", "Booking code QXZLKP", "确认码 ABC123", "PIN 123", "房间号 802",
+                   "alice@example.com", "https://evil.example", "这是带句号超长整句，不要带出去。"]
+        import unicodedata
+        for secret in private:
+            resp = client.post("/flights/go", data={"provider": "google", "origin": "ARN", "dest": secret,
+                                                    "depart": "2027-01-11", "return": "2027-01-14"}, follow_redirects=False)
+            assert resp.status_code == 303
+            loc = unquote_plus(resp.headers["location"])
+            assert secret not in loc and unicodedata.normalize("NFKC", secret) not in loc, (secret, loc)
+            assert "evil.example" not in resp.headers["location"]
+        for provider in ("https://evil.example", "javascript:alert(1)", ""):
+            resp = client.post("/flights/go", data={"provider": provider, "origin": "ARN", "dest": "VIE",
+                                                    "depart": "2027-02-10", "return": "2027-02-12"}, follow_redirects=False)
+            assert resp.status_code == 303
+            assert resp.headers["location"].startswith("https://www.google.com/travel/flights")
+        bad_date = client.post("/flights/go", data={"provider": "skyscanner", "origin": "ARN", "dest": "VIE",
+                                                    "depart": "２０２７-０２-１０", "return": "2027-02-12"}, follow_redirects=False)
+        assert bad_date.headers["location"] == "https://www.skyscanner.net/"
+
+    # Independent/non-OAuth mount without oauth_login still serves the same hardcoded redirect.
+    with TestClient(create_cloud_app(), base_url="http://testserver") as standalone:
+        resp = standalone.post("/flights/go", data={"provider": "google", "origin": "Stockholm", "dest": "St. Louis",
+                                                    "depart": "2027-02-10", "return": "2027-02-12"}, follow_redirects=False)
+        assert resp.status_code == 303
+        assert unquote_plus(resp.headers["location"]) == (
+            "https://www.google.com/travel/flights?q=Flights from Stockholm to St. Louis on 2027-02-10 through 2027-02-12")
+        assert resp.headers["referrer-policy"] == "no-referrer" and resp.headers["cache-control"] == "no-store"
 
 
 def test_v2_5_strict_zero_radius_roles_and_900_breakpoint_alignment():
@@ -304,33 +385,26 @@ def test_v2_5_strict_zero_radius_roles_and_900_breakpoint_alignment():
     assert "@media(min-width:900px){" not in site_css
 
 
-def test_v2_5_client_flight_guard_rejects_private_dirty_values_and_keeps_cities_and_iata():
-    import json
-    import shutil
-    import subprocess
+def test_v2_5_no_client_flight_copy_stop_numbers_and_mobile_table_css():
     script = trip_pages.TRIP_VIEW_SCRIPT
-    match = re.search(r"function cleanFlightPlace\(raw\)\{.*?\n\}", script, re.S)
-    assert match, "cleanFlightPlace must stay in TRIP_VIEW_SCRIPT"
-    assert "origin=cleanFlightPlace(origin)" in script and "dest=cleanFlightPlace(dest)" in script
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is needed to evaluate the client flight guard")
-    cases = ["公寓门禁码 5842", "公寓门禁码 58-42", "alice@example.com", "+46 70 123 4567", "+４６ ７０ １２３ ４５６７",
-             "这是带句号超长整句这是带句号超长整句这是一个带句号超长整句。", "https://evil.example/x",
-             "Flat door code 4711", "password 123", "5842", "A" * 41, "hello\nworld", "Oslo, Bergen",
-             "a sentence. another", "wifi code", "lockbox 9", "otp 1234",
-             "Stockholm", "北京", "ARN", "VIE", "St. Louis", "Mt. Fuji", "Ste. Marie", "Oslo", "München"]
-    harness = match.group(0) + "\nconst cases = " + json.dumps(cases, ensure_ascii=False) + ";\nconsole.log(JSON.stringify(cases.map(v => cleanFlightPlace(v))));"
-    run = subprocess.run([node, "-e", harness], check=True, capture_output=True, text=True)
-    got = json.loads(run.stdout)
-    expected = [trip_pages._safe_flight_place(case) for case in cases]
-    assert got == expected, (got, expected)
-    assert got[:17] == [""] * 17, got
-    assert got[17:] == cases[17:], got
-    # a trip without stops still carries the trip script so the flight links update on input
+    for forbidden in ("cleanFlightPlace", "flightUrls", "updateFlights", "data-flight"):
+        assert forbidden not in script, forbidden
+    assert "selectedNumbers" in script and "dataset.stopNumber" in script
+    assert "selectedTemplateMany" in script
+    frame = pages.Frame(lang="en", can_sign_in=True, apps=True)
+    ex = pages.render_example(frame)
+    assert re.search(r'<li id="stop-a1" data-stop-key="a1" data-stop-number="1"', ex)
+    assert 'data-selected-template-many="Selected: stops {n}"' in ex
+    route = pages.render_example(frame, view="route")
+    assert re.search(r'<li id="stop-a1" class="route-stop" data-route-stop="a1" data-number="1" data-stop-number="1"', route)
+    css = layout.stylesheet()
+    assert ".table-scroll table{min-width:520px}" in css
+    assert "@media(max-width:760px){" in css and ".table-scroll table,.trip-table{min-width:0}" in css
+    assert ".trip-table{min-width:520px}" not in css
+    # A trip without stops still carries the plain flight form (no client flight script needed).
     plan = {"title": "Vienna", "start": "2027-02-10", "end": "2027-02-12", "areas": ["Vienna"], "places": [], "people": [], "days": []}
     body = pages.render_trip(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True), _detail(plan))
-    assert trip_pages.TRIP_VIEW_SCRIPT in body and 'data-flight-form="1"' in body
+    assert 'class="flight-form" method="post" action="/flights/go"' in body
 
 
 # --- Round 4: 7 groups from judge 2 (layout, appearance links, day state, readability, wrap, flight guard) ----------

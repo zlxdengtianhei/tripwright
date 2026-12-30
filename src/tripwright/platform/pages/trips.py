@@ -17,9 +17,10 @@ from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.planning import render_planning
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
-from tripwright.platform.place_time import PLACE_ABBREVIATIONS, query_allowed
+from tripwright.platform.place_time import query_allowed
 from tripwright.platform.planner.places import clean_area, clean_place_name
 from tripwright.render.links import google_search
+from tripwright.site.privacy import scan_text
 
 
 @dataclass(frozen=True)
@@ -148,7 +149,7 @@ def stop_list(say: Say, stops: list[Stop], *, guides_href: str = "", checks_by_s
         side = _map_links(say, stop) if len(stop.maps) == 1 else ""
         inner = "" if side else _map_links(say, stop)
         rows.append(
-            f'<li{anchor} data-stop-key="{escape(stop.key)}" data-day-date="{escape(stop.day_date)}">{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
+            f'<li{anchor} data-stop-key="{escape(stop.key)}" data-stop-number="{stop.number}" data-day-date="{escape(stop.day_date)}">{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
             f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{source(stop)}{inner}{pending}{extra}</span>{side}</li>'
         )
     return '<ol class="stops">' + "".join(rows) + "</ol>"
@@ -281,10 +282,28 @@ Array.prototype.forEach.call(document.querySelectorAll("[data-pin]"),function(pi
 Array.prototype.forEach.call(stopNodes(),function(stop){stop.classList.remove("active");});
 Array.prototype.forEach.call(document.querySelectorAll("[data-route-selected]"),function(label){label.textContent="";});
 }
+function selectedNumbers(targets,pin){
+var seen={};var nums=[];
+Array.prototype.forEach.call(targets||[],function(node){
+var raw=node.dataset.stopNumber||"";if(!/^\d+$/.test(raw))return;
+var n=parseInt(raw,10);if(!seen[n]){seen[n]=true;nums.push(n);}
+});
+if(!nums.length&&pin){
+(pin.dataset.numbers||"").split(/[^0-9]+/).forEach(function(part){
+if(/^\d+$/.test(part)){var n=parseInt(part,10);if(!seen[n]){seen[n]=true;nums.push(n);}}
+});
+}
+nums.sort(function(a,b){return a-b;});
+return nums;
+}
 function setSelected(root,numbers){
-var tpl=root.dataset.selectedTemplate||"";
+var list=Array.isArray(numbers)?numbers:[];
+if(!list.length&&typeof numbers==="string"&&numbers){list=numbers.split(/[^0-9]+/).filter(function(x){return x;}).map(function(x){return parseInt(x,10);});}
+list.sort(function(a,b){return a-b;});
+var tpl=list.length>1?(root.dataset.selectedTemplateMany||root.dataset.selectedTemplate||""):(root.dataset.selectedTemplate||"");
+var text=list.join("\u00b7");
 Array.prototype.forEach.call(root.querySelectorAll("[data-route-selected]"),function(label){
-label.textContent=tpl?tpl.replace("{n}",numbers):"";
+label.textContent=list.length&&tpl?tpl.replace("{n}",text):"";
 });
 }
 function matchingStops(keys,day){
@@ -317,7 +336,7 @@ var targets=matchingStops(keys,active);
 var same=pin.classList.contains("active")&&targets.length>0&&targets.every(function(s){return s.classList.contains("active");});
 if(same){clearSelection();return;}
 clearSelection();
-var numbers=pin.dataset.numbers||"";
+var numbers=selectedNumbers(targets,pin);
 Array.prototype.forEach.call(root.querySelectorAll("[data-pin]"),function(other){
 var overlap=pinKeys(other).some(function(k){return keys.indexOf(k)!==-1;});
 if(overlap)other.classList.add("active");
@@ -340,20 +359,18 @@ if(wasActive)return;
 var pins=Array.prototype.slice.call(root.querySelectorAll("[data-pin]"));
 var pin=pins.find(function(candidate){return pinKeys(candidate).indexOf(key)!==-1;});
 if(!pin){
-Array.prototype.forEach.call(stopNodes(),function(node){
-if(stopKey(node)===key&&(!day||(node.dataset.dayDate||"")===day))node.classList.add("active");
-});
+var plain=matchingStops([key],day);
+Array.prototype.forEach.call(plain,function(node){node.classList.add("active");});
 return;
 }
 var keys=pinKeys(pin);
-Array.prototype.forEach.call(stopNodes(),function(node){
-if(stopKey(node)===key&&(!day||(node.dataset.dayDate||"")===day))node.classList.add("active");
-});
+var targets=matchingStops([key],day);
+Array.prototype.forEach.call(targets,function(node){node.classList.add("active");});
 Array.prototype.forEach.call(pins,function(other){
 var overlap=pinKeys(other).some(function(k){return keys.indexOf(k)!==-1;});
 if(overlap)other.classList.add("active");
 });
-setSelected(root,pin.dataset.numbers||"");
+setSelected(root,selectedNumbers(targets,pin));
 var frame=root.querySelector(".map-frame");
 if(!frame)return;
 var active=root.querySelector(".route-pin.active")||pin;
@@ -376,53 +393,6 @@ if(!block)return;
 var heading=block.querySelector("h3")||block;
 var y=heading.getBoundingClientRect().top+(window.pageYOffset||document.documentElement.scrollTop)-topBarBottom()-8;
 window.scrollTo(0,Math.max(0,y));
-}
-function cleanFlightPlace(raw){
-var s=String(raw||"");
-if(/[\r\n]/.test(s))return "";
-if(typeof s.normalize==="function")s=s.normalize("NFKC");
-var v=s.split(/\s+/).filter(function(part){return part;}).join(" ");
-if(!v||Array.from(v).length>40)return "";
-if(/[\x00-\x1f\x7f<>]/.test(v))return "";
-if(/[\u3002\uff01\uff1f!?\uff1b;]/.test(v))return "";
-if(/[\u3001\uff0c,]/.test(v))return "";
-if(v.indexOf("@")!==-1)return "";
-if(/(?:https?:\/\/|www\.|:\/\/|\b[a-z0-9-]+\.(?:com|net|org|io|cn|de|at|test|example)\b)/i.test(v))return "";
-if(/(?:\u95e8\u7981|\u5bc6\u7801|\u9a8c\u8bc1\u7801|\u53e3\u4ee4|\u623f\u95f4\u53f7|\u623f\u53f7|door\s*code|passcode|pin\s*code|password|access\s*code|wifi|keybox|lockbox|\botp\b)/i.test(v))return "";
-if((v.match(/[0-9]/g)||[]).length>=4)return "";
-var probe=v.replace(/\b(?:St|Ste|Mt|Ft|Dr|Str|Pl|Sq|Av|Ave|Rd|Blvd|Mr|Mrs|Ms|No)\./gi,function(m){return m.slice(0,-1);});
-if(probe.indexOf(".")!==-1)return "";
-return v;
-}
-function flightUrls(origin,dest,start,end){
-origin=cleanFlightPlace(origin);
-dest=cleanFlightPlace(dest);
-var iso=/^\d{4}-\d{2}-\d{2}$/;
-if(!iso.test(start))start="";
-if(!iso.test(end))end="";
-var google="https://www.google.com/travel/flights";
-if(dest){
-var parts=["Flights"];
-if(origin)parts.push("from",origin);
-parts.push("to",dest);
-if(start)parts.push("on",start);
-if(start&&end&&end>start)parts.push("through",end);
-google+="?q="+parts.map(encodeURIComponent).join("+");
-}
-var sky="https://www.skyscanner.net/";
-if(/^[A-Za-z]{3}$/.test(origin)&&/^[A-Za-z]{3}$/.test(dest)&&start&&end&&end>start){
-sky="https://www.skyscanner.net/transport/flights/"+origin.toUpperCase()+"/"+dest.toUpperCase()+"/"+start.slice(2,4)+start.slice(5,7)+start.slice(8,10)+"/"+end.slice(2,4)+end.slice(5,7)+end.slice(8,10)+"/";
-}
-return [google,sky];
-}
-function updateFlights(box){
-var val=function(n){var el=box.querySelector('[data-flight="'+n+'"]');return el?el.value.trim():"";};
-var urls=flightUrls(val("origin"),val("dest"),val("start"),val("end"));
-var section=box.closest?box.closest(".flight"):null;
-if(!section)return;
-var g=section.querySelector("[data-flight-google]"),s=section.querySelector("[data-flight-skyscanner]");
-if(g)g.setAttribute("href",urls[0]);
-if(s)s.setAttribute("href",urls[1]);
 }
 function start(){
 document.querySelectorAll("[data-route-map]").forEach(function(root){
@@ -464,10 +434,6 @@ stop.addEventListener("click",function(e){
 if(e.target&&e.target.closest&&e.target.closest("a,button,input,select,textarea,summary"))return;
 selectStop(stop);
 });
-});
-Array.prototype.forEach.call(document.querySelectorAll("[data-flight-form]"),function(box){
-box.addEventListener("input",function(){updateFlights(box);});
-updateFlights(box);
 });
 }
 if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",start);}else{start();}
@@ -840,13 +806,14 @@ def _route_panel(say: Say, stops: list[Stop]) -> str:
         side = _map_links(say, stop) if len(stop.maps) == 1 else ""
         inner = "" if side else _map_links(say, stop)
         rows.append(
-            f'<li id="stop-{escape(stop.key)}" class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}" data-day-date="{escape(stop.day_date)}">'
+            f'<li id="stop-{escape(stop.key)}" class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}" data-stop-number="{stop.number}" data-day-date="{escape(stop.day_date)}">'
             f'{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
             f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{inner}</span>{side}</li>'
         )
     template = escape(say("trip.route.selected", n="{n}"), quote=True)
+    template_many = escape(say("trip.route.selected.many", n="{n}"), quote=True)
     return (
-        f'<div class="route-inner route-full" data-route-map data-selected-template="{template}">'
+        f'<div class="route-inner route-full" data-route-map data-selected-template="{template}" data-selected-template-many="{template_many}">'
         f'<div class="route-side">{note}<p class="muted small route-selected" data-route-selected aria-live="polite"></p>'
         f'<ol class="route-stops">{"".join(rows)}</ol></div>'
         f'<div class="map-wrap">{svg}</div></div>'
@@ -859,50 +826,50 @@ def _map_panel(say: Say, stops: list[Stop]) -> str:
     if not svg:
         return ""
     template = escape(say("trip.route.selected", n="{n}"), quote=True)
+    template_many = escape(say("trip.route.selected.many", n="{n}"), quote=True)
     title = say("trip.map.panel")
     return (
         f'<section class="trip-map-panel" aria-label="{escape(title)}"><h2>{escape(title)}</h2>'
-        f'<div class="route-inner" data-route-map data-map-panel data-selected-template="{template}">'
+        f'<div class="route-inner" data-route-map data-map-panel data-selected-template="{template}" data-selected-template-many="{template_many}">'
         f'{svg}<p class="muted small route-selected" data-route-selected aria-live="polite"></p></div></section>'
     )
 
 
 _FLIGHT_LIMIT = 40
-_FLIGHT_SENSITIVE = re.compile(
-    r"(?:门禁|密码|验证码|口令|房间号|房号|door\s*code|passcode|pin\s*code|password|access\s*code|wifi|keybox|lockbox|\botp\b)",
+_FLIGHT_PRIVATE_WORDS = re.compile(
+    r"(?:门禁|密码|验证码|口令|房间号|房号|确认码|预订码|订座号|取票码|票号|"
+    r"door\s*code|door\s*pass|passcode|password|pass\s*word|pin\s*code|"
+    r"\bpin\b|access\s*code|booking\s*code|wi-?fi|keybox|lock\s*box|lockbox|\botp\b)",
     re.I,
 )
-_FLIGHT_URL = re.compile(r"(?:https?://|www\.|://|\b[a-z0-9-]+\.(?:com|net|org|io|cn|de|at|test|example)\b)", re.I)
-_FLIGHT_ABBREVIATION = re.compile(r"\b(?:" + "|".join(PLACE_ABBREVIATIONS) + r")\.", re.I)
 
 
 def _safe_flight_place(value: Any) -> str:
-    """A flight-search place name safe to send out; same rules as the client's cleanFlightPlace (NFKC, <=40 chars)."""
-    raw = str(value or "")
+    """The single flight-place guard: NFKC, whitespace collapse, length, and the site privacy primitives."""
+    raw = unicodedata.normalize("NFKC", str(value or ""))
     if "\n" in raw or "\r" in raw:
         return ""
-    v = " ".join(unicodedata.normalize("NFKC", raw).split())
-    if not v or len(v) > _FLIGHT_LIMIT:
+    text = " ".join(raw.strip().split())
+    if not text or len(text) > _FLIGHT_LIMIT or "@" in text or "://" in text:
         return ""
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in v) or "<" in v or ">" in v:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text) or "<" in text or ">" in text:
         return ""
-    if any(ch in v for ch in "。！？!?；;、，,@"):
+    if any(ch in text for ch in "。！？!?；;、，,"):
         return ""
-    if _FLIGHT_URL.search(v) or _FLIGHT_SENSITIVE.search(v):
+    if outgoing(text) == HIDDEN or scan_text(text):
         return ""
-    if len(re.findall(r"[0-9]", v)) >= 4:
+    if not query_allowed(text, ""):
         return ""
-    probe = _FLIGHT_ABBREVIATION.sub(lambda match: match.group(0)[:-1], v)
-    if "." in probe:
+    if sum(ch.isnumeric() for ch in text) >= 4:
         return ""
-    if outgoing(v) == HIDDEN or not query_allowed(v, ""):
+    if _FLIGHT_PRIVATE_WORDS.search(text):
         return ""
-    return v
+    return text
 
 
 def _safe_iso_date(value: Any) -> str:
     raw = str(value or "").strip()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
         return ""
     try:
         date.fromisoformat(raw)
@@ -931,32 +898,36 @@ def _flight_destination(plan: dict[str, Any]) -> str:
     return _safe_flight_place(title)
 
 
-def _flight_urls(origin: str, dest: str, start: str, end: str) -> tuple[str, str]:
-    """Google Flights prefill query and Skyscanner path (only when both ends are IATA codes and both dates exist)."""
-    origin, dest = _safe_flight_place(origin), _safe_flight_place(dest)
+def flight_compare_url(provider: str, origin: str, dest: str, depart: str, return_date: str) -> str:
+    """The one Python source of comparison URLs: hardcoded hosts, strict ISO dates, IATA-only Skyscanner paths."""
+    origin = _safe_flight_place(origin)
+    dest = _safe_flight_place(dest)
+    depart = _safe_iso_date(depart)
+    return_date = _safe_iso_date(return_date)
+    if depart and return_date and return_date <= depart:
+        return_date = ""
+    if str(provider or "").strip().lower() == "skyscanner":
+        if (re.fullmatch(r"[A-Za-z]{3}", origin) and re.fullmatch(r"[A-Za-z]{3}", dest)
+                and depart and return_date):
+            return (f"https://www.skyscanner.net/transport/flights/{origin.upper()}/{dest.upper()}/"
+                    f"{depart[2:4]}{depart[5:7]}{depart[8:10]}/{return_date[2:4]}{return_date[5:7]}{return_date[8:10]}/")
+        return "https://www.skyscanner.net/"
+    google = "https://www.google.com/travel/flights"
     if not dest:
-        google = "https://www.google.com/travel/flights"
-    else:
-        parts = ["Flights"]
-        if origin:
-            parts += ["from", origin]
-        parts += ["to", dest]
-        if start:
-            parts += ["on", start]
-        if start and end and end > start:
-            parts += ["through", end]
-        google = "https://www.google.com/travel/flights?q=" + quote_plus(" ".join(parts))
-    if (re.fullmatch(r"[A-Za-z]{3}", origin) and re.fullmatch(r"[A-Za-z]{3}", dest)
-            and start and end and end > start):
-        skyscanner = (f"https://www.skyscanner.net/transport/flights/{origin.upper()}/{dest.upper()}/"
-                      f"{start[2:4]}{start[5:7]}{start[8:10]}/{end[2:4]}{end[5:7]}{end[8:10]}/")
-    else:
-        skyscanner = "https://www.skyscanner.net/"
-    return google, skyscanner
+        return google
+    parts = ["Flights"]
+    if origin:
+        parts += ["from", origin]
+    parts += ["to", dest]
+    if depart:
+        parts += ["on", depart]
+    if depart and return_date:
+        parts += ["through", return_date]
+    return google + "?q=" + quote_plus(" ".join(parts))
 
 
 def _flight_section(frame: Frame, plan: dict[str, Any]) -> str:
-    """Compact no-sign-in flight comparison entry in the aside; SSR links work without JavaScript."""
+    """Compact no-sign-in flight comparison form in the aside; plain HTML works without JavaScript."""
     say = frame.say
     dest = _flight_destination(plan)
     start = _safe_iso_date(plan.get("start"))
@@ -965,25 +936,27 @@ def _flight_section(frame: Frame, plan: dict[str, Any]) -> str:
         return ""
     if end and start and end <= start:
         end = ""
-    google, skyscanner = _flight_urls("", dest, start, end)
+
     def field(name: str, label: str, kind: str, value: str, placeholder: str = "") -> str:
         ph = f' placeholder="{escape(placeholder)}"' if placeholder else ""
-        return (f'<label>{escape(label)}<input type="{kind}" data-flight="{name}" name="flight_{name}" '
+        return (f'<label>{escape(label)}<input type="{kind}" name="{name}" '
                 f'value="{escape(value)}"{ph}></label>')
+
     inputs = "".join([
         field("origin", say("trip.flight.origin"), "text", "", say("trip.flight.origin.ph")),
         field("dest", say("trip.flight.dest"), "text", dest, say("trip.flight.dest.ph")),
-        field("start", say("trip.flight.start"), "date", start),
-        field("end", say("trip.flight.end"), "date", end),
+        field("depart", say("trip.flight.start"), "date", start),
+        field("return", say("trip.flight.end"), "date", end),
     ])
     return (
         f'<section class="flight" aria-label="{escape(say("trip.flight.title"))}">'
         f'<h2>{escape(say("trip.flight.title"))}</h2>'
-        f'<div class="flight-fields" data-flight-form="1">{inputs}</div>'
+        f'<form class="flight-form" method="post" action="/flights/go" target="_blank" rel="noopener noreferrer">'
+        f'<div class="flight-fields">{inputs}</div>'
         f'<div class="flight-links">'
-        f'<a data-flight-google href="{escape(google)}" target="_blank" rel="noopener noreferrer">{escape(say("trip.flight.google"))}</a>'
-        f'<a data-flight-skyscanner href="{escape(skyscanner)}" target="_blank" rel="noopener noreferrer">{escape(say("trip.flight.skyscanner"))}</a>'
-        f'</div><p class="flight-note">{escape(say("trip.flight.note"))}</p></section>'
+        f'<button type="submit" name="provider" value="google" class="btn">{escape(say("trip.flight.google"))}</button>'
+        f'<button type="submit" name="provider" value="skyscanner" class="btn">{escape(say("trip.flight.skyscanner"))}</button>'
+        f'</div><p class="flight-note">{escape(say("trip.flight.note"))}</p></form></section>'
     )
 
 

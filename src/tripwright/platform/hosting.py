@@ -34,6 +34,7 @@ from tripwright.genui.compiler import CanvasGuardError, CompiledPage, compile_pa
 from tripwright.genui.directives import parse_markdown_directives
 from tripwright.guidance import GuidanceRouter, TopicTracker
 from tripwright.platform import pages
+from tripwright.platform.pages import trips as trip_pages
 from tripwright.platform.body_limit import BodyLimitMiddleware
 from tripwright.platform.db_monitor import DatabaseMonitor
 from tripwright.platform.erasure import Erasure
@@ -845,6 +846,26 @@ def build_cloud_routes(
                      guides=guides is not None, plans=planner is not None,
                      mail_server=oauth_login.by_email.mailer.host if oauth_login and oauth_login.by_email else None)
 
+    async def flights_go(request: Request) -> Response:
+        """Stateless flight comparison jump: same single Python guard and hardcoded destination hosts."""
+        if oauth_login is not None:
+            refused = oauth_login.check_same_origin(request)
+            if refused is not None:
+                return refused
+        fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+        target = trip_pages.flight_compare_url(
+            fields.get("provider", ""),
+            fields.get("origin", ""),
+            fields.get("dest", ""),
+            fields.get("depart", ""),
+            fields.get("return", ""),
+        )
+        return RedirectResponse(target, status_code=303, headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex, nofollow",
+        })
+
     async def shell(request):
         """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to
         open first, because Telegram puts who is asking after the ``#``, which never reaches the server."""
@@ -1262,6 +1283,7 @@ def build_cloud_routes(
         Route("/example", limited(example)),
         Route("/example/table", limited(example_table)),
         Route("/example/route", limited(example_route)),
+        Route("/flights/go", flights_go, methods=["POST"]),
         Route("/connect", limited(connect)),
         Route("/privacy", limited(privacy)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),

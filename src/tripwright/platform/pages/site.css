@@ -77,7 +77,7 @@ pre.line{margin:var(--step-2) 0;padding:var(--step-3);background:var(--surface);
 .says li{padding:var(--step-3) 0;border-bottom:1px solid var(--rule)}
 
 /* forms: white inputs with a hairline rule, fog-grey panels, warm amber alerts.
-   Inputs keep 16px so iOS Safari does not zoom on focus; this is the documented exception in DESIGN_trip_d4.md line 199
+   Inputs keep 16px so iOS Safari does not zoom on focus; this is the documented exception in DESIGN_trip_d4.md line 201
    (the shared type scale stays 12/13/14/15/18/24px). */
 .fields{display:grid;gap:var(--step-4);margin:0}
 .fields .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:var(--step-4)}
@@ -326,7 +326,8 @@ textarea{resize:vertical}
 .flight label{display:grid;gap:var(--step-1);min-width:0;font-size:var(--label-size);font-weight:500;color:var(--ink-2)}
 .flight input{min-width:0}
 .flight .flight-links{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--step-3);margin:var(--step-2) 0}
-.flight .flight-links a{display:inline-flex;align-items:center;min-height:44px;padding:0 var(--step-1);font-size:var(--control-size);font-weight:700}
+.flight .flight-links a,.flight .flight-links .btn{display:inline-flex;align-items:center;min-height:44px;padding:0 var(--step-1);background:transparent;color:var(--accent);font-size:var(--control-size);font-weight:700}
+.flight .flight-links a:hover,.flight .flight-links .btn:hover{background:transparent;color:var(--accent-hover)}
 .flight .flight-note{margin:0;color:var(--ink-2);font-size:var(--label-size);line-height:var(--label-lh)}
 
 /* dashboard, forms, chips and version list */
@@ -407,6 +408,7 @@ body:has(.hero) .site-nav{display:none}
 .compare tbody th,.compare td:nth-child(2){width:auto}
 .compare th,.compare td{padding:0;border:0}
 .compare td::before{content:attr(data-label);display:block;margin-top:var(--step-2);font-size:var(--label-size);color:var(--ink-2)}
+.table-scroll table,.trip-table{min-width:0}
 }
 
 /* date fields on phones: WebKit date inputs otherwise keep an intrinsic width and push past the card */
@@ -425,7 +427,6 @@ input[type="date"]{max-width:100%;min-width:0;box-sizing:border-box;-webkit-appe
 .door .choices{gap:var(--step-2);margin:var(--step-3) 0}
 .login-compact .choices .btn{width:100%}
 .stops li{grid-template-columns:28px 4em minmax(0,1fr) auto;column-gap:var(--step-2);padding:var(--step-2) var(--step-3)}
-.trip-table{min-width:520px}
 }
 
 @media(max-width:480px){
