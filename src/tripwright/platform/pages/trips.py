@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from html import escape
@@ -16,7 +17,7 @@ from tripwright.platform.pages.example import SHOWN_DAY, example_trip
 from tripwright.platform.pages.layout import Frame, document
 from tripwright.platform.pages.planning import render_planning
 from tripwright.platform.pages.text import Say, date_span, day_label, refusal
-from tripwright.platform.place_time import query_allowed
+from tripwright.platform.place_time import PLACE_ABBREVIATIONS, query_allowed
 from tripwright.platform.planner.places import clean_area, clean_place_name
 from tripwright.render.links import google_search
 
@@ -197,19 +198,19 @@ def example_excerpt(frame: Frame) -> str:
     mini = _map_svg(say, stops, small=True, interactive=False, href="/example")
     extra = {"b2": [f'<small class="want-mark">{say("home.sample.want")}</small>']}
     preview = f'<div class="example-map-link">{mini}</div>' if mini else ""
-    flow = (f'<div class="excerpt-flow">{stop_list(say, stops, extra_by_stop=extra)}</div>')
     diff = (
         f'<div class="preview home-preview"><p class="preview-say">{say("home.preview.say")}</p>'
         f'<div class="marks"><del class="tw-rev-old">{say("home.preview.before")}</del>'
         f'<ins class="tw-rev-new">{say("home.preview.after")}</ins></div>'
         f'<p class="muted small">{say("home.preview.note")}</p></div>'
     )
+    flow = (f'<div class="excerpt-flow">{stop_list(say, stops, extra_by_stop=extra)}{diff}</div>')
     return (
         f'<section class="excerpt" aria-label="{say("home.day")}">'
         f'<div class="excerpt-head"><h2 class="excerpt-title">{escape(day["title"])}</h2>'
         f'<p class="muted small">{say("home.sample")} · {escape(detail["title"])} · '
         f'<span class="nowrap">{escape(day_label(day["date"], frame.lang))}</span></p></div>'
-        f'<div class="excerpt-body">{preview}{flow}</div>{diff}</section>'
+        f'<div class="excerpt-body">{preview}{flow}</div></section>'
     )
 
 def _count(say: Say, days: int) -> str:
@@ -253,21 +254,23 @@ def _pending_checks(detail: dict[str, Any], stops: list[Stop]) -> tuple[dict[str
     return checks_by_stop, "".join(rows)
 
 
-TRIP_VIEW_SCRIPT = """(function(){
-function pinKeys(pin){return (pin.dataset.pin||"").split(/\\s+/).filter(function(k){return k;});}
+TRIP_VIEW_SCRIPT = r"""(function(){
+function pinKeys(pin){return (pin.dataset.pin||"").split(/\s+/).filter(function(k){return k;});}
 function stopKey(node){return node.dataset.stopKey||node.dataset.stop||node.dataset.routeStop||"";}
 function stopNodes(){return document.querySelectorAll("[data-stop-key],[data-stop],[data-route-stop]");}
 function visible(el){return !!(el&&(el.getClientRects?el.getClientRects().length:el.offsetParent));}
+function mapScope(root){return root.querySelector(".map-frame")||root;}
 function applyDay(root,day){
 root.dataset.activeDay=day||"";
-Array.prototype.forEach.call(root.querySelectorAll("[data-day-date]"),function(el){
+var scope=mapScope(root);
+Array.prototype.forEach.call(scope.querySelectorAll("[data-day-date]"),function(el){
 el.classList.toggle("day-off",!!day&&el.dataset.dayDate!==day);
 });
-Array.prototype.forEach.call(root.querySelectorAll("[data-days]"),function(el){
-var days=(el.dataset.days||"").split(/\\s+/).filter(function(k){return k;});
+Array.prototype.forEach.call(scope.querySelectorAll("[data-days]"),function(el){
+var days=(el.dataset.days||"").split(/\s+/).filter(function(k){return k;});
 el.classList.toggle("day-off",!!day&&days.indexOf(day)===-1);
 });
-Array.prototype.forEach.call(root.querySelectorAll(".map-day-bridge"),function(el){el.classList.toggle("day-off",!!day);});
+Array.prototype.forEach.call(scope.querySelectorAll(".map-day-bridge"),function(el){el.classList.toggle("day-off",!!day);});
 Array.prototype.forEach.call(root.querySelectorAll("[data-day-filter]"),function(btn){
 var on=(btn.dataset.dayFilter==="all"&&!day)||btn.dataset.dayFilter===day;
 btn.setAttribute("aria-pressed",on?"true":"false");btn.classList.toggle("active",on);
@@ -284,11 +287,20 @@ Array.prototype.forEach.call(root.querySelectorAll("[data-route-selected]"),func
 label.textContent=tpl?tpl.replace("{n}",numbers):"";
 });
 }
-function findStop(keys){
-var nodes=stopNodes();
-for(var k=0;k<keys.length;k++){
-for(var i=0;i<nodes.length;i++){if(visible(nodes[i])&&stopKey(nodes[i])===keys[k])return nodes[i];}
+function matchingStops(keys,day){
+var out=[];var nodes=stopNodes();
+for(var i=0;i<nodes.length;i++){
+var node=nodes[i];if(keys.indexOf(stopKey(node))===-1)continue;
+if(day&&(node.dataset.dayDate||"")!==day)continue;
+out.push(node);
 }
+return out;
+}
+function findStop(keys,day){
+var nodes=matchingStops(keys,day);
+for(var i=0;i<nodes.length;i++){if(visible(nodes[i]))return nodes[i];}
+if(nodes.length)return nodes[0];
+if(day){var all=matchingStops(keys,"");for(var j=0;j<all.length;j++){if(visible(all[j]))return all[j];}if(all.length)return all[0];}
 return null;
 }
 function inView(rect){
@@ -298,9 +310,11 @@ function selectPin(root,pin){
 var keys=pinKeys(pin);
 if(!keys.length)return;
 var active=root.dataset.activeDay||"";
-var pinDays=(pin.dataset.days||"").split(/\\s+/).filter(function(k){return k;});
-if(active&&pinDays.length&&pinDays.indexOf(active)===-1){applyDay(root,pinDays[0]);}
-var same=keys.every(function(k){return pin.classList.contains("active");});
+var days=(pin.dataset.days||"").split(/\s+/).filter(function(k){return k;});
+if(days.length===1){if(active!==days[0]){applyDay(root,days[0]);active=days[0];}}
+else if(days.length>1&&active&&days.indexOf(active)===-1){applyDay(root,days[0]);active=days[0];}
+var targets=matchingStops(keys,active);
+var same=pin.classList.contains("active")&&targets.length>0&&targets.every(function(s){return s.classList.contains("active");});
 if(same){clearSelection();return;}
 clearSelection();
 var numbers=pin.dataset.numbers||"";
@@ -308,12 +322,9 @@ Array.prototype.forEach.call(root.querySelectorAll("[data-pin]"),function(other)
 var overlap=pinKeys(other).some(function(k){return keys.indexOf(k)!==-1;});
 if(overlap)other.classList.add("active");
 });
-Array.prototype.forEach.call(stopNodes(),function(stop){
-var k=stopKey(stop);
-if(k&&keys.indexOf(k)!==-1)stop.classList.add("active");
-});
+Array.prototype.forEach.call(targets,function(stop){stop.classList.add("active");});
 setSelected(root,numbers);
-var target=findStop(keys);
+var target=findStop(keys,active);
 if(target&&!inView(target.getBoundingClientRect())&&target.scrollIntoView)target.scrollIntoView({block:"center"});
 }
 function selectStop(stop){
@@ -321,14 +332,23 @@ var key=stopKey(stop);
 if(!key)return;
 var root=document.querySelector("[data-route-map]");
 if(!root)return;
-if(stop.dataset.dayDate){applyDay(root,stop.dataset.dayDate);}
+var day=stop.dataset.dayDate||"";
+var wasActive=stop.classList.contains("active");
+if(day){applyDay(root,day);}else{day=root.dataset.activeDay||"";}
+clearSelection();
+if(wasActive)return;
 var pins=Array.prototype.slice.call(root.querySelectorAll("[data-pin]"));
 var pin=pins.find(function(candidate){return pinKeys(candidate).indexOf(key)!==-1;});
-if(!pin)return;
+if(!pin){
+Array.prototype.forEach.call(stopNodes(),function(node){
+if(stopKey(node)===key&&(!day||(node.dataset.dayDate||"")===day))node.classList.add("active");
+});
+return;
+}
 var keys=pinKeys(pin);
-if(stop.classList.contains("active")&&pin.classList.contains("active")){clearSelection();return;}
-clearSelection();
-Array.prototype.forEach.call(stopNodes(),function(node){if(stopKey(node)===key)node.classList.add("active");});
+Array.prototype.forEach.call(stopNodes(),function(node){
+if(stopKey(node)===key&&(!day||(node.dataset.dayDate||"")===day))node.classList.add("active");
+});
 Array.prototype.forEach.call(pins,function(other){
 var overlap=pinKeys(other).some(function(k){return keys.indexOf(k)!==-1;});
 if(overlap)other.classList.add("active");
@@ -346,58 +366,38 @@ pr=active.getBoundingClientRect();
 if(pr.top<safeTop){window.scrollBy(0,pr.top-safeTop-16);}
 }
 }
-function start(){
-document.querySelectorAll("[data-route-map]").forEach(function(root){
-root.addEventListener("click",function(e){
-var dayBtn=e.target&&e.target.closest?e.target.closest("[data-day-filter]"):null;
-if(dayBtn){
-var choice=dayBtn.dataset.dayFilter||"all";
-var cur=root.dataset.activeDay||"";
-clearSelection();
-applyDay(root,(choice==="all"||choice===cur)?"":choice);
-return;
+function topBarBottom(){
+var topBar=document.querySelector(".top");
+return topBar?Math.max(0,topBar.getBoundingClientRect().bottom):0;
 }
-var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
-if(pin){selectPin(root,pin);}
-});
-root.addEventListener("keydown",function(e){
-if(e.key!=="Enter"&&e.key!==" ")return;
-var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
-if(pin){e.preventDefault();selectPin(root,pin);}
-});
-});
-document.querySelectorAll(".day-nav a[href^='#']").forEach(function(link){
-link.addEventListener("click",function(){
-var day=(link.getAttribute("href")||"").slice(1);
-if(!day)return;
-document.querySelectorAll("[data-route-map]").forEach(function(root){clearSelection();applyDay(root,day);});
-});
-});
-stopNodes().forEach(function(stop){
-stop.addEventListener("click",function(e){
-if(e.target&&e.target.closest&&e.target.closest("a,button,input,select,textarea,summary"))return;
-selectStop(stop);
-});
-});
+function scrollToDayHeading(day){
+var block=document.getElementById(day);
+if(!block)return;
+var heading=block.querySelector("h3")||block;
+var y=heading.getBoundingClientRect().top+(window.pageYOffset||document.documentElement.scrollTop)-topBarBottom()-8;
+window.scrollTo(0,Math.max(0,y));
+}
 function cleanFlightPlace(raw){
-var v=String(raw||"").replace(/[\\r\\n\\t]+/g," ").trim().replace(/\\s+/g," ");
-if(!v||v.length>40)return "";
-if(/[<>]/.test(v))return "";
-if(/[\\u3002\\uff01\\uff1f!?\\uff1b;\\n\\r]/.test(v))return "";
-if(/\\.(?:\\s|$)/.test(v))return "";
-if(/[\\u3001\\uff0c,]/.test(v))return "";
-if(/@/.test(v))return "";
-if(/(?:https?:\\/\\/|www\\.|:\\/\\/|\\b[a-z0-9-]+\\.(?:com|net|org|io|cn|de|at|test|example)\\b)/i.test(v))return "";
-if(/(?:\\u95e8\\u7981|\\u5bc6\\u7801|\\u53e3\\u4ee4|\\u9a8c\\u8bc1\\u7801|\\u6821\\u9a8c\\u7801|\\u623f\\u95f4\\u53f7|\\u623f\\u53f7|\\u9884\\u8ba2\\u7801|\\u8ba2\\u5355\\u53f7|\\u786e\\u8ba4\\u7801|\\u5361\\u53f7|\\u8bc1\\u4ef6|\\bpin\\b|door\\s*code|passcode|password|verification\\s*code|room\\s*(?:no|number)|booking\\s*(?:no|number|code)|confirmation\\s*(?:no|number|code)|credit\\s*card|card\\s*number|passport)/i.test(v))return "";
-if(/\\+\\s*\\d/.test(v))return "";
-var digits=(v.match(/\\d/g)||[]).length;
-if(/\\d{4,}/.test(v)||digits>=7)return "";
+var s=String(raw||"");
+if(/[\r\n]/.test(s))return "";
+if(typeof s.normalize==="function")s=s.normalize("NFKC");
+var v=s.split(/\s+/).filter(function(part){return part;}).join(" ");
+if(!v||Array.from(v).length>40)return "";
+if(/[\x00-\x1f\x7f<>]/.test(v))return "";
+if(/[\u3002\uff01\uff1f!?\uff1b;]/.test(v))return "";
+if(/[\u3001\uff0c,]/.test(v))return "";
+if(v.indexOf("@")!==-1)return "";
+if(/(?:https?:\/\/|www\.|:\/\/|\b[a-z0-9-]+\.(?:com|net|org|io|cn|de|at|test|example)\b)/i.test(v))return "";
+if(/(?:\u95e8\u7981|\u5bc6\u7801|\u9a8c\u8bc1\u7801|\u53e3\u4ee4|\u623f\u95f4\u53f7|\u623f\u53f7|door\s*code|passcode|pin\s*code|password|access\s*code|wifi|keybox|lockbox|\botp\b)/i.test(v))return "";
+if((v.match(/[0-9]/g)||[]).length>=4)return "";
+var probe=v.replace(/\b(?:St|Ste|Mt|Ft|Dr|Str|Pl|Sq|Av|Ave|Rd|Blvd|Mr|Mrs|Ms|No)\./gi,function(m){return m.slice(0,-1);});
+if(probe.indexOf(".")!==-1)return "";
 return v;
 }
 function flightUrls(origin,dest,start,end){
 origin=cleanFlightPlace(origin);
 dest=cleanFlightPlace(dest);
-var iso=/^\\d{4}-\\d{2}-\\d{2}$/;
+var iso=/^\d{4}-\d{2}-\d{2}$/;
 if(!iso.test(start))start="";
 if(!iso.test(end))end="";
 var google="https://www.google.com/travel/flights";
@@ -424,6 +424,47 @@ var g=section.querySelector("[data-flight-google]"),s=section.querySelector("[da
 if(g)g.setAttribute("href",urls[0]);
 if(s)s.setAttribute("href",urls[1]);
 }
+function start(){
+document.querySelectorAll("[data-route-map]").forEach(function(root){
+root.addEventListener("click",function(e){
+var dayBtn=e.target&&e.target.closest?e.target.closest("[data-day-filter]"):null;
+if(dayBtn){
+var choice=dayBtn.dataset.dayFilter||"all";
+var cur=root.dataset.activeDay||"";
+clearSelection();
+applyDay(root,(choice==="all"||choice===cur)?"":choice);
+return;
+}
+var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
+if(pin){selectPin(root,pin);}
+});
+root.addEventListener("keydown",function(e){
+if(e.key!=="Enter"&&e.key!==" ")return;
+var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
+if(pin){e.preventDefault();selectPin(root,pin);}
+});
+});
+document.querySelectorAll(".day-nav a[href^='#']").forEach(function(link){
+link.addEventListener("click",function(e){
+var day=(link.getAttribute("href")||"").slice(1);
+if(!day)return;
+e.preventDefault();
+var root=document.querySelector("[data-route-map]");
+if(root){
+var cur=root.dataset.activeDay||"";
+clearSelection();
+applyDay(root,cur===day?"":day);
+}
+if(window.history&&window.history.replaceState){window.history.replaceState(null,"","#"+day);}
+scrollToDayHeading(day);
+});
+});
+stopNodes().forEach(function(stop){
+stop.addEventListener("click",function(e){
+if(e.target&&e.target.closest&&e.target.closest("a,button,input,select,textarea,summary"))return;
+selectStop(stop);
+});
+});
 Array.prototype.forEach.call(document.querySelectorAll("[data-flight-form]"),function(box){
 box.addEventListener("input",function(){updateFlights(box);});
 updateFlights(box);
@@ -656,8 +697,6 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
             f'<polyline class="map-line-shadow" points="{line}"></polyline>'
             f'<polyline class="map-line" points="{line}"></polyline>{arrow_for(route)}</g>'
         )
-    line = " ".join(f"{x},{y}" for x, y in [pt for _, _, route in day_groups for pt in route])
-
     leaders = []
     for cluster in clusters:
         gx, gy, cx, cy = cluster["geo_x"], cluster["geo_y"], cluster["x"], cluster["y"]
@@ -807,9 +846,10 @@ def _route_panel(say: Say, stops: list[Stop]) -> str:
         )
     template = escape(say("trip.route.selected", n="{n}"), quote=True)
     return (
-        f'<div class="route-inner" data-route-map data-selected-template="{template}">'
-        f'{svg}{note}<p class="muted small route-selected" data-route-selected aria-live="polite"></p>'
+        f'<div class="route-inner route-full" data-route-map data-selected-template="{template}">'
+        f'<div class="route-side">{note}<p class="muted small route-selected" data-route-selected aria-live="polite"></p>'
         f'<ol class="route-stops">{"".join(rows)}</ol></div>'
+        f'<div class="map-wrap">{svg}</div></div>'
     )
 
 
@@ -827,19 +867,37 @@ def _map_panel(say: Say, stops: list[Stop]) -> str:
     )
 
 
+_FLIGHT_LIMIT = 40
+_FLIGHT_SENSITIVE = re.compile(
+    r"(?:门禁|密码|验证码|口令|房间号|房号|door\s*code|passcode|pin\s*code|password|access\s*code|wifi|keybox|lockbox|\botp\b)",
+    re.I,
+)
+_FLIGHT_URL = re.compile(r"(?:https?://|www\.|://|\b[a-z0-9-]+\.(?:com|net|org|io|cn|de|at|test|example)\b)", re.I)
+_FLIGHT_ABBREVIATION = re.compile(r"\b(?:" + "|".join(PLACE_ABBREVIATIONS) + r")\.", re.I)
+
+
 def _safe_flight_place(value: Any) -> str:
-    """A short place name safe to put in an outgoing flight search link; private or sentence-like text becomes empty."""
-    raw = " ".join(str(value or "").split()).strip(" :：-—")
-    if not raw or len(raw) > 60:
+    """A flight-search place name safe to send out; same rules as the client's cleanFlightPlace (NFKC, <=40 chars)."""
+    raw = str(value or "")
+    if "\n" in raw or "\r" in raw:
         return ""
-    if outgoing(raw) == HIDDEN or not query_allowed(raw, ""):
+    v = " ".join(unicodedata.normalize("NFKC", raw).split())
+    if not v or len(v) > _FLIGHT_LIMIT:
         return ""
-    short = clean_place_name(raw)
-    if not short or len(short) > 60:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in v) or "<" in v or ">" in v:
         return ""
-    if outgoing(short) == HIDDEN or not query_allowed(short, ""):
+    if any(ch in v for ch in "。！？!?；;、，,@"):
         return ""
-    return short
+    if _FLIGHT_URL.search(v) or _FLIGHT_SENSITIVE.search(v):
+        return ""
+    if len(re.findall(r"[0-9]", v)) >= 4:
+        return ""
+    probe = _FLIGHT_ABBREVIATION.sub(lambda match: match.group(0)[:-1], v)
+    if "." in probe:
+        return ""
+    if outgoing(v) == HIDDEN or not query_allowed(v, ""):
+        return ""
+    return v
 
 
 def _safe_iso_date(value: Any) -> str:
@@ -875,6 +933,7 @@ def _flight_destination(plan: dict[str, Any]) -> str:
 
 def _flight_urls(origin: str, dest: str, start: str, end: str) -> tuple[str, str]:
     """Google Flights prefill query and Skyscanner path (only when both ends are IATA codes and both dates exist)."""
+    origin, dest = _safe_flight_place(origin), _safe_flight_place(dest)
     if not dest:
         google = "https://www.google.com/travel/flights"
     else:
@@ -972,8 +1031,8 @@ def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dic
         content = table
     else:
         content = f'<div class="trip-view" data-view-panel="day">{day_nav}{blocks}</div>'
-        return f'<div class="trip-views">{tabs}{content}</div><script>{TRIP_VIEW_SCRIPT}</script>'
-    return f'<div class="trip-views">{tabs}<div class="trip-view" data-view-panel="{escape(view)}">{content}</div></div><script>{TRIP_VIEW_SCRIPT}</script>'
+        return f'<div class="trip-views">{tabs}{content}</div>'
+    return f'<div class="trip-views">{tabs}<div class="trip-view" data-view-panel="{escape(view)}">{content}</div></div>'
 
 
 def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str = "", sub_note: str = "", left_before: str = "",
@@ -1013,13 +1072,14 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str 
     checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants links">{check_rows}</ul></section>' if check_rows else ""
     map_panel = _map_panel(say, stops) if view in ("day", "table") and any(stop.coords for stop in stops) else ""
     flight = _flight_section(frame, plan)
-    split_class = "split with-map" if map_panel else "split"
+    split_class = "split with-map" if map_panel else "split route-split" if view == "route" else "split"
     view_label = {"day": "trip.view.day", "table": "trip.view.table", "route": "trip.view.route"}[view]
     plan_heading = "" if open_now and not stops else f'<h2>{escape(say(view_label))}</h2>'
     return (
         f'{before}<h1>{escape(str(detail.get("title") or ""))}{status_badge}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{sub_note}'
         f'<div class="{split_class}">{map_panel}<section class="split-main">{left_before}{plan_heading}{plan_body}</section><div class="aside">{aside_before}'
         f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{flight}{aside_after}</div></div>'
+        f'<script>{TRIP_VIEW_SCRIPT}</script>'
     )
 
 
@@ -1109,8 +1169,6 @@ def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts:
     body += f'<p class="ends"><a href="/trips/{trip_id}/delete">{say("delete.trip.link")}</a></p>'
     if planning_html or asking_html:
         body += f"<script>{WAIT_SCRIPT}</script>"
-    if f"<script>{TRIP_VIEW_SCRIPT}</script>" not in body:
-        body += f"<script>{TRIP_VIEW_SCRIPT}</script>"
     return document(frame, f'{detail["title"]} · TripWright', body)
 
 

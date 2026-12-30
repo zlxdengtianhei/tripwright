@@ -1626,7 +1626,8 @@ def build_cloud_routes(
                     elif code in ("browser_full", "network_full"):
                         code = "other"
                     plan_error = plans.say(request, code, facts)
-            page_frame = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
+            view_path = f"/trips/{tid}" if view == "day" else f"/trips/{tid}/{view}"
+            page_frame = frame(request, user_name=auth_service.shown_name(user), path=view_path)
             guide_codes = [code for code in request.query_params.get("guide_errors", "").split(",") if code]
             guide_notices = [pages.guide_error(lang, code) or code for code in guide_codes]
             return private_page(pages.render_trip(page_frame, detail, error=error, facts=facts, values=values, asked=asked,

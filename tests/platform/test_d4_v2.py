@@ -4,7 +4,8 @@ from __future__ import annotations
 import pytest
 
 import re
-from urllib.parse import unquote, unquote_plus
+from html import unescape
+from urllib.parse import parse_qs, unquote, unquote_plus, urlsplit
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -182,7 +183,7 @@ def test_v2_3_single_map_link_sits_in_right_grid_column_and_multi_links_stay_com
     assert ".map-links a{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;" in css
     assert ".trip-table .map-links{margin-top:0}" in css
     assert ".day-block{padding:var(--step-3);" in css
-    assert ".stops li{position:relative;display:grid;grid-template-columns:28px 3.6em minmax(0,1fr) auto;column-gap:var(--step-3);align-items:start;scroll-margin-top:var(--step-8);background:var(--surface);border:0;border-left:4px solid transparent;border-radius:var(--r-control);padding:var(--step-2) var(--step-3);" in css
+    assert ".stops li{position:relative;display:grid;grid-template-columns:28px 3.6em minmax(0,1fr) auto;column-gap:var(--step-3);align-items:start;scroll-margin-top:84px;background:var(--surface);border:0;border-left:4px solid transparent;border-radius:var(--r-control);padding:var(--step-2) var(--step-3);" in css
     multi = trip_pages.Stop(1, "m", "10:00", False, "Two places", "", coords=(48.0, 16.0),
                             maps=(("A", "https://www.google.com/maps/search/?api=1&query=A"),
                                   ("B", "https://www.google.com/maps/search/?api=1&query=B")))
@@ -250,8 +251,27 @@ def test_v2_4_dirty_title_or_area_with_private_data_never_reaches_flight_links()
                 assert trip_pages._flight_destination(plan) == ""
                 assert 'name="flight_dest" value=""' in body
                 assert 'data-flight-google href="https://www.google.com/travel/flights"' in body
-    for dirty in ("Flat door code 4711", "公寓门禁码 5842", "lina@example.test", "+43 1 234 567890", "A" * 90, "a sentence. another"):
-        assert trip_pages._safe_flight_place(dirty) == ""
+    for dirty in ("Flat door code 4711", "公寓门禁码 5842", "公寓门禁码 58-42", "58-42", "lina@example.test",
+                  "+43 1 234 567890", "+４６ ７０ １２３ ４５６７", "５８４２", "A" * 41, "a sentence. another",
+                  "hello\nworld", "Oslo, Bergen", "wifi code", "lockbox 9", "otp 1234", "https://evil.example/x"):
+        assert trip_pages._safe_flight_place(dirty) == "", dirty
+    for good in ("St. Louis", "Mt. Fuji", "Ste. Marie", "Oslo", "München", "北京", "ARN", "VIE"):
+        assert trip_pages._safe_flight_place(good) == good, good
+    for area in ("公寓门禁码 58-42", "+４６ ７０ １２３ ４５６７"):
+        for title in (area, "January"):
+            plan = {"title": title, "start": "2027-01-11", "end": "2027-01-14", "areas": [area], "days": []}
+            body = pages.render_trip(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True), _detail(plan))
+            flight = body[body.index('class="flight"'):]
+            assert area not in unquote(flight), (area, title)
+            if title == area:
+                assert 'name="flight_dest" value=""' in body and 'data-flight-google href="https://www.google.com/travel/flights"' in body
+            else:
+                assert 'name="flight_dest" value="January"' in body
+    st = pages.render_trip(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True),
+                           _detail({"title": "January", "start": "2027-01-11", "end": "2027-01-14", "areas": ["St. Louis"], "days": []}))
+    assert 'name="flight_dest" value="St. Louis"' in st
+    google = re.search(r'data-flight-google href="([^"]+)"', st).group(1)
+    assert "Flights to St. Louis on 2027-01-11 through 2027-01-14" in unquote_plus(google)
     # A clean title still gives a safe prefill, and a safe day area beats the title.
     assert trip_pages._flight_destination({"title": "维也纳三日", "areas": [], "days": []}) == "维也纳"
     assert trip_pages._flight_destination({"title": "Three days in Vienna", "areas": [], "days": []}) == "Vienna"
@@ -295,17 +315,107 @@ def test_v2_5_client_flight_guard_rejects_private_dirty_values_and_keeps_cities_
     node = shutil.which("node")
     if not node:
         pytest.skip("node is needed to evaluate the client flight guard")
-    harness = match.group(0) + """
-const cases = ["公寓门禁码 5842", "alice@example.com", "+46 70 123 4567",
-  "这是带句号超长整句这是带句号超长整句这是一个带句号超长整句。", "https://evil.example/x",
-  "Flat door code 4711", "password 123", "5842", "A".repeat(41), "Stockholm", "北京", "ARN", "VIE"];
-console.log(JSON.stringify(cases.map(v => cleanFlightPlace(v))));
-"""
+    cases = ["公寓门禁码 5842", "公寓门禁码 58-42", "alice@example.com", "+46 70 123 4567", "+４６ ７０ １２３ ４５６７",
+             "这是带句号超长整句这是带句号超长整句这是一个带句号超长整句。", "https://evil.example/x",
+             "Flat door code 4711", "password 123", "5842", "A" * 41, "hello\nworld", "Oslo, Bergen",
+             "a sentence. another", "wifi code", "lockbox 9", "otp 1234",
+             "Stockholm", "北京", "ARN", "VIE", "St. Louis", "Mt. Fuji", "Ste. Marie", "Oslo", "München"]
+    harness = match.group(0) + "\nconst cases = " + json.dumps(cases, ensure_ascii=False) + ";\nconsole.log(JSON.stringify(cases.map(v => cleanFlightPlace(v))));"
     run = subprocess.run([node, "-e", harness], check=True, capture_output=True, text=True)
     got = json.loads(run.stdout)
-    assert got[:9] == [""] * 9, got
-    assert got[9:] == ["Stockholm", "北京", "ARN", "VIE"], got
+    expected = [trip_pages._safe_flight_place(case) for case in cases]
+    assert got == expected, (got, expected)
+    assert got[:17] == [""] * 17, got
+    assert got[17:] == cases[17:], got
     # a trip without stops still carries the trip script so the flight links update on input
     plan = {"title": "Vienna", "start": "2027-02-10", "end": "2027-02-12", "areas": ["Vienna"], "places": [], "people": [], "days": []}
     body = pages.render_trip(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True), _detail(plan))
     assert trip_pages.TRIP_VIEW_SCRIPT in body and 'data-flight-form="1"' in body
+
+
+# --- Round 4: 7 groups from judge 2 (layout, appearance links, day state, readability, wrap, flight guard) ----------
+
+def test_r4_route_page_and_home_excerpt_have_left_list_right_map_structure_and_desktop_css():
+    css = layout.stylesheet()
+    route = pages.render_example(pages.Frame(lang="zh", can_sign_in=True, apps=True), view="route")
+    assert route.count('class="route-map') == 1 and 'data-map-panel' not in route
+    assert 'class="split route-split"' in route and 'class="split with-map"' not in route
+    assert 'class="route-inner route-full"' in route and 'class="route-side"' in route and 'class="map-wrap"' in route
+    assert route.index('class="route-side"') < route.index('class="map-wrap"')
+    home = pages.render_home(pages.Frame(lang="zh", can_sign_in=True, apps=True), one_sentence=True)
+    assert "<script" not in home
+    flow_start = home.index('class="excerpt-flow"')
+    assert 'class="preview home-preview"' in home[flow_start:home.index('</section>', flow_start)]
+    assert ".hero{grid-template-columns:minmax(0,1fr);align-items:start;gap:var(--step-5);padding:var(--step-6) 0}" in css
+    assert ".excerpt-body{grid-template-columns:minmax(0,44fr) minmax(0,56fr);grid-template-areas:\"flow map\";align-items:start;column-gap:var(--step-5);row-gap:var(--step-4)}" in css
+    assert ".route-full{grid-template-columns:minmax(0,44fr) minmax(0,56fr);grid-template-areas:\"list map\";gap:var(--step-5);align-items:start}" in css
+    assert ".split.route-split{grid-template-columns:minmax(0,1fr);row-gap:var(--step-5)}" in css
+    assert ".route-full .map-wrap{position:sticky;top:84px}" in css
+
+
+def test_r4_login_and_owned_trip_appearance_and_language_links_keep_next_and_view(tmp_path, monkeypatch):
+    from tripwright.platform.cloud_server import build_staging_app_from_env
+    for name in ("TRIPWRIGHT_WORKSPACE_TRIP_DIR", "TRIPWRIGHT_SITE_PASSCODE_FILE", "TRIPWRIGHT_SITE_PASSCODE", "TRIPWRIGHT_DATABASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    origin = "http://127.0.0.1:18790"
+    for name, value in {"HOST": "127.0.0.1", "PORT": "18790", "PUBLIC_ORIGIN": origin, "DATA_DIR": str(tmp_path),
+                        "UNIFIED_WORKSPACE": "1", "ENABLE_LOCAL_TEST_AUTH": "1"}.items():
+        monkeypatch.setenv(f"TRIPWRIGHT_{name}", value)
+    app = build_staging_app_from_env()
+    with TestClient(app, base_url=origin, headers={"Accept": "text/html", "Origin": origin}) as client:
+        login = client.get("/auth/login?lang=en&next=%2Faccount&theme=dark")
+        assert 'data-theme="dark"' in _html_tag(login.text)
+        href = unescape(re.search(r'class="theme-toggle" href="([^"]+)"', login.text).group(1))
+        parts = urlsplit(href)
+        assert parts.path == "/auth/login"
+        qs = parse_qs(parts.query)
+        assert qs["next"] == ["/account"] and qs["lang"] == ["en"] and qs["theme"] == ["light"]
+        start = client.post("/auth/oauth/dev_local/start", data={"account_id": "lina", "display_name": "Lina", "next": "/"},
+                            follow_redirects=False)
+        assert client.get(start.headers["location"], follow_redirects=False).status_code == 303
+        made = client.post("/api/v1/trips", json={"title": "Vienna", "trip_id": "vienna-r4",
+                                                  "start": "2027-02-10", "end": "2027-02-12", "areas": ["Vienna"]})
+        assert made.status_code == 201, made.text
+        added = client.post("/api/v1/trips/vienna-r4/ai-edit",
+                            json={"day_date": "2027-02-10", "block_start": "10:00", "add_block_text": "Walk", "add_block_place": "Vienna"})
+        assert added.status_code == 200, added.text
+        for view, suffix in (("table", "/table"), ("route", "/route")):
+            page_html = client.get(f"/trips/vienna-r4{suffix}?lang=en&theme=dark").text
+            href = unescape(re.search(r'class="theme-toggle" href="([^"]+)"', page_html).group(1))
+            parts = urlsplit(href)
+            assert parts.path == f"/trips/vienna-r4{suffix}", (view, href)
+            qs = parse_qs(parts.query)
+            assert qs["lang"] == ["en"] and qs["theme"] == ["light"], (view, qs)
+            lang_href = unescape(re.search(r'<a href="([^"]+)" hreflang="zh-CN"', page_html).group(1))
+            assert urlsplit(lang_href).path == f"/trips/vienna-r4{suffix}", (view, lang_href)
+            assert f'data-view-panel="{view}"' in page_html
+
+
+def test_r4_day_state_script_scroll_margins_and_route_list_not_dimmed():
+    script = trip_pages.TRIP_VIEW_SCRIPT
+    assert "function mapScope(root)" in script and 'root.querySelector(".map-frame")' in script
+    assert 'scope.querySelectorAll("[data-day-date]")' in script
+    assert "function matchingStops(keys,day)" in script and "findStop(keys,active)" in script
+    assert "days.length===1" in script and "cur===day?\"\":day" in script
+    assert "scrollToDayHeading(day)" in script and "topBarBottom()" in script
+    css = layout.stylesheet()
+    assert ".route-stops .route-stop.day-off{opacity:1}" in css
+    assert "scroll-margin-top:84px" in css and "scroll-margin-top:128px" in css
+    assert ".day-block,.stops li,.route-stop{scroll-margin-top:128px}" in css
+
+
+def test_r4_multi_place_links_wrap_inside_touch_targets_and_table():
+    css = layout.stylesheet()
+    assert ".map-links a{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;" in css
+    assert "white-space:nowrap" in css
+    assert ".stops .what>.map-links a,.route-stop .what>.map-links a,.trip-table .map-links a{white-space:normal;overflow-wrap:anywhere;word-break:break-word;max-width:100%;justify-content:flex-start;text-align:left}" in css
+    assert ".stops .what>.map-links,.route-stop .what>.map-links,.trip-table .map-links{max-width:100%;min-width:0}" in css
+    frame = pages.Frame(lang="en", can_sign_in=True, apps=True)
+    long_a = "Berlin Brandenburg Airport Terminal One Railway Station"
+    long_b = "Berlin Hauptbahnhof"
+    stop = trip_pages.Stop(1, "a", "10:00", False, "Arrive", "", coords=(52.36, 13.50),
+                           maps=((long_a, "https://www.google.com/maps/search/?api=1&query=a"),
+                                 (long_b, "https://www.google.com/maps/search/?api=1&query=b")))
+    row = trip_pages.stop_list(frame.say, [stop])
+    assert f'<span class="map-links">{frame.say("trip.map.several")}' in row
+    assert long_a in row and long_b in row

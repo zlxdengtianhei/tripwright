@@ -18,6 +18,11 @@ NEXT_MODE = {"auto": "dark", "dark": "light", "light": "auto"}
 _COOKIE_MAX_AGE = 365 * 86400
 
 
+def next_mode(mode: str) -> str:
+    """The next appearance mode in the topbar cycle (one source for appearance and layout)."""
+    return NEXT_MODE.get(mode, "dark")
+
+
 def from_request(request: Request) -> str:
     """The visitor's explicit choice from ?theme=, then the cookie; ``auto`` when neither names dark or light."""
     query = (request.query_params.get("theme") or "").strip().lower()
@@ -37,9 +42,9 @@ def negotiate(request: Request) -> str | None:
 
 def cycle_link(request: Request, mode: str, *, path: str | None = None) -> str:
     """Address of this page in the next appearance mode, keeping the page's other query choices (such as lang)."""
-    query = [] if path else [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True) if k != "theme"]
+    query = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True) if k != "theme"]
     here = "/" + quote(path or request.url.path).lstrip("/")
-    return f"{here}?{urlencode([*query, ('theme', NEXT_MODE.get(mode, 'dark'))])}"
+    return f"{here}?{urlencode([*query, ('theme', next_mode(mode))])}"
 
 
 class ThemeMiddleware:

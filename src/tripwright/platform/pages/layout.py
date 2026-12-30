@@ -7,6 +7,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
+from tripwright.platform.appearance import next_mode
 from tripwright.platform.locale import HTML_LANG
 from tripwright.platform.pages.text import Say, speaker
 from tripwright.site import theme
@@ -107,7 +108,7 @@ def _theme_toggle(frame: Frame) -> str:
     """A compact 44x44 pure link that cycles auto -> dark -> light -> auto (no script, cookie keeps it)."""
     say = frame.say
     mode = frame.theme_mode if frame.theme_mode in ("dark", "light") else "auto"
-    nxt = {"auto": "dark", "dark": "light", "light": "auto"}[mode]
+    nxt = next_mode(mode)
     icon = {"auto": _AUTO, "dark": _SUN, "light": _MOON}[mode]
     label = say(f"theme.to.{nxt}")
     href = frame.theme_switch or f"?theme={nxt}"
