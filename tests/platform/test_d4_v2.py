@@ -200,7 +200,8 @@ def test_v2_4_example_flight_section_prefills_destination_dates_and_links():
     assert 'data-flight="dest" name="flight_dest" value="维也纳"' in zh
     assert 'data-flight="start" name="flight_start" value="2027-02-10"' in zh
     assert 'data-flight="end" name="flight_end" value="2027-02-12"' in zh
-    assert 'data-flight="origin" name="flight_origin" value=""' in zh and "出发城市或三字码" in zh
+    assert 'data-flight="origin" name="flight_origin" value=""' in zh and 'placeholder="如 ARN / 北京"' in zh
+    assert 'data-flight="dest" name="flight_dest" value="维也纳" placeholder="城市或三字码"' in zh
     assert 'href="https://www.google.com/travel/flights?q=Flights+to+%E7%BB%B4%E4%B9%9F%E7%BA%B3+on+2027-02-10+through+2027-02-12"' in zh
     assert 'data-flight-skyscanner href="https://www.skyscanner.net/"' in zh
     assert zh.count('target="_blank" rel="noopener noreferrer"') >= 2

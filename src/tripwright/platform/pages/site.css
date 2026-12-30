@@ -27,7 +27,7 @@ h3{font-size:var(--heading-3-size);font-weight:var(--heading-3-weight)}
 .theme-toggle:hover{background:var(--surface-active);color:var(--accent)}
 .theme-toggle svg{display:block}
 .account span{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.site-bar>.site-tools{margin-left:auto}
+
 .account[aria-current]{background:var(--surface-active);color:var(--accent);box-shadow:none}
 
 /* Lists, forms and text read in one column in the middle; a trip page keeps the full width for its two columns. */
@@ -399,6 +399,7 @@ input[type="date"]{max-width:100%;min-width:0;box-sizing:border-box;-webkit-appe
 
 @media(max-width:600px){
 .fields .pair{grid-template-columns:minmax(0,1fr)}
+.flight .flight-fields{grid-template-columns:minmax(0,1fr)}
 .view-tabs{gap:var(--step-1)}
 .view-tab{flex:1 1 0;padding:0 var(--step-2)}
 .door{margin:var(--step-4) auto}
