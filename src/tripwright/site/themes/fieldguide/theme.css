@@ -1,4 +1,9 @@
 /* D4 Fieldguide overrides for the shared components in share.css. Values come from fieldguide/DESIGN.md. */
+:root{color-scheme:light}
+/* Dark palette: blue-charcoal ground + steel blue accent, never black paired with green (DESIGN_trip_d4.md v2 / line 190). */
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark;--ground:#10161e;--surface:#17202b;--surface-active:#1d2c3d;--rule:#283546;--ink:#eef2f6;--ink-2:#a6b4c3;--muted:#7d8d9e;--accent:#5c9ce6;--accent-hover:#78b1f0;--warn:#e6b34c;--warn-bg:#2a2213;--ok:#7ab8d9;--paper:#10161e;--water:#1d2c3d;--line:#283546;--pin:#5c9ce6;--struck:#e6b34c;--added:#2a2213}}
+:root[data-theme="dark"]{color-scheme:dark;--ground:#10161e;--surface:#17202b;--surface-active:#1d2c3d;--rule:#283546;--ink:#eef2f6;--ink-2:#a6b4c3;--muted:#7d8d9e;--accent:#5c9ce6;--accent-hover:#78b1f0;--warn:#e6b34c;--warn-bg:#2a2213;--ok:#7ab8d9;--paper:#10161e;--water:#1d2c3d;--line:#283546;--pin:#5c9ce6;--struck:#e6b34c;--added:#2a2213}
+:root[data-theme="light"]{color-scheme:light}
 body{font-variant-numeric:tabular-nums}
 a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:3px}
 a:hover{color:var(--accent-hover)}
@@ -6,7 +11,7 @@ a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,s
 .top{background:var(--ground);border-bottom:0;box-shadow:var(--shadow);position:sticky;top:0;z-index:10}
 .bar{gap:var(--step-3)}
 .brand{font-size:var(--heading-1-size);font-weight:700;letter-spacing:-.02em}
-.lang{background:var(--surface);border:0;border-radius:var(--r-panel);padding:var(--step-1);gap:var(--step-1)}
+.lang{background:var(--surface);border:0;border-radius:var(--r-control);padding:var(--step-1);gap:var(--step-1)}
 .lang a,.lang button{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 var(--step-3);border:0;border-radius:var(--r-control);background:transparent;color:var(--ink-2);font-size:var(--control-size);font-weight:500;text-decoration:none}
 .lang a[aria-current],.lang button[aria-pressed=true]{background:var(--ground);color:var(--accent);font-weight:700;box-shadow:var(--shadow)}
 h1{font-size:var(--heading-1-size);font-weight:700;line-height:var(--heading-1-lh)}
@@ -15,7 +20,7 @@ h3{font-size:var(--heading-3-size);font-weight:700;line-height:var(--heading-3-l
 .muted{color:var(--ink-2)}
 .small{font-size:var(--label-size);line-height:var(--label-lh)}
 /* buttons: pine-green primary, fog-grey secondary, no hard border */
-.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 var(--step-4);border:0;border-radius:var(--r-panel);background:var(--surface);color:var(--ink);font-family:inherit;font-size:var(--control-size);font-weight:500;line-height:var(--control-lh);cursor:pointer;text-decoration:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 var(--step-4);border:0;border-radius:var(--r-control);background:var(--surface);color:var(--ink);font-family:inherit;font-size:var(--control-size);font-weight:500;line-height:var(--control-lh);cursor:pointer;text-decoration:none}
 .btn:hover{background:var(--surface-active);color:var(--ink)}
 .btn.primary{background:var(--accent);color:var(--ground);font-weight:700}
 .btn.primary:hover{background:var(--accent-hover);color:var(--ground)}
@@ -51,7 +56,7 @@ ins.tw-rev-new{background:var(--surface-active);color:var(--ink);text-decoration
 .glist li,.timeline li,.rows li,.card,.log-reply,.guide-card,.guide-text,.guide-phone{border-color:var(--rule)}
 .card{background:var(--surface);border:0;border-radius:var(--r-panel);padding:var(--step-4)}
 .log-origin,.glist li.next,.timeline li.anchor{background:var(--surface-active)}
-.daynavs a,.daynavs a.next{border:0;background:var(--surface);color:var(--ink);border-radius:var(--r-panel)}
+.daynavs a,.daynavs a.next{border:0;background:var(--surface);color:var(--ink);border-radius:var(--r-control)}
 .daynavs a:hover{background:var(--surface-active)}
 .plate .leaflet-popup-content-wrapper{border:0;border-radius:var(--r-panel);box-shadow:var(--shadow)}
 .plate .leaflet-bar{border:0;box-shadow:var(--shadow)}

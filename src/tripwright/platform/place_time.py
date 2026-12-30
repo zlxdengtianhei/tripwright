@@ -14,7 +14,8 @@ UNKNOWN = "UTC"  # honest for a trip without a known place; the page says so, an
 PATIENCE_S = 6.0
 LONGEST_QUERY = 80  # characters of one place name or city sent to a map service
 _SENTENCE_MARK = re.compile(r"[。！？!?；;\n]|(?<=\w)\.(?:\s|$)")
-_ABBREVIATION = re.compile(r"\b(?:St|Dr|Mr|Mrs|Ms|No|Ave|Rd|Str|Mt)\.", re.I)
+PLACE_ABBREVIATIONS = ("St", "Ste", "Mt", "Ft", "Dr", "Str", "Pl", "Sq", "Av", "Ave", "Rd", "Blvd", "Mr", "Mrs", "Ms", "No")
+_ABBREVIATION = re.compile(r"\b(?:" + "|".join(PLACE_ABBREVIATIONS) + r")\.", re.I)
 _MANY_WORDS = 10  # a place name may be long; a sentence is not sent to the map
 _MAP_BLOCKS = (*REDACTED_BLOCKS, "web address", "secret in loose words")
 

@@ -388,9 +388,10 @@ def test_default_day_view_has_the_interactive_map_in_the_right_column_and_pins_s
     assert 'scrollIntoView' in body and 'data-stop-key="a1"' in body and 'data-stop-key="c3"' in body
     assert "[data-stop]" in body
     css = layout.stylesheet()
-    assert '.split.with-map{grid-template-areas:"main map" "main aside"' not in css
+    # DOM keeps the phone order (map before list); desktop CSS v2 puts the list on the left 44% and the map on the right 56%.
     assert '.split.with-map{grid-template-areas:"map" "main" "aside"}' in css
-    assert '.split.with-map{grid-template-columns:minmax(0,56fr) minmax(0,44fr);grid-template-areas:"map main" "map aside"' in css
+    assert '.split.with-map{grid-template-columns:minmax(0,44fr) minmax(0,56fr);grid-template-areas:"main map" "aside map"' in css
+    assert '.split.with-map{grid-template-columns:minmax(0,56fr) minmax(0,44fr)' not in css
     assert '.triplist .tag{display:inline-flex;align-items:center;width:fit-content;margin-left:0}' in css
     assert '.route-stops .what small{display:block;margin-top:var(--step-1)' in css
     assert 'box-shadow:inset' not in css and '.trip-table tr.active td:first-child{border-left:4px solid var(--accent)}' in css
@@ -1109,8 +1110,14 @@ def test_judge1_route_keeps_return_leg_for_shared_stations_and_non_adjacent_revi
     frame = pages.Frame(lang="en", can_sign_in=True, apps=True)
     for view in ("day", "table", "route"):
         body = pages.render_example(frame, view=view)
-        points = re.search(r'class="map-line" points="([^"]+)"', body).group(1).split()
+        legs = re.findall(r'class="map-day-leg day-tone-(\d)" data-day-date="([^"]+)" data-day-index="(\d)">'
+                          r'<polyline class="map-line-shadow" points="([^"]+)"></polyline>'
+                          r'<polyline class="map-line" points="([^"]+)"></polyline>', body)
+        assert [leg[1] for leg in legs] == ["2027-02-10", "2027-02-11", "2027-02-12"], (view, legs)
+        assert [leg[0] for leg in legs] == ["0", "1", "2"], (view, legs)
+        points = [point for leg in legs for point in leg[4].split()]
         assert len(points) == 8 and points[0] == points[-1], (view, points)
+        assert body.count('class="map-day-bridge"') == 2
         assert 'class="map-arrow"' in body
     visitor = pages.Frame(lang="en")
     stops = [trip_pages.Stop(i, f"k{i}", "12:00", False, "x", "", coords=pair)

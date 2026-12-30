@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from tripwright.platform import pages
+from tripwright.platform import appearance, pages
 from tripwright.platform.auth import (
     AuthError,
     TokenClaims,
@@ -406,9 +406,11 @@ def sign_in_page(service: OAuthLoginService, request: Request, *, next_path: str
                  facts: dict[str, Any] | None = None, address: str = "") -> str:
     """``error`` is an error code; the page has the sentence for it, which ``facts`` fill. ``address`` was typed before."""
     query = urlencode({"next": safe_next_path(next_path)})
+    mode = appearance.from_request(request)
     return pages.render_login(
         pages.Frame(negotiate(request), {lang: f"/auth/login?{query}&lang={lang}" for lang in LANGUAGES}, can_sign_in=True,
-                    apps=service.auth.oauth_config.app_accounts is None),
+                    apps=service.auth.oauth_config.app_accounts is None, theme=appearance.negotiate(request),
+                    theme_mode=mode, theme_switch=appearance.cycle_link(request, mode)),
         providers=service.outside_providers(),
         next_path=safe_next_path(next_path),
         error=error,

@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
+from datetime import date
 from html import escape
 from typing import Any
+from urllib.parse import quote_plus
 
 from tripwright.platform.change_model import HIDDEN, outgoing
 from tripwright.platform.pages.changes import WAIT_SCRIPT, Asked, ask_section
@@ -17,6 +20,7 @@ from tripwright.platform.pages.text import Say, date_span, day_label, refusal
 from tripwright.platform.place_time import query_allowed
 from tripwright.platform.planner.places import clean_area, clean_place_name
 from tripwright.render.links import google_search
+from tripwright.site.privacy import scan_text
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,8 @@ class Stop:
     coords: tuple[float, float] | None = None  # latitude, longitude when the place is known
     place_name: str = ""  # short place name for the map label, when the stop has a known place
     kind: str = ""  # visit, meal, ride, or anchor; fixed time is booked and visit is hollow, meal is square
+    day_index: int = 0  # which day of the trip this stop belongs to (0-based)
+    day_date: str = ""  # the day's ISO date, for day highlighting and day-tone styling
 
     @property
     def pin(self) -> str:
@@ -89,7 +95,7 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
     places = {pid: place.get("name") or place.get("name_local") for pid, place in place_by_id.items()}
     names = {person.get("id"): person.get("name") for person in plan.get("people") or []}
     days, number = [], 0
-    for day in plan.get("days") or []:
+    for day_index, day in enumerate(plan.get("days") or []):
         # The first plan is the current one; the others are alternatives the traveler has not chosen.
         tracks = (day.get("plans") or [{}])[0].get("tracks") or []
         lines = [(anchor.get("time"), True, anchor, []) for anchor in day.get("anchors") or []]
@@ -110,7 +116,8 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
                               " · ".join(dict.fromkeys(str(part) for part in named if part)),
                               " · ".join(filter(None, [", ".join(who), line.get("note")])), hard=line in (day.get("anchors") or []),
                               maps=_in_maps(plan, day, line), source=str(line.get("source") or ""), coords=coords,
-                              place_name=place_name, kind=str(line.get("kind") or "")))
+                              place_name=place_name, kind=str(line.get("kind") or ""),
+                              day_index=day_index, day_date=str(day.get("date") or "")))
         days.append((day, stops))
     return days
 
@@ -139,9 +146,11 @@ def stop_list(say: Say, stops: list[Stop], *, guides_href: str = "", checks_by_s
         pending = "".join(f'<small class="pending-check">{say("trip.checks.inline", question=question)}</small>'
                           for question in checks_by_stop.get(stop.id, []))
         extra = "".join(extra_by_stop.get(stop.id, []))
+        side = _map_links(say, stop) if len(stop.maps) == 1 else ""
+        inner = "" if side else _map_links(say, stop)
         rows.append(
-            f'<li{anchor} data-stop-key="{escape(stop.key)}">{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
-            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{source(stop)}{_map_links(say, stop)}{pending}{extra}</span></li>'
+            f'<li{anchor} data-stop-key="{escape(stop.key)}" data-stop-number="{stop.number}" data-day-date="{escape(stop.day_date)}">{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
+            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{source(stop)}{inner}{pending}{extra}</span>{side}</li>'
         )
     return '<ol class="stops">' + "".join(rows) + "</ol>"
 
@@ -190,19 +199,19 @@ def example_excerpt(frame: Frame) -> str:
     mini = _map_svg(say, stops, small=True, interactive=False, href="/example")
     extra = {"b2": [f'<small class="want-mark">{say("home.sample.want")}</small>']}
     preview = f'<div class="example-map-link">{mini}</div>' if mini else ""
-    flow = (f'<div class="excerpt-flow">{stop_list(say, stops, extra_by_stop=extra)}</div>')
     diff = (
         f'<div class="preview home-preview"><p class="preview-say">{say("home.preview.say")}</p>'
         f'<div class="marks"><del class="tw-rev-old">{say("home.preview.before")}</del>'
         f'<ins class="tw-rev-new">{say("home.preview.after")}</ins></div>'
         f'<p class="muted small">{say("home.preview.note")}</p></div>'
     )
+    flow = (f'<div class="excerpt-flow">{stop_list(say, stops, extra_by_stop=extra)}{diff}</div>')
     return (
         f'<section class="excerpt" aria-label="{say("home.day")}">'
         f'<div class="excerpt-head"><h2 class="excerpt-title">{escape(day["title"])}</h2>'
         f'<p class="muted small">{say("home.sample")} · {escape(detail["title"])} · '
         f'<span class="nowrap">{escape(day_label(day["date"], frame.lang))}</span></p></div>'
-        f'<div class="excerpt-body">{preview}{flow}</div>{diff}</section>'
+        f'<div class="excerpt-body">{preview}{flow}</div></section>'
     )
 
 def _count(say: Say, days: int) -> str:
@@ -246,27 +255,71 @@ def _pending_checks(detail: dict[str, Any], stops: list[Stop]) -> tuple[dict[str
     return checks_by_stop, "".join(rows)
 
 
-TRIP_VIEW_SCRIPT = """(function(){
-function pinKeys(pin){return (pin.dataset.pin||"").split(/\\s+/).filter(function(k){return k;});}
+TRIP_VIEW_SCRIPT = r"""(function(){
+function pinKeys(pin){return (pin.dataset.pin||"").split(/\s+/).filter(function(k){return k;});}
 function stopKey(node){return node.dataset.stopKey||node.dataset.stop||node.dataset.routeStop||"";}
 function stopNodes(){return document.querySelectorAll("[data-stop-key],[data-stop],[data-route-stop]");}
 function visible(el){return !!(el&&(el.getClientRects?el.getClientRects().length:el.offsetParent));}
+function mapScope(root){return root.querySelector(".map-frame")||root;}
+function applyDay(root,day){
+root.dataset.activeDay=day||"";
+var scope=mapScope(root);
+Array.prototype.forEach.call(scope.querySelectorAll("[data-day-date]"),function(el){
+el.classList.toggle("day-off",!!day&&el.dataset.dayDate!==day);
+});
+Array.prototype.forEach.call(scope.querySelectorAll("[data-days]"),function(el){
+var days=(el.dataset.days||"").split(/\s+/).filter(function(k){return k;});
+el.classList.toggle("day-off",!!day&&days.indexOf(day)===-1);
+});
+Array.prototype.forEach.call(scope.querySelectorAll(".map-day-bridge"),function(el){el.classList.toggle("day-off",!!day);});
+Array.prototype.forEach.call(root.querySelectorAll("[data-day-filter]"),function(btn){
+var on=(btn.dataset.dayFilter==="all"&&!day)||btn.dataset.dayFilter===day;
+btn.setAttribute("aria-pressed",on?"true":"false");btn.classList.toggle("active",on);
+});
+}
 function clearSelection(){
 Array.prototype.forEach.call(document.querySelectorAll("[data-pin]"),function(pin){pin.classList.remove("active");});
 Array.prototype.forEach.call(stopNodes(),function(stop){stop.classList.remove("active");});
 Array.prototype.forEach.call(document.querySelectorAll("[data-route-selected]"),function(label){label.textContent="";});
 }
-function setSelected(root,numbers){
-var tpl=root.dataset.selectedTemplate||"";
-Array.prototype.forEach.call(root.querySelectorAll("[data-route-selected]"),function(label){
-label.textContent=tpl?tpl.replace("{n}",numbers):"";
+function selectedNumbers(targets,pin){
+var seen={};var nums=[];
+Array.prototype.forEach.call(targets||[],function(node){
+var raw=node.dataset.stopNumber||"";if(!/^\d+$/.test(raw))return;
+var n=parseInt(raw,10);if(!seen[n]){seen[n]=true;nums.push(n);}
+});
+if(!nums.length&&pin){
+(pin.dataset.numbers||"").split(/[^0-9]+/).forEach(function(part){
+if(/^\d+$/.test(part)){var n=parseInt(part,10);if(!seen[n]){seen[n]=true;nums.push(n);}}
 });
 }
-function findStop(keys){
-var nodes=stopNodes();
-for(var k=0;k<keys.length;k++){
-for(var i=0;i<nodes.length;i++){if(visible(nodes[i])&&stopKey(nodes[i])===keys[k])return nodes[i];}
+nums.sort(function(a,b){return a-b;});
+return nums;
 }
+function setSelected(root,numbers){
+var list=Array.isArray(numbers)?numbers:[];
+if(!list.length&&typeof numbers==="string"&&numbers){list=numbers.split(/[^0-9]+/).filter(function(x){return x;}).map(function(x){return parseInt(x,10);});}
+list.sort(function(a,b){return a-b;});
+var tpl=list.length>1?(root.dataset.selectedTemplateMany||root.dataset.selectedTemplate||""):(root.dataset.selectedTemplate||"");
+var text=list.join("\u00b7");
+Array.prototype.forEach.call(root.querySelectorAll("[data-route-selected]"),function(label){
+label.textContent=list.length&&tpl?tpl.replace("{n}",text):"";
+});
+}
+function matchingStops(keys,day){
+var out=[];var nodes=stopNodes();
+for(var i=0;i<nodes.length;i++){
+var node=nodes[i];if(keys.indexOf(stopKey(node))===-1)continue;
+if(day&&(node.dataset.dayDate||"")!==day)continue;
+out.push(node);
+}
+return out;
+}
+function findStop(keys,day){
+var nodes=matchingStops(keys,day);
+for(var i=0;i<nodes.length;i++){if(visible(nodes[i]))return nodes[i];}
+if(nodes.length)return nodes[0];
+if(day){var all=matchingStops(keys,"");for(var j=0;j<all.length;j++){if(visible(all[j]))return all[j];}if(all.length)return all[0];}
 return null;
 }
 function inView(rect){
@@ -275,20 +328,22 @@ return rect.top>=0&&rect.bottom<=window.innerHeight&&rect.left>=0&&rect.right<=w
 function selectPin(root,pin){
 var keys=pinKeys(pin);
 if(!keys.length)return;
-var same=keys.every(function(k){return pin.classList.contains("active");});
+var active=root.dataset.activeDay||"";
+var days=(pin.dataset.days||"").split(/\s+/).filter(function(k){return k;});
+if(days.length===1){if(active!==days[0]){applyDay(root,days[0]);active=days[0];}}
+else if(days.length>1&&active&&days.indexOf(active)===-1){applyDay(root,days[0]);active=days[0];}
+var targets=matchingStops(keys,active);
+var same=pin.classList.contains("active")&&targets.length>0&&targets.every(function(s){return s.classList.contains("active");});
 if(same){clearSelection();return;}
 clearSelection();
-var numbers=pin.dataset.numbers||"";
+var numbers=selectedNumbers(targets,pin);
 Array.prototype.forEach.call(root.querySelectorAll("[data-pin]"),function(other){
 var overlap=pinKeys(other).some(function(k){return keys.indexOf(k)!==-1;});
 if(overlap)other.classList.add("active");
 });
-Array.prototype.forEach.call(stopNodes(),function(stop){
-var k=stopKey(stop);
-if(k&&keys.indexOf(k)!==-1)stop.classList.add("active");
-});
+Array.prototype.forEach.call(targets,function(stop){stop.classList.add("active");});
 setSelected(root,numbers);
-var target=findStop(keys);
+var target=findStop(keys,active);
 if(target&&!inView(target.getBoundingClientRect())&&target.scrollIntoView)target.scrollIntoView({block:"center"});
 }
 function selectStop(stop){
@@ -296,18 +351,26 @@ var key=stopKey(stop);
 if(!key)return;
 var root=document.querySelector("[data-route-map]");
 if(!root)return;
+var day=stop.dataset.dayDate||"";
+var wasActive=stop.classList.contains("active");
+if(day){applyDay(root,day);}else{day=root.dataset.activeDay||"";}
+clearSelection();
+if(wasActive)return;
 var pins=Array.prototype.slice.call(root.querySelectorAll("[data-pin]"));
 var pin=pins.find(function(candidate){return pinKeys(candidate).indexOf(key)!==-1;});
-if(!pin)return;
+if(!pin){
+var plain=matchingStops([key],day);
+Array.prototype.forEach.call(plain,function(node){node.classList.add("active");});
+return;
+}
 var keys=pinKeys(pin);
-if(stop.classList.contains("active")&&pin.classList.contains("active")){clearSelection();return;}
-clearSelection();
-Array.prototype.forEach.call(stopNodes(),function(node){if(stopKey(node)===key)node.classList.add("active");});
+var targets=matchingStops([key],day);
+Array.prototype.forEach.call(targets,function(node){node.classList.add("active");});
 Array.prototype.forEach.call(pins,function(other){
 var overlap=pinKeys(other).some(function(k){return keys.indexOf(k)!==-1;});
 if(overlap)other.classList.add("active");
 });
-setSelected(root,pin.dataset.numbers||"");
+setSelected(root,selectedNumbers(targets,pin));
 var frame=root.querySelector(".map-frame");
 if(!frame)return;
 var active=root.querySelector(".route-pin.active")||pin;
@@ -320,8 +383,28 @@ pr=active.getBoundingClientRect();
 if(pr.top<safeTop){window.scrollBy(0,pr.top-safeTop-16);}
 }
 }
+function topBarBottom(){
+var topBar=document.querySelector(".top");
+return topBar?Math.max(0,topBar.getBoundingClientRect().bottom):0;
+}
+function scrollToDayHeading(day){
+var block=document.getElementById(day);
+if(!block)return;
+var heading=block.querySelector("h3")||block;
+var y=heading.getBoundingClientRect().top+(window.pageYOffset||document.documentElement.scrollTop)-topBarBottom()-8;
+window.scrollTo(0,Math.max(0,y));
+}
+function start(){
 document.querySelectorAll("[data-route-map]").forEach(function(root){
 root.addEventListener("click",function(e){
+var dayBtn=e.target&&e.target.closest?e.target.closest("[data-day-filter]"):null;
+if(dayBtn){
+var choice=dayBtn.dataset.dayFilter||"all";
+var cur=root.dataset.activeDay||"";
+clearSelection();
+applyDay(root,(choice==="all"||choice===cur)?"":choice);
+return;
+}
 var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
 if(pin){selectPin(root,pin);}
 });
@@ -331,12 +414,29 @@ var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
 if(pin){e.preventDefault();selectPin(root,pin);}
 });
 });
+document.querySelectorAll(".day-nav a[href^='#']").forEach(function(link){
+link.addEventListener("click",function(e){
+var day=(link.getAttribute("href")||"").slice(1);
+if(!day)return;
+e.preventDefault();
+var root=document.querySelector("[data-route-map]");
+if(root){
+var cur=root.dataset.activeDay||"";
+clearSelection();
+applyDay(root,cur===day?"":day);
+}
+if(window.history&&window.history.replaceState){window.history.replaceState(null,"","#"+day);}
+scrollToDayHeading(day);
+});
+});
 stopNodes().forEach(function(stop){
 stop.addEventListener("click",function(e){
 if(e.target&&e.target.closest&&e.target.closest("a,button,input,select,textarea,summary"))return;
 selectStop(stop);
 });
 });
+}
+if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",start);}else{start();}
 })();"""
 
 DASHBOARD_SCRIPT = """(function(){
@@ -456,6 +556,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         numbers_text = "·".join(str(stop.number) for stop in members)
         cluster["numbers"] = numbers_text
         cluster["keys"] = " ".join(stop.key for stop in members)
+        cluster["days"] = " ".join(dict.fromkeys(stop.day_date for stop in members if stop.day_date))
         label = next((stop.place_name.strip() for stop in members if stop.place_name.strip()), "")
         if not label:
             label = members[0].what.strip().split(" · ")[0]
@@ -514,36 +615,61 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         if not changed:
             break
 
-    # The route follows the ordered stop list (merging only consecutive identical points), so return legs stay.
-    route: list[tuple[float, float]] = []
+    # The route follows the ordered stop list per day (merging only consecutive identical points), so return legs
+    # inside a day stay, while each day gets its own tone and cross-day connections become a light dashed bridge.
+    day_groups: list[tuple[int, str, list[tuple[float, float]]]] = []
     for stop in points:
         key = (round(stop.coords[0], 5), round(stop.coords[1], 5)) if stop.coords else (0.0, 0.0)
         cluster = by_coord[key]
         point = (cluster["geo_x"], cluster["geo_y"])
+        day_key = (stop.day_index, stop.day_date)
+        if not day_groups or day_groups[-1][:2] != day_key:
+            day_groups.append((stop.day_index, stop.day_date, []))
+        route = day_groups[-1][2]
         if not route or route[-1] != point:
             route.append(point)
-    line = " ".join(f"{x},{y}" for x, y in route)
-    arrow = ""
-    if len(route) >= 2:
+
+    def arrow_for(route: list[tuple[float, float]]) -> str:
+        if len(route) < 2:
+            return ""
         (x1, y1), (x2, y2) = route[-2], route[-1]
         length = math.hypot(x2 - x1, y2 - y1)
-        if length > 0:
-            ux, uy = (x2 - x1) / length, (y2 - y1) / length
-            size = 10 if not small else 8
-            reach = 18 if not small else 16
-            tip = (x2 - ux * reach, y2 - uy * reach)
-            base = (tip[0] - ux * size, tip[1] - uy * size)
-            px, py = -uy * size * 0.55, ux * size * 0.55
-            arrow = (f'<polygon class="map-arrow" points="{tip[0]:.1f},{tip[1]:.1f} '
-                     f'{base[0] + px:.1f},{base[1] + py:.1f} {base[0] - px:.1f},{base[1] - py:.1f}"></polygon>')
+        if length <= 0:
+            return ""
+        ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        size = 10 if not small else 8
+        reach = 18 if not small else 16
+        tip = (x2 - ux * reach, y2 - uy * reach)
+        base = (tip[0] - ux * size, tip[1] - uy * size)
+        px, py = -uy * size * 0.55, ux * size * 0.55
+        return (f'<polygon class="map-arrow" points="{tip[0]:.1f},{tip[1]:.1f} '
+                f'{base[0] + px:.1f},{base[1] + py:.1f} {base[0] - px:.1f},{base[1] - py:.1f}"></polygon>')
 
+    bridges = []
+    for first, second in zip(day_groups, day_groups[1:]):
+        if not first[2] or not second[2]:
+            continue
+        (x1, y1), (x2, y2) = first[2][-1], second[2][0]
+        if (x1, y1) != (x2, y2):
+            bridges.append(f'<line class="map-day-bridge" x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}"></line>')
+    legs = []
+    for leg_index, (day_index, day_date, route) in enumerate(day_groups):
+        if not route:
+            continue
+        line = " ".join(f"{x},{y}" for x, y in route)
+        tone = (day_index if day_index else leg_index) % 3
+        legs.append(
+            f'<g class="map-day-leg day-tone-{tone}" data-day-date="{escape(day_date)}" data-day-index="{day_index}">'
+            f'<polyline class="map-line-shadow" points="{line}"></polyline>'
+            f'<polyline class="map-line" points="{line}"></polyline>{arrow_for(route)}</g>'
+        )
     leaders = []
     for cluster in clusters:
         gx, gy, cx, cy = cluster["geo_x"], cluster["geo_y"], cluster["x"], cluster["y"]
         if math.hypot(cx - gx, cy - gy) > 1.0:
             leaders.append(
-                f'<line class="map-leader" x1="{gx:.1f}" y1="{gy:.1f}" x2="{cx:.1f}" y2="{cy:.1f}"></line>'
-                f'<circle class="map-anchor" cx="{gx:.1f}" cy="{gy:.1f}" r="2.5"></circle>'
+                f'<line class="map-leader" data-days="{escape(cluster["days"])}" x1="{gx:.1f}" y1="{gy:.1f}" x2="{cx:.1f}" y2="{cy:.1f}"></line>'
+                f'<circle class="map-anchor" data-days="{escape(cluster["days"])}" cx="{gx:.1f}" cy="{gy:.1f}" r="2.5"></circle>'
             )
 
     interactive_attr = ' tabindex="0" role="button"' if interactive else ""
@@ -553,11 +679,11 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         numbers_text, keys, kind_class = cluster["numbers"], cluster["keys"], cluster["kind_class"]
         if cluster["shape_kind"] == "meal":
             shape = (f'<rect class="pin-dot meal" x="{cx - r:.1f}" y="{cy - r:.1f}" width="{2 * r:.1f}" '
-                     f'height="{2 * r:.1f}" rx="{r / 2:.1f}"></rect>')
+                     f'height="{2 * r:.1f}" rx="2"></rect>')
         elif cluster["shape_kind"] == "multi":
             box_w = cluster["box_w"]
             shape = (f'<rect class="pin-dot {kind_class}" x="{cx - box_w / 2:.1f}" y="{cy - r:.1f}" '
-                     f'width="{box_w:.1f}" height="{2 * r:.1f}" rx="{min(6.0, r * 0.55):.1f}"></rect>')
+                     f'width="{box_w:.1f}" height="{2 * r:.1f}" rx="2"></rect>')
         else:
             shape = f'<circle class="pin-dot {kind_class}" cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}"></circle>'
         label = cluster["label"]
@@ -565,7 +691,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         halo = f'<circle class="pin-halo" cx="{cx:.1f}" cy="{cy:.1f}" r="{r + 6:.1f}"></circle>'
         pins.append(
             f'<g class="route-pin {kind_class}" data-pin="{escape(keys)}" data-numbers="{escape(numbers_text)}"'
-            f'{interactive_attr} aria-label="{aria}"><title>{aria}</title>{halo}{shape}'
+            f' data-days="{escape(cluster["days"])}"{interactive_attr} aria-label="{aria}"><title>{aria}</title>{halo}{shape}'
             f'<text x="{cx:.1f}" y="{cy + r * 0.38:.1f}" text-anchor="middle">{escape(numbers_text)}</text></g>'
         )
 
@@ -635,7 +761,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         tx, anchor, ty, bb = chosen
         placed.append(bb)
         labels.append(
-            f'<text class="map-label" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}">{escape(label)}</text>'
+            f'<text class="map-label" data-days="{escape(cluster["days"])}" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}">{escape(label)}</text>'
         )
 
     credit = (
@@ -644,13 +770,30 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
     )
     cover = (f'<a class="map-cover-link" href="{escape(href)}" aria-label="{escape(say("trips.example.title"))}"></a>'
              if href else "")
+    daybar = ""
+    if interactive:
+        seen_days: list[tuple[int, str]] = []
+        for day_index, day_date, _ in day_groups:
+            if day_date and (day_index, day_date) not in seen_days:
+                seen_days.append((day_index, day_date))
+        if len(seen_days) >= 2:
+            buttons = [f'<button type="button" class="map-day-btn active" data-day-filter="all" aria-pressed="true">{escape(say("trip.map.day.all"))}</button>']
+            for day_index, day_date in seen_days:
+                tone = day_index % 3
+                month_day = f"{int(day_date[5:7])}/{int(day_date[8:10])}" if len(day_date) >= 10 else day_date
+                buttons.append(
+                    f'<button type="button" class="map-day-btn" data-day-filter="{escape(day_date)}" aria-pressed="false">'
+                    f'<span class="day-swatch day-tone-{tone}" aria-hidden="true"></span>{escape(month_day)}</button>'
+                )
+            daybar = (f'<div class="map-daybar" role="group" aria-label="{escape(say("trip.map.day.label"))}">'
+                      + "".join(buttons) + "</div>")
     return (
-        f'<div class="map-frame" style="aspect-ratio:{width}/{height}">'
+        daybar
+        + f'<div class="map-frame" style="aspect-ratio:{width}/{height}">'
         f'<div class="map-tiles" aria-hidden="true">{"".join(tiles)}</div>'
         f'<svg class="route-map{" mini" if small else ""}" viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet" role="img" '
         f'aria-label="{escape(say("trip.route.title"))}">'
-        + (f'<polyline class="map-line-shadow" points="{line}"></polyline>'
-           f'<polyline class="map-line" points="{line}"></polyline>{arrow}' if line else "")
+        + "".join(bridges) + "".join(legs)
         + "".join(leaders) + "".join(pins) + "".join(labels) + "</svg>" + cover + credit + "</div>"
     )
 
@@ -660,17 +803,20 @@ def _route_panel(say: Say, stops: list[Stop]) -> str:
     note = f'<p class="muted small">{say("trip.route.no_coords")}</p>' if mapped < len(stops) else ""
     rows = []
     for stop in stops:
-        map_links = _map_links(say, stop)
+        side = _map_links(say, stop) if len(stop.maps) == 1 else ""
+        inner = "" if side else _map_links(say, stop)
         rows.append(
-            f'<li id="stop-{escape(stop.key)}" class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}">'
+            f'<li id="stop-{escape(stop.key)}" class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}" data-stop-number="{stop.number}" data-day-date="{escape(stop.day_date)}">'
             f'{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
-            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{map_links}</span></li>'
+            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{inner}</span>{side}</li>'
         )
     template = escape(say("trip.route.selected", n="{n}"), quote=True)
+    template_many = escape(say("trip.route.selected.many", n="{n}"), quote=True)
     return (
-        f'<div class="route-inner" data-route-map data-selected-template="{template}">'
-        f'{svg}{note}<p class="muted small route-selected" data-route-selected aria-live="polite"></p>'
+        f'<div class="route-inner route-full" data-route-map data-selected-template="{template}" data-selected-template-many="{template_many}">'
+        f'<div class="route-side">{note}<p class="muted small route-selected" data-route-selected aria-live="polite"></p>'
         f'<ol class="route-stops">{"".join(rows)}</ol></div>'
+        f'<div class="map-wrap">{svg}</div></div>'
     )
 
 
@@ -680,11 +826,137 @@ def _map_panel(say: Say, stops: list[Stop]) -> str:
     if not svg:
         return ""
     template = escape(say("trip.route.selected", n="{n}"), quote=True)
+    template_many = escape(say("trip.route.selected.many", n="{n}"), quote=True)
     title = say("trip.map.panel")
     return (
         f'<section class="trip-map-panel" aria-label="{escape(title)}"><h2>{escape(title)}</h2>'
-        f'<div class="route-inner" data-route-map data-map-panel data-selected-template="{template}">'
+        f'<div class="route-inner" data-route-map data-map-panel data-selected-template="{template}" data-selected-template-many="{template_many}">'
         f'{svg}<p class="muted small route-selected" data-route-selected aria-live="polite"></p></div></section>'
+    )
+
+
+_FLIGHT_LIMIT = 40
+_FLIGHT_PRIVATE_WORDS = re.compile(
+    r"(?:门禁|密码|验证码|口令|房间号|房号|确认码|预订码|订座号|取票码|票号|"
+    r"door\s*code|door\s*pass|passcode|password|pass\s*word|pin\s*code|"
+    r"\bpin\b|access\s*code|booking\s*code|wi-?fi|keybox|lock\s*box|lockbox|\botp\b)",
+    re.I,
+)
+
+
+def _safe_flight_place(value: Any) -> str:
+    """The single flight-place guard: NFKC, whitespace collapse, length, and the site privacy primitives."""
+    raw = unicodedata.normalize("NFKC", str(value or ""))
+    if "\n" in raw or "\r" in raw:
+        return ""
+    text = " ".join(raw.strip().split())
+    if not text or len(text) > _FLIGHT_LIMIT or "@" in text or "://" in text:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text) or "<" in text or ">" in text:
+        return ""
+    if any(ch in text for ch in "。！？!?；;、，,"):
+        return ""
+    if outgoing(text) == HIDDEN or scan_text(text):
+        return ""
+    if not query_allowed(text, ""):
+        return ""
+    if sum(ch.isnumeric() for ch in text) >= 4:
+        return ""
+    if _FLIGHT_PRIVATE_WORDS.search(text):
+        return ""
+    return text
+
+
+def _safe_iso_date(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+        return ""
+    try:
+        date.fromisoformat(raw)
+    except ValueError:
+        return ""
+    return raw
+
+
+def _flight_destination(plan: dict[str, Any]) -> str:
+    """The trip's destination from its areas, then a day's area, then a privacy-filtered short title extraction."""
+    for area in plan.get("areas") or []:
+        place = _safe_flight_place(area)
+        if place:
+            return place
+    for day in plan.get("days") or []:
+        place = _safe_flight_place(day.get("area"))
+        if place:
+            return place
+    raw = " ".join(str(plan.get("title") or "").split())
+    if not raw or len(raw) > 80 or outgoing(raw) == HIDDEN or not query_allowed(raw, ""):
+        return ""
+    number = r"(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|[一二两三四五六七八九十]+)"
+    title = re.sub(rf"^\s*{number}\s*(?:days?|天|日)(?:\s+in)?\s+", "", raw, flags=re.I)
+    title = re.sub(rf"\s*{number}\s*(?:日游|日行程|天游|天|日)$", "", title)
+    title = re.sub(r"\s+[0-9]+\s+days?$", "", title, flags=re.I)
+    return _safe_flight_place(title)
+
+
+def flight_compare_url(provider: str, origin: str, dest: str, depart: str, return_date: str) -> str:
+    """The one Python source of comparison URLs: hardcoded hosts, strict ISO dates, IATA-only Skyscanner paths."""
+    origin = _safe_flight_place(origin)
+    dest = _safe_flight_place(dest)
+    depart = _safe_iso_date(depart)
+    return_date = _safe_iso_date(return_date)
+    if depart and return_date and return_date <= depart:
+        return_date = ""
+    if str(provider or "").strip().lower() == "skyscanner":
+        if (re.fullmatch(r"[A-Za-z]{3}", origin) and re.fullmatch(r"[A-Za-z]{3}", dest)
+                and depart and return_date):
+            return (f"https://www.skyscanner.net/transport/flights/{origin.upper()}/{dest.upper()}/"
+                    f"{depart[2:4]}{depart[5:7]}{depart[8:10]}/{return_date[2:4]}{return_date[5:7]}{return_date[8:10]}/")
+        return "https://www.skyscanner.net/"
+    google = "https://www.google.com/travel/flights"
+    if not dest:
+        return google
+    parts = ["Flights"]
+    if origin:
+        parts += ["from", origin]
+    parts += ["to", dest]
+    if depart:
+        parts += ["on", depart]
+    if depart and return_date:
+        parts += ["through", return_date]
+    return google + "?q=" + quote_plus(" ".join(parts))
+
+
+def _flight_section(frame: Frame, plan: dict[str, Any]) -> str:
+    """Compact no-sign-in flight comparison form in the aside; plain HTML works without JavaScript."""
+    say = frame.say
+    dest = _flight_destination(plan)
+    start = _safe_iso_date(plan.get("start"))
+    end = _safe_iso_date(plan.get("end"))
+    if not (dest or start):
+        return ""
+    if end and start and end <= start:
+        end = ""
+
+    def field(name: str, label: str, kind: str, value: str, placeholder: str = "") -> str:
+        ph = f' placeholder="{escape(placeholder)}"' if placeholder else ""
+        return (f'<label>{escape(label)}<input type="{kind}" name="{name}" '
+                f'value="{escape(value)}"{ph}></label>')
+
+    inputs = "".join([
+        field("origin", say("trip.flight.origin"), "text", "", say("trip.flight.origin.ph")),
+        field("dest", say("trip.flight.dest"), "text", dest, say("trip.flight.dest.ph")),
+        field("depart", say("trip.flight.start"), "date", start),
+        field("return", say("trip.flight.end"), "date", end),
+    ])
+    return (
+        f'<section class="flight" aria-label="{escape(say("trip.flight.title"))}">'
+        f'<h2>{escape(say("trip.flight.title"))}</h2>'
+        f'<form class="flight-form" method="post" action="/flights/go" target="_blank" rel="noopener noreferrer">'
+        f'<div class="flight-fields">{inputs}</div>'
+        f'<div class="flight-links">'
+        f'<button type="submit" name="provider" value="google" class="btn">{escape(say("trip.flight.google"))}</button>'
+        f'<button type="submit" name="provider" value="skyscanner" class="btn">{escape(say("trip.flight.skyscanner"))}</button>'
+        f'</div><p class="flight-note">{escape(say("trip.flight.note"))}</p></form></section>'
     )
 
 
@@ -714,7 +986,7 @@ def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dic
         for stop in day_stops:
             map_links = _map_links(say, stop)
             table_rows.append(
-                f'<tr id="stop-{escape(stop.key)}" data-stop="{escape(stop.key)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
+                f'<tr id="stop-{escape(stop.key)}" data-stop="{escape(stop.key)}" data-stop-number="{stop.number}" data-day-date="{escape(stop.day_date)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
                 f'<td data-label="{escape(say("trip.table.time"))}"><span class="t">{escape(stop.start)}</span></td>'
                 f'<td data-label="{escape(say("trip.table.what"))}">{escape(stop.what)}'
                 f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}</td>'
@@ -732,8 +1004,8 @@ def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dic
         content = table
     else:
         content = f'<div class="trip-view" data-view-panel="day">{day_nav}{blocks}</div>'
-        return f'<div class="trip-views">{tabs}{content}</div><script>{TRIP_VIEW_SCRIPT}</script>'
-    return f'<div class="trip-views">{tabs}<div class="trip-view" data-view-panel="{escape(view)}">{content}</div></div><script>{TRIP_VIEW_SCRIPT}</script>'
+        return f'<div class="trip-views">{tabs}{content}</div>'
+    return f'<div class="trip-views">{tabs}<div class="trip-view" data-view-panel="{escape(view)}">{content}</div></div>'
 
 
 def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str = "", sub_note: str = "", left_before: str = "",
@@ -772,13 +1044,15 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str 
     wants = want_list(say, detail, stops) if detail.get("items") else f'<p class="muted">{say("trip.wants.none")}</p>'
     checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants links">{check_rows}</ul></section>' if check_rows else ""
     map_panel = _map_panel(say, stops) if view in ("day", "table") and any(stop.coords for stop in stops) else ""
-    split_class = "split with-map" if map_panel else "split"
+    flight = _flight_section(frame, plan)
+    split_class = "split with-map" if map_panel else "split route-split" if view == "route" else "split"
     view_label = {"day": "trip.view.day", "table": "trip.view.table", "route": "trip.view.route"}[view]
     plan_heading = "" if open_now and not stops else f'<h2>{escape(say(view_label))}</h2>'
     return (
         f'{before}<h1>{escape(str(detail.get("title") or ""))}{status_badge}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{sub_note}'
         f'<div class="{split_class}">{map_panel}<section class="split-main">{left_before}{plan_heading}{plan_body}</section><div class="aside">{aside_before}'
-        f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{aside_after}</div></div>'
+        f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{flight}{aside_after}</div></div>'
+        f'<script>{TRIP_VIEW_SCRIPT}</script>'
     )
 
 

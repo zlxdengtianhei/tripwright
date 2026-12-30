@@ -34,6 +34,7 @@ from tripwright.genui.compiler import CanvasGuardError, CompiledPage, compile_pa
 from tripwright.genui.directives import parse_markdown_directives
 from tripwright.guidance import GuidanceRouter, TopicTracker
 from tripwright.platform import pages
+from tripwright.platform.pages import trips as trip_pages
 from tripwright.platform.body_limit import BodyLimitMiddleware
 from tripwright.platform.db_monitor import DatabaseMonitor
 from tripwright.platform.erasure import Erasure
@@ -41,6 +42,7 @@ from tripwright.platform.guides.library import Guides
 from tripwright.platform.guides.routes import build_guide_routes
 from tripwright.platform.guides.worker import GuideWorker
 from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
+from tripwright.platform.appearance import ThemeMiddleware, cycle_link, from_request as theme_mode, negotiate as negotiate_theme
 from tripwright.platform.mini_apps import build_mini_app_routes
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter, SpendLedger
 from tripwright.platform.oauth_server import build_oauth_server_routes
@@ -690,8 +692,10 @@ def build_cloud_routes(
         return private_page(pages.render_error(frame(request, path="/"), response.status_code), response.status_code)
 
     def frame(request: Request, *, user_name: str | None = None, path: str | None = None) -> pages.Frame:
+        mode = theme_mode(request)
         return pages.Frame(lang=negotiate(request), switch=switch_links(request, path=path), user_name=user_name,
-                           can_sign_in=oauth_login is not None, apps=may_connect(request) if user_name is not None else apps_for_all)
+                           can_sign_in=oauth_login is not None, apps=may_connect(request) if user_name is not None else apps_for_all,
+                           theme=negotiate_theme(request), theme_mode=mode, theme_switch=cycle_link(request, mode, path=path))
 
     def may_connect(request: Request) -> bool:
         claims = oauth_login.authenticate_request(request)[0] if oauth_login is not None else None
@@ -841,6 +845,37 @@ def build_cloud_routes(
         return about(request, pages.render_privacy, contact_email=cfg.contact_email, asks=model_router.vendor if asks_model else None,
                      guides=guides is not None, plans=planner is not None,
                      mail_server=oauth_login.by_email.mailer.host if oauth_login and oauth_login.by_email else None)
+
+    async def flights_go(request: Request) -> Response:
+        """Stateless flight comparison jump: same single Python guard and hardcoded destination hosts."""
+        if oauth_login is not None:
+            refused = oauth_login.check_same_origin(request)
+            if refused is not None:
+                return refused
+        else:
+            from tripwright.platform.oauth_login import private_headers
+            fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if fetch_site == "cross-site":
+                return JSONResponse({"error": "csrf_origin_mismatch", "detail": "Cross-site browser POST is rejected"},
+                                    status_code=403, headers=private_headers())
+            req_origin = (request.headers.get("origin") or "").strip()
+            if req_origin and not (req_origin == "null" and fetch_site == "same-origin"):
+                if req_origin.rstrip("/") != f"{request.url.scheme}://{request.url.netloc}".rstrip("/"):
+                    return JSONResponse({"error": "csrf_origin_mismatch", "detail": "Cross-origin browser POST is rejected"},
+                                        status_code=403, headers=private_headers())
+        fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
+        target = trip_pages.flight_compare_url(
+            fields.get("provider", ""),
+            fields.get("origin", ""),
+            fields.get("dest", ""),
+            fields.get("depart", ""),
+            fields.get("return", ""),
+        )
+        return RedirectResponse(target, status_code=303, headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex, nofollow",
+        })
 
     async def shell(request):
         """The web app itself holds nothing private: it asks for the trip, and goes to sign-in when refused. It has to
@@ -1259,6 +1294,7 @@ def build_cloud_routes(
         Route("/example", limited(example)),
         Route("/example/table", limited(example_table)),
         Route("/example/route", limited(example_route)),
+        Route("/flights/go", flights_go, methods=["POST"]),
         Route("/connect", limited(connect)),
         Route("/privacy", limited(privacy)),
         Route("/favicon.ico", lambda _r: Response(status_code=204)),
@@ -1623,7 +1659,8 @@ def build_cloud_routes(
                     elif code in ("browser_full", "network_full"):
                         code = "other"
                     plan_error = plans.say(request, code, facts)
-            page_frame = frame(request, user_name=auth_service.shown_name(user), path=f"/trips/{tid}")
+            view_path = f"/trips/{tid}" if view == "day" else f"/trips/{tid}/{view}"
+            page_frame = frame(request, user_name=auth_service.shown_name(user), path=view_path)
             guide_codes = [code for code in request.query_params.get("guide_errors", "").split(",") if code]
             guide_notices = [pages.guide_error(lang, code) or code for code in guide_codes]
             return private_page(pages.render_trip(page_frame, detail, error=error, facts=facts, values=values, asked=asked,
@@ -1978,17 +2015,22 @@ def create_cloud_app(
     async def not_found(request, _exc):
         if "text/html" not in request.headers.get("accept", ""):
             return PlainTextResponse("Not Found", 404)
-        view = pages.Frame(negotiate(request), switch_links(request, path="/"), can_sign_in=oauth_login is not None)
+        mode = theme_mode(request)
+        view = pages.Frame(negotiate(request), switch_links(request, path="/"), can_sign_in=oauth_login is not None,
+                           theme=negotiate_theme(request), theme_mode=mode, theme_switch=cycle_link(request, mode, path="/"))
         return private_page(pages.render_error(view, 404), 404)
 
     async def broken(request, _exc):
         if "text/html" not in request.headers.get("accept", ""):
             return PlainTextResponse("Internal Server Error", 500)
-        view = pages.Frame(negotiate(request), can_sign_in=oauth_login is not None)
+        mode = theme_mode(request)
+        view = pages.Frame(negotiate(request), can_sign_in=oauth_login is not None,
+                           theme=negotiate_theme(request), theme_mode=mode, theme_switch=cycle_link(request, mode, path="/"))
         return private_page(pages.render_error(view, 500), 500)
 
     larger = {("PATCH", "/api/v1/uploads/"): guides.limits.piece} if guides is not None and guide_models is not None else None
-    app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(BodyLimitMiddleware, larger=larger), Middleware(LanguageMiddleware)],
+    app = Starlette(routes=routes, lifespan=lifespan,
+                    middleware=[Middleware(BodyLimitMiddleware, larger=larger), Middleware(LanguageMiddleware), Middleware(ThemeMiddleware)],
                     exception_handlers={404: not_found, 500: broken})
     app.state.storage_port = storage_port
     app.state.rate_limiter = limiter

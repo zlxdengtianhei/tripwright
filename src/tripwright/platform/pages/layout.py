@@ -7,6 +7,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
+from tripwright.platform.appearance import next_mode
 from tripwright.platform.locale import HTML_LANG
 from tripwright.platform.pages.text import Say, speaker
 from tripwright.site import theme
@@ -22,7 +23,21 @@ _MARK = (
     '<path d="M 6.5 25 c 2.6 -4.6 5.6 -5.2 8.5 -8.6 2.2 -2.6 4.2 -4.1 6.2 -5.4" fill="none" '
     'stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 )
+# The topbar mark uses theme variables so the dark theme gets steel blue + blue-charcoal, not green.
+_MARK_BRAND = _MARK.replace('fill="#0f766e"', 'fill="var(--accent)"').replace('stroke="#ffffff"', 'stroke="var(--ground)"')
 _ICON = f'<link rel="icon" href="data:image/svg+xml,{quote(_MARK)}">'
+
+# Thin line SVG icons for the appearance toggle (sun / moon / auto), no script and no emoji.
+_SUN = ('<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/>'
+        '<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2'
+        'M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>')
+_MOON = ('<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" '
+         'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
+         '</svg>')
+_AUTO = ('<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" '
+         'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/>'
+         '<path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg>')
 
 # The button stays hidden until the script runs, so a page without scripts shows only the address to select.
 _COPY_SCRIPT = """document.querySelectorAll("button[data-copy]").forEach(function(b){
@@ -44,6 +59,9 @@ class Frame:
     user_name: str | None = None  # None: nobody is signed in; empty: an account without a name
     can_sign_in: bool = False
     apps: bool = True  # this server lets the reader connect an AI app
+    theme: str | None = None  # explicit data-theme value (dark/light); None follows the system
+    theme_mode: str = "auto"  # auto/dark/light, for the next state and icon of the toggle
+    theme_switch: str = ""  # href of the topbar toggle; empty falls back to a relative query link
 
     @property
     def signed_in(self) -> bool:
@@ -86,6 +104,18 @@ def _current(yes: bool, value: str = "page") -> str:
     return f' aria-current="{value}"' if yes else ""
 
 
+def _theme_toggle(frame: Frame) -> str:
+    """A compact 44x44 pure link that cycles auto -> dark -> light -> auto (no script, cookie keeps it)."""
+    say = frame.say
+    mode = frame.theme_mode if frame.theme_mode in ("dark", "light") else "auto"
+    nxt = next_mode(mode)
+    icon = {"auto": _AUTO, "dark": _SUN, "light": _MOON}[mode]
+    label = say(f"theme.to.{nxt}")
+    href = frame.theme_switch or f"?theme={nxt}"
+    return (f'<a class="theme-toggle" href="{escape(href)}" aria-label="{escape(label)}" '
+            f'title="{escape(label)}" data-theme-toggle="{nxt}">{icon}</a>')
+
+
 def _navigation(frame: Frame, current: str) -> str:
     first = ("/", "nav.trips") if frame.signed_in else ("/example", "nav.example")
     links = "".join(f'<a href="{href}"{_current(href == current)}>{frame.say(key)}</a>' for href, key in [first])
@@ -107,20 +137,22 @@ def document(frame: Frame, title: str, body: str, *, current: str = "", door: bo
     A ``narrow`` page reads in one column in the middle."""
     say = frame.say
     column = "wrap narrow" if narrow else "wrap"
-    brand = f"{_MARK}<span>TripWright</span>"
+    brand = f"{_MARK_BRAND}<span>TripWright</span>"
+    toggle = _theme_toggle(frame)
     if door:
-        bar, footer, icon = f'<span class="brand">{brand}</span>{_switch(frame)}', "", ""
+        bar, footer, icon = f'<span class="brand">{brand}</span><span class="site-tools">{_switch(frame)}{toggle}</span>', "", ""
     else:
-        bar = f'<a class="brand" href="/">{brand}</a>{_navigation(frame, current)}{_switch(frame)}{_account(frame, current)}'
+        bar = f'<a class="brand" href="/">{brand}</a>{_navigation(frame, current)}<span class="site-tools">{_switch(frame)}{toggle}{_account(frame, current)}</span>'
         apps_line = ""
         if frame.apps:
             apps_href = "/connect" if frame.signed_in else "/auth/login?next=%2Fconnect"
             apps_line = f' · <a href="{apps_href}">{say("foot.apps")}</a>'
         footer = f'<footer class="{column}">TripWright · <a href="{SOURCE_URL}">{say("foot.source")}</a> · <a href="/privacy">{say("foot.privacy")}</a>{apps_line}</footer>'
         icon = _ICON
+    attributes = f'data-theme="{frame.theme}"' if frame.theme in ("dark", "light") else ""
     script = f"<script>{_COPY_SCRIPT}</script>" if "data-copy" in body else ""
     return (
-        f'<!doctype html><html lang="{HTML_LANG[frame.lang]}" data-language="{frame.lang}"><head><meta charset="utf-8">'
+        f'<!doctype html><html lang="{HTML_LANG[frame.lang]}" data-language="{frame.lang}"{(" " + attributes) if attributes else ""}><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin"><title>{escape(title)}</title>'
         f'{icon}<style>{stylesheet()}</style></head><body><a class="skip" href="#main">{say("nav.skip")}</a>'
         f'<header class="top"><div class="bar wrap site-bar">{bar}</div></header>'
