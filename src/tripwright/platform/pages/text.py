@@ -24,6 +24,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "nav.account.unnamed": ("账号", "Account"),
     "nav.skip": ("跳到正文", "Skip to content"),
     "lang.label": ("语言", "Language"),
+    "theme.label": ("亮暗外观", "Appearance"),
+    "theme.to.dark": ("切换到暗色", "Switch to dark"),
+    "theme.to.light": ("切换到亮色", "Switch to light"),
+    "theme.to.auto": ("跟随系统亮暗", "Follow device appearance"),
     "foot.source": ("开源代码", "Source code"),
     "foot.privacy": ("隐私说明", "Privacy"),
     "foot.apps": ("在 Claude、ChatGPT 里用", "Use it in Claude or ChatGPT"),
@@ -36,14 +40,14 @@ TEXT: dict[str, tuple[str, str]] = {
         "用 Google 登录时，我们只向 Google 要那个账号的编号，存的也只有它，拿不到你的名字和邮箱。用 GitHub 登录时，我们存那个账号的编号和显示名。"
         "我们拿不到你的密码，也不保存 GitHub 或 Google 发来的令牌。"
         "从 Telegram 打开时，我们存你的 Telegram 编号和显示名，不存用户名、头像和聊天。"
-        "你发给机器人的话，看完就回，不保存。从微信小程序打开时，我们只存微信给这个小程序的你的编号，拿不到昵称和手机号。Cookie 用来保持登录、完成登录和记住你选的语言。",
+        "你发给机器人的话，看完就回，不保存。从微信小程序打开时，我们只存微信给这个小程序的你的编号，拿不到昵称和手机号。Cookie 用来保持登录、完成登录、记住你选的语言和亮暗外观选择。",
         "When you sign in with Google, we ask Google only for that account's id and store only that; we do not get your name or "
         "email address. When you sign in with GitHub, we store that account's id and display name. We never see your password and "
         "do not keep the tokens GitHub or Google send. When you open the site "
         "from Telegram, we store your Telegram id and display name, not your username, photo or chats. Messages to the bot are "
         "answered and not kept. From the WeChat mini program we store only the id WeChat gives it for you; it tells us no name or "
         "phone number. Cookies keep you "
-        "signed in, complete a sign-in, and remember your language."),
+        "signed in, complete a sign-in, and remember your language and light/dark appearance choice."),
     "privacy.account.email": (
         "用邮箱登录时，我们存这个邮箱地址，只用来认出你的账号和发验证码。邮件经 {mail_server} 发出，它会看到这个地址和那封邮件。"
         "验证码只存打乱后的值，10 分钟后作废。为了限制发送的次数，打乱后的邮箱和网络地址留一天。",
@@ -660,6 +664,20 @@ TEXT: dict[str, tuple[str, str]] = {
     "trip.map.open": ("地图 ↗", "Maps ↗"),
     "trip.map.several": ("在地图里打开：", "Open in Maps: "),
     "trip.map.search": ("在地图里搜 ↗", "Search in Maps ↗"),
+    "trip.map.day.label": ("按天筛选地图", "Filter the map by day"),
+    "trip.map.day.all": ("全部", "All"),
+    "trip.flight.title": ("查机票比价", "Compare flights"),
+    "trip.flight.origin": ("出发地", "From"),
+    "trip.flight.origin.ph": ("出发城市或三字码，如 ARN / 北京", "Origin city or 3-letter code, e.g. ARN / Beijing"),
+    "trip.flight.dest": ("目的地", "To"),
+    "trip.flight.dest.ph": ("目的地城市或三字码", "Destination city or 3-letter code"),
+    "trip.flight.start": ("出发日期", "Depart"),
+    "trip.flight.end": ("返程日期", "Return"),
+    "trip.flight.google": ("Google Flights ↗", "Google Flights ↗"),
+    "trip.flight.skyscanner": ("Skyscanner ↗", "Skyscanner ↗"),
+    "trip.flight.note": (
+        "免登录打开外部比价页；选好航班后把确认单截图或 PDF 拖进攻略页，即可落成行程时间点。",
+        "Opens an external comparison site without signing in. After you pick a flight, drop the confirmation screenshot or PDF into the trip’s guides page to pin it as a timed stop."),
     "trip.empty_day": ("还没有安排。", "Nothing planned yet."),
     "trip.planning.badge": ("正在排行程", "Planning now"),
     "trip.updating.badge": ("更新中（有未采用的改动）", "Updating (an unaccepted change is waiting)"),

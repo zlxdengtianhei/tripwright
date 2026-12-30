@@ -1,4 +1,9 @@
 /* D4 Fieldguide overrides for the shared components in share.css. Values come from fieldguide/DESIGN.md. */
+:root{color-scheme:light}
+/* Dark palette: blue-charcoal ground + steel blue accent, never black paired with green (DESIGN_trip_d4.md v2 / line 190). */
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark;--ground:#10161e;--surface:#17202b;--surface-active:#1d2c3d;--rule:#283546;--ink:#eef2f6;--ink-2:#a6b4c3;--muted:#7d8d9e;--accent:#5c9ce6;--accent-hover:#78b1f0;--warn:#e6b34c;--warn-bg:#2a2213;--ok:#7ab8d9;--paper:#10161e;--water:#1d2c3d;--line:#283546;--pin:#5c9ce6;--struck:#e6b34c;--added:#2a2213}}
+:root[data-theme="dark"]{color-scheme:dark;--ground:#10161e;--surface:#17202b;--surface-active:#1d2c3d;--rule:#283546;--ink:#eef2f6;--ink-2:#a6b4c3;--muted:#7d8d9e;--accent:#5c9ce6;--accent-hover:#78b1f0;--warn:#e6b34c;--warn-bg:#2a2213;--ok:#7ab8d9;--paper:#10161e;--water:#1d2c3d;--line:#283546;--pin:#5c9ce6;--struck:#e6b34c;--added:#2a2213}
+:root[data-theme="light"]{color-scheme:light}
 body{font-variant-numeric:tabular-nums}
 a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:3px}
 a:hover{color:var(--accent-hover)}

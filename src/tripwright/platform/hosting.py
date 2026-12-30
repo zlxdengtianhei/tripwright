@@ -41,6 +41,7 @@ from tripwright.platform.guides.library import Guides
 from tripwright.platform.guides.routes import build_guide_routes
 from tripwright.platform.guides.worker import GuideWorker
 from tripwright.platform.locale import LanguageMiddleware, negotiate, switch_links
+from tripwright.platform.appearance import ThemeMiddleware, cycle_link, from_request as theme_mode, negotiate as negotiate_theme
 from tripwright.platform.mini_apps import build_mini_app_routes
 from tripwright.platform.model_router import BudgetExceededError, ModelRouter, SpendLedger
 from tripwright.platform.oauth_server import build_oauth_server_routes
@@ -690,8 +691,10 @@ def build_cloud_routes(
         return private_page(pages.render_error(frame(request, path="/"), response.status_code), response.status_code)
 
     def frame(request: Request, *, user_name: str | None = None, path: str | None = None) -> pages.Frame:
+        mode = theme_mode(request)
         return pages.Frame(lang=negotiate(request), switch=switch_links(request, path=path), user_name=user_name,
-                           can_sign_in=oauth_login is not None, apps=may_connect(request) if user_name is not None else apps_for_all)
+                           can_sign_in=oauth_login is not None, apps=may_connect(request) if user_name is not None else apps_for_all,
+                           theme=negotiate_theme(request), theme_mode=mode, theme_switch=cycle_link(request, mode, path=path))
 
     def may_connect(request: Request) -> bool:
         claims = oauth_login.authenticate_request(request)[0] if oauth_login is not None else None
@@ -1978,17 +1981,22 @@ def create_cloud_app(
     async def not_found(request, _exc):
         if "text/html" not in request.headers.get("accept", ""):
             return PlainTextResponse("Not Found", 404)
-        view = pages.Frame(negotiate(request), switch_links(request, path="/"), can_sign_in=oauth_login is not None)
+        mode = theme_mode(request)
+        view = pages.Frame(negotiate(request), switch_links(request, path="/"), can_sign_in=oauth_login is not None,
+                           theme=negotiate_theme(request), theme_mode=mode, theme_switch=cycle_link(request, mode, path="/"))
         return private_page(pages.render_error(view, 404), 404)
 
     async def broken(request, _exc):
         if "text/html" not in request.headers.get("accept", ""):
             return PlainTextResponse("Internal Server Error", 500)
-        view = pages.Frame(negotiate(request), can_sign_in=oauth_login is not None)
+        mode = theme_mode(request)
+        view = pages.Frame(negotiate(request), can_sign_in=oauth_login is not None,
+                           theme=negotiate_theme(request), theme_mode=mode, theme_switch=cycle_link(request, mode, path="/"))
         return private_page(pages.render_error(view, 500), 500)
 
     larger = {("PATCH", "/api/v1/uploads/"): guides.limits.piece} if guides is not None and guide_models is not None else None
-    app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(BodyLimitMiddleware, larger=larger), Middleware(LanguageMiddleware)],
+    app = Starlette(routes=routes, lifespan=lifespan,
+                    middleware=[Middleware(BodyLimitMiddleware, larger=larger), Middleware(LanguageMiddleware), Middleware(ThemeMiddleware)],
                     exception_handlers={404: not_found, 500: broken})
     app.state.storage_port = storage_port
     app.state.rate_limiter = limiter

@@ -6,6 +6,7 @@ from typing import Any
 SHOWN_DAY = 1  # the day the visitor home shows
 
 _TITLE = ("维也纳三日", "Three days in Vienna")
+_CITY = ("维也纳", "Vienna")
 _PEOPLE = ("Lina", "Jonas")
 # Real places in Vienna, so that their map links and basemap pins lead somewhere.
 _PLACES = {
@@ -52,6 +53,7 @@ def example_trip(lang: str) -> dict[str, Any]:
         "plan": {
             "start": _DAYS[0][0],
             "end": _DAYS[-1][0],
+            "areas": [_CITY[pick]],
             "places": [{"id": pid, "name": names[pick], "name_local": names[2], "coords": names[3]} for pid, names in _PLACES.items()],
             "people": [{"id": name.lower(), "name": name} for name in _PEOPLE],
             "days": [{

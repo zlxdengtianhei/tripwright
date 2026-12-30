@@ -4,8 +4,10 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from datetime import date
 from html import escape
 from typing import Any
+from urllib.parse import quote_plus
 
 from tripwright.platform.change_model import HIDDEN, outgoing
 from tripwright.platform.pages.changes import WAIT_SCRIPT, Asked, ask_section
@@ -35,6 +37,8 @@ class Stop:
     coords: tuple[float, float] | None = None  # latitude, longitude when the place is known
     place_name: str = ""  # short place name for the map label, when the stop has a known place
     kind: str = ""  # visit, meal, ride, or anchor; fixed time is booked and visit is hollow, meal is square
+    day_index: int = 0  # which day of the trip this stop belongs to (0-based)
+    day_date: str = ""  # the day's ISO date, for day highlighting and day-tone styling
 
     @property
     def pin(self) -> str:
@@ -89,7 +93,7 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
     places = {pid: place.get("name") or place.get("name_local") for pid, place in place_by_id.items()}
     names = {person.get("id"): person.get("name") for person in plan.get("people") or []}
     days, number = [], 0
-    for day in plan.get("days") or []:
+    for day_index, day in enumerate(plan.get("days") or []):
         # The first plan is the current one; the others are alternatives the traveler has not chosen.
         tracks = (day.get("plans") or [{}])[0].get("tracks") or []
         lines = [(anchor.get("time"), True, anchor, []) for anchor in day.get("anchors") or []]
@@ -110,7 +114,8 @@ def _numbered(plan: dict[str, Any]) -> list[tuple[dict[str, Any], list[Stop]]]:
                               " · ".join(dict.fromkeys(str(part) for part in named if part)),
                               " · ".join(filter(None, [", ".join(who), line.get("note")])), hard=line in (day.get("anchors") or []),
                               maps=_in_maps(plan, day, line), source=str(line.get("source") or ""), coords=coords,
-                              place_name=place_name, kind=str(line.get("kind") or "")))
+                              place_name=place_name, kind=str(line.get("kind") or ""),
+                              day_index=day_index, day_date=str(day.get("date") or "")))
         days.append((day, stops))
     return days
 
@@ -139,9 +144,11 @@ def stop_list(say: Say, stops: list[Stop], *, guides_href: str = "", checks_by_s
         pending = "".join(f'<small class="pending-check">{say("trip.checks.inline", question=question)}</small>'
                           for question in checks_by_stop.get(stop.id, []))
         extra = "".join(extra_by_stop.get(stop.id, []))
+        side = _map_links(say, stop) if len(stop.maps) == 1 else ""
+        inner = "" if side else _map_links(say, stop)
         rows.append(
-            f'<li{anchor} data-stop-key="{escape(stop.key)}">{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
-            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{source(stop)}{_map_links(say, stop)}{pending}{extra}</span></li>'
+            f'<li{anchor} data-stop-key="{escape(stop.key)}" data-day-date="{escape(stop.day_date)}">{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
+            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{source(stop)}{inner}{pending}{extra}</span>{side}</li>'
         )
     return '<ol class="stops">' + "".join(rows) + "</ol>"
 
@@ -251,6 +258,21 @@ function pinKeys(pin){return (pin.dataset.pin||"").split(/\\s+/).filter(function
 function stopKey(node){return node.dataset.stopKey||node.dataset.stop||node.dataset.routeStop||"";}
 function stopNodes(){return document.querySelectorAll("[data-stop-key],[data-stop],[data-route-stop]");}
 function visible(el){return !!(el&&(el.getClientRects?el.getClientRects().length:el.offsetParent));}
+function applyDay(root,day){
+root.dataset.activeDay=day||"";
+Array.prototype.forEach.call(root.querySelectorAll("[data-day-date]"),function(el){
+el.classList.toggle("day-off",!!day&&el.dataset.dayDate!==day);
+});
+Array.prototype.forEach.call(root.querySelectorAll("[data-days]"),function(el){
+var days=(el.dataset.days||"").split(/\\s+/).filter(function(k){return k;});
+el.classList.toggle("day-off",!!day&&days.indexOf(day)===-1);
+});
+Array.prototype.forEach.call(root.querySelectorAll(".map-day-bridge"),function(el){el.classList.toggle("day-off",!!day);});
+Array.prototype.forEach.call(root.querySelectorAll("[data-day-filter]"),function(btn){
+var on=(btn.dataset.dayFilter==="all"&&!day)||btn.dataset.dayFilter===day;
+btn.setAttribute("aria-pressed",on?"true":"false");btn.classList.toggle("active",on);
+});
+}
 function clearSelection(){
 Array.prototype.forEach.call(document.querySelectorAll("[data-pin]"),function(pin){pin.classList.remove("active");});
 Array.prototype.forEach.call(stopNodes(),function(stop){stop.classList.remove("active");});
@@ -275,6 +297,9 @@ return rect.top>=0&&rect.bottom<=window.innerHeight&&rect.left>=0&&rect.right<=w
 function selectPin(root,pin){
 var keys=pinKeys(pin);
 if(!keys.length)return;
+var active=root.dataset.activeDay||"";
+var pinDays=(pin.dataset.days||"").split(/\\s+/).filter(function(k){return k;});
+if(active&&pinDays.length&&pinDays.indexOf(active)===-1){applyDay(root,pinDays[0]);}
 var same=keys.every(function(k){return pin.classList.contains("active");});
 if(same){clearSelection();return;}
 clearSelection();
@@ -296,6 +321,7 @@ var key=stopKey(stop);
 if(!key)return;
 var root=document.querySelector("[data-route-map]");
 if(!root)return;
+if(stop.dataset.dayDate){applyDay(root,stop.dataset.dayDate);}
 var pins=Array.prototype.slice.call(root.querySelectorAll("[data-pin]"));
 var pin=pins.find(function(candidate){return pinKeys(candidate).indexOf(key)!==-1;});
 if(!pin)return;
@@ -320,8 +346,17 @@ pr=active.getBoundingClientRect();
 if(pr.top<safeTop){window.scrollBy(0,pr.top-safeTop-16);}
 }
 }
+function start(){
 document.querySelectorAll("[data-route-map]").forEach(function(root){
 root.addEventListener("click",function(e){
+var dayBtn=e.target&&e.target.closest?e.target.closest("[data-day-filter]"):null;
+if(dayBtn){
+var choice=dayBtn.dataset.dayFilter||"all";
+var cur=root.dataset.activeDay||"";
+clearSelection();
+applyDay(root,(choice==="all"||choice===cur)?"":choice);
+return;
+}
 var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
 if(pin){selectPin(root,pin);}
 });
@@ -331,12 +366,53 @@ var pin=e.target&&e.target.closest?e.target.closest("[data-pin]"):null;
 if(pin){e.preventDefault();selectPin(root,pin);}
 });
 });
+document.querySelectorAll(".day-nav a[href^='#']").forEach(function(link){
+link.addEventListener("click",function(){
+var day=(link.getAttribute("href")||"").slice(1);
+if(!day)return;
+document.querySelectorAll("[data-route-map]").forEach(function(root){clearSelection();applyDay(root,day);});
+});
+});
 stopNodes().forEach(function(stop){
 stop.addEventListener("click",function(e){
 if(e.target&&e.target.closest&&e.target.closest("a,button,input,select,textarea,summary"))return;
 selectStop(stop);
 });
 });
+function flightUrls(origin,dest,start,end){
+var iso=/^\\d{4}-\\d{2}-\\d{2}$/;
+if(!iso.test(start))start="";
+if(!iso.test(end))end="";
+var google="https://www.google.com/travel/flights";
+if(dest){
+var parts=["Flights"];
+if(origin)parts.push("from",origin);
+parts.push("to",dest);
+if(start)parts.push("on",start);
+if(start&&end&&end>start)parts.push("through",end);
+google+="?q="+parts.map(encodeURIComponent).join("+");
+}
+var sky="https://www.skyscanner.net/";
+if(/^[A-Za-z]{3}$/.test(origin)&&/^[A-Za-z]{3}$/.test(dest)&&start&&end&&end>start){
+sky="https://www.skyscanner.net/transport/flights/"+origin.toUpperCase()+"/"+dest.toUpperCase()+"/"+start.slice(2,4)+start.slice(5,7)+start.slice(8,10)+"/"+end.slice(2,4)+end.slice(5,7)+end.slice(8,10)+"/";
+}
+return [google,sky];
+}
+function updateFlights(box){
+var val=function(n){var el=box.querySelector('[data-flight="'+n+'"]');return el?el.value.trim():"";};
+var urls=flightUrls(val("origin"),val("dest"),val("start"),val("end"));
+var section=box.closest?box.closest(".flight"):null;
+if(!section)return;
+var g=section.querySelector("[data-flight-google]"),s=section.querySelector("[data-flight-skyscanner]");
+if(g)g.setAttribute("href",urls[0]);
+if(s)s.setAttribute("href",urls[1]);
+}
+Array.prototype.forEach.call(document.querySelectorAll("[data-flight-form]"),function(box){
+box.addEventListener("input",function(){updateFlights(box);});
+updateFlights(box);
+});
+}
+if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",start);}else{start();}
 })();"""
 
 DASHBOARD_SCRIPT = """(function(){
@@ -456,6 +532,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         numbers_text = "·".join(str(stop.number) for stop in members)
         cluster["numbers"] = numbers_text
         cluster["keys"] = " ".join(stop.key for stop in members)
+        cluster["days"] = " ".join(dict.fromkeys(stop.day_date for stop in members if stop.day_date))
         label = next((stop.place_name.strip() for stop in members if stop.place_name.strip()), "")
         if not label:
             label = members[0].what.strip().split(" · ")[0]
@@ -514,36 +591,63 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         if not changed:
             break
 
-    # The route follows the ordered stop list (merging only consecutive identical points), so return legs stay.
-    route: list[tuple[float, float]] = []
+    # The route follows the ordered stop list per day (merging only consecutive identical points), so return legs
+    # inside a day stay, while each day gets its own tone and cross-day connections become a light dashed bridge.
+    day_groups: list[tuple[int, str, list[tuple[float, float]]]] = []
     for stop in points:
         key = (round(stop.coords[0], 5), round(stop.coords[1], 5)) if stop.coords else (0.0, 0.0)
         cluster = by_coord[key]
         point = (cluster["geo_x"], cluster["geo_y"])
+        day_key = (stop.day_index, stop.day_date)
+        if not day_groups or day_groups[-1][:2] != day_key:
+            day_groups.append((stop.day_index, stop.day_date, []))
+        route = day_groups[-1][2]
         if not route or route[-1] != point:
             route.append(point)
-    line = " ".join(f"{x},{y}" for x, y in route)
-    arrow = ""
-    if len(route) >= 2:
+
+    def arrow_for(route: list[tuple[float, float]]) -> str:
+        if len(route) < 2:
+            return ""
         (x1, y1), (x2, y2) = route[-2], route[-1]
         length = math.hypot(x2 - x1, y2 - y1)
-        if length > 0:
-            ux, uy = (x2 - x1) / length, (y2 - y1) / length
-            size = 10 if not small else 8
-            reach = 18 if not small else 16
-            tip = (x2 - ux * reach, y2 - uy * reach)
-            base = (tip[0] - ux * size, tip[1] - uy * size)
-            px, py = -uy * size * 0.55, ux * size * 0.55
-            arrow = (f'<polygon class="map-arrow" points="{tip[0]:.1f},{tip[1]:.1f} '
-                     f'{base[0] + px:.1f},{base[1] + py:.1f} {base[0] - px:.1f},{base[1] - py:.1f}"></polygon>')
+        if length <= 0:
+            return ""
+        ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        size = 10 if not small else 8
+        reach = 18 if not small else 16
+        tip = (x2 - ux * reach, y2 - uy * reach)
+        base = (tip[0] - ux * size, tip[1] - uy * size)
+        px, py = -uy * size * 0.55, ux * size * 0.55
+        return (f'<polygon class="map-arrow" points="{tip[0]:.1f},{tip[1]:.1f} '
+                f'{base[0] + px:.1f},{base[1] + py:.1f} {base[0] - px:.1f},{base[1] - py:.1f}"></polygon>')
+
+    bridges = []
+    for first, second in zip(day_groups, day_groups[1:]):
+        if not first[2] or not second[2]:
+            continue
+        (x1, y1), (x2, y2) = first[2][-1], second[2][0]
+        if (x1, y1) != (x2, y2):
+            bridges.append(f'<line class="map-day-bridge" x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}"></line>')
+    legs = []
+    for leg_index, (day_index, day_date, route) in enumerate(day_groups):
+        if not route:
+            continue
+        line = " ".join(f"{x},{y}" for x, y in route)
+        tone = (day_index if day_index else leg_index) % 3
+        legs.append(
+            f'<g class="map-day-leg day-tone-{tone}" data-day-date="{escape(day_date)}" data-day-index="{day_index}">'
+            f'<polyline class="map-line-shadow" points="{line}"></polyline>'
+            f'<polyline class="map-line" points="{line}"></polyline>{arrow_for(route)}</g>'
+        )
+    line = " ".join(f"{x},{y}" for x, y in [pt for _, _, route in day_groups for pt in route])
 
     leaders = []
     for cluster in clusters:
         gx, gy, cx, cy = cluster["geo_x"], cluster["geo_y"], cluster["x"], cluster["y"]
         if math.hypot(cx - gx, cy - gy) > 1.0:
             leaders.append(
-                f'<line class="map-leader" x1="{gx:.1f}" y1="{gy:.1f}" x2="{cx:.1f}" y2="{cy:.1f}"></line>'
-                f'<circle class="map-anchor" cx="{gx:.1f}" cy="{gy:.1f}" r="2.5"></circle>'
+                f'<line class="map-leader" data-days="{escape(cluster["days"])}" x1="{gx:.1f}" y1="{gy:.1f}" x2="{cx:.1f}" y2="{cy:.1f}"></line>'
+                f'<circle class="map-anchor" data-days="{escape(cluster["days"])}" cx="{gx:.1f}" cy="{gy:.1f}" r="2.5"></circle>'
             )
 
     interactive_attr = ' tabindex="0" role="button"' if interactive else ""
@@ -553,11 +657,11 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         numbers_text, keys, kind_class = cluster["numbers"], cluster["keys"], cluster["kind_class"]
         if cluster["shape_kind"] == "meal":
             shape = (f'<rect class="pin-dot meal" x="{cx - r:.1f}" y="{cy - r:.1f}" width="{2 * r:.1f}" '
-                     f'height="{2 * r:.1f}" rx="{r / 2:.1f}"></rect>')
+                     f'height="{2 * r:.1f}" rx="2"></rect>')
         elif cluster["shape_kind"] == "multi":
             box_w = cluster["box_w"]
             shape = (f'<rect class="pin-dot {kind_class}" x="{cx - box_w / 2:.1f}" y="{cy - r:.1f}" '
-                     f'width="{box_w:.1f}" height="{2 * r:.1f}" rx="{min(6.0, r * 0.55):.1f}"></rect>')
+                     f'width="{box_w:.1f}" height="{2 * r:.1f}" rx="2"></rect>')
         else:
             shape = f'<circle class="pin-dot {kind_class}" cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}"></circle>'
         label = cluster["label"]
@@ -565,7 +669,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         halo = f'<circle class="pin-halo" cx="{cx:.1f}" cy="{cy:.1f}" r="{r + 6:.1f}"></circle>'
         pins.append(
             f'<g class="route-pin {kind_class}" data-pin="{escape(keys)}" data-numbers="{escape(numbers_text)}"'
-            f'{interactive_attr} aria-label="{aria}"><title>{aria}</title>{halo}{shape}'
+            f' data-days="{escape(cluster["days"])}"{interactive_attr} aria-label="{aria}"><title>{aria}</title>{halo}{shape}'
             f'<text x="{cx:.1f}" y="{cy + r * 0.38:.1f}" text-anchor="middle">{escape(numbers_text)}</text></g>'
         )
 
@@ -635,7 +739,7 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
         tx, anchor, ty, bb = chosen
         placed.append(bb)
         labels.append(
-            f'<text class="map-label" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}">{escape(label)}</text>'
+            f'<text class="map-label" data-days="{escape(cluster["days"])}" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}">{escape(label)}</text>'
         )
 
     credit = (
@@ -644,13 +748,30 @@ def _map_svg(say: Say, stops: list[Stop], *, small: bool = False, interactive: b
     )
     cover = (f'<a class="map-cover-link" href="{escape(href)}" aria-label="{escape(say("trips.example.title"))}"></a>'
              if href else "")
+    daybar = ""
+    if interactive:
+        seen_days: list[tuple[int, str]] = []
+        for day_index, day_date, _ in day_groups:
+            if day_date and (day_index, day_date) not in seen_days:
+                seen_days.append((day_index, day_date))
+        if len(seen_days) >= 2:
+            buttons = [f'<button type="button" class="map-day-btn active" data-day-filter="all" aria-pressed="true">{escape(say("trip.map.day.all"))}</button>']
+            for day_index, day_date in seen_days:
+                tone = day_index % 3
+                month_day = f"{int(day_date[5:7])}/{int(day_date[8:10])}" if len(day_date) >= 10 else day_date
+                buttons.append(
+                    f'<button type="button" class="map-day-btn" data-day-filter="{escape(day_date)}" aria-pressed="false">'
+                    f'<span class="day-swatch day-tone-{tone}" aria-hidden="true"></span>{escape(month_day)}</button>'
+                )
+            daybar = (f'<div class="map-daybar" role="group" aria-label="{escape(say("trip.map.day.label"))}">'
+                      + "".join(buttons) + "</div>")
     return (
-        f'<div class="map-frame" style="aspect-ratio:{width}/{height}">'
+        daybar
+        + f'<div class="map-frame" style="aspect-ratio:{width}/{height}">'
         f'<div class="map-tiles" aria-hidden="true">{"".join(tiles)}</div>'
         f'<svg class="route-map{" mini" if small else ""}" viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet" role="img" '
         f'aria-label="{escape(say("trip.route.title"))}">'
-        + (f'<polyline class="map-line-shadow" points="{line}"></polyline>'
-           f'<polyline class="map-line" points="{line}"></polyline>{arrow}' if line else "")
+        + "".join(bridges) + "".join(legs)
         + "".join(leaders) + "".join(pins) + "".join(labels) + "</svg>" + cover + credit + "</div>"
     )
 
@@ -660,11 +781,12 @@ def _route_panel(say: Say, stops: list[Stop]) -> str:
     note = f'<p class="muted small">{say("trip.route.no_coords")}</p>' if mapped < len(stops) else ""
     rows = []
     for stop in stops:
-        map_links = _map_links(say, stop)
+        side = _map_links(say, stop) if len(stop.maps) == 1 else ""
+        inner = "" if side else _map_links(say, stop)
         rows.append(
-            f'<li id="stop-{escape(stop.key)}" class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}">'
+            f'<li id="stop-{escape(stop.key)}" class="route-stop" data-route-stop="{escape(stop.key)}" data-number="{stop.number}" data-day-date="{escape(stop.day_date)}">'
             f'{stop.pin}<span class="t">{escape(stop.start)}</span><span class="what">{escape(stop.what)}'
-            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{map_links}</span></li>'
+            f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}{inner}</span>{side}</li>'
         )
     template = escape(say("trip.route.selected", n="{n}"), quote=True)
     return (
@@ -685,6 +807,107 @@ def _map_panel(say: Say, stops: list[Stop]) -> str:
         f'<section class="trip-map-panel" aria-label="{escape(title)}"><h2>{escape(title)}</h2>'
         f'<div class="route-inner" data-route-map data-map-panel data-selected-template="{template}">'
         f'{svg}<p class="muted small route-selected" data-route-selected aria-live="polite"></p></div></section>'
+    )
+
+
+def _safe_flight_place(value: Any) -> str:
+    """A short place name safe to put in an outgoing flight search link; private or sentence-like text becomes empty."""
+    raw = " ".join(str(value or "").split()).strip(" :：-—")
+    if not raw or len(raw) > 60:
+        return ""
+    if outgoing(raw) == HIDDEN or not query_allowed(raw, ""):
+        return ""
+    short = clean_place_name(raw)
+    if not short or len(short) > 60:
+        return ""
+    if outgoing(short) == HIDDEN or not query_allowed(short, ""):
+        return ""
+    return short
+
+
+def _safe_iso_date(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        return ""
+    try:
+        date.fromisoformat(raw)
+    except ValueError:
+        return ""
+    return raw
+
+
+def _flight_destination(plan: dict[str, Any]) -> str:
+    """The trip's destination from its areas, then a day's area, then a privacy-filtered short title extraction."""
+    for area in plan.get("areas") or []:
+        place = _safe_flight_place(area)
+        if place:
+            return place
+    for day in plan.get("days") or []:
+        place = _safe_flight_place(day.get("area"))
+        if place:
+            return place
+    raw = " ".join(str(plan.get("title") or "").split())
+    if not raw or len(raw) > 80 or outgoing(raw) == HIDDEN or not query_allowed(raw, ""):
+        return ""
+    number = r"(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|[一二两三四五六七八九十]+)"
+    title = re.sub(rf"^\s*{number}\s*(?:days?|天|日)(?:\s+in)?\s+", "", raw, flags=re.I)
+    title = re.sub(rf"\s*{number}\s*(?:日游|日行程|天游|天|日)$", "", title)
+    title = re.sub(r"\s+[0-9]+\s+days?$", "", title, flags=re.I)
+    return _safe_flight_place(title)
+
+
+def _flight_urls(origin: str, dest: str, start: str, end: str) -> tuple[str, str]:
+    """Google Flights prefill query and Skyscanner path (only when both ends are IATA codes and both dates exist)."""
+    if not dest:
+        google = "https://www.google.com/travel/flights"
+    else:
+        parts = ["Flights"]
+        if origin:
+            parts += ["from", origin]
+        parts += ["to", dest]
+        if start:
+            parts += ["on", start]
+        if start and end and end > start:
+            parts += ["through", end]
+        google = "https://www.google.com/travel/flights?q=" + quote_plus(" ".join(parts))
+    if (re.fullmatch(r"[A-Za-z]{3}", origin) and re.fullmatch(r"[A-Za-z]{3}", dest)
+            and start and end and end > start):
+        skyscanner = (f"https://www.skyscanner.net/transport/flights/{origin.upper()}/{dest.upper()}/"
+                      f"{start[2:4]}{start[5:7]}{start[8:10]}/{end[2:4]}{end[5:7]}{end[8:10]}/")
+    else:
+        skyscanner = "https://www.skyscanner.net/"
+    return google, skyscanner
+
+
+def _flight_section(frame: Frame, plan: dict[str, Any]) -> str:
+    """Compact no-sign-in flight comparison entry in the aside; SSR links work without JavaScript."""
+    say = frame.say
+    dest = _flight_destination(plan)
+    start = _safe_iso_date(plan.get("start"))
+    end = _safe_iso_date(plan.get("end"))
+    if not (dest or start):
+        return ""
+    if end and start and end <= start:
+        end = ""
+    google, skyscanner = _flight_urls("", dest, start, end)
+    def field(name: str, label: str, kind: str, value: str, placeholder: str = "") -> str:
+        ph = f' placeholder="{escape(placeholder)}"' if placeholder else ""
+        return (f'<label>{escape(label)}<input type="{kind}" data-flight="{name}" name="flight_{name}" '
+                f'value="{escape(value)}"{ph}></label>')
+    inputs = "".join([
+        field("origin", say("trip.flight.origin"), "text", "", say("trip.flight.origin.ph")),
+        field("dest", say("trip.flight.dest"), "text", dest, say("trip.flight.dest.ph")),
+        field("start", say("trip.flight.start"), "date", start),
+        field("end", say("trip.flight.end"), "date", end),
+    ])
+    return (
+        f'<section class="flight" aria-label="{escape(say("trip.flight.title"))}">'
+        f'<h2>{escape(say("trip.flight.title"))}</h2>'
+        f'<div class="flight-fields" data-flight-form="1">{inputs}</div>'
+        f'<div class="flight-links">'
+        f'<a data-flight-google href="{escape(google)}" target="_blank" rel="noopener noreferrer">{escape(say("trip.flight.google"))}</a>'
+        f'<a data-flight-skyscanner href="{escape(skyscanner)}" target="_blank" rel="noopener noreferrer">{escape(say("trip.flight.skyscanner"))}</a>'
+        f'</div><p class="flight-note">{escape(say("trip.flight.note"))}</p></section>'
     )
 
 
@@ -714,7 +937,7 @@ def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dic
         for stop in day_stops:
             map_links = _map_links(say, stop)
             table_rows.append(
-                f'<tr id="stop-{escape(stop.key)}" data-stop="{escape(stop.key)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
+                f'<tr id="stop-{escape(stop.key)}" data-stop="{escape(stop.key)}" data-day-date="{escape(stop.day_date)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
                 f'<td data-label="{escape(say("trip.table.time"))}"><span class="t">{escape(stop.start)}</span></td>'
                 f'<td data-label="{escape(say("trip.table.what"))}">{escape(stop.what)}'
                 f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}</td>'
@@ -772,13 +995,14 @@ def _trip_view(frame: Frame, detail: dict[str, Any], *, before: str, badge: str 
     wants = want_list(say, detail, stops) if detail.get("items") else f'<p class="muted">{say("trip.wants.none")}</p>'
     checks = f'<section><h2>{say("trip.checks")}</h2><ul class="wants links">{check_rows}</ul></section>' if check_rows else ""
     map_panel = _map_panel(say, stops) if view in ("day", "table") and any(stop.coords for stop in stops) else ""
+    flight = _flight_section(frame, plan)
     split_class = "split with-map" if map_panel else "split"
     view_label = {"day": "trip.view.day", "table": "trip.view.table", "route": "trip.view.route"}[view]
     plan_heading = "" if open_now and not stops else f'<h2>{escape(say(view_label))}</h2>'
     return (
         f'{before}<h1>{escape(str(detail.get("title") or ""))}{status_badge}</h1><p class="meta" data-trip-version="V{version}">{meta}</p>{sub_note}'
         f'<div class="{split_class}">{map_panel}<section class="split-main">{left_before}{plan_heading}{plan_body}</section><div class="aside">{aside_before}'
-        f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{aside_after}</div></div>'
+        f'<section><h2>{say("trip.wants")}</h2>{wants}</section>{checks}{flight}{aside_after}</div></div>'
     )
 
 
