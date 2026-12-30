@@ -1,6 +1,8 @@
 """D4 v2 visual and interaction upgrades: day/night appearance, per-day map highlighting, compact map links, flight links."""
 from __future__ import annotations
 
+import pytest
+
 import re
 from urllib.parse import unquote, unquote_plus
 
@@ -180,7 +182,7 @@ def test_v2_3_single_map_link_sits_in_right_grid_column_and_multi_links_stay_com
     assert ".map-links a{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;" in css
     assert ".trip-table .map-links{margin-top:0}" in css
     assert ".day-block{padding:var(--step-3);" in css
-    assert ".stops li{position:relative;display:grid;grid-template-columns:28px 3.6em minmax(0,1fr) auto;column-gap:var(--step-3);align-items:start;scroll-margin-top:var(--step-8);background:var(--surface);border:0;border-left:4px solid transparent;border-radius:var(--r-panel);padding:var(--step-2) var(--step-3);" in css
+    assert ".stops li{position:relative;display:grid;grid-template-columns:28px 3.6em minmax(0,1fr) auto;column-gap:var(--step-3);align-items:start;scroll-margin-top:var(--step-8);background:var(--surface);border:0;border-left:4px solid transparent;border-radius:var(--r-control);padding:var(--step-2) var(--step-3);" in css
     multi = trip_pages.Stop(1, "m", "10:00", False, "Two places", "", coords=(48.0, 16.0),
                             maps=(("A", "https://www.google.com/maps/search/?api=1&query=A"),
                                   ("B", "https://www.google.com/maps/search/?api=1&query=B")))
@@ -256,3 +258,54 @@ def test_v2_4_dirty_title_or_area_with_private_data_never_reaches_flight_links()
     area_plan = {"title": "Flat door code 4711", "start": "2027-02-10", "end": "", "areas": [],
                  "days": [{"date": "2027-02-10", "area": "Vienna"}]}
     assert trip_pages._flight_destination(area_plan) == "Vienna"
+
+
+def test_v2_5_strict_zero_radius_roles_and_900_breakpoint_alignment():
+    from pathlib import Path
+    css = layout.stylesheet()
+    site_css = Path(layout.__file__).with_name("site.css").read_text(encoding="utf-8")
+    theme_css = (Path(layout.__file__).parents[2] / "site" / "themes" / "fieldguide" / "theme.css").read_text(encoding="utf-8")
+
+    def rule_in(text: str, selector: str) -> str:
+        match = re.search(r"(?:^|\n)" + re.escape(selector) + r"\{[^}]*\}", text)
+        assert match, selector
+        return match.group(0)
+
+    for file_text, selector in ((theme_css, ".btn"), (theme_css, ".lang"),
+                                (site_css, ".view-tabs"), (site_css, ".theme-toggle"),
+                                (site_css, ".day-nav a"), (site_css, ".map-day-btn"),
+                                (site_css, ".stops li"), (site_css, ".route-stop"),
+                                (site_css, ".chip")):
+        assert "border-radius:var(--r-control)" in rule_in(file_text, selector), selector
+    assert "border-radius:var(--r-control)" in rule_in(site_css, "input,select,textarea")
+    for selector in (".map-frame", ".trip-map-panel", ".map-credit"):
+        assert "border-radius:var(--r-panel)" in rule_in(site_css, selector), selector
+    assert "@media(min-width:901px){" in site_css and "@media(max-width:900px){" in site_css
+    assert "@media(min-width:900px){" not in site_css
+
+
+def test_v2_5_client_flight_guard_rejects_private_dirty_values_and_keeps_cities_and_iata():
+    import json
+    import shutil
+    import subprocess
+    script = trip_pages.TRIP_VIEW_SCRIPT
+    match = re.search(r"function cleanFlightPlace\(raw\)\{.*?\n\}", script, re.S)
+    assert match, "cleanFlightPlace must stay in TRIP_VIEW_SCRIPT"
+    assert "origin=cleanFlightPlace(origin)" in script and "dest=cleanFlightPlace(dest)" in script
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is needed to evaluate the client flight guard")
+    harness = match.group(0) + """
+const cases = ["公寓门禁码 5842", "alice@example.com", "+46 70 123 4567",
+  "这是带句号超长整句这是带句号超长整句这是一个带句号超长整句。", "https://evil.example/x",
+  "Flat door code 4711", "password 123", "5842", "A".repeat(41), "Stockholm", "北京", "ARN", "VIE"];
+console.log(JSON.stringify(cases.map(v => cleanFlightPlace(v))));
+"""
+    run = subprocess.run([node, "-e", harness], check=True, capture_output=True, text=True)
+    got = json.loads(run.stdout)
+    assert got[:9] == [""] * 9, got
+    assert got[9:] == ["Stockholm", "北京", "ARN", "VIE"], got
+    # a trip without stops still carries the trip script so the flight links update on input
+    plan = {"title": "Vienna", "start": "2027-02-10", "end": "2027-02-12", "areas": ["Vienna"], "places": [], "people": [], "days": []}
+    body = pages.render_trip(pages.Frame(lang="en", user_name="Nora", can_sign_in=True, apps=True), _detail(plan))
+    assert trip_pages.TRIP_VIEW_SCRIPT in body and 'data-flight-form="1"' in body

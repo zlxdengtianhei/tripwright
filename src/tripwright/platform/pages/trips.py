@@ -379,7 +379,24 @@ if(e.target&&e.target.closest&&e.target.closest("a,button,input,select,textarea,
 selectStop(stop);
 });
 });
+function cleanFlightPlace(raw){
+var v=String(raw||"").replace(/[\\r\\n\\t]+/g," ").trim().replace(/\\s+/g," ");
+if(!v||v.length>40)return "";
+if(/[<>]/.test(v))return "";
+if(/[\\u3002\\uff01\\uff1f!?\\uff1b;\\n\\r]/.test(v))return "";
+if(/\\.(?:\\s|$)/.test(v))return "";
+if(/[\\u3001\\uff0c,]/.test(v))return "";
+if(/@/.test(v))return "";
+if(/(?:https?:\\/\\/|www\\.|:\\/\\/|\\b[a-z0-9-]+\\.(?:com|net|org|io|cn|de|at|test|example)\\b)/i.test(v))return "";
+if(/(?:\\u95e8\\u7981|\\u5bc6\\u7801|\\u53e3\\u4ee4|\\u9a8c\\u8bc1\\u7801|\\u6821\\u9a8c\\u7801|\\u623f\\u95f4\\u53f7|\\u623f\\u53f7|\\u9884\\u8ba2\\u7801|\\u8ba2\\u5355\\u53f7|\\u786e\\u8ba4\\u7801|\\u5361\\u53f7|\\u8bc1\\u4ef6|\\bpin\\b|door\\s*code|passcode|password|verification\\s*code|room\\s*(?:no|number)|booking\\s*(?:no|number|code)|confirmation\\s*(?:no|number|code)|credit\\s*card|card\\s*number|passport)/i.test(v))return "";
+if(/\\+\\s*\\d/.test(v))return "";
+var digits=(v.match(/\\d/g)||[]).length;
+if(/\\d{4,}/.test(v)||digits>=7)return "";
+return v;
+}
 function flightUrls(origin,dest,start,end){
+origin=cleanFlightPlace(origin);
+dest=cleanFlightPlace(dest);
 var iso=/^\\d{4}-\\d{2}-\\d{2}$/;
 if(!iso.test(start))start="";
 if(!iso.test(end))end="";
@@ -1092,6 +1109,8 @@ def render_trip(frame: Frame, detail: dict[str, Any], *, error: str = "", facts:
     body += f'<p class="ends"><a href="/trips/{trip_id}/delete">{say("delete.trip.link")}</a></p>'
     if planning_html or asking_html:
         body += f"<script>{WAIT_SCRIPT}</script>"
+    if f"<script>{TRIP_VIEW_SCRIPT}</script>" not in body:
+        body += f"<script>{TRIP_VIEW_SCRIPT}</script>"
     return document(frame, f'{detail["title"]} · TripWright', body)
 
 
