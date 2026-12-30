@@ -359,6 +359,14 @@ def test_v2_4_post_flights_go_returns_303_headers_and_blocks_cross_site_and_priv
         assert unquote_plus(resp.headers["location"]) == (
             "https://www.google.com/travel/flights?q=Flights from Stockholm to St. Louis on 2027-02-10 through 2027-02-12")
         assert resp.headers["referrer-policy"] == "no-referrer" and resp.headers["cache-control"] == "no-store"
+        for headers in ({"Origin": "https://else.example", "Sec-Fetch-Site": "cross-site"},
+                        {"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://else.example"}):
+            refused = standalone.post("/flights/go", data={"provider": "google", "dest": "Vienna"},
+                                      headers=headers, follow_redirects=False)
+            assert refused.status_code == 403, (headers, refused.status_code, refused.text)
+        same = standalone.post("/flights/go", data={"provider": "google", "dest": "Vienna"},
+                               headers={"Origin": "http://testserver"}, follow_redirects=False)
+        assert same.status_code == 303 and same.headers["location"].startswith("https://www.google.com/travel/flights")
 
 
 def test_v2_5_strict_zero_radius_roles_and_900_breakpoint_alignment():
@@ -397,6 +405,17 @@ def test_v2_5_no_client_flight_copy_stop_numbers_and_mobile_table_css():
     assert 'data-selected-template-many="Selected: stops {n}"' in ex
     route = pages.render_example(frame, view="route")
     assert re.search(r'<li id="stop-a1" class="route-stop" data-route-stop="a1" data-number="1" data-stop-number="1"', route)
+    table_ex = pages.render_example(frame, view="table")
+    table_rows = re.findall(r'<tr id="stop-[^"]+"[^>]*>', table_ex)
+    assert table_rows and all("data-stop-number=" in row for row in table_rows)
+    assert re.search(r'<tr id="stop-a1" data-stop="a1" data-stop-number="1" data-day-date="2027-02-10"', table_ex)
+    own_plan = {"title": "Vienna", "start": "2027-02-10", "end": "2027-02-12", "areas": ["Vienna"],
+                "places": [{"id": "p", "name": "Vienna", "coords": [48.2, 16.3]}], "people": [],
+                "days": [{"date": "2027-02-10", "title": "Day", "area": "Vienna",
+                          "plans": [{"tracks": [{"subject": [], "blocks": [
+                              {"id": "own1", "start": "10:00", "kind": "visit", "text": "Walk", "place": "p"}]}]}]}]}
+    own_table = pages.render_trip(frame, _detail(own_plan), view="table")
+    assert re.search(r'<tr id="stop-own1"[^>]*data-stop-number="1"', own_table)
     css = layout.stylesheet()
     assert ".table-scroll table{min-width:520px}" in css
     assert "@media(max-width:760px){" in css and ".table-scroll table,.trip-table{min-width:0}" in css

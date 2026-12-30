@@ -986,7 +986,7 @@ def _trip_views(frame: Frame, detail: dict[str, Any], shown_days: list[tuple[dic
         for stop in day_stops:
             map_links = _map_links(say, stop)
             table_rows.append(
-                f'<tr id="stop-{escape(stop.key)}" data-stop="{escape(stop.key)}" data-day-date="{escape(stop.day_date)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
+                f'<tr id="stop-{escape(stop.key)}" data-stop="{escape(stop.key)}" data-stop-number="{stop.number}" data-day-date="{escape(stop.day_date)}"><td data-label="{escape(say("trip.table.date"))}">{escape(day_text)}</td>'
                 f'<td data-label="{escape(say("trip.table.time"))}"><span class="t">{escape(stop.start)}</span></td>'
                 f'<td data-label="{escape(say("trip.table.what"))}">{escape(stop.what)}'
                 f'{f"<small>{escape(stop.note)}</small>" if stop.note else ""}</td>'

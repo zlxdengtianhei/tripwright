@@ -852,6 +852,17 @@ def build_cloud_routes(
             refused = oauth_login.check_same_origin(request)
             if refused is not None:
                 return refused
+        else:
+            from tripwright.platform.oauth_login import private_headers
+            fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if fetch_site == "cross-site":
+                return JSONResponse({"error": "csrf_origin_mismatch", "detail": "Cross-site browser POST is rejected"},
+                                    status_code=403, headers=private_headers())
+            req_origin = (request.headers.get("origin") or "").strip()
+            if req_origin and not (req_origin == "null" and fetch_site == "same-origin"):
+                if req_origin.rstrip("/") != f"{request.url.scheme}://{request.url.netloc}".rstrip("/"):
+                    return JSONResponse({"error": "csrf_origin_mismatch", "detail": "Cross-origin browser POST is rejected"},
+                                        status_code=403, headers=private_headers())
         fields = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
         target = trip_pages.flight_compare_url(
             fields.get("provider", ""),
