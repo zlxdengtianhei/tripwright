@@ -1,7 +1,7 @@
 """Each account has its own dollar limit for a UTC day, next to the site-wide one.
 
 The limit is counted by the ways a person signs in, so deleting the account and signing in again the same day does not
-give a new share. The same count holds for guides, planning and changes; unlimited accounts are exempt from it only.
+give a new share. The same count holds for guides, planning and changes; unlimited accounts are exempt from both.
 """
 from __future__ import annotations
 
@@ -118,20 +118,45 @@ def test_signing_in_again_with_the_same_identity_after_deleting_the_account_keep
         assert len(claude.requests) == 1  # only the first account reached the model today
 
 
-def test_an_unlimited_account_ignores_its_share_but_not_the_site_limit(boot, claude, monkeypatch):  # noqa: F811
+def test_an_unlimited_account_is_held_by_no_daily_limit(boot, claude, monkeypatch):  # noqa: F811
     monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD", "0.05")
-    monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD_ACCOUNT", "0.001")
+    monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD_ACCOUNT", "0.04")
+    monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_ASKS", "1")
     monkeypatch.setenv("TRIPWRIGHT_UNLIMITED_ACCOUNTS", "dev_local:local:owner")
     with boot() as site:
-        owner = Traveler(site, "owner")
+        owner, visitor = Traveler(site, "owner"), Traveler(site, "visitor")
         sea(owner)
+        sea(visitor)
         claude.usage = {"input_tokens": 1_000_000, "output_tokens": 100_000}  # 0.15 dollars, above the site limit too
+        for _ in range(3):  # past the account share, the site limit and the one question a day
+            claude.script = [answer(SWIM)]
+            assert ask(owner).status_code == 200
+        ledger = next(counter for counter in site.app.state.erasure.counters if isinstance(counter, SpendLedger))
+        assert ledger.backend.get(ledger.keys(owner.user_id)[1]) == 0  # not taken from what visitors have today
+        assert ledger.backend.get(ledger.keys(owner.user_id)[0]) > 0.4  # and still seen under the account
+        claude.usage = {"input_tokens": 10, "output_tokens": 10}
         claude.script = [answer(SWIM)]
-        assert ask(owner).status_code == 200  # not held by the 0.001 dollar account share
+        assert ask(visitor).status_code == 200  # the site's money is all still there for them
         claude.script = [answer(SWIM)]
-        refused = ask(owner)
-        assert (refused.status_code, refused.json()["error"]) == (429, "budget_spent")  # still held by the site limit
-        assert "free allowance is used up" in refused.json()["detail"] and len(claude.requests) == 1
+        refused = ask(visitor)
+        assert (refused.status_code, refused.json()["error"]) == (429, "ask_limit")
+
+
+def test_the_site_limit_still_holds_everyone_else_after_an_unlimited_account(boot, claude, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRIPWRIGHT_MODEL_DAILY_USD", "0.05")
+    monkeypatch.setenv("TRIPWRIGHT_UNLIMITED_ACCOUNTS", "dev_local:local:owner")
+    with boot() as site:
+        owner, visitor = Traveler(site, "owner"), Traveler(site, "visitor")
+        sea(owner)
+        sea(visitor)
+        ledger = next(counter for counter in site.app.state.erasure.counters if isinstance(counter, SpendLedger))
+        ledger.backend.increment(ledger.keys(visitor.user_id)[1], 0.05)  # other people have spent the day's money
+        claude.script = [answer(SWIM)]
+        refused = ask(visitor)
+        assert (refused.status_code, refused.json()["error"]) == (429, "budget_spent")
+        assert not claude.requests
+        claude.script = [answer(SWIM)]
+        assert ask(owner).status_code == 200
 
 
 def test_one_persons_share_used_up_only_delays_their_pages(boot, planning, chart, monkeypatch):  # noqa: F811
