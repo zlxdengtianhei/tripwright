@@ -72,6 +72,6 @@ A network is the address the proxy reports. Set `FORWARDED_ALLOW_IPS` to the pro
 | `TRIPWRIGHT_FREE_PLANS`, `TRIPWRIGHT_FREE_CHANGES` | 1 and 5 for one account |
 | `TRIPWRIGHT_FREE_PLANS_BROWSER` | 2 from one browser in 30 days |
 | `TRIPWRIGHT_FREE_PLANS_NETWORK` | 5 from one network in 24 hours |
-| `TRIPWRIGHT_UNLIMITED_ACCOUNTS` | nobody. Accounts without these limits, separated by commas, each as `provider:id`, for example `github:1234567` |
+| `TRIPWRIGHT_UNLIMITED_ACCOUNTS` | nobody. Accounts without these limits and without the daily money and sentence limits, separated by commas, each as `provider:id`, for example `github:1234567`. What they spend is kept under their own account and is not taken from the site's daily total. The cap of one plan and the requests-per-minute limit still hold |
 
 The state of a plan is in `plans.sqlite`, the places in `places.sqlite`, the count in the main database.

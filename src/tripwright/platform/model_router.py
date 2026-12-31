@@ -732,8 +732,9 @@ class SpendLedger:
         user_key, site_key, _ = self.keys(user_id, moment)
         account_keys = self._account_keys(user_id, moment) if self.account_daily_limit_usd is not None else []
         with self._lock:
-            left = {"site_daily_cost": self.site_daily_limit_usd - self.backend.get(site_key)}
-            if self.account_daily_limit_usd is not None and not self._is_unlimited(user_id):
+            unlimited = self._is_unlimited(user_id)
+            left = {"site_daily_cost": float("inf") if unlimited else self.site_daily_limit_usd - self.backend.get(site_key)}
+            if self.account_daily_limit_usd is not None and not unlimited:
                 left["account_daily_cost"] = self.account_daily_limit_usd - self._account_total(user_id, account_keys, user_key, day)
             if self.user_daily_limit_usd is not None:
                 left["user_daily_cost"] = self.user_daily_limit_usd - self.backend.get(user_key)
@@ -746,7 +747,10 @@ class SpendLedger:
 
     def check_and_reserve(self, user_id: str, estimated_cost_usd: float, *, now: datetime | None = None, own_pace: bool = False,
                           run: str | None = None, run_limit_usd: float | None = None) -> str:
-        """One transaction: check the run, account and site caps, reserve the highest price, and write a receipt."""
+        """One transaction: check the run, account and site caps, reserve the highest price, and write a receipt.
+
+        An unlimited account is held by neither the site's cap nor its own share, and its money is not added to the
+        site's total, which is what everyone else has for the day; its receipts keep it under its own keys."""
         moment = now or datetime.now(timezone.utc)
         day = moment.strftime("%Y-%m-%d")
         user_key, site_key, rate_key = self.keys(user_id, moment)
@@ -757,9 +761,10 @@ class SpendLedger:
                 if rate > self.user_rate_per_minute:
                     raise BudgetExceededError(kind="user_rate", user_id=user_id, limit=self.user_rate_per_minute, current=rate, unit="requests/minute")
                 site_total = self.backend.get(site_key)
-                if site_total + estimated_cost_usd > self.site_daily_limit_usd:
+                unlimited = self._is_unlimited(user_id)
+                if not unlimited and site_total + estimated_cost_usd > self.site_daily_limit_usd:
                     raise BudgetExceededError(kind="site_daily_cost", user_id=user_id, limit=self.site_daily_limit_usd, current=site_total, unit="USD/day")
-                if self.account_daily_limit_usd is not None and not self._is_unlimited(user_id):
+                if self.account_daily_limit_usd is not None and not unlimited:
                     account_total = self._account_total(user_id, account_keys, user_key, day)
                     if account_total + estimated_cost_usd > self.account_daily_limit_usd:
                         raise BudgetExceededError(kind="account_daily_cost", user_id=user_id, limit=self.account_daily_limit_usd, current=account_total, unit="USD/day")
@@ -771,8 +776,10 @@ class SpendLedger:
                     if run_total + estimated_cost_usd > run_limit_usd:
                         raise BudgetExceededError(kind="run_cost", user_id=user_id, limit=run_limit_usd, current=run_total, unit="USD/run")
                 self._add(user_id, user_key, estimated_cost_usd)
-                self.backend.increment(site_key, estimated_cost_usd)
-                keys = [site_key] if user_id in self._erased else [user_key, *account_keys, site_key]
+                site_keys = [] if unlimited else [site_key]
+                for key in site_keys:
+                    self.backend.increment(key, estimated_cost_usd)
+                keys = site_keys if user_id in self._erased else [user_key, *account_keys, *site_keys]
                 receipt_id = secrets.token_hex(8)
                 self.backend.add_receipt({"id": receipt_id, "run": run or "", "day": day, "at": moment.timestamp(),
                                           "keys": keys, "amount": estimated_cost_usd, "status": "reserved"})
@@ -797,7 +804,7 @@ class SpendLedger:
             return
         key = self._asks_key(user_id, now)
         used = self._add(user_id, key, 1)
-        if used > self.user_daily_asks:
+        if used > self.user_daily_asks and not self._is_unlimited(user_id):  # counted for everyone
             self._add(user_id, key, -1)
             raise BudgetExceededError(kind="user_daily_asks", user_id=user_id, limit=self.user_daily_asks, current=used - 1, unit="asks/day")
 
