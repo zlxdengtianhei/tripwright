@@ -5,6 +5,8 @@ All places, dates, URLs, and quotes in this file are fictional fixtures."""
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from pathlib import Path
 import sqlite3
 import threading
 import time
@@ -12,13 +14,15 @@ from copy import deepcopy
 
 import pytest
 
-from repo_fixtures import Writer, bare, clone, git, new_repository, plan, seeded
+from repo_fixtures import TRIP, Writer, bare, clone, git, new_repository, page_answer, plan, seeded
+from tripwright.backends.postgres import PostgresStore
 from tripwright.events import spoken
 from tripwright.guidance.topic_tracker import SQLiteTopicBackend, TopicState
 from tripwright.repo import files as repo_files
 from tripwright.repo import layout, snapshot
 from tripwright.repo.workspace import Repository
 from tripwright.service import Tripwright
+from tripwright.site import publish as sharing
 from tripwright.storage import Store, _PINNED_FROM, now
 from tripwright.trip import aware
 
@@ -622,3 +626,431 @@ def test_r152_item5_fare_recheck_after_window_returns_fresh_cite(tmp_path, monke
     finally:
         service.jobs.stop()
         store.close()
+
+
+# --- Fix 2 regressions: publish lock/push serialization, rebase window, PG snapshot ----
+
+
+def _install_slow_pre_receive(bare_repo: Path, seconds: float) -> Path:
+    hook = bare_repo / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\nsleep {seconds}\nexit 0\n", encoding="utf-8")
+    hook.chmod(0o755)
+    return hook
+
+
+def test_r152_p3_publish_write_settings_slow_push_does_not_block_foreground(tmp_path, monkeypatch):
+    remote = bare(tmp_path / "remote.git")
+    writer = Writer(new_repository(tmp_path / "repo", remote=remote))
+    try:
+        seeded(writer)
+        real_push = writer.repository.git.push
+        push_started = threading.Event()
+
+        def slow_push(remote_name, branch, **kwargs):
+            push_started.set()
+            time.sleep(2.0)
+            return real_push(remote_name, branch, **kwargs)
+
+        monkeypatch.setattr(writer.repository.git, "push", slow_push)
+
+        publish_out: dict = {}
+        publish_err: list[BaseException] = []
+
+        def run_write_settings():
+            try:
+                publish_out["result"] = sharing._write_settings(
+                    writer.repository,
+                    TRIP,
+                    {"publish": True, "path": "fjord-p3"},
+                    writer.service.committer,
+                    "tripwright: record the user's public page choice",
+                )
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                publish_err.append(exc)
+
+        worker = threading.Thread(target=run_write_settings)
+        worker.start()
+        assert push_started.wait(timeout=5.0), "slow share.yaml push never started"
+
+        started = time.monotonic()
+        adopted = writer.service.committer.adopt()
+        fg_turn = writer.turn("Foreground message while share.yaml pushes.", "fg-during-share-push")
+        elapsed = time.monotonic() - started
+        head_during_push = writer.service.committer.head_record()
+        git_head_during_push = writer.repository.git.rev("HEAD")
+
+        assert elapsed < 0.5, f"foreground blocked on share.yaml push for {elapsed:.2f}s"
+        assert adopted is not None
+        assert head_during_push is not None
+        assert head_during_push["commit"] == git_head_during_push
+        assert head_during_push["trip"] == TRIP
+
+        worker.join(timeout=10.0)
+        assert not publish_err, publish_err
+        revision, saved = publish_out["result"]
+        assert saved["path"] == "fjord-p3"
+        assert git(remote, "rev-parse", "main").strip() == revision
+        remote_yaml = git(remote, "show", f"main:trips/{TRIP}/share.yaml")
+        assert "path: fjord-p3" in remote_yaml and "publish: true" in remote_yaml
+
+        monkeypatch.setattr(writer.repository.git, "push", real_push)
+        assert writer.service.committer.flush()["pushed"] == "ok"
+        assert fg_turn["write"]["op_id"] in git(remote, "log", "--format=%B", "main")
+    finally:
+        writer.service.committer.stop(budget=5.0)
+        writer.close()
+
+
+def test_r152_p4_publish_write_settings_and_flush_serialize_without_collision(tmp_path, monkeypatch):
+    remote = bare(tmp_path / "remote.git")
+    writer = Writer(new_repository(tmp_path / "repo", remote=remote))
+    try:
+        seeded(writer)
+        hook = _install_slow_pre_receive(remote, 1.0)
+
+        bg_turn = writer.turn("Background note queued before concurrent share.yaml write.", "bg-note-p4")
+
+        real_push = writer.repository.git.push
+        push_started = threading.Event()
+        flight_lock = threading.Lock()
+        flight = {"current": 0, "max": 0}
+
+        def observed_push(remote_name, branch, **kwargs):
+            with flight_lock:
+                flight["current"] += 1
+                flight["max"] = max(flight["max"], flight["current"])
+                push_started.set()
+            try:
+                return real_push(remote_name, branch, **kwargs)
+            finally:
+                with flight_lock:
+                    flight["current"] -= 1
+
+        monkeypatch.setattr(writer.repository.git, "push", observed_push)
+
+        flush_out: dict = {}
+        flush_err: list[BaseException] = []
+
+        def run_flush():
+            try:
+                flush_out["result"] = writer.service.committer.flush()
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                flush_err.append(exc)
+
+        bg = threading.Thread(target=run_flush)
+        bg.start()
+        assert push_started.wait(timeout=5.0), "background flush never entered git push"
+
+        # Concurrently commit and push share.yaml while background flush is inside remote pre-receive.
+        revision, saved = sharing._write_settings(
+            writer.repository,
+            TRIP,
+            {"publish": True, "path": "fjord-p4"},
+            writer.service.committer,
+            "tripwright: record the user's public page choice",
+        )
+
+        bg.join(timeout=15.0)
+        assert not flush_err, flush_err
+        assert flush_out["result"]["pushed"] == "ok"
+        assert flight["max"] == 1, f"concurrent remote pushes overlapped: max_in_flight={flight['max']}"
+        assert saved["path"] == "fjord-p4"
+        assert revision in git(remote, "rev-list", "main")
+        assert bg_turn["write"]["op_id"] in git(remote, "log", "--format=%B", "main")
+        assert "path: fjord-p4" in git(remote, "show", f"main:trips/{TRIP}/share.yaml")
+
+        # Piggybacked pending_sync settles cleanly and writing another trip's share.yaml keeps the active trip.
+        hook.unlink()
+        monkeypatch.setattr(writer.repository.git, "push", lambda *args, **kwargs: "unreachable")
+        pending_turn = writer.turn("Offline note waiting to piggyback.", "piggyback-p4")
+        assert writer.service.committer.flush()["pushed"] == "unreachable"
+        assert writer.service.state("local", view="sync")["unsynced"] == 1
+        assert (writer.service.committer.blocked() or {}).get("kind") == "network"
+
+        monkeypatch.setattr(writer.repository.git, "push", real_push)
+        other_trip = "2030-09-harbor"
+        sharing._write_settings(
+            writer.repository,
+            other_trip,
+            {"publish": True, "path": "harbor-p4"},
+            writer.service.committer,
+            "tripwright: choose public page path",
+        )
+        assert writer.service.committer.head_record()["trip"] == TRIP
+        assert writer.service.state("local", view="sync")["unsynced"] == 0
+        assert not (writer.service.committer.blocked() or {}).get("kind")
+        assert pending_turn["write"]["op_id"] in git(remote, "log", "--format=%B", "main")
+        assert "path: harbor-p4" in git(remote, "show", f"main:trips/{other_trip}/share.yaml")
+    finally:
+        writer.service.committer.stop(budget=5.0)
+        writer.close()
+
+
+def test_r152_p9_concurrent_background_committer_and_publisher_end_to_end(tmp_path):
+    remote = bare(tmp_path / "private.git")
+    public = bare(tmp_path / "public.git")
+    data_dir = tmp_path / "data"
+    writer = Writer(new_repository(tmp_path / "service", remote=remote))
+    committer = writer.service.committer
+    try:
+        seeded(writer)
+        sharing.connect(data_dir, str(public))
+        committer.publisher.data_dir = data_dir
+        committer.publisher.quiet = 0.15
+        committer.batch_seconds = 0.05
+
+        # Install realistic ~0.8s remote push latency after seeding.
+        _install_slow_pre_receive(remote, 0.8)
+
+        # User agrees to publish; flush() lands share_page=on and schedules background Publisher.
+        page_answer(writer, key="p9-yes", value="on")
+
+        # Real background committer thread starts and immediately flushes follow-up user messages
+        # while the Publisher thread wakes up and commits/pushes share.yaml.
+        committer.start()
+        chat1 = writer.turn("Keep planning: prefer a ferry around 10:00.", "p9-chat-1")
+        committer.poke()
+        time.sleep(0.25)
+        t_fg = time.monotonic()
+        chat2 = writer.turn("Also add a lighthouse stop after lunch.", "p9-chat-2")
+        fg_elapsed = time.monotonic() - t_fg
+        committer.poke()
+        assert fg_elapsed < 0.5, f"foreground turn stalled during concurrent publish/push ({fg_elapsed:.2f}s)"
+
+        deadline = time.monotonic() + 25.0
+        share_rec = None
+        while time.monotonic() < deadline:
+            try:
+                rec = writer.store.get("share", "local", TRIP)
+                if rec.get("status") in ("published", "error"):
+                    share_rec = rec
+                    break
+            except ValueError:
+                pass
+            time.sleep(0.05)
+
+        assert share_rec is not None, "publisher did not finish within timeout"
+        assert share_rec["status"] == "published", f"expected published, got {share_rec}"
+        assert git(public, "show", f"main:{share_rec['path']}/index.html")
+
+        sync_deadline = time.monotonic() + 15.0
+        while time.monotonic() < sync_deadline and writer.service.state("local", view="sync")["unsynced"] > 0:
+            committer.poke()
+            time.sleep(0.05)
+
+        assert writer.service.state("local", view="sync")["unsynced"] == 0
+        remote_body = git(remote, "log", "--format=%B", "main")
+        assert chat1["write"]["op_id"] in remote_body
+        assert chat2["write"]["op_id"] in remote_body
+        assert "publish: true" in git(remote, "show", f"main:trips/{TRIP}/share.yaml")
+    finally:
+        committer.stop(budget=8.0)
+        writer.close()
+
+
+def test_r152_p1b_rebase_preserves_concurrent_fact_evidence_and_version(tmp_path, monkeypatch):
+    remote = bare(tmp_path / "remote.git")
+    first = Writer(new_repository(tmp_path / "laptop", remote=remote))
+    seeded(first)
+    second = Writer(clone(remote, tmp_path / "phone"))
+    try:
+        # Remote advances with a different fact so first's sync() must execute _rebase().
+        second.turn("Phone notes raincoat.", "p1b-phone", record=_fact("p1 packs a raincoat", "raincoat"))
+        assert second.service.committer.flush()["pushed"] == "ok"
+
+        # Local has one initial pending fact plus one drafted version ready to commit during _rebase().
+        first.turn("Laptop notes bottle.", "p1b-bottle", record=_fact("p1 packs a bottle", "bottle"))
+        t_draft = first.turn("Prepare day-one title update.", "p1b-draft-turn")
+        draft = first.propose(
+            t_draft,
+            "p1b-draft",
+            days=[_updated_day(first.service, "local", "Fjord day — during rebase")],
+        )
+
+        orig_take_in = first.service.take_in
+        orig_replayed = first.service.committer._replayed
+        window_open = threading.Event()
+        fact_ready = threading.Event()
+        ev_ready = threading.Event()
+        fact_tid: dict[str, int | None] = {"id": None}
+        ev_tid: dict[str, int | None] = {"id": None}
+
+        def gated_take_in():
+            orig_take_in()
+            tid = threading.get_ident()
+            if tid == fact_tid["id"]:
+                fact_ready.set()
+                assert window_open.wait(timeout=10.0), "rebase window never opened for fact thread"
+            elif tid == ev_tid["id"]:
+                ev_ready.set()
+                assert window_open.wait(timeout=10.0), "rebase window never opened for evidence thread"
+
+        monkeypatch.setattr(first.service, "take_in", gated_take_in)
+
+        results: dict = {}
+        errors: list[BaseException] = []
+
+        def run_fact():
+            fact_tid["id"] = threading.get_ident()
+            try:
+                results["fact"] = first.turn(
+                    "Concurrent compass fact during rebase.",
+                    "p1b-compass",
+                    record=_fact("p1 packs a compass", "compass"),
+                )
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        def run_evidence():
+            ev_tid["id"] = threading.get_ident()
+            try:
+                results["evidence"] = asyncio.run(
+                    first.service.query(
+                        "local",
+                        "web_evidence",
+                        dict(
+                            type="price",
+                            read_from="page",
+                            url="https://tickets.example.org/harbor-shuttle",
+                            quote="Shuttle ticket 9 EUR",
+                            claim="Harbor shuttle ticket 9 EUR",
+                        ),
+                    )
+                )
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        def run_commit():
+            try:
+                results["version"] = first.commit(draft, "p1b-commit", accept_unverified=True)
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        fact_thread = threading.Thread(target=run_fact)
+        ev_thread = threading.Thread(target=run_evidence)
+        commit_thread = threading.Thread(target=run_commit)
+        fact_thread.start()
+        ev_thread.start()
+        assert fact_ready.wait(timeout=5.0), "fact thread did not pass take_in"
+        assert ev_ready.wait(timeout=5.0), "evidence thread did not pass take_in"
+
+        replayed_calls = {"n": 0}
+
+        def hooked_replayed(tables, ops, head):
+            replayed_calls["n"] += 1
+            if replayed_calls["n"] == 1:
+                # Commit writes its version + outbox op first (keeping created_at earlier than fact_thread's turn).
+                commit_thread.start()
+                commit_deadline = time.monotonic() + 5.0
+                while time.monotonic() < commit_deadline:
+                    if any(op["request"].get("key") == "p1b-commit" for op in first.store.all("outbox", "local")):
+                        break
+                    time.sleep(0.01)
+                assert any(op["request"].get("key") == "p1b-commit" for op in first.store.all("outbox", "local")), (
+                    "concurrent commit op did not land before store.replace"
+                )
+                window_open.set()
+                fact_thread.join(timeout=10.0)
+                ev_thread.join(timeout=10.0)
+                assert not fact_thread.is_alive(), "fact thread hung inside rebase window"
+                assert not ev_thread.is_alive(), "evidence thread hung inside rebase window"
+            return orig_replayed(tables, ops, head)
+
+        monkeypatch.setattr(first.service.committer, "_replayed", hooked_replayed)
+
+        synced = first.service.committer.sync(push=False)
+        commit_thread.join(timeout=10.0)
+        assert not commit_thread.is_alive(), "commit thread hung after rebase"
+        assert not errors, errors
+        assert synced["fetched"] is True
+
+        # Every concurrent write (fact, evidence, version) must survive store.replace().
+        fact_keys = {fact["key"] for fact in first.store.all("facts", "local")}
+        assert {"raincoat", "bottle", "compass"} <= fact_keys, fact_keys
+        ev_id = results["evidence"]["evidence"]["id"]
+        assert any(ev["id"] == ev_id for ev in first.store.all("evidence", "local"))
+        ver_id = results["version"]["id"]
+        assert any(ver["id"] == ver_id for ver in first.store.all("versions", "local"))
+        assert first.service.versions.current("local")["plan"]["days"][0]["title"] == "Fjord day — during rebase"
+
+        assert first.service.committer.flush()["pushed"] == "ok"
+        assert first.service.state("local", view="sync")["unsynced"] == 0
+    finally:
+        window_open.set()
+        first.service.committer.stop(budget=5.0)
+        first.close()
+        second.close()
+
+
+def test_r152_postgres_read_transaction_repeatable_read_and_nesting():
+    class FakeConnection:
+        def __init__(self):
+            self.executed: list[tuple[str, tuple]] = []
+            self.commits = 0
+            self.rollbacks = 0
+
+        def execute(self, sql: str, params=()):
+            self.executed.append((sql, params))
+            return self
+
+        def commit(self):
+            self.commits += 1
+
+        def rollback(self):
+            self.rollbacks += 1
+
+    class FakePool:
+        def __init__(self, dsn, **kwargs):
+            self.dsn = dsn
+            self.kwargs = kwargs
+            self.conn = FakeConnection()
+            self.acquires = 0
+
+        @contextmanager
+        def connection(self):
+            self.acquires += 1
+            yield self.conn
+
+        def close(self):
+            pass
+
+    store = PostgresStore("postgresql://fictional/trips", read_only=True, pool_factory=FakePool)
+    conn = store.pool.conn
+
+    # 1. Outer read_transaction uses REPEATABLE READ READ ONLY, nesting reuses it, exit rolls back once.
+    with store.read_transaction():
+        assert store.pool.acquires == 1
+        assert conn.executed == [("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", ())]
+        assert conn.rollbacks == 0
+        with store.read_transaction():
+            assert store.pool.acquires == 1
+            assert len(conn.executed) == 1
+            assert conn.rollbacks == 0
+        assert conn.rollbacks == 0
+    assert conn.rollbacks == 1
+    assert conn.commits == 0
+    assert store._local.connection is None
+    assert store._local.depth == 0
+
+    # 2. Exception inside read_transaction still rolls back and cleans thread-local state.
+    with pytest.raises(RuntimeError, match="boom"):
+        with store.read_transaction():
+            raise RuntimeError("boom")
+    assert conn.rollbacks == 2
+    assert store._local.connection is None
+    assert store._local.depth == 0
+
+    # 3. Nesting read_transaction inside an active write transaction reuses it without reopening or rolling back early.
+    before_len = len(conn.executed)
+    with store.transaction():
+        with store.read_transaction():
+            assert store.pool.acquires == 3
+            assert not any("REPEATABLE READ" in sql for sql, _ in conn.executed[before_len:])
+            assert conn.rollbacks == 2
+        assert conn.rollbacks == 2
+        assert conn.commits == 0
+    assert conn.commits == 1
+    assert conn.rollbacks == 2
+    assert store._local.connection is None
+    assert store._local.depth == 0
+

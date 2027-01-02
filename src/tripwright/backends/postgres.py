@@ -174,7 +174,7 @@ class PostgresStore:
             self._local.connection = connection
             self._local.depth = 1
             try:
-                connection.execute("BEGIN TRANSACTION READ ONLY")
+                connection.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 try:
                     yield self
                 finally:

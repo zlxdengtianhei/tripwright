@@ -298,6 +298,38 @@ class Committer:
         lines += [f"Tripwright-Notice: {notice['notice_id']} {notice['user_line']}" for notice in notices]
         return "\n".join(lines) + "\n"
 
+    def commit_file_and_push(self, relative: str, content: str, message: str, *, trip: str) -> tuple[str, str]:
+        """Write one repository-relative file, commit it, and push to the remote if configured.
+
+        Holds `_sync_lock` across commit and push so concurrent background flushes serialize on the remote ref,
+        while holding `self.lock` only for local file/commit/index updates so foreground calls never wait on network I/O.
+        """
+        with self._sync_lock:
+            remote = self.repo.remote()
+            branch = self.repo.branch
+            with self.lock:
+                target = self.repo.root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+                when = second()
+                revision = self.repo.git.commit(message, add=[relative], remove=[], when=when)
+                with self.store.transaction():
+                    # Keep HEAD and head_record consistent before releasing self.lock (mirroring _commit),
+                    # without switching the service's active trip index.
+                    active = (self.head_record() or {}).get("trip", trip)
+                    self.set_head(revision, trip=active, checked_at=when if not remote else None)
+            if not remote:
+                return revision, "ok"
+            outcome = self.repo.git.push(remote, branch)
+            if outcome == "ok":
+                self.repo.git.fetch(remote, branch)
+                with self.lock:
+                    self._settle(self.repo.git.rev(self.repo.canonical_ref()))
+                    self.failures, self.retry_at, self.reachable, self.pushed_at = 0, 0.0, True, time.monotonic()
+                    if self.blocked():
+                        self.unblock()
+            return revision, outcome
+
     def _push(self, *, timeout: float | None = None) -> str:
         # The time limit is passed only at shutdown, so a stand-in push with the plain signature still works.
         # Network push/fetch run under _sync_lock without holding self.lock so foreground adopt() never stalls.
