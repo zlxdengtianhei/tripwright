@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from tripwright import recall, trips
-from tripwright.events import GUIDE, spoken
+from tripwright.events import GUIDE
 from tripwright.platform.trip_index import FIRST_TRIP, TRIP_ID, CloudTripIndex, TripRecord
 from tripwright.ports.storage import StoragePort
 from tripwright.query import QueryRouter
@@ -128,7 +128,7 @@ class TravelerTrips(Tripwright):
             before, kept = self.store.all("events", owner), []
             for event in before:
                 ref = recall.GUIDE_REF.match((event.get("received") or {}).get("native_ref") or "")
-                if ref is None or ref[1] not in pages or spoken(event):
+                if ref is None or ref[1] not in pages or (event.get("received") or {}).get("channel") != GUIDE:
                     kept.append(event)
                 elif event["id"] in cited:
                     kept.append({**event, "received": {**event["received"], "text": ""}, "receipt": {**event["receipt"], "received_text": ""}})

@@ -1953,6 +1953,9 @@ def _normalize_fare_quote(text: str | None) -> str:
     return re.sub(r"[\s.,;。，；]+$", "", collapsed)
 
 
+FARE_REUSE_WINDOW = timedelta(minutes=15)
+
+
 def _same_web_record(record: dict, new: dict) -> bool:
     page = lambda url: re.sub(r"^https?://(www\.)?", "", str(url or "")).rstrip("/").split("#")[0]
     letters = lambda text: re.sub(r"\s+", " ", str(text or "")).strip().casefold()
@@ -1978,6 +1981,9 @@ def _same_web_record(record: dict, new: dict) -> bool:
         new_fare = _normalize_fare_quote(quote)
         if not old_fare or not new_fare or old_fare != new_fare:
             return False
+        if record.get("fetched_at") and new.get("fetched_at"):
+            if abs(aware(new["fetched_at"]) - aware(record["fetched_at"])) >= FARE_REUSE_WINDOW:
+                return False
     elif unlinked:
         if old != quote:
             return False

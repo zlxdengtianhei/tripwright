@@ -13,8 +13,13 @@ GUIDE = "guide_upload"
 
 
 def spoken(event: dict) -> bool:
-    """Whether an event is a message of the conversation: not a change record, and not a page of an uploaded guide."""
-    return "received" in event and event["received"].get("channel") != GUIDE
+    """Whether an event is a message of the conversation: not a change record, not a page of an uploaded guide,
+    and not a non-user system/operational turn."""
+    return (
+        "received" in event
+        and event["received"].get("channel") != GUIDE
+        and event["received"].get("from_user", True) is not False
+    )
 
 
 class Events:
@@ -23,7 +28,7 @@ class Events:
 
     def receive(self, owner: str, text: str, request_id: str | None = None, *, nature: SourceNature = "host_restatement",
                 channel: str = "conversation", native_ref: str | None = None, speaker: str | None = None,
-                suspicious_words: list[dict] | None = None) -> dict:
+                suspicious_words: list[dict] | None = None, from_user: bool = True) -> dict:
         if nature not in NATURES:
             raise ValueError("Unknown source nature")
         request_id = request_id or identifier("REQ")
@@ -34,6 +39,8 @@ class Events:
             nature = "host_restatement"
         incoming = dict(text=text, nature=nature, channel=channel, native_ref=native_ref,
                         speaker=speaker, suspicious_words=suspicious_words or [])
+        if not from_user:
+            incoming["from_user"] = False
         with self.store.transaction():
             for event in self.store.all("events", owner):
                 if event.get("request_id") == request_id:

@@ -103,7 +103,7 @@ class Store:
         # background loop see "nothing changed" without decoding a table.
         self.generation = 0
         self._erased: set[str] = set()
-        self.connection.execute("PRAGMA busy_timeout=5000")
+        self.connection.execute("PRAGMA busy_timeout=15000")
         if read_only:
             return
         self.connection.execute("PRAGMA secure_delete=ON")  # deleted text is overwritten, not left in unused pages
@@ -142,6 +142,19 @@ class Store:
             else:
                 if not nested:
                     self.connection.commit()
+
+    @contextmanager
+    def read_transaction(self):
+        """Deferred read-only snapshot transaction: avoids SQLite BEGIN IMMEDIATE write-lock contention under WAL."""
+        with self.lock:
+            nested = self.connection.in_transaction
+            if not nested:
+                self.connection.execute("BEGIN")
+            try:
+                yield self
+            finally:
+                if not nested and self.connection.in_transaction:
+                    self.connection.rollback()
 
     def _table(self, table: str):
         if table not in TABLES:
