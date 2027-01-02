@@ -876,6 +876,7 @@ class Tripwright:
                  or event["received"].get("nature") != nature_key
                  or event["received"].get("channel") != channel
                  or event["received"].get("native_ref") != native_ref
+                 or event["received"].get("from_user", True) != bool(from_user)
              )),
             None,
         )
@@ -915,7 +916,7 @@ class Tripwright:
             current_plan = self.versions.current(owner)["plan"]
             speaker, subject, record, record_input, refused_record = resolve_people_and_record(current_plan)
             incoming = dict(text=text, nature=nature_key, channel=channel, native_ref=native_ref,
-                            speaker=speaker, suspicious_words=[])
+                            speaker=speaker, suspicious_words=[], **(dict(from_user=False) if not from_user else {}))
             collision = next((event for event in self.store.all("events", owner)
                               if event.get("request_id") == request_id and encode(event["received"]) != encode(incoming)), None)
             if collision is not None or (prior is not None and encode(prior["replay"].get("input")) != encode(record_input)):
@@ -938,7 +939,8 @@ class Tripwright:
             if points:
                 points, replaced_places = packs.placed_by_words(active_plan, points)
                 points_note += replaced_places
-            receipt = self.events.receive(owner, text, request_id, nature=nature, native_ref=native_ref, channel=channel, speaker=speaker)
+            receipt = self.events.receive(owner, text, request_id, nature=nature, native_ref=native_ref,
+                                          channel=channel, speaker=speaker, from_user=from_user)
             event_id = receipt["event_id"]
             recorded = dict(changed=[], not_recorded=[], warnings=[], needs_replan=False)
             if prior is None:
@@ -2008,28 +2010,33 @@ class Tripwright:
             f"restore:{arguments['ctx_id']}:{arguments['restore_version']}" if restoring else proposal_key(arguments)))
         if arguments.get("restore_version") is None:
             self._preflight_repo_destination(owner, arguments)
-        arguments, first = self._requirements_first(owner, arguments)
-        if restoring:
-            # the host decided which version the user wants back: one call does it (2026-11-28), no commit after it
-            response = self._restore_now(owner, arguments)
-            return dict(response, recorded_first=first) if first else response
-        response = self._propose_tool(owner, **arguments)
-        if first:
-            response = dict(response, recorded_first=first)
-            if first.get("committed") and response["status"] == "rejected":
-                # The requirements are already in the ledger: say so, not "nothing will be recorded", so the agent
-                # neither tells the user nothing was kept nor proposes the same entries again.
-                reasons = [reason.replace("commit preferences without a plan, then change the plan after the user chooses",
-                                          "they are recorded; change the plan after the user chooses")
-                           for reason in self.store.get("drafts", owner, response["draft_id"]).get("refused") or []]
-                response["notice"] = (f"The message's requirements are recorded (version {first['version']}); only the plan change "
-                                      "was refused" + (": " + "; ".join(reasons) if reasons else "") + ".")
-        draft = self.store.get("drafts", owner, response["draft_id"])
-        scenario = self.store.get("contexts", owner, draft["ctx_id"])["bundle"]["scenario"]
-        ids = dict(draft_id=response["draft_id"], job_id=draft.get("job_id"), ctx_id=draft["ctx_id"], event_id=draft["source_event"],
-                   base_version=self.versions.current(owner)["number"])
-        named = self.flow.after_propose(draft, scenario, self._reply_language(owner), ids)
-        return self._flowed(owner, "propose", response, named)
+        first = None
+        try:
+            arguments, first = self._requirements_first(owner, arguments)
+            if restoring:
+                # the host decided which version the user wants back: one call does it (2026-11-28), no commit after it
+                response = self._restore_now(owner, arguments)
+                return dict(response, recorded_first=first) if first else response
+            response = self._propose_tool(owner, **arguments)
+            if first:
+                response = dict(response, recorded_first=first)
+                if first.get("committed") and response["status"] == "rejected":
+                    # The requirements are already in the ledger: say so, not "nothing will be recorded", so the agent
+                    # neither tells the user nothing was kept nor proposes the same entries again.
+                    reasons = [reason.replace("commit preferences without a plan, then change the plan after the user chooses",
+                                              "they are recorded; change the plan after the user chooses")
+                               for reason in self.store.get("drafts", owner, response["draft_id"]).get("refused") or []]
+                    response["notice"] = (f"The message's requirements are recorded (version {first['version']}); only the plan change "
+                                          "was refused" + (": " + "; ".join(reasons) if reasons else "") + ".")
+            draft = self.store.get("drafts", owner, response["draft_id"])
+            scenario = self.store.get("contexts", owner, draft["ctx_id"])["bundle"]["scenario"]
+            ids = dict(draft_id=response["draft_id"], job_id=draft.get("job_id"), ctx_id=draft["ctx_id"], event_id=draft["source_event"],
+                       base_version=self.versions.current(owner)["number"])
+            named = self.flow.after_propose(draft, scenario, self._reply_language(owner), ids)
+            return self._flowed(owner, "propose", response, named)
+        finally:
+            if self.committer is not None and first and first.get("committed"):
+                self.committer.poke()
 
     def _restored(self, owner: str, number: int, arguments: dict) -> dict:
         """`propose(restore_version=N)`: the draft is version N's whole plan with the records the turns after it made taken
@@ -2211,12 +2218,23 @@ class Tripwright:
             return arguments, None  # already in the ledger (the turn recorded it): nothing to put first
         plan = arguments.get("plan")
         first_trip = plan.get("id") if isinstance(plan, dict) else None
+        if done is not None and done.get("status") == "proposed":
+            if done.get("not_recorded"):
+                return arguments, dict(committed=False, draft_id=done["id"], reason=done["status"])
+            try:
+                version = self._commit_tool(owner, done["id"], key, wait=0, first_trip=first_trip, poke=False)
+            except ValueError as error:
+                return arguments, dict(committed=False, draft_id=done["id"], reason=str(error))
+            return dict(arguments, changes=rest or None), dict(
+                committed=True, draft_id=done["id"], version=version["number"], parts=sorted(records),
+                **({k: version[k] for k in ("settings_not_in_effect", "settings_noted") if k in version}),
+            )
         try:
             ledger = self._propose_tool(owner, ctx_id=arguments.get("ctx_id"), base_version=arguments.get("base_version"),
                                         changes=records, idempotency_key=key, first_trip=first_trip)
             if ledger["status"] != "proposed" or ledger.get("not_recorded"):
                 return arguments, dict(committed=False, draft_id=ledger["draft_id"], reason=ledger.get("notice") or ledger["status"])
-            version = self._commit_tool(owner, ledger["draft_id"], key, first_trip=first_trip)
+            version = self._commit_tool(owner, ledger["draft_id"], key, wait=0, first_trip=first_trip, poke=False)
         except ValueError as error:
             return arguments, dict(committed=False, reason=str(error))
         return dict(arguments, changes=rest or None), dict(committed=True, draft_id=ledger["draft_id"], version=version["number"],
@@ -2503,7 +2521,8 @@ class Tripwright:
                                                                accept_unverified=accept_unverified, wait=wait))
 
     def _commit_tool(self, owner: str, draft_id: str, idempotency_key: str | None = None, *, accept_unverified: bool = False,
-                     ask_first: bool = False, wait: float | None = None, first_trip: str | None = None) -> dict:
+                     ask_first: bool = False, wait: float | None = None, first_trip: str | None = None,
+                     poke: bool = True) -> dict:
         self.bound(owner)
         try:
             draft = self.store.get("drafts", owner, draft_id)
@@ -2548,9 +2567,9 @@ class Tripwright:
                 self.query_router.bind_trip(owner, new_trip)
         self.record_evidence(owner, before_ev, key=f"bind-commit:{draft_id}")
         timeout = self.commit_wait if wait is None else wait
-        if self.committer is not None and prior["state"] == "received" and timeout <= 0:
+        if poke and self.committer is not None and prior["state"] == "received" and timeout <= 0:
             self.committer.poke()  # the background loop commits and pushes it after its batch window
-        if self.committer is not None and prior["state"] == "received" and timeout > 0:
+        if poke and self.committer is not None and prior["state"] == "received" and timeout > 0:
             self.committer.wait(prior["id"], timeout)
             # Replayed on a newer head while we waited: the version as it now stands, with `redone` when it was redone (D-75).
             try:

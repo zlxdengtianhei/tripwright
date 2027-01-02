@@ -63,6 +63,7 @@ class Committer:
         self.outbox = Outbox(self.store)
         self.batch_seconds = batch_seconds
         self.poll_seconds = poll_seconds
+        self._sync_lock = threading.RLock()
         self.lock = threading.RLock()
         self.wakeup = threading.Event()
         self.stopping = threading.Event()
@@ -197,23 +198,27 @@ class Committer:
 
     def flush(self, *, push: bool = True) -> dict:
         """Commit what the outbox holds and, with a remote, push it. Returns what happened, for logs and tests."""
-        with self.lock:
-            adopted = self.service.adopt_manual_edits()
-            committed = self._commit()
-            pushed = self._push() if push and self.repo.remote() and self.outbox.open(self.owner, ("pending_sync",)) else None
-            if not self.repo.remote() or pushed == "ok":
-                for revision in committed:
-                    if self.repo.git.log(revision)[0]["trailers"].get("Tripwright-Version"):
-                        self.publisher.schedule(revision)
-                if committed and self.publisher.take_answer():
-                    self._share_changes.pop((self.head_record() or {}).get("trip"), None)
-                    self.publisher.schedule(committed[-1])  # the user's answer about the public page is in this commit
-            if self._share_changes and (pushed == "ok" or (pushed is None and not self.outbox.blocked(self.owner))):
-                pushed_rev = self.repo.git.rev("HEAD") if pushed == "ok" else None
-                for trip, canonical in self._share_changes.items():
-                    self.publisher.schedule(pushed_rev or canonical, trip=trip)
-                self._share_changes.clear()
-            return dict(committed=committed, pushed=pushed, adopted=adopted, unsynced=len(self.outbox.open(self.owner)))
+        with self._sync_lock:
+            with self.lock:
+                adopted = self.service.adopt_manual_edits()
+                committed = self._commit()
+                should_push = bool(push and self.repo.remote() and self.outbox.open(self.owner, ("pending_sync",)))
+            pushed = self._push() if should_push else None
+            with self.lock:
+                if not self.repo.remote() or pushed == "ok":
+                    for revision in committed:
+                        if self.repo.git.log(revision)[0]["trailers"].get("Tripwright-Version"):
+                            self.publisher.schedule(revision)
+                    if committed and self.publisher.take_answer():
+                        self._share_changes.pop((self.head_record() or {}).get("trip"), None)
+                        self.publisher.schedule(committed[-1])  # the user's answer about the public page is in this commit
+                if self._share_changes and (pushed == "ok" or (pushed is None and not self.outbox.blocked(self.owner))):
+                    pushed_rev = self.repo.git.rev("HEAD") if pushed == "ok" else None
+                    for trip, canonical in self._share_changes.items():
+                        self.publisher.schedule(pushed_rev or canonical, trip=trip)
+                    self._share_changes.clear()
+                unsynced = len(self.outbox.open(self.owner))
+            return dict(committed=committed, pushed=pushed, adopted=adopted, unsynced=unsynced)
 
     def _commit(self) -> list[str]:
         local = self._local_commits()
@@ -293,26 +298,66 @@ class Committer:
         lines += [f"Tripwright-Notice: {notice['notice_id']} {notice['user_line']}" for notice in notices]
         return "\n".join(lines) + "\n"
 
+    def commit_file_and_push(self, relative: str, content: str, message: str, *, trip: str) -> tuple[str, str]:
+        """Write one repository-relative file, commit it, and push to the remote if configured.
+
+        Holds `_sync_lock` across commit and push so concurrent background flushes serialize on the remote ref,
+        while holding `self.lock` only for local file/commit/index updates so foreground calls never wait on network I/O.
+        """
+        with self._sync_lock:
+            remote = self.repo.remote()
+            branch = self.repo.branch
+            with self.lock:
+                target = self.repo.root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+                when = second()
+                revision = self.repo.git.commit(message, add=[relative], remove=[], when=when)
+                with self.store.transaction():
+                    # Keep HEAD and head_record consistent before releasing self.lock (mirroring _commit),
+                    # without switching the service's active trip index.
+                    active = (self.head_record() or {}).get("trip", trip)
+                    self.set_head(revision, trip=active, checked_at=when if not remote else None)
+            if not remote:
+                return revision, "ok"
+            outcome = self.repo.git.push(remote, branch)
+            if outcome == "ok":
+                self.repo.git.fetch(remote, branch)
+                with self.lock:
+                    self._settle(self.repo.git.rev(self.repo.canonical_ref()))
+                    self.failures, self.retry_at, self.reachable, self.pushed_at = 0, 0.0, True, time.monotonic()
+                    if self.blocked():
+                        self.unblock()
+            return revision, outcome
+
     def _push(self, *, timeout: float | None = None) -> str:
         # The time limit is passed only at shutdown, so a stand-in push with the plain signature still works.
-        outcome = self.repo.git.push(self.repo.remote(), self.repo.branch, **({"timeout": timeout} if timeout else {}))
-        if outcome == "rejected" and timeout is None:
-            self.reachable = True
-            self.sync(push=False)
-            self._commit()
-            outcome = self.repo.git.push(self.repo.remote(), self.repo.branch)
-        if outcome == "ok":
-            self.repo.git.fetch(self.repo.remote(), self.repo.branch)
-            self._settle(self.repo.git.rev(self.repo.canonical_ref()))
-            self.failures, self.retry_at, self.reachable, self.pushed_at = 0, 0.0, True, time.monotonic()
-            if self.blocked():
-                self.unblock()
-        else:
-            self.reachable = outcome != "unreachable"
-            self.failures += 1
-            self.retry_at = time.monotonic() + min(300, 2 ** self.failures)
-            self.block(KINDS.get(outcome, "other"), getattr(self.repo.git, "last_error", None) or outcome)
-        return outcome
+        # Network push/fetch run under _sync_lock without holding self.lock so foreground adopt() never stalls.
+        with self._sync_lock:
+            remote = self.repo.remote()
+            branch = self.repo.branch
+            outcome = self.repo.git.push(remote, branch, **({"timeout": timeout} if timeout else {}))
+            if outcome == "rejected" and timeout is None:
+                self.reachable = True
+                self.sync(push=False)
+                with self.lock:
+                    self.service.adopt_manual_edits()
+                    self._commit()
+                outcome = self.repo.git.push(remote, branch)
+            if outcome == "ok":
+                self.repo.git.fetch(remote, branch)
+                with self.lock:
+                    self._settle(self.repo.git.rev(self.repo.canonical_ref()))
+                    self.failures, self.retry_at, self.reachable, self.pushed_at = 0, 0.0, True, time.monotonic()
+                    if self.blocked():
+                        self.unblock()
+            else:
+                with self.lock:
+                    self.reachable = outcome != "unreachable"
+                    self.failures += 1
+                    self.retry_at = time.monotonic() + min(300, 2 ** self.failures)
+                    self.block(KINDS.get(outcome, "other"), getattr(self.repo.git, "last_error", None) or outcome)
+            return outcome
 
     # --- why writes are stuck ----------------------------------------------------------
 
@@ -364,23 +409,24 @@ class Committer:
 
     def sync(self, *, push: bool = True) -> dict:
         """Fetch the canonical branch; on a head we do not have, rebuild beside the index, replay, swap, recommit."""
-        with self.lock:
+        with self._sync_lock:
             remote = self.repo.remote()
             if not remote:
                 return self.flush(push=False) | dict(fetched=None)
             reached = self.repo.git.fetch(remote, self.repo.branch)
-            self.reachable = reached
-            self.last_poll = time.monotonic()
-            if not reached:
-                return dict(fetched=False, unsynced=len(self.outbox.open(self.owner)))
-            canonical = self.repo.git.rev(self.repo.canonical_ref())
-            head = self.repo.git.rev("HEAD")
-            self._settle(canonical)
-            outcome = dict(fetched=True, replayed=[], conflicts=[])
-            if canonical and canonical != head and not self.repo.git.is_ancestor(canonical, head):
-                outcome.update(self._rebase(canonical))
-                for trip in outcome["share_changed"]:
-                    self._share_changes[trip] = canonical
+            with self.lock:
+                self.reachable = reached
+                self.last_poll = time.monotonic()
+                if not reached:
+                    return dict(fetched=False, unsynced=len(self.outbox.open(self.owner)))
+                canonical = self.repo.git.rev(self.repo.canonical_ref())
+                head = self.repo.git.rev("HEAD")
+                self._settle(canonical)
+                outcome = dict(fetched=True, replayed=[], conflicts=[])
+                if canonical and canonical != head and not self.repo.git.is_ancestor(canonical, head):
+                    outcome.update(self._rebase(canonical))
+                    for trip in outcome["share_changed"]:
+                        self._share_changes[trip] = canonical
             if push:
                 outcome["flush"] = self.flush()
             return outcome
@@ -401,6 +447,22 @@ class Committer:
         except GitError as error:
             raise GitError(f"Cannot move to the new head without losing uncommitted edits in the working copy: {error}") from None
         with self.store.transaction():
+            seen = {op["id"] for op in ops}
+            extra = [op for op in self.outbox.open(self.owner) if op["id"] not in seen]
+            if extra:
+                tail = self._replayed(outcome["tables"], extra, canonical)
+                outcome = dict(
+                    tables=tail["tables"],
+                    replayed=[*outcome["replayed"], *tail["replayed"]],
+                    conflicts=[*outcome["conflicts"], *tail["conflicts"]],
+                )
+            # Keep live draft/topic_tracker canvas rows updated concurrently during replay.
+            live_runtime = [row for row in self.store.all(canvases.TABLE, self.owner)
+                            if canvases.kind_of(row) in ("draft", "topic_tracker")]
+            outcome["tables"][canvases.TABLE] = [
+                row for row in outcome["tables"][canvases.TABLE]
+                if canvases.kind_of(row) not in ("draft", "topic_tracker")
+            ] + live_runtime
             self.store.replace(self.owner, outcome["tables"])
             self._conflicts(outcome["conflicts"], canonical)
             self.set_head(canonical, trip=generation["trip"] or trip, checked_at=now())
@@ -502,7 +564,7 @@ class Committer:
         if oldest is not None and time.time() - oldest >= self.batch_seconds:
             self.flush()
         elif self.outbox.open(self.owner, ("pending_sync",)) and time.monotonic() >= self.retry_at and self.repo.remote():
-            with self.lock:
+            with self._sync_lock:
                 self._push()
         if self.repo.remote() and self.polling() and time.monotonic() - self.last_poll >= self.poll_seconds:
             self.sync()
@@ -528,20 +590,27 @@ class Committer:
         self.wakeup.set()
         if self.thread:
             self.thread.join(timeout=max(0.1, min(10, deadline - time.monotonic() - 2)))
-        if not self.lock.acquire(timeout=max(0.1, deadline - time.monotonic() - 1)):
+        if not self._sync_lock.acquire(timeout=max(0.1, deadline - time.monotonic() - 1)):
             log.warning("committer for %s still busy at shutdown; pending writes stay in the outbox", self.repo.root.parent.name)
             return
         try:
-            self.service.adopt_manual_edits()
-            self._commit()
+            if not self.lock.acquire(timeout=max(0.1, deadline - time.monotonic() - 1)):
+                log.warning("committer for %s still busy at shutdown; pending writes stay in the outbox", self.repo.root.parent.name)
+                return
+            try:
+                self.service.adopt_manual_edits()
+                self._commit()
+                should_push = bool(self.repo.remote() and self.outbox.open(self.owner, ("pending_sync",)))
+            finally:
+                self.lock.release()
             left = deadline - time.monotonic()
-            if self.repo.remote() and left > 1 and self.outbox.open(self.owner, ("pending_sync",)):
+            if should_push and left > 1:
                 self._push(timeout=min(self.repo.git.network_timeout, left - 0.5))
         except Exception as error:
             log.warning("shutdown flush for %s did not finish: %s: %s", self.repo.root.parent.name, type(error).__name__,
                         _tail(str(error)))
         finally:
-            self.lock.release()
+            self._sync_lock.release()
 
     def status(self) -> dict:
         return status_of(self.store, self.repo, self.owner, reachable=self.reachable)

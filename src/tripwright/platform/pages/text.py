@@ -344,6 +344,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "This sign-in expired, was already used, or was started in another browser. Please sign in again.",
     ),
     "login.error.provider_unavailable": ("对方的登录服务暂时没有回应，请稍后再试。", "The sign-in service is not responding. Please try again shortly."),
+    "login.error.provider_misconfigured": ("我们这边的登录设置有问题，登录暂时走不通。", "Our sign-in setup has a problem, so sign-in does not work right now."),
     "login.error.invalid_id_token": ("对方返回的身份信息没通过核验，请重试。", "The identity that came back could not be verified. Please try again."),
     "login.error.identity_conflict": (
         "你选的那个账号已经能登录另一个 TripWright 账号，所以没有绑定，两边的行程都没有变。"

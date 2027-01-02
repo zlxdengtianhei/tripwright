@@ -162,6 +162,28 @@ class PostgresStore:
                     self._local.depth = 0
 
     @contextmanager
+    def read_transaction(self):
+        if getattr(self._local, "connection", None) is not None:
+            self._local.depth += 1
+            try:
+                yield self
+            finally:
+                self._local.depth -= 1
+            return
+        with self.pool.connection() as connection:
+            self._local.connection = connection
+            self._local.depth = 1
+            try:
+                connection.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                try:
+                    yield self
+                finally:
+                    connection.rollback()
+            finally:
+                self._local.connection = None
+                self._local.depth = 0
+
+    @contextmanager
     def attempt(self):
         """A savepoint-protected write unit, including inside a flat outer transaction."""
         with self.transaction():

@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -246,22 +246,22 @@ def _write_settings(repository, trip: str, settings: dict, committer, message: s
     from tripwright.repo import layout
 
     relative = f"{layout.trip_folder(trip)}/share.yaml"
-    lock = committer.lock if committer is not None else nullcontext()
-    with lock:
-        target = repository.root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(layout.dump(settings), encoding="utf-8")
-        when = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        revision = repository.git.commit(message, add=[relative], remove=[], when=when)
-        if repository.remote():
-            outcome = repository.git.push(repository.remote(), repository.branch)
-            if outcome != "ok":
-                raise PublishError("The private trip repository did not accept the public page settings; nothing was published")
-            repository.git.fetch(repository.remote(), repository.branch)
-        if committer is not None:
-            # Giving another trip a public path must not switch the service's active index.
-            active = (committer.head_record() or {}).get("trip", trip)
-            committer.set_head(revision, trip=active)
+    content = layout.dump(settings)
+    if committer is not None:
+        revision, outcome = committer.commit_file_and_push(relative, content, message, trip=trip)
+        if outcome != "ok":
+            raise PublishError("The private trip repository did not accept the public page settings; nothing was published")
+        return revision, settings
+    target = repository.root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    when = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    revision = repository.git.commit(message, add=[relative], remove=[], when=when)
+    if repository.remote():
+        outcome = repository.git.push(repository.remote(), repository.branch)
+        if outcome != "ok":
+            raise PublishError("The private trip repository did not accept the public page settings; nothing was published")
+        repository.git.fetch(repository.remote(), repository.branch)
     return revision, settings
 
 

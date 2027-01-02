@@ -111,8 +111,11 @@ def test_a_fare_is_current_for_12_hours_then_expired_and_a_new_reading_is_record
     assert datetime.fromisoformat(evidence["valid_until"]) - datetime.fromisoformat(evidence["fetched_at"]) == timedelta(hours=12)
     [fresh] = [value for value in saved(service, "1 234 SEK") if value.get("id") == evidence["id"]]
     assert fresh["expired"] is False
+    at(monkeypatch, "2026-12-12T08:10:00+01:00")
+    assert query(service, "web_evidence", **FARE)["reused"] is True  # within 15-minute reuse window: the same reading
     at(monkeypatch, "2026-12-12T19:59:00+01:00")
-    assert query(service, "web_evidence", **FARE)["reused"] is True  # within 12 hours: the same reading
+    [still_fresh] = [value for value in saved(service, "1 234 SEK") if value.get("id") == evidence["id"]]
+    assert still_fresh["expired"] is False  # within 12 hours: still current
     at(monkeypatch, "2026-12-12T20:01:00+01:00")
     [old] = [value for value in saved(service, "1 234 SEK") if value.get("id") == evidence["id"]]
     assert old["expired"] is True and "已过期，要重查" in old["source"]

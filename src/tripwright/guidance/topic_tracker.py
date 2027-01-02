@@ -79,7 +79,7 @@ class SQLiteTopicBackend:
         elif isinstance(connection_or_path, (str, Path)):
             path = Path(connection_or_path).expanduser()
             path.parent.mkdir(parents=True, exist_ok=True)
-            self.connection = sqlite3.connect(str(path), check_same_thread=False)
+            self.connection = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
             self.owns_connection = True
         elif hasattr(connection_or_path, "connection"):
             self.connection = connection_or_path.connection
@@ -87,6 +87,9 @@ class SQLiteTopicBackend:
             raise TypeError("SQLiteTopicBackend needs a sqlite3.Connection, a path, or a Store-like object")
         self.lock = getattr(connection_or_path, "lock", None) or threading.RLock()
         with self.lock:
+            if self.owns_connection:
+                self.connection.execute("PRAGMA busy_timeout=15000")
+                self.connection.execute("PRAGMA journal_mode=WAL")
             self.connection.execute(
                 "CREATE TABLE IF NOT EXISTS guidance_topic_hits ("
                 "owner TEXT NOT NULL, trip_id TEXT NOT NULL, cluster_id TEXT NOT NULL, "
