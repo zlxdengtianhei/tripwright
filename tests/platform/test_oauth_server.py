@@ -189,6 +189,8 @@ def test_from_a_new_account_to_a_first_trip_without_opening_the_website(site):
 
 @pytest.mark.parametrize("answer, status, says", [
     (JSONResponse({"error": "bad_verification_code"}), 400, "Sign-in did not finish"),
+    (JSONResponse({"error": "invalid_grant"}), 400, "Sign-in did not finish"),
+    (JSONResponse({"error": "invalid_client"}), 502, "Our sign-in setup has a problem"),
     (HTMLResponse("<h1>Down</h1>", status_code=503), 502, "not responding"),
     (HTMLResponse("<h1>Hello</h1>"), 502, "not responding"),
 ])

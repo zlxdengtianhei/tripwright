@@ -63,12 +63,14 @@ def pkce_challenge(verifier: str) -> str:
 
 
 @contextmanager
-def _provider_errors():
-    """A refused code is the person's to retry; anything else means the provider is not answering properly."""
+def _provider_errors(rejected_code_errors: frozenset[str] = frozenset()):
+    """A refused code is the person's to retry; anything else means the provider or our app is not answering properly."""
     try:
         yield
-    except OAuthError:
-        raise AuthError("Sign-in service refused the request", code="provider_rejected", status_code=400) from None
+    except OAuthError as exc:
+        if (exc.error or "").lower() in rejected_code_errors:
+            raise AuthError("Sign-in service refused the request", code="provider_rejected", status_code=400) from None
+        raise AuthError("Sign-in service refused our app", code="provider_misconfigured", status_code=502) from None
     except (httpx2.HTTPError, ValueError):
         raise AuthError("Sign-in service did not answer", code="provider_unavailable", status_code=502) from None
 
@@ -81,6 +83,8 @@ class _RegisteredApp:
     authorize_url: str
     token_url: str
     scope: str
+    # What each provider calls a code that is expired, used or forged: Google invalid_grant, GitHub bad_verification_code.
+    rejected_code_errors: frozenset[str] = frozenset({"invalid_grant", "bad_verification_code"})
 
     def __init__(self, client_id: str, client_secret: str) -> None:
         self._client_id = client_id
@@ -119,7 +123,7 @@ class GitHubProvider(_RegisteredApp):
         self, *, code: str, code_verifier: str, nonce: str, redirect_uri: str
     ) -> VerifiedExternalAccount:
         del nonce
-        with _provider_errors(), self._client(redirect_uri) as client:
+        with _provider_errors(self.rejected_code_errors), self._client(redirect_uri) as client:
             client.fetch_token(self.token_url, code=code, code_verifier=code_verifier)
             response = client.get(self.user_url, headers={"Accept": "application/vnd.github+json", "User-Agent": "tripwright"})
             user = response.raise_for_status().json()
@@ -151,7 +155,7 @@ class GoogleProvider(_RegisteredApp):
     def exchange_and_verify(
         self, *, code: str, code_verifier: str, nonce: str, redirect_uri: str
     ) -> VerifiedExternalAccount:
-        with _provider_errors(), self._client(redirect_uri) as client:
+        with _provider_errors(self.rejected_code_errors), self._client(redirect_uri) as client:
             id_token = str(client.fetch_token(self.token_url, code=code, code_verifier=code_verifier).get("id_token") or "")
         try:
             claims = jwt.decode(
